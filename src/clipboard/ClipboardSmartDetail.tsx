@@ -287,7 +287,6 @@ export function ClipboardUrlCard({ url, canCopy, onCopy, t }: {
 }) {
   const { copied, copyValue } = useCopiedKey();
   const hasTopRows = url.cleanUrl !== null || url.decodedUrl !== null;
-  const remaining = url.totalParams - url.params.length;
   return <div className="clipboard-smart-card clipboard-smart-url" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
       {hasTopRows && <div className="clipboard-smart-section">
@@ -315,7 +314,6 @@ export function ClipboardUrlCard({ url, canCopy, onCopy, t }: {
               onClick={() => { void copyValue(key, param.value.trim(), onCopy); }} />}
           </div>;
         })}
-        {remaining > 0 && <div className="clipboard-smart-more">{t('clipboardUrlMoreParams').replace('{count}', String(remaining))}</div>}
       </div>}
     </div>
   </div>;

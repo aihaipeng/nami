@@ -443,12 +443,15 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
     : currentTab === 'secondary'
       ? secondaryLabel
       : primaryLabel;
+  const sourceTabTooltip = source !== 'auto' || detectedSource
+    ? `${t('translateTabSource')} · ${sourceLabel}`
+    : t('translateTabSource');
 
   return <section className="history-panel clipboard-translate-pane" aria-label={t('translatePane')} aria-busy={translating} tabIndex={-1} onKeyDown={keydown}>
     <ActivityBeam label={t('working')} active={active && translating} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       <div className="clipboard-detail-mode clipboard-translate-tabs" role="group" aria-label={t('translateViewTabs')} data-tauri-drag-region="false">
-        <button type="button" data-tab="source" aria-pressed={currentTab === 'source'} data-tooltip={t('translateTabSource')} data-tooltip-side="bottom" onClick={() => selectTab('source')}>{sourceLabel}</button>
+        <button type="button" data-tab="source" aria-pressed={currentTab === 'source'} data-tooltip={sourceTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
         <button type="button" data-tab="primary" aria-pressed={currentTab === 'primary'} data-tooltip={t('translateTabPrimary')} data-tooltip-side="bottom" onClick={() => selectTab('primary')}>{primaryLabel}</button>
         {secondary !== 'none' && <button type="button" data-tab="secondary" aria-pressed={currentTab === 'secondary'} data-tooltip={t('translateTabSecondary')} data-tooltip-side="bottom" onClick={() => selectTab('secondary')}>{secondaryLabel}</button>}
       </div>

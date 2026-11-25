@@ -303,7 +303,6 @@ export const messages = {
   clipboardUnixMilliseconds: ['Unix (毫秒)', 'Unix (ms)'],
   clipboardUrlClean: ['净化链接', 'Clean URL'],
   clipboardUrlDecoded: ['解码链接', 'Decoded'],
-  clipboardUrlMoreParams: ['另有 {count} 项参数', '+{count} more params'],
   clipboardFilePath: ['路径', 'Path'],
   clipboardFilePathUnavailable: ['路径已失效', 'Path unavailable'],
   clipboardJwtPayload: ['Payload', 'Payload'],

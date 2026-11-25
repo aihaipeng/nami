@@ -1132,6 +1132,23 @@ it('aligns detail key-value rows on a shared grid with centered keys and left-al
   expect(cronGrid.querySelector('.clipboard-smart-key')?.getAttribute('title')).toBe('Schedule');
 });
 
+it('displays all URL query parameters without truncating beyond 24 entries', async () => {
+  const query = Array.from({ length: 26 }, (_, index) => `p${index + 1}=${index + 1}`).join('&');
+  first().text = `https://api.example.com/search?${query}`;
+  direct();
+
+  await within(pane()).findByText('p26');
+  const paramsSection = pane().querySelector('.clipboard-smart-url .clipboard-smart-params')!;
+  const keys = [...paramsSection.querySelectorAll('.clipboard-smart-param-key')].map((node) => node.textContent);
+  const values = [...paramsSection.querySelectorAll('.clipboard-smart-value')].map((node) => node.textContent);
+  expect(keys).toHaveLength(26);
+  expect(keys[0]).toBe('p1');
+  expect(keys[25]).toBe('p26');
+  expect(values[0]).toBe('1');
+  expect(values[25]).toBe('26');
+  expect(pane().querySelector('.clipboard-smart-more')).toBeNull();
+});
+
 it('extracts an offscreen image palette below single images and copies clicked swatches', async () => {
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
