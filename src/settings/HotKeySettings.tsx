@@ -10,7 +10,6 @@ import { ShortcutCapture, ShortcutRow, errorCode, shortcutMessage } from './Shor
 
 type ClipboardAction = 'global' | ClipboardRecordAction;
 type ShortcutRestoreGroup = 'global' | 'window' | 'records' | 'translation';
-type ClipboardErrorGroup = 'global' | 'records';
 type Recorder = { domain: 'clipboard'; action: ClipboardAction } | { domain: 'translation'; action: ShortcutAction };
 
 const recordActionOrder: readonly ClipboardRecordAction[] = [
@@ -31,30 +30,30 @@ const recordHints: Partial<Record<ClipboardRecordAction, MessageKey>> = {
 
 export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 'snapshot' | 'native'>) {
   const [recording, setRecording] = useState<Recorder | null>(null);
-  const [clipboardError, setClipboardError] = useState<{ group: ClipboardErrorGroup; message: string }>();
-  const [translationError, setTranslationError] = useState<string | null>(null);
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [restoringGroup, setRestoringGroup] = useState<ShortcutRestoreGroup | null>(null);
   const [savingAction, setSavingAction] = useState<ClipboardAction | null>(null);
+  const [savingTranslation, setSavingTranslation] = useState<ShortcutAction | null>(null);
   const pendingClipboard = useRef(false);
+  const pendingTranslation = useRef(false);
   const preferences = snapshot.translationPreferences;
   const canManageClipboard = native && !snapshot.storageError;
   const canRecordClipboard = canManageClipboard && snapshot.capabilities.selection;
   const canUseSelection = snapshot.capabilities.selection;
   const macos = snapshot.capabilities.platform === 'macos';
   const clipboardShortcuts = clipboardPanelShortcuts(snapshot);
-  useEffect(() => { setRecording(null); setClipboardError(undefined); setTranslationError(null); }, [snapshot.locale]);
+  useEffect(() => { setRecording(null); setShortcutError(null); }, [snapshot.locale]);
 
   async function saveClipboard(action: ClipboardAction, change: { binding: KeyBinding | null } | { enabled: boolean }) {
     if (pendingClipboard.current) return;
     pendingClipboard.current = true;
     setRecording(null);
     setSavingAction(action);
-    setClipboardError(undefined);
+    setShortcutError(null);
     try {
       await (action === 'global' ? invoke('clipboard_shortcut_set', change) : invoke('clipboard_record_shortcut_set', { action, ...change }));
     } catch (error) {
-      const group: ClipboardErrorGroup = action === 'global' ? 'global' : 'records';
-      setClipboardError({ group, message: shortcutMessage(errorCode(error), t) });
+      setShortcutError(shortcutMessage(errorCode(error), t));
     } finally {
       pendingClipboard.current = false;
       setSavingAction(null);
@@ -62,36 +61,47 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
   }
 
   async function saveTranslation(action: ShortcutAction, change: { binding: KeyBinding | null } | { enabled: boolean }) {
+    if (pendingTranslation.current) return;
+    pendingTranslation.current = true;
     setRecording(null);
-    setTranslationError(null);
+    setSavingTranslation(action);
+    setShortcutError(null);
     try { await invoke('translation_shortcut_set', { action, ...change }); }
-    catch (error) { setTranslationError(shortcutMessage(errorCode(error), t)); }
+    catch (error) { setShortcutError(shortcutMessage(errorCode(error), t)); }
+    finally {
+      pendingTranslation.current = false;
+      setSavingTranslation(null);
+    }
   }
 
   async function restore(group: ShortcutRestoreGroup) {
-    if (restoringGroup || pendingClipboard.current) return;
+    if (restoringGroup || pendingClipboard.current || pendingTranslation.current) return;
     setRecording(null);
-    setTranslationError(null);
-    setClipboardError(undefined);
+    setShortcutError(null);
     setRestoringGroup(group);
     try { await invoke('translation_shortcuts_restore', { group }); }
-    catch (error) { setTranslationError(shortcutMessage(errorCode(error), t)); }
+    catch (error) { setShortcutError(shortcutMessage(errorCode(error), t)); }
     finally { setRestoringGroup(null); }
   }
 
   function toggleRecorder(next: Recorder) {
-    setClipboardError(undefined);
-    setTranslationError(null);
+    setShortcutError(null);
     setRecording((current) => current?.domain === next.domain && current.action === next.action ? null : next);
   }
 
   function translationRow(action: ShortcutAction) {
     const title = t(shortcutTitles[action]);
     const hintKey = translationHints[action];
+    const unavailable = snapshot.storageError
+      ? t('storageUnavailable')
+      : (action === 'selection' || action === 'openTranslation') && !canUseSelection
+        ? t('platformUnavailable')
+        : undefined;
     return <ShortcutRow key={action} title={title} label={`${title} ${t('clipboardShortcutLabel')}`}
       hint={hintKey ? t(hintKey) : undefined} binding={preferences.shortcuts[action]} macos={macos}
-      unavailable={(action === 'selection' || action === 'openTranslation') && !canUseSelection ? t('platformUnavailable') : undefined}
-      recording={recording?.domain === 'translation' && recording.action === action} enabled={translationShortcutEnabled(preferences, action)}
+      unavailable={unavailable}
+      recording={recording?.domain === 'translation' && recording.action === action} saving={savingTranslation === action}
+      enabled={translationShortcutEnabled(preferences, action)}
       onEnabled={(enabled) => void saveTranslation(action, { enabled })} onToggle={() => toggleRecorder({ domain: 'translation', action })}
       onClear={() => void saveTranslation(action, { binding: null })} t={t} />;
   }
@@ -108,7 +118,8 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
     const hintKey = recordHints[action];
     const hint = shortcut.globalConflict ? t('clipboardShortcutGlobalConflict') : hintKey ? t(hintKey) : undefined;
     return clipboardRow(action, t(clipboardShortcutLabels[action]), shortcut.binding, shortcut.enabled,
-      canManageClipboard && clipboardShortcutAvailable(snapshot, native, action) ? undefined : t('platformUnavailable'),
+      snapshot.storageError ? t('storageUnavailable')
+        : canManageClipboard && clipboardShortcutAvailable(snapshot, native, action) ? undefined : t('platformUnavailable'),
       hint, shortcut.globalConflict);
   }
 
@@ -128,11 +139,10 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
       </div>
       <div className="settings-group hotkey-group" role="group" aria-labelledby="global-shortcuts-heading">
         {clipboardRow('global', t('clipboardOpenHistory'), snapshot.clipboardBinding, snapshot.clipboardShortcutEnabled,
-          canRecordClipboard ? undefined : t(snapshot.storageError ? 'clipboardSettingsSaveFailed' : 'platformUnavailable'))}
+          canRecordClipboard ? undefined : t(snapshot.storageError ? 'storageUnavailable' : 'platformUnavailable'))}
         {translationRow('openTranslation')}
         {translationRow('selection')}
       </div>
-      {clipboardError?.group === 'global' && <p className="settings-field-note" role="alert">{clipboardError.message}</p>}
     </section>
     <section aria-labelledby="window-shortcuts-heading">
       <div className="settings-section-heading">
@@ -154,7 +164,6 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
       <div className="settings-group hotkey-group" role="group" aria-labelledby="record-shortcuts-heading">
         {recordActionOrder.map(localRow)}
       </div>
-      {clipboardError?.group === 'records' && <p className="settings-field-note" role="alert">{clipboardError.message}</p>}
     </section>
     <section aria-labelledby="translation-shortcuts-heading">
       <div className="settings-section-heading">
@@ -165,8 +174,8 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
         {(['translate', 'copyPrimary', 'copySecondary'] as const).map(translationRow)}
       </div>
     </section>
-    {translationError && <SettingsDialog title={t('shortcutUnavailable')} description={translationError} onClose={() => setTranslationError(null)}>
-      <div className="settings-dialog-actions"><button type="button" className="settings-action" data-initial-focus onClick={() => setTranslationError(null)}>{t('alertOk')}</button></div>
+    {shortcutError && <SettingsDialog title={t('shortcutUnavailable')} description={shortcutError} onClose={() => setShortcutError(null)}>
+      <div className="settings-dialog-actions"><button type="button" className="settings-action" data-initial-focus onClick={() => setShortcutError(null)}>{t('alertOk')}</button></div>
     </SettingsDialog>}
     {recording && canCapture && <ShortcutCapture onCancel={() => setRecording(null)} onCommit={commitRecording} />}
   </div>;

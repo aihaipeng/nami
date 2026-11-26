@@ -7,7 +7,7 @@ import { SettingHintTip } from './SettingHintTip';
 
 const modes = { exact: 'clipboardSearchExact', fuzzy: 'clipboardSearchFuzzy', regex: 'clipboardSearchRegex', mixed: 'clipboardSearchMixed' } as const;
 
-export function ClipboardSearchSettings({ t, search, available }: { t: Translate; search: ClipboardSearchOptions; available: boolean }) {
+export function ClipboardSearchSettings({ t, search, available, storageUnavailable = false }: { t: Translate; search: ClipboardSearchOptions; available: boolean; storageUnavailable?: boolean }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -34,7 +34,7 @@ export function ClipboardSearchSettings({ t, search, available }: { t: Translate
           <SearchableDropdown value={search.mode} label={t('clipboardSearchRule')} items={Object.entries(modes).map(([code, label]) => ({ code, name: t(label) }))}
             t={t} settings searchable={false} open={open} onOpenChange={(next) => { if (!next || !pending.current) setOpen(next); }}
             description={t('clipboardSearchRuleHelp')} onChange={(mode) => { if (mode !== search.mode) void save(mode as ClipboardSearchMode); }} />
-        </div> : <span className="settings-badge">{t('platformUnavailable')}</span>}
+        </div> : <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
       </div>
       {error && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
     </div>

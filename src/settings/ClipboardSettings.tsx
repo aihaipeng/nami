@@ -10,7 +10,7 @@ import { SettingHintTip } from './SettingHintTip';
 
 const rows = [
   { kind: 'text', label: 'text', icon: FileText },
-  { kind: 'image', label: 'clipboardImages', note: 'clipboardImageDescription', icon: Image },
+  { kind: 'image', label: 'clipboardImages', icon: Image },
   { kind: 'files', label: 'clipboardFiles', note: 'clipboardFilesDescription', icon: Folder },
 ] as const;
 
@@ -23,8 +23,9 @@ export function ClipboardSettings({ t, snapshot, native }: Pick<ViewProps, 't' |
   const canCapture = canManage && snapshot.capabilities.clipboardWrite;
   const enabled = snapshot.clipboardCaptureEnabled;
   const types = snapshot.clipboardRecordingTypes;
-  const captureStatus = !canCapture ? (snapshot.storageError ? null : 'platformUnavailable')
-    : !enabled ? 'clipboardRecordingPaused' : Object.values(types).some(Boolean) ? null : 'clipboardNoTypes';
+  const storageUnavailable = Boolean(snapshot.storageError);
+  const captureStatus = !canCapture ? (storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')
+    : !enabled ? null : Object.values(types).some(Boolean) ? null : 'clipboardNoTypes';
   async function saveRecording(next: boolean) {
     if (pendingCapture.current) return;
     pendingCapture.current = true;
@@ -70,9 +71,9 @@ export function ClipboardSettings({ t, snapshot, native }: Pick<ViewProps, 't' |
         {saveError === 'capture' && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
       </div>
     </section>
-    <ClipboardIgnoreRules t={t} state={options} available={canCapture} />
-    <ClipboardSearchSettings t={t} search={snapshot.clipboardControls.search ?? defaultClipboardSearch} available={canManage} />
-    <ClipboardReuseSettings t={t} state={options} available={canManage} platformAvailable={canCapture}
+    <ClipboardIgnoreRules t={t} state={options} available={canCapture} storageUnavailable={storageUnavailable} />
+    <ClipboardSearchSettings t={t} search={snapshot.clipboardControls.search ?? defaultClipboardSearch} available={canManage} storageUnavailable={storageUnavailable} />
+    <ClipboardReuseSettings t={t} state={options} available={canManage} platformAvailable={canCapture} storageUnavailable={storageUnavailable}
       locale={resolveLanguage(snapshot.locale)} />
   </div>;
 }

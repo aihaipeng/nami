@@ -16,7 +16,7 @@ export function shortcutMessage(code: string, t: Translate) {
   if (code === 'shortcut_clipboard') return t('shortcutClipboard');
   if (code.startsWith('shortcut_conflict:')) {
     const action = code.slice('shortcut_conflict:'.length) as ShortcutAction;
-    return shortcutActions.includes(action) ? `${t('shortcutConflict')} ${t(shortcutTitles[action])}.` : t('shortcutKey');
+    return shortcutActions.includes(action) ? t('shortcutConflict').replace('{title}', t(shortcutTitles[action])) : t('shortcutKey');
   }
   return t('shortcutKey');
 }

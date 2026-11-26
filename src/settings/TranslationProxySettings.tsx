@@ -2,13 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ViewProps } from '../App';
 import type { TranslationPreferences } from '../shared/contracts';
-import { SETTINGS_AUTO_SAVE_DELAY_MS } from './autoSave';
+import { SETTINGS_AUTO_SAVE_DELAY_MS, registerSettingsFlush } from './autoSave';
 
-export function TranslationProxySettings({ t, preferences, native, command }: Pick<ViewProps, 't' | 'native' | 'command'> & { preferences: TranslationPreferences }) {
+export function TranslationProxySettings({ t, preferences, native, command, storageUnavailable = false }: Pick<ViewProps, 't' | 'native' | 'command'> & { preferences: TranslationPreferences; storageUnavailable?: boolean }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<'proxyCredentials' | 'proxyUrlInvalid' | 'proxySaveFailed' | null>(null);
   const [saving, setSaving] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const checkbox = useRef<HTMLInputElement>(null);
+  const clickingCheckbox = useRef(false);
+  const pending = useRef(false);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const queued = useRef<{ enabled?: boolean; url: string } | null>(null);
   const autoSaveTimer = useRef<number | null>(null);
   const value = draft ?? preferences.proxyUrl;
   const url = value.trim();
@@ -25,26 +30,72 @@ export function TranslationProxySettings({ t, preferences, native, command }: Pi
 
   useEffect(() => () => clearAutoSave(), []);
 
-  async function save(enabled?: boolean) {
+  async function save(enabled?: boolean, urlOverride?: string) {
     clearAutoSave();
-    if (saving || (enabled === undefined && !changed) || (credentials && enabled !== false)) return;
-    const patch = enabled === false ? { proxyEnabled: false }
-      : enabled === true ? { proxyEnabled: true, proxyUrl: url } : { proxyUrl: url };
-    setError(null);
-    setSaving(true);
-    try {
-      if (native) await invoke('translation_preferences_set', patch);
-      else await command('translation_preferences_set', patch);
-      if (enabled !== false) setDraft(null);
-    } catch (error) {
-      setError(error === 'proxy_credentials' ? 'proxyCredentials' : error === 'proxy_url' ? 'proxyUrlInvalid' : 'proxySaveFailed');
-    } finally {
-      setSaving(false);
+    const targetUrl = (urlOverride ?? url).trim();
+    const targetCredentials = proxyContainsCredentials(targetUrl);
+    const targetChanged = targetUrl !== preferences.proxyUrl;
+    if (storageUnavailable || (enabled === undefined && !targetChanged) || (targetCredentials && enabled !== false)) return;
+    if (pending.current) {
+      queued.current = { enabled, url: targetUrl };
+      if (inFlight.current) await inFlight.current;
+      return;
     }
+    let run!: Promise<void>;
+    run = (async () => {
+      pending.current = true;
+      setSaving(true);
+      let nextOp: { enabled?: boolean; url: string } | null = { enabled, url: targetUrl };
+      try {
+        while (nextOp) {
+          const current = nextOp;
+          nextOp = null;
+          const patch = current.enabled === false ? { proxyEnabled: false }
+            : current.enabled === true ? { proxyEnabled: true, proxyUrl: current.url } : { proxyUrl: current.url };
+          setError(null);
+          try {
+            if (native) await invoke('translation_preferences_set', patch);
+            else await command('translation_preferences_set', patch);
+            if (current.enabled !== false) setDraft(null);
+          } catch (error) {
+            setError(error === 'proxy_credentials' ? 'proxyCredentials' : error === 'proxy_url' ? 'proxyUrlInvalid' : 'proxySaveFailed');
+          }
+          if (queued.current) {
+            nextOp = queued.current;
+            queued.current = null;
+          }
+        }
+      } finally {
+        pending.current = false;
+        setSaving(false);
+        if (inFlight.current === run) inFlight.current = null;
+      }
+    })();
+    inFlight.current = run;
+    await run;
   }
 
   const latestSaveRef = useRef(save);
   latestSaveRef.current = save;
+  const flushRef = useRef<() => 'ok' | Promise<'ok'>>(() => {
+    if (draft !== null && changed && !credentials) {
+      return save().then(() => 'ok');
+    }
+    if (inFlight.current) {
+      return inFlight.current.then(() => 'ok');
+    }
+    return 'ok';
+  });
+  flushRef.current = () => {
+    if (draft !== null && changed && !credentials) {
+      return save().then(() => 'ok');
+    }
+    if (inFlight.current) {
+      return inFlight.current.then(() => 'ok');
+    }
+    return 'ok';
+  };
+  useEffect(() => registerSettingsFlush(() => flushRef.current()), []);
 
   function handleChange(nextRaw: string) {
     setDraft(nextRaw);
@@ -62,7 +113,12 @@ export function TranslationProxySettings({ t, preferences, native, command }: Pi
     <div className="settings-section-heading">
       <h2 id="translation-connection-heading">{t('settingsConnection')}</h2>
     </div>
-    <form className="settings-group" onSubmit={(event) => {
+    {storageUnavailable ? <div className="settings-group">
+      <div className="settings-field">
+        <span className="settings-field-content">{t('useHttpProxy')}</span>
+        <span className="settings-badge">{t('storageUnavailable')}</span>
+      </div>
+    </div> : <form className="settings-group" onSubmit={(event) => {
       event.preventDefault();
       input.current?.focus({ preventScroll: true });
       void save();
@@ -73,13 +129,21 @@ export function TranslationProxySettings({ t, preferences, native, command }: Pi
           readOnly={saving} spellCheck={false} autoComplete="off" aria-invalid={feedback === 'proxyCredentials' || feedback === 'proxyUrlInvalid'}
           aria-describedby={feedback ? 'translation-proxy-error' : undefined}
           onChange={(event) => handleChange(event.target.value)}
+          onBlur={(event) => {
+            if (clickingCheckbox.current || event.relatedTarget === checkbox.current) return;
+            if (draft !== null && changed && !credentials && !pending.current) void save();
+          }}
           onKeyDown={(event) => { if (event.key === 'Escape' && !saving) { clearAutoSave(); setDraft(null); setError(null); } }} />
-        <input id="translation-proxy-enabled" className="settings-checkbox" type="checkbox" aria-labelledby="translation-proxy-label" aria-disabled={saving || undefined}
+        <input ref={checkbox} id="translation-proxy-enabled" className="settings-checkbox" type="checkbox" aria-labelledby="translation-proxy-label" aria-disabled={saving || undefined}
           aria-describedby={feedback ? 'translation-proxy-error' : undefined} checked={preferences.proxyEnabled}
-          onChange={(event) => void save(event.target.checked)} />
+          onMouseDown={() => {
+            clickingCheckbox.current = true;
+            requestAnimationFrame(() => { clickingCheckbox.current = false; });
+          }}
+          onChange={(event) => { clickingCheckbox.current = false; void save(event.target.checked); }} />
       </div>
       {feedback && <p id="translation-proxy-error" className="settings-field-note settings-error" role="alert">{t(feedback)}</p>}
-    </form>
+    </form>}
   </section>;
 }
 
