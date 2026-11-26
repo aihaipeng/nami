@@ -132,28 +132,40 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const [announcement, setAnnouncement] = useState('');
   const footer = useRef<HTMLElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
   const previousFilter = useRef<{ favoritesOnly: boolean; kind: ClipboardKind | null } | null>(null);
   const filterAnnounce = useRef(false);
+  const recordCountText = total === 1 ? t('recordCountOne') : t('recordCountMany').replace('{count}', String(total));
+  function restorePreviousFocus() {
+    const prev = previousFocus.current;
+    previousFocus.current = null;
+    if (prev && prev.isConnected && !prev.closest('[inert]')) {
+      prev.focus({ preventScroll: true });
+    } else if (button.current && document.activeElement === button.current) {
+      button.current.blur();
+    }
+  }
   useEffect(() => {
     const previous = previousFilter.current;
     previousFilter.current = { favoritesOnly, kind };
     if (!active) { filterAnnounce.current = false; setAnnouncement(''); return; }
     if (previous && (previous.favoritesOnly !== favoritesOnly || previous.kind !== kind)) filterAnnounce.current = true;
     if (!filterAnnounce.current) return;
-    const filterName = favoritesOnly ? 'Favorites' : kind === 'text' ? 'Text' : kind === 'image' ? 'Images' : kind === 'files' ? 'Files' : 'All records';
-    setAnnouncement(`${filterName}, ${total} ${total === 1 ? 'record' : 'records'}`);
-  }, [active, favoritesOnly, kind, total]);
+    const filterName = favoritesOnly ? t('clipboardCleanupFavorites') : kind === 'text' ? t('text') : kind === 'image' ? t('clipboardImages') : kind === 'files' ? t('clipboardFiles') : t('clipboardAllRecords');
+    setAnnouncement(`${filterName}, ${recordCountText}`);
+  }, [active, favoritesOnly, kind, recordCountText, t]);
   useEffect(() => {
     if (!open) return;
-    const outside = (event: PointerEvent) => { if (!footer.current?.contains(event.target as Node)) setOpen(false); };
+    const outside = (event: PointerEvent) => { if (!footer.current?.contains(event.target as Node)) { previousFocus.current = null; setOpen(false); } };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
-      if (event.target instanceof Node && footer.current?.contains(event.target)) button.current?.focus();
+      if (previousFocus.current) restorePreviousFocus();
+      else if (event.target instanceof Node && footer.current?.contains(event.target)) button.current?.focus();
     };
-    const dismiss = () => setOpen(false);
+    const dismiss = () => { previousFocus.current = null; setOpen(false); };
     document.addEventListener('pointerdown', outside, true);
     window.addEventListener('keydown', escape, true);
     window.addEventListener('blur', dismiss);
@@ -192,11 +204,22 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     if (event.repeat) return;
     if (shortcut.action === 'pin') void command('window_pin', { region: 'clipboard', pinned: !state.clipboardPinned });
     else if (shortcut.action === 'focusSearch') {
+      previousFocus.current = null;
       setOpen(false);
       search.current?.focus({ preventScroll: true });
       search.current?.select();
     }
-    else { setOpen((shown) => !shown); button.current?.focus({ preventScroll: true }); }
+    else {
+      if (open) {
+        setOpen(false);
+        restorePreviousFocus();
+      } else {
+        const activeEl = document.activeElement instanceof HTMLElement && document.activeElement !== button.current ? document.activeElement : null;
+        previousFocus.current = activeEl;
+        setOpen(true);
+        button.current?.focus({ preventScroll: true });
+      }
+    }
   });
   useEffect(() => {
     if (!active) return;
@@ -207,27 +230,33 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   return <footer ref={footer} className="history-footer" onMouseDown={(event) => {
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();
   }} onKeyDown={(event) => {
-    if (open && event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); setOpen(false); button.current?.focus(); }
+    if (open && event.key === 'Escape' && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      if (previousFocus.current) restorePreviousFocus();
+      else button.current?.focus();
+    }
   }}>
-    <span className="history-record-count">{total} {total === 1 ? 'record' : 'records'}</span>
+    <span className="history-record-count">{recordCountText}</span>
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
     <div className="history-filters" role="group" aria-label="Filter records">
       {onKindChange && <button type="button" className="icon-button history-all" aria-label="All clipboard records" data-tooltip={t('clipboardFilterAll')} aria-pressed={!favoritesOnly && kind === null} onClick={() => { if (favoritesOnly || kind !== null) onKindChange(null); }}><HistoryIcon name="list.bullet" /></button>}
       {onFavorites && <button type="button" className={`icon-button history-favorites${favoritesOnly ? ' record-favorite' : ''}`} aria-label={clipboard ? 'Favorite clipboard records' : 'Favorite history'} data-tooltip={t('clipboardCleanupFavorites')} aria-pressed={favoritesOnly} onClick={onFavorites}><HistoryIcon name="star" /></button>}
       {onKindChange && <span className="history-kinds">{(['text', 'image', 'files'] as const).map((value) => <button key={value} type="button" className="icon-button history-kind" aria-label={`${value === 'text' ? 'Text' : value === 'image' ? 'Image' : 'File'} clipboard records`} data-tooltip={t(value === 'text' ? 'text' : value === 'image' ? 'clipboardImages' : 'clipboardFiles')} aria-pressed={kind === value} onClick={() => onKindChange(kind === value ? null : value)}><HistoryIcon name={value} /></button>)}</span>}
     </div>
-    <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={open ? undefined : t('hotKey')} aria-expanded={open} aria-keyshortcuts={shortcutsHint ? `Meta+${shortcutsHint}` : undefined} onClick={() => setOpen(!open)}>{shortcutsHint ? <span className="history-command-hint" aria-hidden="true">{shortcutsHint}</span> : <HistoryIcon name="keyboard" />}</button>
+    <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={open ? undefined : t('hotKey')} aria-expanded={open} aria-keyshortcuts={shortcutsHint ? `Meta+${shortcutsHint}` : undefined} onClick={() => { previousFocus.current = null; setOpen(!open); }}>{shortcutsHint ? <span className="history-command-hint" aria-hidden="true">{shortcutsHint}</span> : <HistoryIcon name="keyboard" />}</button>
     <ActionTooltipHost />
     {open && <ShortcutsPopover label={t('hotKey')}>
       <strong>{t('hotKey')}</strong>
-      <div><span>{clipboard ? 'Paste selection' : 'Open selection'}</span><RecordShortcutHint keys={keyLabels({ code: 'Enter', modifiers: [] })} /></div>
+      <div><span>{t(clipboard ? 'clipboardPasteSelection' : 'clipboardOpenSelection')}</span><RecordShortcutHint keys={keyLabels({ code: 'Enter', modifiers: [] })} /></div>
       <div><span>{t('navigateRecords')}</span><RecordShortcutHint keys={['↑ / ↓']} /></div>
       {clipboard && <div><span>{t('switchCategory')}</span><RecordShortcutHint keys={['← / →']} /></div>}
       {clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste && <div><span>{t('clipboardQuickPaste')}</span><RecordShortcutHint keys={['⌘', '1～5']} /></div>}
       {localShortcuts.map(({ action, binding }) => binding && <div key={action}><span>{t(clipboardShortcutLabels[action])}</span><RecordShortcutHint keys={keyLabels(binding)} /></div>)}
       {shortcuts.map(({ action, binding }) => <div key={action}><span>{t(shortcutTitles[action])}</span><RecordShortcutHint keys={keyLabels(binding)} /></div>)}
       {contextualShortcuts.map(({ label, binding }) => <div key={label}><span>{t(label)}</span><RecordShortcutHint keys={keyLabels(binding)} /></div>)}
-      <div><span>Hide window</span><RecordShortcutHint keys={clipboard ? ['Esc'] : ['Esc /', capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl', 'W']} /></div>
+      <div><span>{t('hideWindow')}</span><RecordShortcutHint keys={clipboard ? ['Esc'] : ['Esc /', capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl', 'W']} /></div>
     </ShortcutsPopover>}
   </footer>;
 }

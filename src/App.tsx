@@ -149,8 +149,16 @@ export default function App() {
         return { ...value, window: { ...value.window, clipboardWidth: width, clipboardExtent: value.window.clipboardVisible ? width : 0 } };
       });
       if (name === 'clipboard_detail_width_set') setSnapshot((value) => {
-        const width = Math.min(920, Math.max(320, Number(args?.width)));
-        const next: WindowState = { ...value.window, clipboardDetailWidth: width };
+        const total = value.window.clipboardDetailWidth + value.window.clipboardTranslationWidth;
+        const maxDetail = Math.max(360, total - 360);
+        const width = Math.min(maxDetail, Math.max(360, Number(args?.width)));
+        const next: WindowState = {
+          ...value.window,
+          clipboardDetailWidth: width,
+          ...(value.window.clipboardDetailVisible && value.window.clipboardTranslationVisible
+            ? { clipboardTranslationWidth: Math.max(360, total - width) }
+            : {}),
+        };
         return { ...value, window: { ...next, rightExtent: rightExtentFor(next) } };
       });
       if (name === 'translation_columns_set') setSnapshot((value) => ({ ...value, window: { ...value.window, secondaryEnabled: Boolean(args?.secondaryEnabled) } }));

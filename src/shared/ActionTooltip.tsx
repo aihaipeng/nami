@@ -32,12 +32,39 @@ function resolveTooltipButton(node: EventTarget | null): HTMLElement | null {
   if (!button) return null;
   if (button instanceof HTMLButtonElement && button.disabled) return null;
   if (button.getAttribute('aria-disabled') === 'true' || button.hidden) return null;
+  if (button.closest('[inert], [hidden]')) return null;
+  const popover = document.querySelector('.record-context-menu, .history-shortcuts-panel, .language-popover');
+  if (popover && !popover.contains(button)) return null;
   const text = button.dataset.tooltip?.trim();
   return text ? button : null;
 }
 
 function tooltipContainer(element: HTMLElement): HTMLElement {
   return element.closest<HTMLElement>('dialog[open]') ?? document.body;
+}
+
+function fixedContainingBlockOffset(container: HTMLElement): { left: number; top: number } {
+  if (container === document.body) return { left: 0, top: 0 };
+  let node: HTMLElement | null = container;
+  while (node && node !== document.body && node !== document.documentElement) {
+    const style = getComputedStyle(node);
+    const backdrop = style.backdropFilter || style.getPropertyValue('-webkit-backdrop-filter');
+    if (
+      (style.transform && style.transform !== 'none')
+      || (style.filter && style.filter !== 'none')
+      || (backdrop && backdrop !== 'none')
+      || (style.perspective && style.perspective !== 'none')
+      || (style.willChange && /\b(transform|filter|backdrop-filter|perspective)\b/.test(style.willChange))
+    ) {
+      const rect = node.getBoundingClientRect();
+      return {
+        left: rect.left + (Number.parseFloat(style.borderLeftWidth) || 0),
+        top: rect.top + (Number.parseFloat(style.borderTopWidth) || 0),
+      };
+    }
+    node = node.parentElement;
+  }
+  return { left: 0, top: 0 };
 }
 
 export function ActionTooltipHost() {
@@ -92,7 +119,7 @@ function ActionTooltipPortal() {
         return;
       }
       activeRef.current = button;
-      setLayout((current) => ({ ...current, ready: false }));
+      setLayout({ left: EDGE_MARGIN, top: EDGE_MARGIN, side: 'top', arrowX: 16, ready: false });
       setTarget({ element: button, text, container });
     }
 
@@ -117,10 +144,12 @@ function ActionTooltipPortal() {
       clear();
     }
 
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' || event.key === 'Tab' || event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        clear();
-      }
+    function handleKeyDown() {
+      clear();
+    }
+
+    function handleVisibilityChange() {
+      if (document.hidden) clear();
     }
 
     document.addEventListener('pointerover', handleOver, true);
@@ -131,6 +160,7 @@ function ActionTooltipPortal() {
     document.addEventListener('mousedown', clear, true);
     document.addEventListener('click', clear, true);
     document.addEventListener('mouseleave', handleLeaveDocument);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('scroll', clear, true);
     window.addEventListener('wheel', clear, { passive: true, capture: true });
     window.addEventListener('keydown', handleKeyDown, true);
@@ -147,6 +177,7 @@ function ActionTooltipPortal() {
       document.removeEventListener('mousedown', clear, true);
       document.removeEventListener('click', clear, true);
       document.removeEventListener('mouseleave', handleLeaveDocument);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('scroll', clear, true);
       window.removeEventListener('wheel', clear, true);
       window.removeEventListener('keydown', handleKeyDown, true);
@@ -180,8 +211,18 @@ function ActionTooltipPortal() {
     };
     const observer = new MutationObserver(sync);
     observer.observe(element, { attributes: true, attributeFilter: ['data-tooltip', 'disabled', 'aria-disabled', 'hidden'] });
-    return () => observer.disconnect();
-  }, [target?.element]);
+    const removalObserver = new MutationObserver(() => {
+      if (!element.isConnected || !resolveTooltipButton(element)) {
+        activeRef.current = null;
+        setTarget(null);
+      }
+    });
+    removalObserver.observe(target.container, { childList: true, subtree: true, attributes: true, attributeFilter: ['inert', 'hidden'] });
+    return () => {
+      observer.disconnect();
+      removalObserver.disconnect();
+    };
+  }, [target?.element, target?.container]);
 
   useLayoutEffect(() => {
     const tip = tipRef.current;
@@ -214,7 +255,8 @@ function ActionTooltipPortal() {
       const arrowPadding = Math.min(11, Math.max(6, tipWidth / 2));
       const arrowX = Math.max(arrowPadding, Math.min(tipWidth - arrowPadding, anchorCenterX - left));
 
-      setLayout({ left, top, side, arrowX, ready: true });
+      const offset = fixedContainingBlockOffset(target.container);
+      setLayout({ left: left - offset.left, top: top - offset.top, side, arrowX, ready: true });
     }
 
     place();

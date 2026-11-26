@@ -201,7 +201,8 @@ export function useClipboardRightKeyBridge({
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!active || composing.current) return;
     const decision = classifyClipboardRightKey(event, snapshot, native);
-    if (dualWebview && macCommandHints && !isBlockedTarget(event.target, true) && !snapshot.window.recordsEditorOpen) {
+    const inTranslatePane = isInTranslatePane(event.target, snapshot);
+    if (dualWebview && macCommandHints && !inTranslatePane && !isBlockedTarget(event.target, true) && !snapshot.window.recordsEditorOpen) {
       const held = isQuickPasteModifier(event);
       if (held && event.key === 'Meta') {
         syncCommandHeld(true);
@@ -223,6 +224,7 @@ export function useClipboardRightKeyBridge({
       window.dispatchEvent(detailEvent);
       if (detailEvent.defaultPrevented) return;
     }
+    if (decision.focusClipboard) syncCommandHeld(false);
     sendForwarded({
       eventType: 'keydown',
       key: event.key || event.code || 'Unidentified',
@@ -242,7 +244,8 @@ export function useClipboardRightKeyBridge({
   });
 
   const onTranslateLaunchKey = useEffectEvent(() => {
-    if (!active || !dualWebview || !snapshot.window.clipboardDetailVisible || !document.hasFocus() || composing.current || snapshot.window.recordsEditorOpen) return;
+    const rightPaneVisible = snapshot.window.clipboardDetailVisible || snapshot.window.clipboardTranslationVisible;
+    if (!active || !dualWebview || !rightPaneVisible || !document.hasFocus() || composing.current || snapshot.window.recordsEditorOpen) return;
     if (isBlockedTarget(document.activeElement, true)) return;
     const shortcut = clipboardPanelShortcuts(snapshot).find(({ action }) => action === 'translate');
     if (!shortcut?.enabled || shortcut.globalConflict || !shortcut.binding
@@ -260,6 +263,10 @@ export function useClipboardRightKeyBridge({
       focusClipboard: false,
     });
   });
+
+  useEffect(() => {
+    if (snapshot.window.recordsEditorOpen) syncCommandHeld(false);
+  }, [snapshot.window.recordsEditorOpen]);
 
   useEffect(() => {
     if (!active) {

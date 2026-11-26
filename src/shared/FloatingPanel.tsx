@@ -1,11 +1,19 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
+let pendingOutsideFocusFrame = 0;
+
 export function restorePanelFocus(trigger: HTMLElement | null) {
-  if (trigger?.isConnected && !trigger.closest('[inert]')
+  if (trigger?.isConnected && !trigger.closest('[inert], [hidden]')
     && getComputedStyle(trigger).visibility !== 'hidden' && getComputedStyle(trigger).display !== 'none') {
     trigger.focus({ preventScroll: true });
-  } else document.querySelector<HTMLTextAreaElement>('.source-input')?.focus({ preventScroll: true });
+    return;
+  }
+  const source = document.querySelector<HTMLTextAreaElement>('.source-input');
+  if (source?.isConnected && !source.closest('[inert], [hidden]')
+    && getComputedStyle(source).visibility !== 'hidden' && getComputedStyle(source).display !== 'none') {
+    source.focus({ preventScroll: true });
+  }
 }
 
 export function panelHorizontalPosition(anchorLeft: number, width: number, visibleLeft: number, visibleWidth: number) {
@@ -28,25 +36,53 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
     if (!element || !trigger) return;
     function place() {
       const rect = trigger!.getBoundingClientRect();
-      const height = element!.getBoundingClientRect().height;
+      const box = element!.getBoundingClientRect();
+      const height = box.height;
       const viewport = document.querySelector<HTMLElement>('.translation-shell');
       const visibleLeft = Number(viewport?.dataset.viewportLeft ?? 0);
       const visibleWidth = Number(viewport?.dataset.viewportWidth ?? innerWidth);
       const above = rect.top - height - 6;
       const below = rect.bottom + 6;
       const desired = side === 'top' ? (above >= 8 ? above : below) : (below + height <= innerHeight - 8 ? below : above);
-      setPosition({ ...panelHorizontalPosition(rect.left, width, visibleLeft, visibleWidth), top: Math.max(8, Math.min(desired, innerHeight - height - 8)) });
+      const measuredWidth = role === 'tooltip' && box.width > 0 ? Math.min(width, Math.ceil(box.width)) : width;
+      const horizontal = panelHorizontalPosition(rect.left, measuredWidth, visibleLeft, visibleWidth);
+      setPosition({
+        left: horizontal.left,
+        maxWidth: Math.min(width, visibleWidth - 16),
+        top: Math.max(8, Math.min(desired, innerHeight - height - 8)),
+      });
     }
     const observer = new ResizeObserver(place);
     observer.observe(element);
     place();
-    (element.querySelector<HTMLElement>('input') ?? element.querySelector<HTMLElement>('[data-active=true]') ?? element.querySelector<HTMLElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
+    if (role !== 'tooltip') {
+      cancelAnimationFrame(pendingOutsideFocusFrame);
+      pendingOutsideFocusFrame = 0;
+      (element.querySelector<HTMLElement>('input') ?? element.querySelector<HTMLElement>('[data-active=true]') ?? element.querySelector<HTMLElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
+    }
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !element.contains(event.target) && !trigger.contains(event.target)) {
+        const target = returnFocus.current;
         close.current();
-        requestAnimationFrame(() => {
-          if (document.hasFocus() && document.activeElement === document.body) restoreFocus();
-        });
+        if (role !== 'tooltip') {
+          cancelAnimationFrame(pendingOutsideFocusFrame);
+          pendingOutsideFocusFrame = requestAnimationFrame(() => {
+            pendingOutsideFocusFrame = 0;
+            if (document.hasFocus() && document.activeElement === document.body) {
+              restorePanelFocus(target);
+            }
+          });
+        }
+      }
+    };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        if (role === 'tooltip') close.current();
+        else restoreFocus();
       }
     };
     const dismiss = () => close.current();
@@ -58,6 +94,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
     };
     settingsScroll?.addEventListener('scroll', dismissForScroll, { passive: true });
     document.addEventListener('pointerdown', outside, true);
+    window.addEventListener('keydown', onEscape, true);
     window.addEventListener('blur', dismiss);
     window.addEventListener('resize', dismiss);
     window.addEventListener('nami:window-moved', dismiss);
@@ -65,19 +102,27 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
       observer.disconnect();
       settingsScroll?.removeEventListener('scroll', dismissForScroll);
       document.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('keydown', onEscape, true);
       window.removeEventListener('blur', dismiss);
       window.removeEventListener('resize', dismiss);
       window.removeEventListener('nami:window-moved', dismiss);
     };
-  }, [anchor, side, width, dismissOnSettingsScroll]);
+  }, [anchor, side, width, role, dismissOnSettingsScroll]);
 
   function restoreFocus() {
     close.current();
     restorePanelFocus(returnFocus.current);
   }
 
-  return createPortal(<div ref={panel} id={id} role={role} aria-label={label} className={`floating-panel ${className}`}
-    style={{ ...position, width: role === 'tooltip' ? 'max-content' : width }} onKeyDown={(event) => {
+  return createPortal(<div ref={panel} id={id} role={role} aria-label={label} tabIndex={-1} className={`floating-panel ${className}`}
+    style={{ ...position, width: role === 'tooltip' ? 'max-content' : width }}
+    onMouseDown={(event) => {
+      const target = event.target;
+      if (target instanceof Element && !target.closest('input, textarea, select, button:not(:disabled), a[href]')) {
+        event.preventDefault();
+      }
+    }}
+    onKeyDown={(event) => {
       if (event.nativeEvent.isComposing) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); restoreFocus(); }
       if (event.key === 'Tab') {

@@ -1,4 +1,6 @@
-import { useId, useLayoutEffect, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { invoke } from '@tauri-apps/api/core';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 import type { Translate } from '../shared/i18n';
 
@@ -8,26 +10,60 @@ export function markedDeleteDescription(t: Translate, record: { isFavorite: bool
   return t('clipboardDeleteFavorite');
 }
 
-export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm }: {
+export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, native = false, portalTarget }: {
   t: Translate;
   description: string;
   onCancel: () => void;
   onConfirm: () => void;
+  native?: boolean;
+  portalTarget?: Element | null;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const scopedBox = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const descriptionId = useId();
   const cancelRef = useRef(onCancel);
   const confirmRef = useRef(onConfirm);
   cancelRef.current = onCancel;
   confirmRef.current = onConfirm;
+  const scoped = Boolean(portalTarget);
+
+  useEffect(() => {
+    if (!native) return;
+    void invoke('records_editor_set', { dirty: false, open: true }).catch(() => {});
+    return () => {
+      void invoke('records_editor_set', { dirty: false, open: false }).catch(() => {});
+    };
+  }, [native]);
+
   useLayoutEffect(() => {
-    const element = dialog.current!;
+    const element = scoped ? scopedBox.current : dialog.current;
+    if (!element) return;
     const trigger = document.activeElement;
-    element.showModal();
+    if (!scoped && element instanceof HTMLDialogElement) element.showModal();
     element.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
+      if (scoped && event.key === 'Tab') {
+        const focusables = [...element.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])')];
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const activeEl = document.activeElement;
+          if (event.shiftKey) {
+            if (activeEl === first || activeEl === element || !element.contains(activeEl)) {
+              event.preventDefault();
+              last.focus({ preventScroll: true });
+            }
+          } else if (activeEl === last || !element.contains(activeEl)) {
+            event.preventDefault();
+            first.focus({ preventScroll: true });
+          }
+        } else {
+          event.preventDefault();
+        }
+        return;
+      }
       if (event.key !== 'Escape' && event.key !== 'Enter') return;
       const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
       if (event.key === 'Enter' && !modified && !event.repeat && event.target instanceof HTMLButtonElement && element.contains(event.target)) return;
@@ -40,12 +76,12 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm }: 
     window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('keydown', onKey, true);
-      element.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+      if (!scoped && element instanceof HTMLDialogElement) element.close();
+      if (trigger instanceof HTMLElement && trigger.isConnected && !trigger.closest('[inert]')) trigger.focus({ preventScroll: true });
     };
-  }, []);
-  return <dialog ref={dialog} className="clipboard-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}
-    onCancel={(event) => { event.preventDefault(); cancelRef.current(); }}>
+  }, [scoped]);
+
+  const body = <>
     <strong id={titleId}>{t('clipboardDeleteMarkedTitle')}</strong>
     <p id={descriptionId}>{description}</p>
     <div className="clipboard-delete-confirm-actions">
@@ -53,5 +89,24 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm }: 
       <button type="button" className="clipboard-delete-confirm-action" data-tooltip={t('clipboardDeleteConfirm')} aria-keyshortcuts="Enter" onClick={onConfirm}>{t('clipboardDeleteConfirm')}<span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span></button>
     </div>
     <ActionTooltipHost />
-  </dialog>;
+  </>;
+
+  if (scoped && portalTarget) {
+    return createPortal(
+      <div className="clipboard-delete-confirm-layer">
+        <div ref={scopedBox} tabIndex={-1} className="clipboard-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}>
+          {body}
+        </div>
+      </div>,
+      portalTarget,
+    );
+  }
+
+  return createPortal(
+    <dialog ref={dialog} className="clipboard-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}
+      onCancel={(event) => { event.preventDefault(); cancelRef.current(); }}>
+      {body}
+    </dialog>,
+    document.body,
+  );
 }

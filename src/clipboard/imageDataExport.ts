@@ -39,7 +39,7 @@ export function computeVectorRasterSize(
   };
 }
 
-function parseSvgIntrinsicDimensions(svg: string): { width: number; height: number } | null {
+export function parseSvgIntrinsicDimensions(svg: string): { width: number; height: number } | null {
   const openMatch = /<svg\b[^>]*>/i.exec(svg);
   if (!openMatch) return null;
   const tag = openMatch[0];

@@ -1,4 +1,4 @@
-import { clipboardOpenError, clipboardOpenTarget } from './openTarget';
+import { clipboardOpenTarget } from './openTarget';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -7,7 +7,6 @@ import { RecordActions } from '../shared/RecordActions';
 import { RecordHeading } from '../shared/RecordHeading';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
-import { RecordFeedback } from '../shared/RecordFeedback';
 import { HistoryList } from '../shared/HistoryList';
 import { CLIPBOARD_DETAIL_ACTION_EVENT } from '../shared/clipboardRightKeys';
 import { matchesBinding } from '../shared/shortcuts';
@@ -42,7 +41,6 @@ import { packQrModules, type QrMatrix } from './qrEncoder';
 import { analyzeSmartDetail, canEncodeQr, normalizeQrPayload, type SmartImageData } from './smartDetail';
 import { resolveLanguage } from '../shared/i18n';
 import type { ClipboardRecord } from './useClipboard';
-import { clipboardImageEnlargeError, clipboardProcessError, clipboardUseError } from './feedback';
 import './clipboard.css';
 
 export interface ClipboardDetailData extends ClipboardRecord {
@@ -59,11 +57,16 @@ export interface ClipboardDetailData extends ClipboardRecord {
 
 const QR_PREVIEW_DWELL_MS = 150;
 
-function richFormatLabel(format: NonNullable<ClipboardDetailData['richTextFormat']>) {
-  return format === 'html+rtf' ? 'Rich Text (HTML + RTF)' : format === 'html' ? 'Rich Text (HTML)' : 'Rich Text (RTF)';
+function richFormatLabel(format: NonNullable<ClipboardDetailData['richTextFormat']>, t: ViewProps['t']) {
+  return format === 'html+rtf'
+    ? t('clipboardDetailRichFormatBoth')
+    : format === 'html'
+      ? t('clipboardDetailRichFormatHtml')
+      : t('clipboardDetailRichFormatRtf');
 }
 
 function formatSize(bytes: number) {
+  if (bytes < 1024) return `${bytes.toLocaleString('en')} B`;
   return bytes < 1024 * 1024 ? `${(bytes / 1024).toLocaleString('en', { maximumFractionDigits: 1 })} KB` : `${(bytes / (1024 * 1024)).toLocaleString('en', { maximumFractionDigits: 1 })} MB`;
 }
 
@@ -74,7 +77,6 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const [failed, setFailed] = useState<'unavailable' | 'retry' | null>(null);
   const [loading, setLoading] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [feedback, setFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [enlarging, setEnlarging] = useState(false);
   const [textViewMode, setTextViewMode] = useState<'rich' | 'plain'>('rich');
@@ -89,38 +91,38 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
   const operation = useRef(0);
-  const feedbackOperation = useRef(0);
   const processing = useRef(false);
   const enlargingRef = useRef(false);
   const paletteRecord = useRef<string | null>(null);
   const panel = useRef<HTMLElement>(null);
-  const editorReturn = useRef(false);
+  const returnFocusAction = useRef<'note' | 'delete' | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const pinned = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setEditing(null);
+    if (!active) returnFocusAction.current = null;
   }, [active, snapshot.window.recordsSession]);
-  useEffect(() => {
-    if (!feedback) return;
-    const timer = window.setTimeout(() => setFeedback(null), 4000);
-    return () => window.clearTimeout(timer);
-  }, [feedback]);
   useLayoutEffect(() => {
-    if (editing !== null || snapshot.window.recordsEditorOpen || !editorReturn.current) return;
-    editorReturn.current = false;
-    const target = panel.current?.querySelector<HTMLElement>('[data-action=note] button:not(:disabled)') ?? panel.current;
+    if (editing !== null || confirmDelete || snapshot.window.recordsEditorOpen || !returnFocusAction.current) return;
+    const actionType = returnFocusAction.current;
+    returnFocusAction.current = null;
+    const selector = actionType === 'note' ? '[data-action=note] button:not(:disabled)' : '[data-action=delete] button:not(:disabled)';
+    const target = panel.current?.querySelector<HTMLElement>(selector) ?? panel.current;
     target?.focus({ preventScroll: true });
   });
   useEffect(() => {
-    ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; setBusy(false); setEnlarging(false); setFeedback(null); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setShowQr(false); setQrCodes([]); setImagePalette([]); setOpenTargetKind(null);
+    ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setShowQr(false); setQrCodes([]); setImagePalette([]); setOpenTargetKind(null);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { setDetail(null); setLoading(false); return; }
     let disposed = false;
     let request = 0;
-    const load = async () => {
+    const load = async (silent = false) => {
       if (disposed) return;
       const current = ++request;
-      setLoading(true); setFailed(null);
+      if (!silent) {
+        setLoading(true);
+        setFailed(null);
+      }
       try {
         const value = await invoke<ClipboardDetailData>('clipboard_record_detail', { recordId: id });
         if (!disposed && current === request) { setDetail(value); setFailed(null); }
@@ -131,9 +133,9 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
         }
       } finally { if (!disposed && current === request) setLoading(false); }
     };
-    const remove = listen('clipboard_changed', () => { void load(); });
+    const remove = listen('clipboard_changed', () => { void load(true); });
     setLoading(true);
-    void remove.then(load).catch(() => { if (!disposed) { setDetail(null); setFailed('retry'); setLoading(false); } });
+    void remove.then(() => load(false)).catch(() => { if (!disposed) { setDetail(null); setFailed('retry'); setLoading(false); } });
     return () => { disposed = true; ++operation.current; void remove.then((unlisten) => unlisten()).catch(() => {}); };
   }, [id, active, native, snapshot.window.recordsSession, attempt]);
   const shown = active && detail && !failed ? detail : null;
@@ -175,52 +177,40 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   async function openCurrentTarget(): Promise<boolean> {
     if (!current || loading) return false;
     const revision = operation.current;
-    const feedbackRevision = ++feedbackOperation.current;
-    setFeedback(null);
     try {
       await clipboardOpenTarget(current.id, true);
       return operation.current === revision;
-    } catch (error) {
-      if (operation.current === revision && feedbackOperation.current === feedbackRevision) setFeedback(t(clipboardOpenError(error)));
+    } catch {
       return false;
     }
   }
   async function copyDerivedText(text: string, sourceRecordId?: string) {
     if (!native || !current || !snapshot.capabilities.clipboardWrite) return false;
     const revision = operation.current;
-    const feedbackRevision = ++feedbackOperation.current;
-    setFeedback(null);
     try {
       await invoke('clipboard_text_copy', sourceRecordId ? { text, sourceRecordId } : { text });
       return operation.current === revision;
-    } catch (error) {
-      if (operation.current === revision && feedbackOperation.current === feedbackRevision) setFeedback(t(clipboardUseError(error)));
+    } catch {
       return false;
     }
   }
   async function openQrUrl(url: string): Promise<boolean> {
     if (!native || !snapshot.capabilities.clipboardOpenTarget) return false;
     const revision = operation.current;
-    const feedbackRevision = ++feedbackOperation.current;
-    setFeedback(null);
     try {
       await invoke('clipboard_open_url', { url });
       return operation.current === revision;
-    } catch (error) {
-      if (operation.current === revision && feedbackOperation.current === feedbackRevision) setFeedback(t(clipboardOpenError(error)));
+    } catch {
       return false;
     }
   }
   async function runQrCommand<T>(name: string, matrix: QrMatrix): Promise<{ ok: boolean; value?: T }> {
     if (!native || !current || loading) return { ok: false };
     const revision = operation.current;
-    const feedbackRevision = ++feedbackOperation.current;
-    setFeedback(null);
     try {
       const value = await invoke<T>(name, { size: matrix.size, modules: packQrModules(matrix) });
       return { ok: operation.current === revision, value };
     } catch {
-      if (operation.current === revision && feedbackOperation.current === feedbackRevision) setFeedback(t('clipboardQrActionFailed'));
       return { ok: false };
     }
   }
@@ -250,15 +240,12 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   async function enlargeRecordImage(recordId: string): Promise<boolean> {
     if (!native || !current || loading || enlargingRef.current || !snapshot.capabilities.nativeChrome) return false;
     const revision = operation.current;
-    const feedbackRevision = ++feedbackOperation.current;
     enlargingRef.current = true;
     setEnlarging(true);
-    setFeedback(null);
     try {
       await invoke('clipboard_image_enlarge', { recordId });
       return operation.current === revision;
-    } catch (error) {
-      if (operation.current === revision && feedbackOperation.current === feedbackRevision) setFeedback(t(clipboardImageEnlargeError(error)));
+    } catch {
       return false;
     } finally {
       if (operation.current === revision) {
@@ -270,10 +257,8 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   async function enlargeSmartImage(imageData: SmartImageData, img: HTMLImageElement | null): Promise<boolean> {
     if (!native || !current || loading || enlargingRef.current || !snapshot.capabilities.nativeChrome) return false;
     const revision = operation.current;
-    const feedbackRevision = ++feedbackOperation.current;
     enlargingRef.current = true;
     setEnlarging(true);
-    setFeedback(null);
     try {
       const prepared = await prepareSmartImageForEnlarge(imageData, img);
       if (operation.current !== revision) return false;
@@ -284,8 +269,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
         vector: prepared.vector,
       });
       return operation.current === revision;
-    } catch (error) {
-      if (operation.current === revision && feedbackOperation.current === feedbackRevision) setFeedback(t(clipboardImageEnlargeError(error)));
+    } catch {
       return false;
     } finally {
       if (operation.current === revision) {
@@ -297,13 +281,10 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   async function revealFile(index: number): Promise<boolean> {
     if (!current || loading) return false;
     const revision = operation.current;
-    const feedbackRevision = ++feedbackOperation.current;
-    setFeedback(null);
     try {
       await clipboardOpenTarget(current.id, true, index);
       return operation.current === revision;
-    } catch (error) {
-      if (operation.current === revision && feedbackOperation.current === feedbackRevision) setFeedback(t(clipboardOpenError(error)));
+    } catch {
       return false;
     }
   }
@@ -311,18 +292,15 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     const process = type === 'translate' || type === 'ocr';
     if (!current || loading || processing.current && (process || type === 'delete')) return false;
     const revision = operation.current;
-    const feedbackRevision = ++feedbackOperation.current;
     if (process) { processing.current = true; setBusy(true); }
-    setFeedback(null);
     try {
       if (process) await invoke('clipboard_record_process', { recordId: current.id, action: type });
       else await invoke('clipboard_record_update', { recordId: current.id, action: type });
       return operation.current === revision;
     } catch (error) {
-      if (operation.current === revision && feedbackOperation.current === feedbackRevision && String(error) !== 'cancelled') {
-        const message = process ? clipboardProcessError(error, type) : t('nativeError');
-        if (process && message === null && current.kind === 'image') setRecognizedEmpty(true);
-        else if (message) setFeedback(message);
+      const code = error instanceof Error ? error.message : String(error);
+      if (operation.current === revision && process && code === 'ocr_no_text' && current.kind === 'image') {
+        setRecognizedEmpty(true);
       }
       return false;
     } finally {
@@ -335,15 +313,16 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     else void action('delete');
   }
   const handleDetailAction = useEffectEvent((event: Event) => {
+    if (!active) return;
     const actionType = (event as CustomEvent<'note' | 'delete'>).detail;
-    if (!active || !current || loading || editing !== null || confirmDelete || snapshot.window.recordsEditorOpen) return;
+    if (actionType !== 'note' && actionType !== 'delete') return;
+    event.preventDefault();
+    if (!current || loading || editing !== null || confirmDelete || snapshot.window.recordsEditorOpen) return;
     if (actionType === 'note') {
-      event.preventDefault();
       setConfirmDelete(false);
       setEditing({ id: current.id });
-    } else if (actionType === 'delete') {
+    } else {
       if (processing.current) return;
-      event.preventDefault();
       requestDelete();
     }
   });
@@ -354,14 +333,13 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     return () => window.removeEventListener(CLIPBOARD_DETAIL_ACTION_EVENT, listener);
   }, [active]);
   useEffect(() => {
-    if (!active || editing !== null || snapshot.window.recordsEditorOpen) return;
+    if (!active || editing !== null || snapshot.window.recordsEditorOpen || snapshot.window.clipboardTranslationVisible) return;
     const dismiss = (event: KeyboardEvent) => {
       if (confirmDelete || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (matchesBinding({ code: 'Escape', modifiers: [] }, event)) {
         event.preventDefault();
         if (event.repeat) return;
-        if (snapshot.window.clipboardTranslationVisible) void command('clipboard_translation_close');
-        else void command('window_hide', { region: 'clipboard' });
+        void command('window_hide', { region: 'clipboard' });
       }
     };
     window.addEventListener('keydown', dismiss);
@@ -392,15 +370,18 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     label: t(showQr ? 'clipboardQrHide' : 'clipboardQrGenerate'),
     onClick: () => { setShowQr((value) => !value); return true; },
   } : undefined;
-  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null} className="history-panel clipboard-detail" data-qr-view={(showQr && canShowQr) || undefined} data-switching={!current || loading || undefined} aria-label="Clipboard details" aria-busy={loading} onMouseDown={(event) => {
+  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete} className="history-panel clipboard-detail" data-qr-view={(showQr && canShowQr) || undefined} data-switching={!current || loading || undefined} aria-label="Clipboard details" aria-busy={loading} onMouseDownCapture={(event) => {
     const target = event.target;
-    if (target instanceof HTMLElement
+    if (target instanceof Element
       && target.closest('button:not([aria-haspopup=dialog])')
       && !target.closest('.clipboard-editor-layer, .clipboard-delete-confirm, [role=dialog], [role=menu]')) {
       event.preventDefault();
+      if (panel.current && document.activeElement !== panel.current) {
+        panel.current.focus({ preventScroll: true });
+      }
     }
   }}>
-    <ActivityBeam label={t('working')} active={active && (loading || enlarging || (ocrActive && !ocrText))} />
+    <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || (ocrActive && !ocrText))} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       {hasRichPreview && <div className="clipboard-detail-mode" role="group" aria-label={t('clipboardRichPreviewMode')} data-tauri-drag-region="false">
         <button type="button" aria-pressed={!showQr && showingRich} data-tooltip={t('clipboardRichView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('rich'); setShowQr(false); }}>{t('clipboardRichView')}</button>
@@ -481,15 +462,14 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" data-tooltip={t('retry')} onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</div> : null}
     </HistoryList>
     {current && <footer className="clipboard-detail-metadata">
-      <div><span>Application</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
-      {!ocrActive && current.width != null && current.height != null && <div><span>Dimensions</span><span>{current.width} × {current.height}</span></div>}
-      {!ocrActive && current.size != null && <div><span>Size</span><span>{formatSize(current.size)}</span></div>}
-      {(current.kind === 'text' || ocrActive) && <div><span>Characters</span><span>{(current.kind === 'text' ? current.characterCount : ocrText ? Array.from(ocrText).length : null)?.toLocaleString('en')}</span></div>}
-      {current.kind === 'text' && current.richTextFormat && <div><span>{t('clipboardDetailFormat')}</span><span>{richFormatLabel(current.richTextFormat)}</span></div>}
+      <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
+      {!ocrActive && current.width != null && current.height != null && <div><span>{t('clipboardDetailDimensions')}</span><span>{current.width} × {current.height}</span></div>}
+      {!ocrActive && current.size != null && <div><span>{t('clipboardDetailSize')}</span><span>{formatSize(current.size)}</span></div>}
+      {(current.kind === 'text' || ocrActive) && <div><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : ocrText ? Array.from(ocrText).length : null)?.toLocaleString('en')}</span></div>}
+      {current.kind === 'text' && current.richTextFormat && <div><span>{t('clipboardDetailFormat')}</span><span>{richFormatLabel(current.richTextFormat, t)}</span></div>}
     </footer>}
-    {editing && <ClipboardEditor recordId={editing.id} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => setDetail((value) => value && value.id === editing.id ? { ...value, title: saved.title, ...(saved.kind === 'text' ? { text: saved.text, characterCount: Array.from(saved.text).length } : {}) } : value)} onReturnFocus={() => { editorReturn.current = true; }} />}
-    {confirmDelete && current && <ClipboardDeleteConfirm t={t} description={markedDeleteDescription(t, current)} onCancel={() => setConfirmDelete(false)} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
-    <RecordFeedback message={feedback} />
+    {editing && <ClipboardEditor recordId={editing.id} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => setDetail((value) => value && value.id === editing.id ? { ...value, title: saved.title, ...(saved.kind === 'text' ? { text: saved.text, characterCount: Array.from(saved.text).length } : {}) } : value)} onReturnFocus={() => { returnFocusAction.current = 'note'; }} />}
+    {confirmDelete && current && <ClipboardDeleteConfirm t={t} native={native} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} description={markedDeleteDescription(t, current)} onCancel={() => { returnFocusAction.current = 'delete'; setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
     <ActionTooltipHost />
   </section>;
 }
