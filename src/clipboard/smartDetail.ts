@@ -89,11 +89,16 @@ export interface SmartDecoded {
   jsonPretty: string | null;
 }
 
+export type SmartImageExtension = 'svg' | 'png' | 'jpg' | 'gif' | 'webp' | 'avif' | 'bmp' | 'ico';
+
 export interface SmartImageData {
   kind: 'imageData';
   sourceKind: 'svg' | 'data-uri';
   format: string;
+  extension: SmartImageExtension;
   src: string;
+  rawBase64?: string;
+  svgText?: string;
   estimatedBytes: number;
 }
 
@@ -859,6 +864,20 @@ const IMAGE_FORMAT_LABELS: Record<string, string> = {
   ico: 'ICO',
 };
 
+const IMAGE_FORMAT_EXTENSIONS: Record<string, SmartImageExtension> = {
+  png: 'png',
+  jpg: 'jpg',
+  jpeg: 'jpg',
+  gif: 'gif',
+  webp: 'webp',
+  'svg+xml': 'svg',
+  avif: 'avif',
+  bmp: 'bmp',
+  'x-icon': 'ico',
+  'vnd.microsoft.icon': 'ico',
+  ico: 'ico',
+};
+
 function ensureSvgXmlns(svg: string): string {
   const openEnd = svg.indexOf('>');
   if (openEnd === -1) return svg;
@@ -905,6 +924,8 @@ export function parseSmartImageData(trimmed: string): SmartImageData | null {
     const isBase64 = Boolean(match[3]);
     const payload = match[4];
     const format = IMAGE_FORMAT_LABELS[subtype] ?? subtype.toUpperCase();
+    const extension = IMAGE_FORMAT_EXTENSIONS[subtype];
+    if (!extension) return null;
 
     if (isBase64) {
       const clean = payload.replace(/\s+/g, '');
@@ -915,7 +936,9 @@ export function parseSmartImageData(trimmed: string): SmartImageData | null {
         kind: 'imageData',
         sourceKind: 'data-uri',
         format,
+        extension,
         src: `data:image/${subtype}${params};base64,${clean}`,
+        rawBase64: clean,
         estimatedBytes,
       };
     }
@@ -934,7 +957,9 @@ export function parseSmartImageData(trimmed: string): SmartImageData | null {
       kind: 'imageData',
       sourceKind: 'data-uri',
       format: 'SVG',
+      extension: 'svg',
       src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalizedSvg)}`,
+      svgText: normalizedSvg,
       estimatedBytes: new TextEncoder().encode(decoded).length,
     };
   }
@@ -949,7 +974,9 @@ export function parseSmartImageData(trimmed: string): SmartImageData | null {
       kind: 'imageData',
       sourceKind: 'svg',
       format: 'SVG',
+      extension: 'svg',
       src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalizedSvg)}`,
+      svgText: normalizedSvg,
       estimatedBytes: new TextEncoder().encode(trimmed).length,
     };
   }
