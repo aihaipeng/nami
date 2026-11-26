@@ -3,12 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount, windowState } from './harness';
 import { ClipboardDetail, type ClipboardDetailData } from '../../src/clipboard/ClipboardDetail';
+import { sanitizeRichHtmlFragment } from '../../src/clipboard/ClipboardRichText';
 import { useRecordPointer } from '../../src/shared/recordFocus';
 import { computeVectorRasterSize, decodeUtf8Base64, prepareSmartImageForEnlarge, sizeSvgMarkup } from '../../src/clipboard/imageDataExport';
 import { listen } from '@tauri-apps/api/event';
 import { translator } from '../../src/shared/i18n';
-// @ts-expect-error Vitest runs in Node; the app's TypeScript configuration includes browser types only.
-import { readFileSync } from 'node:fs';
 
 let records: ClipboardDetailData[];
 let fetchDetail: ((id: string) => Promise<ClipboardDetailData>) | undefined;
@@ -485,7 +484,7 @@ describe('clipboard details', () => {
   });
 });
 
-it('reveals only the chosen file and reports when it disappears after loading details', async () => {
+it('reveals only the chosen file and stays silent when it disappears after loading details', async () => {
   Object.assign(first(), { kind: 'files', files: ['/tmp/a.txt', '/tmp/b.txt'].map((path) => ({
     path, name: path.slice(5), exists: true, isDir: false, isImage: false, iconDataUrl: null,
   })) });
@@ -495,9 +494,11 @@ it('reveals only the chosen file and reports when it disappears after loading de
     return original(name, args);
   });
   direct();
-  fireEvent.click(await within(pane()).findByRole('button', { name: 'Show in Finder: b.txt' }));
+  const revealButton = await within(pane()).findByRole('button', { name: 'Show in Finder: b.txt' });
+  await act(async () => { fireEvent.click(revealButton); });
   expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', execute: true, fileIndex: 1 });
-  expect(await within(pane()).findByText('The original file was moved or deleted and cannot be located')).toBeTruthy();
+  expect(pane().querySelector('.record-feedback')).toBeNull();
+  expect(within(pane()).queryByText('The original file was moved or deleted and cannot be located')).toBeNull();
 });
 
 it('renders L1 visual cues in the detail pane without altering exact textContent', async () => {
@@ -1607,16 +1608,11 @@ it('enlarges detail image records and single image files on click without adding
   fireEvent.click(imgTrigger);
   await waitFor(() => expect(calls('clipboard_image_enlarge').at(-1)?.[1]).toEqual({ recordId: 'first' }));
 
-  // Failed enlargement surfaces localized error feedback in a non-overlapping frosted detail toast above metadata.
+  // Failed enlargement stays silent without floating record-feedback captions and releases cleanly.
   failEnlarge = true;
-  fireEvent.click(imgTrigger);
-  const feedbackEl = await within(pane()).findByText('Image action failed. Try again.');
-  expect(feedbackEl.classList.contains('record-feedback')).toBe(true);
-  expect(pane().querySelector('.clipboard-detail-metadata')).toBeTruthy();
-  const detailCss = readFileSync('src/clipboard/clipboard.css', 'utf8') as string;
-  expect(detailCss).toContain('.clipboard-detail:has(.clipboard-detail-metadata) .record-feedback { bottom: 90px; }');
-  expect(detailCss).toContain('.clipboard-detail .record-feedback {');
-  expect(detailCss).toContain('background: var(--glass-surface);');
+  await act(async () => { fireEvent.click(imgTrigger); });
+  expect(pane().querySelector('.record-feedback')).toBeNull();
+  expect(within(pane()).queryByText('Image action failed. Try again.')).toBeNull();
   failEnlarge = false;
 
   // Single image file record also supports click-to-enlarge without Copy/Download buttons.
@@ -1762,6 +1758,11 @@ it('keeps clipboard shortcuts working after clicking inside the detail pane whil
   expect(fireEvent.keyDown(detail, { key: '1', code: 'Digit1', metaKey: true })).toBe(false);
   await waitFor(() => expect(calls('clipboard_record_use').length).toBe(usesBefore + 2));
   expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'paste' });
+
+  // ⌘↵ forwards polymorphic plain-text paste from the detail pane for text, file, and image records.
+  expect(fireEvent.keyDown(detail, { key: 'Enter', code: 'Enter', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_use').length).toBe(usesBefore + 3));
+  expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'pastePlain' });
 
   // Native ⌘C on selected detail text is never intercepted.
   const selection = document.getSelection()!;
@@ -1967,31 +1968,13 @@ it('prefers SVG viewBox over default 300x150 naturalWidth and enforces concurren
   expect(pane().querySelector('.activity-beam')).toBeTruthy();
   await act(async () => { resolveEnlarge?.(); });
 
-  // Specific error code mapping: clipboard_image_missing, clipboard_file_missing, clipboard_image_limit.
-  enlargeError = 'clipboard_image_missing';
-  fireEvent.click(trigger);
-  expect(await within(pane()).findByText('The saved image is unavailable and cannot be restored')).toBeTruthy();
-
-  enlargeError = 'clipboard_file_missing';
-  fireEvent.click(trigger);
-  expect(await within(pane()).findByText('The original file was moved or deleted and cannot be restored')).toBeTruthy();
-
-  enlargeError = 'clipboard_image_limit';
-  fireEvent.click(trigger);
-  expect(await within(pane()).findByText('Image is too large to enlarge.')).toBeTruthy();
-
-  // Error toast auto-dismisses after 4 seconds instead of covering detail content permanently.
-  vi.useFakeTimers();
-  try {
-    enlargeError = 'clipboard_capture_limit';
-    fireEvent.click(trigger);
-    await act(async () => { await Promise.resolve(); });
-    expect(within(pane()).getByText('Image is too large to enlarge.')).toBeTruthy();
-    await act(async () => { vi.advanceTimersByTime(4100); });
-    expect(within(pane()).queryByText('Image is too large to enlarge.')).toBeNull();
-  } finally {
-    vi.useRealTimers();
+  // Failed enlargement stays silent without floating captions and unlocks subsequent clicks.
+  for (const code of ['clipboard_image_missing', 'clipboard_file_missing', 'clipboard_image_limit', 'clipboard_capture_limit']) {
+    enlargeError = code;
+    await act(async () => { fireEvent.click(trigger); });
+    expect(pane().querySelector('.record-feedback')).toBeNull();
   }
+  expect(calls('clipboard_image_enlarge')).toHaveLength(5);
 });
 
 it('syncs Meta Command hints across dual-webview even when autoPaste is disabled', async () => {
@@ -2066,4 +2049,127 @@ it('ignores the first trusted stationary mouseMove after window blur so dismissi
   } finally {
     unmount();
   }
+});
+
+it('reports SVG viewBox dimensions accurately, strips low-contrast rich text colors, refreshes silently on background updates, and scopes detail delete confirmation', async () => {
+  // 1) Rich text contrast sanitization strips dark foreground in dark mode without an opaque background, while keeping highlighted text.
+  const darkHtml = sanitizeRichHtmlFragment('<p style="color:#000">Dark on dark</p><span style="background-color:#fef08a;color:#000">Highlighted</span>', true);
+  expect(darkHtml).not.toContain('color:#000">Dark on dark');
+  expect(darkHtml).toContain('background-color:#fef08a;color:#000');
+  const lightHtml = sanitizeRichHtmlFragment('<p style="color:#ffffff">White on white</p><p style="color:#111111">Readable</p>', false);
+  expect(lightHtml).not.toContain('color:#ffffff');
+  expect(lightHtml).toContain('color:#111111');
+
+  // 2) Inline SVG reports viewBox intrinsic 24 × 24 instead of WebKit fallback 150 × 150.
+  records = [{ ...first(), kind: 'text', text: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>', isPinned: true }];
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-smart-image-img')).toBeTruthy());
+  const img = pane().querySelector<HTMLImageElement>('.clipboard-smart-image-img')!;
+  Object.defineProperties(img, {
+    naturalWidth: { configurable: true, value: 150 },
+    naturalHeight: { configurable: true, value: 150 },
+  });
+  fireEvent.load(img);
+  await waitFor(() => expect(pane().querySelector('.clipboard-smart-meta')?.textContent).toContain('24 × 24'));
+
+  // 3) Background clipboard_changed refreshes detail without flipping data-switching on or disabling buttons.
+  const deleteBtn = within(pane()).getByRole<HTMLButtonElement>('button', { name: 'Delete clipboard record' });
+  expect(deleteBtn.disabled).toBe(false);
+  let resolveSilent: ((value: unknown) => void) | null = null;
+  const origInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_record_detail') {
+      return new Promise((resolve) => { resolveSilent = resolve; });
+    }
+    return origInvoke(name, args);
+  });
+  await emit('clipboard_changed', undefined);
+  expect(pane().hasAttribute('data-switching')).toBe(false);
+  expect(deleteBtn.disabled).toBe(false);
+  await act(async () => { resolveSilent?.({ ...first() }); });
+  bridge.invoke.mockImplementation(origInvoke);
+
+  // 4) Detail delete confirm mounts scoped inside .clipboard-detail-slot and locks cross-webview editing.
+  fireEvent.click(deleteBtn);
+  const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  expect(document.querySelector('.clipboard-detail-slot')?.contains(dialog)).toBe(true);
+  expect(calls('records_editor_set').at(-1)?.[1]).toEqual({ dirty: false, open: true });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(calls('records_editor_set').at(-1)?.[1]).toEqual({ dirty: false, open: false });
+});
+
+it('injects contrasting ink for background-only rich text highlights, formats byte sizes cleanly, guards loading detail actions, and traps Tab in scoped delete confirm', async () => {
+  // 1) Dark-mode yellow highlight without explicit color gets contrasting dark ink, low-alpha color is stripped,
+  // nested background respects inherited foreground, and <mark> takes priority over dark ancestor background.
+  const highlightDark = sanitizeRichHtmlFragment(
+    '<span style="background-color:#ffff00">Highlight</span>'
+    + '<span style="color:rgba(0,0,0,0.1)">Faint</span>'
+    + '<div style="background-color:#ffffff;color:#000000"><span style="background-color:#1e1e1e">Badge</span></div>'
+    + '<div style="background-color:#1e1e1e"><mark style="color:#ffffff">Marked</mark></div>',
+    true,
+  );
+  expect(highlightDark).toContain('background-color:#ffff00;color:#111111');
+  expect(highlightDark).not.toContain('rgba(0,0,0,0.1)');
+  expect(highlightDark).toContain('background-color:#1e1e1e;color:#f5f5f5">Badge');
+  expect(highlightDark).toContain('<mark style="color:#111111">Marked</mark>');
+
+  // Light mode strips unreadable dark-app light gray foregrounds (< 3:1 on white) while keeping readable semantic colors.
+  const lightAppColors = sanitizeRichHtmlFragment(
+    '<span style="color:#d4d4d4">VSCode</span><span style="color:#c9d1d9">GitHub</span>'
+    + '<span style="color:#2563eb">Link</span><span style="color:#dc2626">Danger</span><span style="color:#16a34a">Success</span>',
+    false,
+  );
+  expect(lightAppColors).not.toContain('#d4d4d4');
+  expect(lightAppColors).not.toContain('#c9d1d9');
+  expect(lightAppColors).toContain('color:#2563eb');
+  expect(lightAppColors).toContain('color:#dc2626');
+  expect(lightAppColors).toContain('color:#16a34a');
+
+  // 2) Sub-1KB file size renders in bytes (B) rather than 0.x KB.
+  records = [{ ...first(), kind: 'files', text: JSON.stringify(['/tmp/tiny.txt']), size: 512, files: [{ path: '/tmp/tiny.txt', name: 'tiny.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }], isPinned: true }];
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('512 B'));
+
+  // 3) Clicking a non-dialog toolbar button OR an SVG icon child inside a smart-detail button focuses the detail section.
+  const pinBtn = within(pane()).getByRole('button', { name: 'Unpin record' });
+  fireEvent.mouseDown(pinBtn);
+  expect(document.activeElement).toBe(pane());
+  const revealSvg = within(pane()).getByRole('button', { name: 'Show in Finder: tiny.txt' }).querySelector('svg')!;
+  const svgDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  revealSvg.dispatchEvent(svgDown);
+  expect(svgDown.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(pane());
+
+  // 4) Scoped delete confirm traps Tab/Shift+Tab between Cancel and Delete.
+  const deleteBtn = within(pane()).getByRole('button', { name: 'Delete clipboard record' });
+  fireEvent.click(deleteBtn);
+  const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
+  const confirmBtn = within(dialog).getByRole('button', { name: 'Delete' });
+  act(() => confirmBtn.focus());
+  fireEvent.keyDown(confirmBtn, { key: 'Tab', code: 'Tab' });
+  expect(document.activeElement).toBe(cancelBtn);
+  fireEvent.keyDown(cancelBtn, { key: 'Tab', code: 'Tab', shiftKey: true });
+  expect(document.activeElement).toBe(confirmBtn);
+  fireEvent.click(cancelBtn);
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+  // 5) While detail is loading, CLIPBOARD_DETAIL_ACTION_EVENT still calls preventDefault so shortcuts never leak to the list.
+  const origInvoke = bridge.invoke.getMockImplementation()!;
+  let releaseDetail: ((value: unknown) => void) | null = null;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_record_detail') return new Promise((resolve) => { releaseDetail = resolve; });
+    return origInvoke(name, args);
+  });
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+  const actionEvent = new CustomEvent('nami:clipboard-detail-action', { detail: 'delete', cancelable: true });
+  window.dispatchEvent(actionEvent);
+  expect(actionEvent.defaultPrevented).toBe(true);
+  await act(async () => { releaseDetail?.({ ...first(), id: 'second' }); });
+  bridge.invoke.mockImplementation(origInvoke);
 });

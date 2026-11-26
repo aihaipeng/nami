@@ -22,7 +22,7 @@ describe('native view connection and feedback', () => {
       return invoke(name, args);
     });
     fireEvent.keyDown(source(), { key: 'p', code: 'KeyP', metaKey: true });
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The native operation did not complete'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The operation did not complete'));
     expect((source() as HTMLTextAreaElement).value).toBe('Keep my draft after an error');
     bridge.invoke.mockImplementation(invoke);
     fireEvent.keyDown(source(), { key: 'p', code: 'KeyP', metaKey: true });
@@ -81,7 +81,7 @@ describe('native view connection and feedback', () => {
     expect(document.querySelector('.global-error')).toBeNull();
   });
 
-  it('reports copy failure locally without moving or clearing the draft', async () => {
+  it('keeps copy failure quiet without moving or clearing the draft', async () => {
     await mount(); await submit('Copy failure local');
     const draft = (source() as HTMLTextAreaElement).value;
     const original = bridge.invoke.getMockImplementation()!;
@@ -89,8 +89,8 @@ describe('native view connection and feedback', () => {
       if (name === 'translation_copy') throw new Error('clipboard_write');
       return original(name, args);
     });
-    fireEvent.keyDown(source(), { key: '1', metaKey: true });
-    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Content was not copied'));
+    await act(async () => { fireEvent.keyDown(source(), { key: '1', metaKey: true }); });
+    expect(document.querySelector('.record-feedback')).toBeNull();
     expect(document.querySelector('.global-error')).toBeNull();
     expect((source() as HTMLTextAreaElement).value).toBe(draft);
   });

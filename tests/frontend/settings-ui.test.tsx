@@ -55,7 +55,7 @@ describe('Settings', () => {
     bridge.snapshot.locale = 'zh-CN';
     const view = await mount('settings');
     const picker = screen.getByRole('button', { name: /^界面语言:/i });
-    expect(picker.textContent).toContain('Chinese (Simplified)');
+    expect(picker.textContent).toContain('简体中文');
     fireEvent.click(picker);
     fireEvent.click(screen.getByRole('option', { name: 'English' }));
     expect(calls('locale_set').at(-1)?.[1]).toEqual({ locale: 'en' });

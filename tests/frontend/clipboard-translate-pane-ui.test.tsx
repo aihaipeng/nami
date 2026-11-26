@@ -660,4 +660,127 @@ describe('clipboard attached translate pane', () => {
     expect(fireEvent.keyDown(pane, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Favorite clipboard records' }).getAttribute('aria-pressed')).toBe('true'));
   });
+
+  it('closes on Escape when focus stays on document.body after clicking tabs and offers current-engine Retry on total failure', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    let failNext = true;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'translation_run' && failNext) {
+        failNext = false;
+        throw 'Network timeout';
+      }
+      return baseInvoke(name, args);
+    });
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    fireEvent.click(within(listRow('first')).getByRole('button', { name: 'Translate' }));
+    const pane = await screen.findByRole('region', { name: 'Translation pane' });
+    await within(pane).findByText('Network timeout');
+
+    // Total failure renders a current-engine Retry button that succeeds on retry.
+    const retryBtn = within(pane).getByRole('button', { name: 'Retry' });
+    fireEvent.click(retryBtn);
+    await within(pane).findByText('Synthetic translation 1');
+
+    // Clicking a tab with mousedown preventDefault moves focus cleanly to the pane; Escape still closes the pane.
+    const sourceTab = pane.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
+    fireEvent.mouseDown(sourceTab);
+    expect(document.activeElement).toBe(pane);
+    fireEvent.click(sourceTab);
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Translation pane' })).toBeNull());
+  });
+
+  it('syncs Service metadata on Retry with another engine and bounds ClipboardPaneDivider cleanly without deadzone', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    let failCount = 2;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'translation_run' && failCount > 0) {
+        failCount -= 1;
+        throw 'Engine timeout';
+      }
+      return baseInvoke(name, args);
+    });
+    bridge.snapshot.translationEngine = 'edge';
+    bridge.snapshot.translationPreferences.engine = 'edge';
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    fireEvent.click(within(listRow('first')).getByRole('button', { name: 'Translate' }));
+    const pane = await screen.findByRole('region', { name: 'Translation pane' });
+    await within(pane).findByText('Engine timeout');
+    expect(pane.querySelector('.clipboard-detail-metadata')?.textContent).toContain('Microsoft Edge Translate');
+
+    // Clicking "Retry with Google" updates Service metadata to Google Translate even when that retry also fails.
+    fireEvent.click(within(pane).getByRole('button', { name: 'Retry with Google' }));
+    await waitFor(() => expect(pane.querySelector('.clipboard-detail-metadata')?.textContent).toContain('Google Translate'));
+
+    // ClipboardPaneDivider matches backend [360, detail + translate - 360] bounds and goes inert during recordsEditorOpen.
+    const divider = screen.getByRole('separator', { name: 'Resize details pane' });
+    expect(divider.getAttribute('aria-valuemin')).toBe('360');
+    const maxVal = Number(divider.getAttribute('aria-valuemax'));
+    expect(maxVal).toBe(Math.max(360, bridge.snapshot.window.clipboardDetailWidth + bridge.snapshot.window.clipboardTranslationWidth - 360));
+    fireEvent.keyDown(divider, { key: 'Home' });
+    expect(calls('clipboard_detail_width_set').at(-1)?.[1]).toEqual({ width: 360 });
+    fireEvent.keyDown(divider, { key: 'End' });
+    expect(calls('clipboard_detail_width_set').at(-1)?.[1]).toEqual({ width: maxVal });
+    await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: true });
+    expect(divider.getAttribute('tabindex')).toBe('-1');
+  });
+
+  it('retranslates all targets supported by the new engine when switching away from a restricted failed engine, and keeps divider drag anchor immune to stale window_state', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    let failApple = true;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        const req = args as { targets: string[]; retryEngine?: string };
+        if (failApple && !req.retryEngine) {
+          failApple = false;
+          throw 'Apple language pack missing';
+        }
+        return {
+          id: 't-edge',
+          text: 'Hello world',
+          sourceLanguage: 'en',
+          targetLanguages: req.targets,
+          translations: req.targets.map((code) => `Edge:${code}`),
+          translation: { requestedSource: 'auto', engine: req.retryEngine ?? 'edge', strategyVersion: 1, detections: [] },
+        };
+      }
+      return baseInvoke(name, args);
+    });
+    bridge.snapshot.capabilities.appleTranslation = true;
+    bridge.snapshot.translationEngine = 'apple';
+    bridge.snapshot.translationPreferences.engine = 'apple';
+    bridge.snapshot.translationPreferences.primaryLanguage = 'en';
+    bridge.snapshot.translationPreferences.secondaryLanguage = 'sv'; // Unsupported by Apple, supported by Edge
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    fireEvent.click(within(listRow('first')).getByRole('button', { name: 'Translate' }));
+    const pane = await screen.findByRole('region', { name: 'Translation pane' });
+    await within(pane).findByText('Apple language pack missing');
+
+    // Retry with Edge must request BOTH 'en' and 'sv' instead of reusing Apple's trimmed ['en'] mapping.
+    fireEvent.click(within(pane).getByRole('button', { name: 'Retry with Edge' }));
+    await waitFor(() => expect(within(pane).getByText('Edge:en')).toBeTruthy());
+    fireEvent.click(pane.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
+    expect(await within(pane).findByText('Edge:sv')).toBeTruthy();
+
+    // Dragging ClipboardPaneDivider uses pointer-down anchor so stale window_state mid-drag never loses delta.
+    const divider = screen.getByRole('separator', { name: 'Resize details pane' });
+    const startW = bridge.snapshot.window.clipboardDetailWidth;
+    Object.defineProperty(divider, 'setPointerCapture', { configurable: true, value: () => {} });
+    Object.defineProperty(divider, 'releasePointerCapture', { configurable: true, value: () => {} });
+    fireEvent.pointerDown(divider, { button: 0, pointerId: 1, screenX: 400 });
+    fireEvent.pointerMove(divider, { pointerId: 1, screenX: 440 });
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailWidth: startW });
+    fireEvent.pointerUp(divider, { pointerId: 1, screenX: 480 });
+    expect(calls('clipboard_detail_width_set').at(-1)?.[1]).toEqual({ width: Math.min(Number(divider.getAttribute('aria-valuemax')), startW + 80) });
+  });
 });
