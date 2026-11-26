@@ -199,10 +199,12 @@ export function HistoryList<T = never>({
       if (target !== null) {
         scroller.scrollTo({ top: target, behavior });
         measureRef.current();
+      } else if (Math.abs(scroller.scrollTop - scroll.top) >= 0.5 || index < virtual.start || index >= virtual.end) {
+        measureRef.current();
       }
       return true;
     },
-  }), [virtualItems, virtual.virtualized, idToIndex, ids, fallbackHeight, itemsOffsetTop, list]);
+  }), [virtualItems, virtual.virtualized, virtual.start, virtual.end, scroll.top, idToIndex, ids, fallbackHeight, itemsOffsetTop, list]);
 
   useLayoutEffect(() => {
     const owner = scroll.overflow ? frame.current : content.current;

@@ -447,7 +447,14 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
     ? `${t('translateTabSource')} · ${sourceLabel}`
     : t('translateTabSource');
 
-  return <section inert={Boolean(snapshot.window.recordsEditorOpen)} className="history-panel clipboard-translate-pane" aria-label={t('translatePane')} aria-busy={translating} tabIndex={-1} onKeyDown={keydown}>
+  return <section inert={Boolean(snapshot.window.recordsEditorOpen)} className="history-panel clipboard-translate-pane" aria-label={t('translatePane')} aria-busy={translating} tabIndex={-1} onKeyDown={keydown} onMouseDown={(event) => {
+    const target = event.target;
+    if (target instanceof HTMLElement
+      && target.closest('button:not([aria-haspopup=dialog])')
+      && !target.closest('[role=dialog], [role=menu]')) {
+      event.preventDefault();
+    }
+  }}>
     <ActivityBeam label={t('working')} active={active && translating} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       <div className="clipboard-detail-mode clipboard-translate-tabs" role="group" aria-label={t('translateViewTabs')} data-tauri-drag-region="false">

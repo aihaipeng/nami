@@ -133,6 +133,11 @@ beforeEach(() => {
       bridge.snapshot.window.recordsEditorOpen = (args as { open: boolean }).open;
       deliver('window_state', structuredClone(bridge.snapshot.window));
     }
+    if (name === 'clipboard_key_forward') {
+      const event = (args as { event?: unknown } | undefined)?.event;
+      if (event) deliver('clipboard_key_forwarded', event);
+      return;
+    }
     if (name === 'clipboard_note_open') deliver('clipboard_note_requested', (args as { recordId: string }).recordId);
     if (name === 'records_details_toggle') {
       const { recordId, returnFocus } = (args ?? {}) as { recordId?: string; returnFocus?: boolean };
