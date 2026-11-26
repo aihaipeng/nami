@@ -641,7 +641,7 @@ describe('clipboard text processing', () => {
     expect((within(row('first')).getByRole('button', { name: 'Translate' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('keeps active filters on OCR and mirrors sustained pressed state on the active image row', async () => {
+  it('keeps active filters on OCR without keeping pressed state on the list row and exits detail modes on first Escape from list', async () => {
     records = [
       { id: 'picture', kind: 'image', text: 'Image', date: '2026-11-14T12:00:00Z', isFavorite: false, isPinned: false },
       { id: 'pinned', kind: 'text', text: 'Pinned text', date: '2026-11-14T11:00:00Z', isFavorite: true, isPinned: true },
@@ -657,17 +657,24 @@ describe('clipboard text processing', () => {
     expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('image');
     expect(screen.getByRole('button', { name: 'Image clipboard records' }).getAttribute('aria-pressed')).toBe('true');
 
+    // List row never holds sustained pressed highlight or pins its action bar open.
     await windowState({ clipboardDetailVisible: true, clipboardDetailOcr: true, clipboardDetailId: 'picture' });
-    expect(row('picture').dataset.ocrActive).toBe('true');
-    expect(ocrButton.getAttribute('aria-pressed')).toBe('true');
-    expect(ocrButton.classList.contains('record-active')).toBe(true);
-
-    fireEvent.click(ocrButton);
-    await waitFor(() => expect(calls('clipboard_record_process')).toHaveLength(2));
-    await windowState({ clipboardDetailVisible: true, clipboardDetailOcr: false, clipboardDetailId: 'picture' });
     expect(row('picture').dataset.ocrActive).toBeUndefined();
-    expect(ocrButton.getAttribute('aria-pressed')).toBe('false');
+    expect(ocrButton.getAttribute('aria-pressed')).toBeNull();
     expect(ocrButton.classList.contains('record-active')).toBe(false);
+
+    // First Escape from clipboard list exits OCR/QR/Translate detail mode without hiding clipboard.
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(calls('clipboard_detail_mode_exit')).toHaveLength(1));
+    expect(calls('window_hide')).toHaveLength(0);
+
+    // QR mode active on detail also exits on first Escape from clipboard list, then hides on second Escape.
+    await windowState({ clipboardDetailVisible: true, clipboardDetailQr: true, clipboardDetailId: 'picture' });
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(calls('clipboard_detail_mode_exit')).toHaveLength(2));
+    expect(calls('window_hide')).toHaveLength(0);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' }));
   });
 });
 
@@ -3657,9 +3664,10 @@ describe('clipboard open target', () => {
     // 1) Left list highlights the record currently displayed in Detail even when search has focus (selected === null).
     expect(row('ord-1').hasAttribute('data-record-target')).toBe(true);
 
-    // 2) Pressing Escape while a cross-webview editor is open (recordsEditorOpen) must never hide the clipboard window.
+    // 2) Pressing Escape while a cross-webview editor is open (recordsEditorOpen) routes to records_editor_escape and never hides the clipboard window.
     await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: true });
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(calls('records_editor_escape')).toHaveLength(1));
     expect(calls('window_hide')).toHaveLength(0);
     await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: false });
 
@@ -3728,11 +3736,21 @@ describe('clipboard open target', () => {
     fireEvent.keyDown(searchInput, { key: 'ArrowDown', code: 'ArrowDown' });
     expect(document.activeElement).toBe(row('pin-1').querySelector('.history-row-select'));
 
-    // 9) ClipboardEditor Escape still closes the modal when focus slipped to document.body.
+    // 9) ClipboardEditor Escape still closes the modal when focus slipped to document.body, and cross-webview records_escape_requested closes both Note and DeleteConfirm.
     fireEvent.keyDown(row('pin-1').querySelector('.history-row-select')!, { key: 'n', code: 'KeyN', metaKey: true });
     expect(await screen.findByRole('dialog', { name: 'Note' })).toBeTruthy();
     (document.activeElement as HTMLElement | null)?.blur();
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note' })).toBeNull());
+
+    fireEvent.keyDown(row('pin-1').querySelector('.history-row-select')!, { key: 'n', code: 'KeyN', metaKey: true });
+    expect(await screen.findByRole('dialog', { name: 'Note' })).toBeTruthy();
+    await emit('records_escape_requested', undefined);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note' })).toBeNull());
+
+    fireEvent.click(within(row('pin-1')).getByRole('button', { name: 'Delete clipboard record' }));
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
+    await emit('records_escape_requested', undefined);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 });

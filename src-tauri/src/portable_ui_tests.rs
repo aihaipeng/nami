@@ -104,7 +104,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         state.standalone_translation_visible = false;
         state.clipboard_visible = true;
         state.clipboard_detail_visible = true;
-        state.clipboard_translation_visible = false;
+        state.clipboard_detail_translate = false;
         state.clipboard_pinned = true;
         state.translation_pinned = true;
         state.clipboard_width_initialized = true;
