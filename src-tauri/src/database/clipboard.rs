@@ -1268,6 +1268,14 @@ impl HistoryDatabase {
     }
 
     pub fn clipboard_insert_text_copy(&mut self, text: String) -> Result<ClipboardRecord, String> {
+        self.clipboard_insert_text_copy_with_source(text, None)
+    }
+
+    pub fn clipboard_insert_text_copy_with_source(
+        &mut self,
+        text: String,
+        source_app: Option<serde_json::Value>,
+    ) -> Result<ClipboardRecord, String> {
         if text.is_empty() || text.contains('\0') || text.len() > MAX_TEXT_BYTES {
             return Err("invalid_argument".into());
         }
@@ -1279,7 +1287,7 @@ impl HistoryDatabase {
             date: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             is_favorite: false,
             is_pinned: false,
-            source_app: Some(serde_json::json!({"name":"Nami"})),
+            source_app: Some(source_app.unwrap_or_else(|| serde_json::json!({"name":"Nami"}))),
             image_path: None,
         };
         self.insert_clipboard_record(&record, None, None, None, false, None)
@@ -1472,7 +1480,7 @@ impl HistoryDatabase {
         let id = if let Some(id) = duplicate {
             transaction
                 .execute(
-                    "UPDATE clipboard_records SET date=?1,source_app_id=?2,created_at=CASE WHEN is_pinned THEN MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=1),0)+1) ELSE ?4 END WHERE id=?3",
+                    "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(?2,source_app_id),created_at=CASE WHEN is_pinned THEN MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=1),0)+1) ELSE ?4 END WHERE id=?3",
                     params![record.date, source_id, id, created],
                 )
                 .map_err(storage_error)?;
@@ -3704,9 +3712,57 @@ mod tests {
         assert_ne!(second_copy.id, first_copy.id);
         assert_eq!(first_copy.source_app.unwrap()["name"], "Nami");
         assert_eq!(second_copy.text, "#38BDF8");
+        let inherited = serde_json::json!({
+            "bundleId": "com.tencent.xinWeChat",
+            "name": "WeChat",
+            "iconDataUrl": "data:image/png;base64,iVBORw0KGgo="
+        });
+        let ocr_copy = db
+            .clipboard_insert_text_copy_with_source(
+                "Extracted OCR text".into(),
+                Some(inherited.clone()),
+            )
+            .unwrap();
+        assert_eq!(ocr_copy.source_app, Some(inherited.clone()));
+        assert_eq!(
+            db.clipboard_record(&ocr_copy.id).unwrap().source_app,
+            Some(inherited)
+        );
         let page = db.clipboard_page("", false, None, 100).unwrap();
-        assert_eq!(page.total_records, 3);
+        assert_eq!(page.total_records, 4);
         assert!(db.clipboard_record("existing").is_ok());
+    }
+
+    #[test]
+    fn duplicate_capture_with_missing_source_preserves_existing_source_app() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let mut initial = record("dedup-src", "Duplicate source preservation");
+        let safari = serde_json::json!({"bundleId": "com.apple.Safari", "name": "Safari"});
+        initial.source_app = Some(safari.clone());
+        db.clipboard_insert(&initial).unwrap();
+
+        let mut recopy_unknown = record("dedup-src-2", "Duplicate source preservation");
+        recopy_unknown.date = "2026-11-16T12:00:00.000Z".into();
+        recopy_unknown.source_app = None;
+        db.clipboard_insert_capture(&recopy_unknown, None, None)
+            .unwrap();
+        assert_eq!(
+            db.clipboard_record("dedup-src").unwrap().source_app,
+            Some(safari),
+            "re-copying without a detected source app must not erase the known source app"
+        );
+
+        let chrome = serde_json::json!({"bundleId": "com.google.Chrome", "name": "Google Chrome"});
+        let mut recopy_chrome = record("dedup-src-3", "Duplicate source preservation");
+        recopy_chrome.date = "2026-11-16T12:05:00.000Z".into();
+        recopy_chrome.source_app = Some(chrome.clone());
+        db.clipboard_insert_capture(&recopy_chrome, None, None)
+            .unwrap();
+        assert_eq!(
+            db.clipboard_record("dedup-src").unwrap().source_app,
+            Some(chrome),
+            "re-copying from a newly detected source app updates the record source"
+        );
     }
 
     #[test]

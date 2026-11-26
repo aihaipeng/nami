@@ -905,8 +905,11 @@ pub fn emit_state(app: &AppHandle) -> Result<(), String> {
         (regions.clone(), ended)
     };
     if ended {
-        platform::hide_enlarged_qr();
         let app_state = app.state::<AppState>();
+        app_state
+            .enlarged_preview_operation
+            .fetch_add(1, Ordering::SeqCst);
+        platform::hide_enlarged_qr();
         app_state.clipboard_side_translation.clear();
         app_state.clipboard_translation.lock().unwrap().take();
         app_state.records_dirty.store(false, Ordering::SeqCst);
@@ -1590,9 +1593,11 @@ pub fn update_translation_level(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Result<(), String> {
-    {
+    let invalidate_preview = {
         let state = app.state::<AppState>();
         let mut regions = state.windows.lock().unwrap();
+        let before_visible = regions.clipboard_detail_visible;
+        let before_id = regions.clipboard_detail_id.clone();
         if let Some(record_id) = record_id {
             if !regions.clipboard_visible
                 || regions.records_editor_open
@@ -1603,6 +1608,17 @@ pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Resu
             regions.preview_clipboard_record(record_id);
         } else {
             regions.toggle_clipboard_details();
+        }
+        !regions.clipboard_detail_visible
+            || before_visible != regions.clipboard_detail_visible
+            || before_id != regions.clipboard_detail_id
+    };
+    if invalidate_preview {
+        app.state::<AppState>()
+            .enlarged_preview_operation
+            .fetch_add(1, Ordering::SeqCst);
+        if platform::enlarged_qr_visible() {
+            let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
         }
     }
     apply_translation(app)
@@ -1706,33 +1722,60 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     emit_state(app)
 }
 
-pub fn clipboard_has_focus(app: &AppHandle) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardFocusPane {
+    List,
+    DetailPane,
+}
+
+pub fn clipboard_workspace_focus(app: &AppHandle) -> Option<ClipboardFocusPane> {
     let state = app.state::<AppState>();
     let regions = state.windows.lock().unwrap();
-    if !regions.clipboard_visible {
-        return false;
+    if !regions.clipboard_visible || regions.standalone_translation_visible {
+        return None;
     }
+    let detail_visible = regions.clipboard_detail_visible;
     drop(regions);
-    let Some(window) = app.get_window("translation") else {
-        return false;
-    };
+    let window = app.get_window("translation")?;
     let (Ok(native), Ok(stage)) = (window.ns_window(), translation_stage(&window)) else {
-        return false;
+        return None;
     };
-    let view = stage.ivars().clipboard_view.get() as *mut AnyObject;
+    let clipboard_view = stage.ivars().clipboard_view.get() as *mut AnyObject;
+    let translation_view = stage.ivars().translation_view.get() as *mut AnyObject;
     unsafe {
         let native = native.cast::<AnyObject>();
         let application: *mut AnyObject =
             objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
         let active: bool = objc2::msg_send![application, isActive];
         let key: bool = objc2::msg_send![native, isKeyWindow];
-        if !active || !key || view.is_null() {
-            return false;
+        if !active || !key {
+            return None;
         }
         let responder: *mut AnyObject = objc2::msg_send![native, firstResponder];
         let is_view: bool = objc2::msg_send![responder, isKindOfClass: objc2::class!(NSView)];
-        is_view && objc2::msg_send![responder, isDescendantOf: view]
+        if !is_view {
+            return None;
+        }
+        if !clipboard_view.is_null() && objc2::msg_send![responder, isDescendantOf: clipboard_view]
+        {
+            return Some(ClipboardFocusPane::List);
+        }
+        if detail_visible
+            && !translation_view.is_null()
+            && objc2::msg_send![responder, isDescendantOf: translation_view]
+        {
+            return Some(ClipboardFocusPane::DetailPane);
+        }
+        None
     }
+}
+
+#[cfg_attr(not(feature = "ui-tests"), allow(dead_code))]
+pub fn clipboard_has_focus(app: &AppHandle) -> bool {
+    matches!(
+        clipboard_workspace_focus(app),
+        Some(ClipboardFocusPane::List)
+    )
 }
 
 pub fn focus_records(app: &AppHandle) -> Result<(), String> {

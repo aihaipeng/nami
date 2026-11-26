@@ -390,7 +390,17 @@ async fn retry_capture(app: &AppHandle, error: String, previous: &mut Option<Str
 }
 
 pub(crate) fn start(app: &AppHandle) {
-    start_with_poll_interval(app, std::time::Duration::from_millis(150));
+    start_with_poll_interval(app, std::time::Duration::from_millis(120));
+}
+
+fn text_matches_ocr_excerpt(copied: &str, ocr_text: &str) -> bool {
+    let normalized_copied = copied.replace("\r\n", "\n").replace('\r', "\n");
+    let excerpt = normalized_copied.trim();
+    if excerpt.is_empty() {
+        return false;
+    }
+    let normalized_ocr = ocr_text.replace("\r\n", "\n").replace('\r', "\n");
+    normalized_ocr.contains(excerpt)
 }
 
 pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Duration) {
@@ -486,6 +496,17 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                 if !state.clipboard_enabled.load(Ordering::SeqCst) {
                     return Ok(None);
                 }
+                let self_ocr_source_id = if platform::frontmost_is_self() {
+                    let regions = state.windows.lock().unwrap();
+                    (regions.clipboard_visible
+                        && regions.clipboard_detail_visible
+                        && regions.clipboard_detail_ocr
+                        && !regions.records_editor_open)
+                        .then(|| regions.clipboard_detail_id.clone())
+                        .flatten()
+                } else {
+                    None
+                };
                 observe_pending(
                     &state.clipboard_version,
                     platform::clipboard_version(),
@@ -502,10 +523,13 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         }
                     },
                 )
+                .map(|pending| {
+                    pending.map(|(baseline, capture)| (baseline, capture, self_ocr_source_id))
+                })
                 .map_err(str::to_owned)
             })
             .await;
-            let (baseline, capture) = match read {
+            let (baseline, capture, self_ocr_source_id) = match read {
                 Ok(Ok(Some(pending))) => pending,
                 Ok(Ok(None)) => continue,
                 Ok(Err(error)) | Err(error) => {
@@ -540,6 +564,11 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
             let auto_index = platform::capabilities().image_ocr;
             let result = tauri::async_runtime::spawn_blocking(move || {
                 let had_image = matches!(capture.payload, platform::ClipboardPayload::Image { .. });
+                let copied_text = match &capture.payload {
+                    platform::ClipboardPayload::Text(text)
+                    | platform::ClipboardPayload::RichText { text, .. } => Some(text.clone()),
+                    _ => None,
+                };
                 let mut index_job = Ok(None);
                 let saved = persist_capture_with(
                     &root,
@@ -552,8 +581,27 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         }
                         let mut database = state.database.lock().unwrap();
                         let db = database.as_mut().ok_or("storage_unavailable")?;
+                        let mut record_override = None;
+                        if record.source_app.is_none() {
+                            if let (Some(ocr_id), Some(copied)) =
+                                (self_ocr_source_id.as_deref(), copied_text.as_deref())
+                            {
+                                if let Ok(Some(ocr_text)) = db.clipboard_ocr_text(ocr_id) {
+                                    if text_matches_ocr_excerpt(copied, &ocr_text) {
+                                        if let Ok(source_record) = db.clipboard_record(ocr_id) {
+                                            if source_record.source_app.is_some() {
+                                                let mut updated = record.clone();
+                                                updated.source_app = source_record.source_app;
+                                                record_override = Some(updated);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let effective = record_override.as_ref().unwrap_or(record);
                         let persisted = db.clipboard_insert_capture_with_dirs(
-                            record,
+                            effective,
                             representation,
                             formatting,
                             directory_paths,
@@ -2082,5 +2130,17 @@ mod tests {
         assert!(entries[1].exists && !entries[1].is_dir);
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ocr_source_inheritance_requires_matching_non_empty_excerpt() {
+        let ocr = "Invoice #4092\nTotal: $128.00\nPaid in full";
+        assert!(text_matches_ocr_excerpt("Invoice #4092", ocr));
+        assert!(text_matches_ocr_excerpt("  Total: $128.00\r\nPaid  ", ocr));
+        assert!(!text_matches_ocr_excerpt("   \n\t ", ocr));
+        assert!(!text_matches_ocr_excerpt(
+            "Translated summary from right pane",
+            ocr
+        ));
     }
 }

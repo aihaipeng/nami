@@ -204,9 +204,33 @@ pub fn show_enlarged_qr(
     Err(UNAVAILABLE.into())
 }
 
+pub fn show_enlarged_image(
+    _: &[u8],
+    _: super::EnlargedImageOptions,
+    _: Option<&tauri::Window>,
+    _: impl Fn(bool) + Send + Sync + 'static,
+) -> Result<(), String> {
+    Err(UNAVAILABLE.into())
+}
+
 pub fn close_enlarged_qr() {}
 
 pub fn clipboard_image_preview(_: &[u8], _: u32) -> Result<Vec<u8>, &'static str> {
+    Err(UNAVAILABLE)
+}
+
+pub fn clipboard_image_enlarge_from_bytes(
+    _: &[u8],
+    _: u32,
+) -> Result<super::DecodedEnlargedImage, &'static str> {
+    Err(UNAVAILABLE)
+}
+
+#[allow(dead_code)]
+pub fn clipboard_image_enlarge_from_path(
+    _: &std::path::Path,
+    _: u32,
+) -> Result<super::DecodedEnlargedImage, &'static str> {
     Err(UNAVAILABLE)
 }
 
@@ -214,6 +238,26 @@ pub fn release_allocator_memory() {}
 
 pub(crate) fn application_presentation(_: &str) -> Option<(Option<String>, Option<String>)> {
     None
+}
+
+pub(crate) fn application_icon_png(_: &str) -> Option<Vec<u8>> {
+    None
+}
+
+pub(crate) fn application_icon_data_url(_: &str) -> Option<String> {
+    None
+}
+
+pub(crate) fn frontmost_is_self() -> bool {
+    false
+}
+
+pub(crate) fn app_is_active() -> bool {
+    false
+}
+
+pub(crate) fn defer_on_main(work: impl FnOnce() + Send + 'static) {
+    work();
 }
 
 pub fn file_icon_data_url(_: &str, _: bool, _: bool) -> Option<String> {

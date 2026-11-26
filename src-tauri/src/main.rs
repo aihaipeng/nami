@@ -95,6 +95,7 @@ pub struct AppState {
     // The lock admits one Vision job before loading its image, for QR, OCR and indexing.
     vision_work: std::sync::Arc<tokio::sync::Mutex<clipboard_text::ImageTextCache>>,
     image_text_operation: AtomicU64,
+    enlarged_preview_operation: AtomicU64,
     image_index_jobs: Mutex<clipboard_text::IndexJobs>,
     clipboard_translation: Mutex<Option<ClipboardTranslationContext>>,
     database: Mutex<Option<database::HistoryDatabase>>,
@@ -167,6 +168,7 @@ impl Default for AppState {
             clipboard_writes: tokio::sync::Mutex::new(()),
             vision_work: Default::default(),
             image_text_operation: AtomicU64::new(0),
+            enlarged_preview_operation: AtomicU64::new(0),
             image_index_jobs: Mutex::default(),
             clipboard_translation: Mutex::new(None),
             database: Mutex::new(None),
@@ -413,14 +415,19 @@ fn main() {
                                 .unwrap()
                                 .record_shortcuts
                                 .uses_translate_launch_key()
-                            && windows::clipboard_has_focus(&owned)
                         {
-                            // Own the release too, even if translating moves focus to another pane.
-                            state.clipboard_translate_hotkey.store(true, SeqCst);
-                            if let Some(view) = owned.get_webview("clipboard") {
-                                let _ = view.emit("clipboard_translate_requested", ());
+                            if let Some(focus_pane) = windows::clipboard_workspace_focus(&owned) {
+                                // Own the release too, even if translating moves focus to another pane.
+                                state.clipboard_translate_hotkey.store(true, SeqCst);
+                                let target_label = match focus_pane {
+                                    windows::ClipboardFocusPane::List => "clipboard",
+                                    windows::ClipboardFocusPane::DetailPane => "translation",
+                                };
+                                if let Some(view) = owned.get_webview(target_label) {
+                                    let _ = view.emit("clipboard_translate_requested", ());
+                                }
+                                return;
                             }
-                            return;
                         }
                         let result = if clipboard_shortcut(&state).as_ref().is_some_and(matches) {
                             if pressed {
@@ -469,6 +476,7 @@ fn main() {
             commands::window_pin,
             commands::records_details_toggle,
             commands::clipboard_details_select,
+            commands::clipboard_key_forward,
             commands::clipboard_note_open,
             commands::records_editor_set,
             commands::records_navigation_resolve,
@@ -485,6 +493,8 @@ fn main() {
             commands::clipboard_qr_image_copy,
             commands::clipboard_qr_image_save,
             commands::clipboard_qr_enlarge,
+            commands::clipboard_image_enlarge,
+            commands::clipboard_data_image_enlarge,
             commands::clipboard_text_copy,
             commands::clipboard_open_url,
             commands::clipboard_open_target,

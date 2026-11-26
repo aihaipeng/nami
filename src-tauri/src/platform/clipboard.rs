@@ -158,6 +158,56 @@ unsafe fn read_version(
     Ok(payload.map(|payload| (initial, payload)))
 }
 
+const PASTEBOARD_SOURCE_TYPE: &str = "org.nspasteboard.source";
+
+unsafe fn has_pasteboard_type(board: *mut AnyObject, target_type: &str) -> bool {
+    let types: Option<Retained<AnyObject>> = msg_send![board, types];
+    let Some(types) = types else { return false };
+    let count: usize = msg_send![&*types, count];
+    for index in 0..count {
+        let kind: Retained<NSString> = msg_send![&*types, objectAtIndex: index];
+        if kind.to_string() == target_type {
+            return true;
+        }
+    }
+    false
+}
+
+fn valid_source_bundle_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 256
+        || trimmed == "dev.local.nami"
+        || !trimmed.contains('.')
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '/' || ch == '\\')
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+unsafe fn pasteboard_source_bundle(board: *mut AnyObject) -> Option<String> {
+    let kind = NSString::from_str(PASTEBOARD_SOURCE_TYPE);
+    let board_value: Option<Retained<NSString>> = msg_send![board, stringForType: &*kind];
+    if let Some(value) = board_value.and_then(|value| valid_source_bundle_id(&value.to_string())) {
+        return Some(value);
+    }
+    let items: Option<Retained<AnyObject>> = msg_send![board, pasteboardItems];
+    let items = items?;
+    let count: usize = msg_send![&*items, count];
+    for index in 0..count {
+        let item: *mut AnyObject = msg_send![&*items, objectAtIndex: index];
+        let item_value: Option<Retained<NSString>> = msg_send![item, stringForType: &*kind];
+        if let Some(value) = item_value.and_then(|value| valid_source_bundle_id(&value.to_string()))
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
 // Main-thread callers own change-count suppression for app writes and selection restoration.
 #[cfg(feature = "ui-tests")]
 pub fn read_clipboard(
@@ -176,14 +226,23 @@ pub fn read_clipboard_filtered(
     unsafe {
         let board = super::macos::runtime_pasteboard();
         let initial = version(board);
-        let Some(source) = super::macos::clipboard_source(initial, excluded) else {
+        let source_bundle = pasteboard_source_bundle(board);
+        let is_remote =
+            has_pasteboard_type(board, nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE)
+                && !ignored_type(nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE);
+        let Some(source_app) = super::macos::clipboard_source_app(
+            initial,
+            source_bundle.as_deref(),
+            is_remote,
+            excluded,
+        ) else {
             return Ok(None);
         };
         let captured = read_version(board, initial, &ignored_type)?;
         Ok(captured.map(|(version, payload)| ClipboardCapture {
             version,
             payload,
-            source_app: source.and_then(super::target_app_info),
+            source_app,
         }))
     }
 }
@@ -472,6 +531,28 @@ unsafe extern "C" {
     fn CFRelease(value: *const std::ffi::c_void);
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGImageGetWidth(image: *const std::ffi::c_void) -> usize;
+    fn CGImageGetHeight(image: *const std::ffi::c_void) -> usize;
+    fn CGImageGetAlphaInfo(image: *const std::ffi::c_void) -> u32;
+    fn CGColorSpaceCreateDeviceRGB() -> *const std::ffi::c_void;
+    fn CGBitmapContextCreate(
+        data: *mut std::ffi::c_void,
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bytes_per_row: usize,
+        space: *const std::ffi::c_void,
+        bitmap_info: u32,
+    ) -> *mut std::ffi::c_void;
+    fn CGContextDrawImage(
+        context: *mut std::ffi::c_void,
+        rect: objc2_foundation::NSRect,
+        image: *const std::ffi::c_void,
+    );
+}
+
 unsafe extern "C" {
     fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
 }
@@ -490,10 +571,67 @@ impl Drop for ImageHandle {
     }
 }
 
-unsafe fn render_thumbnail_from_source(
+unsafe fn cg_image_has_transparency(image: *const std::ffi::c_void) -> bool {
+    // kCGImageAlphaNone (0), kCGImageAlphaNoneSkipLast (5), kCGImageAlphaNoneSkipFirst (6)
+    let alpha_info = CGImageGetAlphaInfo(image);
+    if matches!(alpha_info, 0 | 5 | 6) {
+        return false;
+    }
+    let width = CGImageGetWidth(image);
+    let height = CGImageGetHeight(image);
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let sample_w = width.min(128);
+    let sample_h = height.min(128);
+    let color_space = CGColorSpaceCreateDeviceRGB();
+    if color_space.is_null() {
+        return true;
+    }
+    let color_space = ImageHandle(color_space);
+    let mut pixels = vec![0u8; sample_w * sample_h * 4];
+    // kCGImageAlphaPremultipliedLast = 1
+    let context = CGBitmapContextCreate(
+        pixels.as_mut_ptr().cast(),
+        sample_w,
+        sample_h,
+        8,
+        sample_w * 4,
+        color_space.0,
+        1,
+    );
+    if context.is_null() {
+        return true;
+    }
+    let context = ImageHandle(context.cast());
+    let rect = objc2_foundation::NSRect::new(
+        objc2_foundation::NSPoint::new(0.0, 0.0),
+        objc2_foundation::NSSize::new(sample_w as f64, sample_h as f64),
+    );
+    CGContextDrawImage(context.0.cast_mut(), rect, image);
+    pixels.as_chunks::<4>().0.iter().any(|px| px[3] < 250)
+}
+
+unsafe fn encode_cg_image_png(image: *const std::ffi::c_void) -> Result<Vec<u8>, &'static str> {
+    let bitmap: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
+    let bitmap: Option<Retained<AnyObject>> = msg_send![bitmap, initWithCGImage: image];
+    let bitmap = bitmap.ok_or("clipboard_image_invalid")?;
+    let properties: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+    let png: Option<Retained<AnyObject>> =
+        msg_send![&*bitmap, representationUsingType: 4usize, properties: &*properties];
+    let png = png.ok_or("clipboard_image_invalid")?;
+    let length: usize = msg_send![&*png, length];
+    let pointer: *const u8 = msg_send![&*png, bytes];
+    if length == 0 || pointer.is_null() {
+        return Err("clipboard_image_invalid");
+    }
+    Ok(std::slice::from_raw_parts(pointer, length).to_vec())
+}
+
+unsafe fn create_thumbnail_cg_image(
     source: *const std::ffi::c_void,
     max_pixels: u32,
-) -> Result<Vec<u8>, &'static str> {
+) -> Result<ImageHandle, &'static str> {
     if source.is_null() {
         return Err("clipboard_image_invalid");
     }
@@ -515,20 +653,35 @@ unsafe fn render_thumbnail_from_source(
     if image.is_null() {
         return Err("clipboard_image_invalid");
     }
-    let image = ImageHandle(image);
-    let bitmap: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
-    let bitmap: Option<Retained<AnyObject>> = msg_send![bitmap, initWithCGImage: image.0];
-    let bitmap = bitmap.ok_or("clipboard_image_invalid")?;
-    let properties: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
-    let png: Option<Retained<AnyObject>> =
-        msg_send![&*bitmap, representationUsingType: 4usize, properties: &*properties];
-    let png = png.ok_or("clipboard_image_invalid")?;
-    let length: usize = msg_send![&*png, length];
-    let pointer: *const u8 = msg_send![&*png, bytes];
-    if length == 0 || pointer.is_null() {
+    Ok(ImageHandle(image))
+}
+
+unsafe fn render_thumbnail_from_source(
+    source: *const std::ffi::c_void,
+    max_pixels: u32,
+) -> Result<Vec<u8>, &'static str> {
+    let image = create_thumbnail_cg_image(source, max_pixels)?;
+    encode_cg_image_png(image.0)
+}
+
+unsafe fn render_enlarged_from_source(
+    source: *const std::ffi::c_void,
+    max_pixels: u32,
+) -> Result<super::DecodedEnlargedImage, &'static str> {
+    let image = create_thumbnail_cg_image(source, max_pixels)?;
+    let pixel_width = u32::try_from(CGImageGetWidth(image.0)).unwrap_or(0);
+    let pixel_height = u32::try_from(CGImageGetHeight(image.0)).unwrap_or(0);
+    if pixel_width == 0 || pixel_height == 0 {
         return Err("clipboard_image_invalid");
     }
-    Ok(std::slice::from_raw_parts(pointer, length).to_vec())
+    let has_transparency = cg_image_has_transparency(image.0);
+    let png_bytes = encode_cg_image_png(image.0)?;
+    Ok(super::DecodedEnlargedImage {
+        png_bytes,
+        pixel_width,
+        pixel_height,
+        has_transparency,
+    })
 }
 
 pub fn compress_png(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -600,6 +753,66 @@ pub fn clipboard_image_preview_from_path(
             (&*source_options as *const AnyObject).cast(),
         );
         render_thumbnail_from_source(source, max_pixels)
+    });
+    release_allocator_memory();
+    result
+}
+
+const MAX_DECODED_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+
+pub fn clipboard_image_enlarge_from_bytes(
+    bytes: &[u8],
+    max_pixels: u32,
+) -> Result<super::DecodedEnlargedImage, &'static str> {
+    if bytes.is_empty() || bytes.len() > LIMIT {
+        return Err("clipboard_capture_limit");
+    }
+    let (w, h) = super::image_dimensions(bytes).map_err(|_| "clipboard_image_invalid")?;
+    if u64::from(w) * u64::from(h) > MAX_DECODED_IMAGE_PIXELS {
+        return Err("clipboard_image_limit");
+    }
+    let result = objc2::rc::autoreleasepool(|_| unsafe {
+        let data: Retained<AnyObject> =
+            msg_send![class!(NSData), dataWithBytes: bytes.as_ptr(), length: bytes.len()];
+        let source_options: Retained<AnyObject> =
+            msg_send![class!(NSMutableDictionary), dictionary];
+        let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+        let _: () = msg_send![&*source_options, setObject: &*no, forKey: kCGImageSourceShouldCache];
+        let source = CGImageSourceCreateWithData(
+            (&*data as *const AnyObject).cast(),
+            (&*source_options as *const AnyObject).cast(),
+        );
+        render_enlarged_from_source(source, max_pixels)
+    });
+    release_allocator_memory();
+    result
+}
+
+pub fn clipboard_image_enlarge_from_path(
+    path: &std::path::Path,
+    max_pixels: u32,
+) -> Result<super::DecodedEnlargedImage, &'static str> {
+    let Some(path_str) = path.to_str() else {
+        return Err("clipboard_image_invalid");
+    };
+    let (w, h) = super::image_dimensions_from_path(path).map_err(|_| "clipboard_image_invalid")?;
+    if u64::from(w) * u64::from(h) > MAX_DECODED_IMAGE_PIXELS {
+        return Err("clipboard_image_limit");
+    }
+    let result = objc2::rc::autoreleasepool(|_| unsafe {
+        let ns_path = NSString::from_str(path_str);
+        let url: Option<Retained<AnyObject>> =
+            msg_send![class!(NSURL), fileURLWithPath: &*ns_path, isDirectory: false];
+        let url = url.ok_or("clipboard_image_invalid")?;
+        let source_options: Retained<AnyObject> =
+            msg_send![class!(NSMutableDictionary), dictionary];
+        let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+        let _: () = msg_send![&*source_options, setObject: &*no, forKey: kCGImageSourceShouldCache];
+        let source = CGImageSourceCreateWithURL(
+            (&*url as *const AnyObject).cast(),
+            (&*source_options as *const AnyObject).cast(),
+        );
+        render_enlarged_from_source(source, max_pixels)
     });
     release_allocator_memory();
     result
@@ -1062,5 +1275,89 @@ mod tests {
             assert!(read_version(board, initial, &|_| false).unwrap().is_none());
             let _: () = msg_send![board, releaseGlobally];
         }
+    }
+
+    #[test]
+    fn reads_valid_explicit_pasteboard_source_bundle_and_rejects_self_or_invalid() {
+        assert_eq!(
+            valid_source_bundle_id("com.apple.Safari"),
+            Some("com.apple.Safari".into())
+        );
+        assert_eq!(valid_source_bundle_id("dev.local.nami"), None);
+        assert_eq!(valid_source_bundle_id(""), None);
+        assert_eq!(valid_source_bundle_id("no-dot"), None);
+        assert_eq!(valid_source_bundle_id("com.bad/path"), None);
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.source-bundle.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let _: isize = msg_send![board, clearContents];
+            let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool = msg_send![&*item, setString: ns_string!("hello"), forType: ns_string!("public.utf8-plain-text")];
+            let _: bool = msg_send![&*item, setString: ns_string!("com.apple.finder"), forType: ns_string!("org.nspasteboard.source")];
+            let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: bool = msg_send![board, writeObjects: &*items];
+            assert_eq!(
+                pasteboard_source_bundle(board),
+                Some("com.apple.finder".into())
+            );
+            let _: () = msg_send![board, releaseGlobally];
+        }
+    }
+
+    fn make_test_rgba_png(width: usize, height: usize, pixel_alpha: u8) -> Vec<u8> {
+        unsafe {
+            let alloc: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
+            let bitmap: Retained<AnyObject> = msg_send![
+                alloc,
+                initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>(),
+                pixelsWide: width as isize,
+                pixelsHigh: height as isize,
+                bitsPerSample: 8isize,
+                samplesPerPixel: 4isize,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: ns_string!("NSCalibratedRGBColorSpace"),
+                bytesPerRow: (width * 4) as isize,
+                bitsPerPixel: 32isize
+            ];
+            let ptr: *mut u8 = msg_send![&*bitmap, bitmapData];
+            let slice = std::slice::from_raw_parts_mut(ptr, width * height * 4);
+            for px in slice.as_chunks_mut::<4>().0 {
+                *px = [0x30, 0x80, 0xd0, 0xff];
+            }
+            if pixel_alpha < 255 {
+                // Make top-left corner transparent.
+                slice[0..4].copy_from_slice(&[0, 0, 0, pixel_alpha]);
+            }
+            let props: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+            let png: Retained<AnyObject> =
+                msg_send![&*bitmap, representationUsingType: 4usize, properties: &*props];
+            let len: usize = msg_send![&*png, length];
+            let bytes: *const u8 = msg_send![&*png, bytes];
+            std::slice::from_raw_parts(bytes, len).to_vec()
+        }
+    }
+
+    #[test]
+    fn enlarge_decode_detects_opaque_vs_transparent() {
+        let opaque_png = make_test_rgba_png(16, 12, 255);
+        let decoded_opaque = clipboard_image_enlarge_from_bytes(&opaque_png, 2560).unwrap();
+        assert_eq!(decoded_opaque.pixel_width, 16);
+        assert_eq!(decoded_opaque.pixel_height, 12);
+        assert!(!decoded_opaque.has_transparency);
+        assert!(decoded_opaque.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let transparent_png = make_test_rgba_png(16, 12, 0);
+        let decoded_transparent =
+            clipboard_image_enlarge_from_bytes(&transparent_png, 2560).unwrap();
+        assert_eq!(decoded_transparent.pixel_width, 16);
+        assert_eq!(decoded_transparent.pixel_height, 12);
+        assert!(decoded_transparent.has_transparency);
+
+        assert!(clipboard_image_enlarge_from_bytes(b"not an image", 2560).is_err());
+        assert!(clipboard_image_enlarge_from_bytes(b"", 2560).is_err());
     }
 }

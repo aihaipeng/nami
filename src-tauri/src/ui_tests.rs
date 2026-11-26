@@ -5211,7 +5211,7 @@ paste.click();return {ready:true};
                 if actual.as_ref() != Some(&expected) {
                     return Err(format!("{entry} did not write the expected format (plain={plain_mode}): {actual:?}"));
                 }
-                samples.push(wait_records(app, &format!(r#"return {{ready:document.querySelector('.clipboard-panel .record-feedback')?.textContent.includes('Press ⌘V to paste manually'),entry:{entry:?},plain:{plain_mode}}};"#))?);
+                samples.push(wait_records(app, &format!(r#"return {{ready:!document.querySelector('.clipboard-panel .record-feedback'),entry:{entry:?},plain:{plain_mode}}};"#))?);
             }
             on_main(app, move |_| {
                 crate::platform::test_paste_into_editor(plain, !plain_mode)
@@ -5304,8 +5304,31 @@ const row=document.querySelector('.clipboard-panel [data-record-id="translate-ho
 const translate=row?.querySelector('[aria-label="Translate"]');
 return {ready:row?.dataset.translating==='true'&&translate?.getAttribute('aria-pressed')==='true',action:'Clipboard row marks active attached translation',record:row?.dataset.recordId,pressed:translate?.getAttribute('aria-pressed')};
 "#)?);
-        // Verify the global fallback without capturing selection from another app.
+        // Clicking/focusing the Detail pane must still route Command-T to clipboard translation.
         on_main(app, |app| {
+            close_clipboard_translation(app)?;
+            toggle_record_details(app, Some("translate-hotkey".into()))?;
+            app.get_webview("translation")
+                .ok_or("translation webview")?
+                .set_focus()
+                .map_err(|_| "translation focus")?;
+            Ok(())
+        })?;
+        wait_dom(
+            app,
+            r#"
+const detail=document.querySelector('.clipboard-detail');
+if(detail&&document.activeElement!==detail)detail.focus();
+return {ready:document.hasFocus()&&!!detail&&!document.querySelector('.clipboard-translate-pane')};
+"#,
+        )?;
+        command_t()?;
+        samples.push(wait_dom(app, r#"
+const pane=document.querySelector('.clipboard-translate-pane');return {ready:!!pane&&pane.textContent.includes('Synthetic translation en'),action:'Command-T with detail pane focused translated clipboard record'};
+"#)?);
+        // Close detail pane so only attached translate pane stays visible, then verify global fallback.
+        on_main(app, |app| {
+            toggle_record_details(app, None)?;
             app.state::<AppState>()
                 .translation_preferences
                 .lock()
@@ -5851,19 +5874,37 @@ return {{ready:true}};
                     app,
                     r#"
 const menuOpen=!!document.querySelector('.record-context-menu');
-const message=document.querySelector('.clipboard-panel .record-feedback')?.textContent;
-return {ready:!menuOpen&&message==='Content copied. Press ⌘V to paste manually.',message,menuOpen};
+const message=document.querySelector('.clipboard-panel .record-feedback')?.textContent ?? null;
+return {ready:!menuOpen&&message===null,message,menuOpen};
 "#,
                 )?);
-                let matched = on_main(app, move |_| {
-                    Ok(crate::platform::clipboard_version() != version
-                        && crate::platform::read_clipboard(|_| false)?
-                            .is_some_and(|capture| capture.payload == expected))
-                })?;
+                let mut matched = false;
+                for _ in 0..40 {
+                    let expected_check = expected.clone();
+                    matched = on_main(app, move |_| {
+                        Ok(crate::platform::clipboard_version() != version
+                            && crate::platform::read_clipboard(|_| false)?
+                                .is_some_and(|capture| capture.payload == expected_check))
+                    })?;
+                    if matched {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
                 if !matched {
                     return Err(format!(
                         "menu shortcut did not write the expected {action} payload"
                     ));
+                }
+                if evaluate_view_dom(
+                    app,
+                    "clipboard",
+                    "return !!document.querySelector('.clipboard-panel .record-feedback');",
+                )? == serde_json::json!(true)
+                {
+                    return Err(
+                        "manual-paste fallback must not display a bottom feedback prompt".into(),
+                    );
                 }
             }
             on_main(app, move |_| {
@@ -6607,6 +6648,11 @@ return {ready:document.hasFocus()&&document.activeElement===p.querySelector('.hi
 "#)?);
         Ok(())
     })();
+    let _ = on_main(app, |_| {
+        crate::platform::test_set_app_appearance(None);
+        crate::platform::hide_enlarged_qr();
+        Ok(())
+    });
     if let Some(database) = original_database {
         *app.state::<AppState>().database.lock().unwrap() = database;
         let _ = crate::clipboard_runtime::changed(app);
@@ -7142,9 +7188,12 @@ return true;
             {
                 return Err(format!("dead target protection failed: {result}"));
             }
-            wait_records(app, "return {ready:document.querySelector('.record-feedback')?.textContent.includes('Press ⌘V to paste manually')};")?;
+            wait_records(
+                app,
+                "return {ready:!document.querySelector('.record-feedback')};",
+            )?;
             samples.push(
-                serde_json::json!({"exitedPasteTargetRejected":true,"manualPasteHintVisible":true}),
+                serde_json::json!({"exitedPasteTargetRejected":true,"manualPasteHintHidden":true}),
             );
         }
         Ok(())
@@ -8875,12 +8924,28 @@ return true;
         )?;
         post_records_key(app, 36, 0, "\r", "\r", false)?;
         samples.push(wait_records(app, r#"
-const message=document.querySelector('.clipboard-panel .record-feedback')?.textContent;
+const message=document.querySelector('.clipboard-panel .record-feedback')?.textContent ?? null;
 const menuOpen=!!document.querySelector('.record-context-menu');
-return {ready:message==='Content copied. Press ⌘V to paste manually.'&&!menuOpen,message,menuOpen,key:window.__imageMenuKey,pasteMenuShortcutWithoutExternalTarget:true};
+return {ready:message===null&&!menuOpen,message,menuOpen,key:window.__imageMenuKey,pasteMenuShortcutWithoutExternalTarget:true};
 "#)?);
-        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? == before_paste {
+        let mut paste_written = false;
+        for _ in 0..40 {
+            if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_paste {
+                paste_written = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !paste_written {
             return Err("menu Paste did not write the named pasteboard".into());
+        }
+        if evaluate_view_dom(
+            app,
+            "clipboard",
+            "return !!document.querySelector('.clipboard-panel .record-feedback');",
+        )? == serde_json::json!(true)
+        {
+            return Err("menu Paste fallback must not display manual paste notice".into());
         }
         evaluate_view_dom(
             app,
@@ -8970,6 +9035,536 @@ return {ready:!!preview&&!copy&&btn?.getAttribute('aria-pressed')==='false'};
 "#,
         )?;
         samples.push(serde_json::json!({"ocrList":ocr_list,"ocrDetail":ocr_detail,"copiedOcr":copied_ocr,"returnedPreview":returned_preview}));
+        // Real macOS WebView + Tauri ACL + AppKit floating preview verification for detail image records.
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail .clipboard-image-trigger')?.click();return true;"#,
+        )?;
+        let save_shot = |name: &str, bytes: &[u8]| {
+            if let Ok(dir) = std::env::var("NAMI_UI_TEST_SCREENSHOT_DIR") {
+                let path = std::path::PathBuf::from(dir).join(name);
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(path, bytes);
+            }
+        };
+        let wait_enlarged = |expected: bool| -> bool {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if crate::platform::enlarged_qr_visible() == expected {
+                    break true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        };
+        let image_enlarged = wait_enlarged(true);
+        if !image_enlarged {
+            let feedback = evaluate_view_dom(
+                app,
+                "translation",
+                r#"return document.querySelector('.clipboard-detail .record-feedback')?.textContent ?? null;"#,
+            )?;
+            return Err(format!(
+                "clicking detail image preview did not open floating preview window (feedback: {feedback})"
+            ));
+        }
+        // Verify Retina logical bitmap sizing, Space dismiss, host-click keep-open, and external-dismiss hide while UNPINNED.
+        let previous_pinned = on_main(app, |app| {
+            let state = app.state::<AppState>();
+            let mut windows = state.windows.lock().unwrap();
+            let prev = windows.clipboard_pinned;
+            windows.clipboard_pinned = false;
+            drop(windows);
+            emit_state(app)?;
+            Ok(prev)
+        })?;
+        let (bitmap_w, bitmap_h, display_scale) = on_main(app, |_| {
+            crate::platform::test_enlarged_preview_metrics()
+                .ok_or_else(|| "missing enlarged bitmap preview metrics".into())
+        })?;
+        if let Some((png, _)) = on_main(app, |_| {
+            Ok(crate::platform::test_snapshot_enlarged_preview_png())
+        })? {
+            save_shot("01_enlarged_bitmap_dark.png", &png);
+        }
+        // 1) Space key dismisses enlarged preview cleanly without hiding unpinned clipboard window.
+        on_main(app, |_| {
+            if !crate::platform::test_send_enlarged_preview_key(49, " ") {
+                return Err("failed to send Space key to enlarged preview window".into());
+            }
+            Ok(())
+        })?;
+        if !wait_enlarged(false) {
+            return Err("Space key did not dismiss enlarged image window".into());
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        if !app
+            .state::<AppState>()
+            .windows
+            .lock()
+            .unwrap()
+            .clipboard_visible
+        {
+            return Err("Space key dismiss unexpectedly hid unpinned clipboard window".into());
+        }
+        // 2) Clicking back onto Nami's own main window while unpinned closes only the preview card, keeping clipboard open.
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail .clipboard-image-trigger')?.click();return true;"#,
+        )?;
+        if !wait_enlarged(true) {
+            let diag = evaluate_view_dom(
+                app,
+                "translation",
+                r#"return {hasTrigger:!!document.querySelector('.clipboard-detail .clipboard-image-trigger'),busy:document.querySelector('.clipboard-detail')?.getAttribute('aria-busy'),feedback:document.querySelector('.clipboard-detail .record-feedback')?.textContent??null};"#,
+            )?;
+            let regions = app.state::<AppState>().windows.lock().unwrap().clone();
+            return Err(format!(
+                "re-opening enlarged image preview for host-click check failed (diag={diag}, visible={}, detail={}, id={:?}, ocr={})",
+                regions.clipboard_visible,
+                regions.clipboard_detail_visible,
+                regions.clipboard_detail_id,
+                regions.clipboard_detail_ocr
+            ));
+        }
+        on_main(app, |app| {
+            let win = app.get_window("translation").ok_or("translation window")?;
+            let _ = win.set_focus();
+            Ok(())
+        })?;
+        if !wait_enlarged(false) {
+            return Err("focusing main window did not close enlarged image window".into());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        if !app
+            .state::<AppState>()
+            .windows
+            .lock()
+            .unwrap()
+            .clipboard_visible
+        {
+            return Err("clicking Nami main window hid the unpinned clipboard window".into());
+        }
+        // 3) Resigning key externally (without main window becoming key) closes preview AND hides unpinned clipboard window.
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail .clipboard-image-trigger')?.click();return true;"#,
+        )?;
+        if !wait_enlarged(true) {
+            let diag = evaluate_view_dom(
+                app,
+                "translation",
+                r#"return {hasTrigger:!!document.querySelector('.clipboard-detail .clipboard-image-trigger'),busy:document.querySelector('.clipboard-detail')?.getAttribute('aria-busy'),feedback:document.querySelector('.clipboard-detail .record-feedback')?.textContent??null};"#,
+            )?;
+            let regions = app.state::<AppState>().windows.lock().unwrap().clone();
+            return Err(format!(
+                "re-opening enlarged image preview for external-dismiss check failed (diag={diag}, visible={}, detail={}, id={:?}, ocr={})",
+                regions.clipboard_visible,
+                regions.clipboard_detail_visible,
+                regions.clipboard_detail_id,
+                regions.clipboard_detail_ocr
+            ));
+        }
+        on_main(app, |_| {
+            if !crate::platform::test_resign_enlarged_preview_external() {
+                return Err(
+                    "failed to simulate external resignKeyWindow on enlarged preview".into(),
+                );
+            }
+            Ok(())
+        })?;
+        if !wait_enlarged(false) {
+            return Err("external resignKeyWindow did not close enlarged preview".into());
+        }
+        let external_hid = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                if !app
+                    .state::<AppState>()
+                    .windows
+                    .lock()
+                    .unwrap()
+                    .clipboard_visible
+                {
+                    break true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        };
+        if !external_hid {
+            return Err(
+                "external dismiss of enlarged preview did not hide unpinned clipboard window"
+                    .into(),
+            );
+        }
+        // Hide Nami UI Tests briefly so macOS hands menuBarOwningApplication back to the
+        // existing external Regular app, then verify live NSWorkspace + screencaptureui
+        // screenshot attribution & exclusion blocking (#4) without touching personal apps.
+        on_main(app, |_| {
+            crate::platform::test_hide_self_for_external_owner();
+            Ok(())
+        })?;
+        let external_owner_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < external_owner_deadline {
+            if on_main(app, |_| {
+                Ok(crate::platform::test_has_external_menu_bar_owner())
+            })? {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let live_screenshot_exclusion = on_main(app, |_| {
+            let result = crate::platform::test_verify_excluded_screenshot_capture();
+            crate::platform::test_unhide_self();
+            result
+        })?;
+        samples.push(live_screenshot_exclusion);
+        // Re-open clipboard + detail and restore previous pin state for subsequent checks.
+        on_main(app, move |app| {
+            show(app, "clipboard")?;
+            {
+                let state = app.state::<AppState>();
+                state.windows.lock().unwrap().clipboard_pinned = previous_pinned;
+            }
+            toggle_record_details(app, Some("kind-image-text".into()))
+        })?;
+        wait_motion(app)?;
+        // Inline SVG smart preview: verify 1:1 viewBox sizing (not 300x150 distortion) and live Dark <-> Light appearance refresh.
+        let svg_source =
+            r##"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#0ea5e9"/></svg>"##;
+        {
+            let state = app.state::<AppState>();
+            let mut database = state.database.lock().unwrap();
+            let database = database.as_mut().ok_or("test database")?;
+            database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                id: "kind-svg-text".into(),
+                kind: "text".into(),
+                fingerprint: nami::clipboard::fingerprint("text", svg_source.as_bytes()),
+                text: svg_source.into(),
+                date: "2099-01-03T00:00:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: Some(serde_json::json!({ "name": "Figma" })),
+                image_path: None,
+            })?;
+        }
+        crate::clipboard_runtime::changed(app)?;
+        on_main(app, |app| {
+            let state = app.state::<AppState>();
+            let mut windows = state.windows.lock().unwrap();
+            windows.records_browsing = true;
+            windows.select_clipboard_detail(Some("kind-svg-text".into()));
+            drop(windows);
+            emit_state(app)
+        })?;
+        wait_dom(
+            app,
+            r#"
+const trigger=document.querySelector('.clipboard-detail .clipboard-smart-image-trigger');
+const img=trigger?.querySelector('img');
+return {ready:!!trigger&&!!img&&img.complete&&img.naturalWidth>0};
+"#,
+        )?;
+        if let Some(win) = app.get_window("translation") {
+            if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
+                save_shot("04_main_window_detail_svg.png", &png);
+            }
+        }
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail .clipboard-smart-image-trigger')?.click();return true;"#,
+        )?;
+        let svg_enlarged = wait_enlarged(true);
+        if !svg_enlarged {
+            let feedback = evaluate_view_dom(
+                app,
+                "translation",
+                r#"return document.querySelector('.clipboard-detail .record-feedback')?.textContent ?? null;"#,
+            )?;
+            return Err(format!(
+                "clicking detail SVG preview did not open floating preview window (feedback: {feedback})"
+            ));
+        }
+        let (svg_w, svg_h, _) = on_main(app, |_| {
+            crate::platform::test_enlarged_preview_metrics()
+                .ok_or_else(|| "missing enlarged SVG preview metrics".into())
+        })?;
+        if (svg_w - svg_h).abs() > 1.5 || svg_w < 360.0 {
+            return Err(format!(
+                "SVG viewBox 24x24 preview distorted or undersized: {svg_w}x{svg_h} pt"
+            ));
+        }
+        // Verify live Dark -> Light checkerboard refresh on the open NamiQrWindow.
+        on_main(app, |_| {
+            crate::platform::test_set_app_appearance(Some("dark"));
+            Ok(())
+        })?;
+        std::thread::sleep(Duration::from_millis(80));
+        let (dark_png, dark_luma) = on_main(app, |_| {
+            crate::platform::test_snapshot_enlarged_preview_png()
+                .ok_or_else(|| "dark SVG preview snapshot failed".into())
+        })?;
+        save_shot("02_enlarged_svg_dark.png", &dark_png);
+        on_main(app, |_| {
+            crate::platform::test_set_app_appearance(Some("light"));
+            Ok(())
+        })?;
+        std::thread::sleep(Duration::from_millis(120));
+        let (light_png, light_luma) = on_main(app, |_| {
+            crate::platform::test_snapshot_enlarged_preview_png()
+                .ok_or_else(|| "light SVG preview snapshot failed".into())
+        })?;
+        save_shot("03_enlarged_svg_light.png", &light_png);
+        on_main(app, |_| {
+            crate::platform::test_set_app_appearance(None);
+            crate::platform::hide_enlarged_qr();
+            Ok(())
+        })?;
+        if light_luma <= dark_luma.saturating_add(60) {
+            return Err(format!(
+                "live appearance switch did not refresh enlarged preview backdrop (dark_luma={dark_luma}, light_luma={light_luma})"
+            ));
+        }
+        samples.push(serde_json::json!({
+            "enlargedBitmapSizePt": [bitmap_w, bitmap_h],
+            "displayScale": display_scale,
+            "enlargedSvgSizePt": [svg_w, svg_h],
+            "svgDarkLuma": dark_luma,
+            "svgLightLuma": light_luma,
+            "spaceDismissKeptClipboardOpen": true,
+            "hostClickKeptUnpinnedClipboardOpen": true,
+            "externalDismissHidUnpinnedClipboard": true,
+        }));
+        let svg_has_extra_actions = evaluate_view_dom(
+            app,
+            "translation",
+            r#"return !!document.querySelector('.clipboard-detail .clipboard-qr-actions');"#,
+        )?;
+        if svg_has_extra_actions != serde_json::json!(false) {
+            return Err("SVG preview must not render Copy or Download buttons".into());
+        }
+        samples.push(
+            serde_json::json!({"imageEnlarged":true,"svgEnlarged":true,"svgNoExtraActions":true}),
+        );
+        // Verify shortcuts remain functional after focusing the Detail WebView, and that arrow
+        // category switching lands on the first unpinned record (or first pinned if only pinned exist).
+        {
+            let state = app.state::<AppState>();
+            let mut database = state.database.lock().unwrap();
+            let database = database.as_mut().ok_or("test database")?;
+            database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                id: "kind-pinned-fav".into(),
+                kind: "text".into(),
+                fingerprint: nami::clipboard::fingerprint(
+                    "text",
+                    b"Pinned favorite for arrow test",
+                ),
+                text: "Pinned favorite for arrow test".into(),
+                date: "2099-01-04T00:00:00Z".into(),
+                is_favorite: true,
+                is_pinned: true,
+                source_app: None,
+                image_path: None,
+            })?;
+            database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                id: "kind-unpinned-fav".into(),
+                kind: "text".into(),
+                fingerprint: nami::clipboard::fingerprint(
+                    "text",
+                    b"Newest unpinned favorite for arrow test",
+                ),
+                text: "Newest unpinned favorite for arrow test".into(),
+                date: "2099-01-05T00:00:00Z".into(),
+                is_favorite: true,
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+            })?;
+            database.clipboard_update("kind-files", "pin")?;
+            database.clipboard_update("kind-image-file", "pin")?;
+            database.clipboard_update("kind-multiple-files", "pin")?;
+        }
+        crate::clipboard_runtime::changed(app)?;
+        wait_records(
+            app,
+            r#"return {ready:!!document.querySelector('.clipboard-panel [data-record-id="kind-unpinned-fav"]')};"#,
+        )?;
+        on_main(app, |app| {
+            app.get_webview("translation")
+                .ok_or("translation webview")?
+                .set_focus()
+                .map_err(|_| "translation focus")?;
+            Ok(())
+        })?;
+        wait_dom(
+            app,
+            r#"
+const detail=document.querySelector('.clipboard-detail');
+if(detail&&document.activeElement!==detail)detail.focus();
+return {ready:document.hasFocus()&&!!detail&&detail.getAttribute('aria-busy')==='false'};
+"#,
+        )?;
+        // ⌘P from Detail pane toggles clipboard pin via clipboard_key_forward.
+        let pinned_before = evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"return document.querySelector('.clipboard-panel .history-pin')?.getAttribute('aria-pressed')==='true';"#,
+        )? == serde_json::json!(true);
+        let toggled_state = if pinned_before { "false" } else { "true" };
+        let restored_state = if pinned_before { "true" } else { "false" };
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail').dispatchEvent(new KeyboardEvent('keydown',{key:'p',code:'KeyP',metaKey:true,bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        wait_records(
+            app,
+            &format!(
+                r#"return {{ready:document.querySelector('.clipboard-panel .history-pin')?.getAttribute('aria-pressed')==='{toggled_state}'}};"#
+            ),
+        )?;
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail').dispatchEvent(new KeyboardEvent('keydown',{key:'p',code:'KeyP',metaKey:true,bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        wait_records(
+            app,
+            &format!(
+                r#"return {{ready:document.querySelector('.clipboard-panel .history-pin')?.getAttribute('aria-pressed')==='{restored_state}'}};"#
+            ),
+        )?;
+        // ⌘N from Detail pane opens the Note editor scoped inside .clipboard-detail-slot and Esc closes it cleanly.
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail').dispatchEvent(new KeyboardEvent('keydown',{key:'n',code:'KeyN',metaKey:true,bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        wait_dom(
+            app,
+            r#"return {ready:!!document.querySelector('.clipboard-detail-slot .clipboard-editor-layer [role=dialog]')};"#,
+        )?;
+        std::thread::sleep(Duration::from_millis(220));
+        if let Some(win) = app.get_window("translation") {
+            if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
+                save_shot("05_main_window_detail_note_modal.png", &png);
+            }
+        }
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail-slot .clipboard-editor-layer [role=dialog]')?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        wait_dom(
+            app,
+            r#"return {ready:!document.querySelector('.clipboard-detail-slot .clipboard-editor-layer')};"#,
+        )?;
+        // ArrowRight from Detail pane switches to Favorites, returns focus to clipboard list, and focuses first UNPINNED favorite.
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',code:'ArrowRight',bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        let fav_arrow = wait_records(
+            app,
+            r#"
+const fav=document.querySelector('.clipboard-panel [aria-label="Favorite clipboard records"]')?.getAttribute('aria-pressed')==='true';
+const active=document.activeElement?.closest('[data-record-id]')?.dataset.recordId??null;
+return {ready:fav&&document.hasFocus()&&active==='kind-unpinned-fav',fav,active,focused:document.hasFocus()};
+"#,
+        )?;
+        // ArrowLeft back to All -> first unpinned (kind-unpinned-fav), then ArrowLeft to Files (pinned-only -> kind-files).
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',code:'ArrowLeft',bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        let all_arrow = wait_records(
+            app,
+            r#"
+const all=document.querySelector('.clipboard-panel [aria-label="All clipboard records"]')?.getAttribute('aria-pressed')==='true';
+const active=document.activeElement?.closest('[data-record-id]')?.dataset.recordId??null;
+return {ready:all&&active==='kind-unpinned-fav',all,active};
+"#,
+        )?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',code:'ArrowLeft',bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        let files_arrow = wait_records(
+            app,
+            r#"
+const files=document.querySelector('.clipboard-panel [aria-label="File clipboard records"]')?.getAttribute('aria-pressed')==='true';
+const firstPinned=document.querySelector('.clipboard-panel .history-pinned [data-record-id]')?.dataset.recordId??null;
+const active=document.activeElement?.closest('[data-record-id]')?.dataset.recordId??null;
+return {ready:files&&!!firstPinned&&active===firstPinned,files,firstPinned,active};
+"#,
+        )?;
+        // Return to All and verify ⌘F from Detail pane focuses the search box.
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',code:'ArrowRight',bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        wait_records(
+            app,
+            r#"return {ready:document.querySelector('.clipboard-panel [aria-label="All clipboard records"]')?.getAttribute('aria-pressed')==='true'};"#,
+        )?;
+        on_main(app, |app| {
+            app.get_webview("translation")
+                .ok_or("translation webview")?
+                .set_focus()
+                .map_err(|_| "translation focus")?;
+            Ok(())
+        })?;
+        wait_dom(
+            app,
+            r#"
+const detail=document.querySelector('.clipboard-detail');
+if(detail&&document.activeElement!==detail)detail.focus();
+return {ready:document.hasFocus()&&!!detail&&detail.getAttribute('aria-busy')==='false'};
+"#,
+        )?;
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail').dispatchEvent(new KeyboardEvent('keydown',{key:'f',code:'KeyF',metaKey:true,bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        let detail_cmd_f = wait_records(
+            app,
+            r#"
+const search=document.querySelector('.clipboard-panel .history-search input');
+return {ready:document.hasFocus()&&document.activeElement===search,focused:document.hasFocus()};
+"#,
+        )?;
+        samples.push(serde_json::json!({
+            "detailShortcutsForwarded": true,
+            "favArrow": fav_arrow,
+            "allArrow": all_arrow,
+            "filesArrow": files_arrow,
+            "detailCmdF": detail_cmd_f,
+        }));
+        // Restore detail selection back to kind-image-text for subsequent Translate assertion.
+        on_main(app, |app| {
+            let state = app.state::<AppState>();
+            let mut windows = state.windows.lock().unwrap();
+            windows.records_browsing = true;
+            windows.select_clipboard_detail(Some("kind-image-text".into()));
+            drop(windows);
+            emit_state(app)
+        })?;
         records_mode(app, "clipboard")?;
         wait_records(
             app,
@@ -9002,6 +9597,11 @@ return {ready:source==='HELLO NAMI',cachedTranslationSource:source,translationAt
         samples.push(serde_json::json!({"extractedIndexedText":true,"additionalVisionCalls":0}));
         Ok(())
     })();
+    let _ = on_main(app, |_| {
+        crate::platform::test_set_app_appearance(None);
+        crate::platform::hide_enlarged_qr();
+        Ok(())
+    });
     if let Some(database) = original_database {
         *app.state::<AppState>().database.lock().unwrap() = database;
         let _ = crate::clipboard_runtime::changed(app);
@@ -9255,6 +9855,11 @@ return {attachedCopyShortcutUnhandled:true};
         samples.push(serde_json::json!({"twoStepEscape":true}));
         Ok(())
     })();
+    let _ = on_main(app, |_| {
+        crate::platform::test_set_app_appearance(None);
+        crate::platform::hide_enlarged_qr();
+        Ok(())
+    });
     if let Some(database) = original_database {
         *app.state::<AppState>().database.lock().unwrap() = database;
         let _ = crate::clipboard_runtime::changed(app);
