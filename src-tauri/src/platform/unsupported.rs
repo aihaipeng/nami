@@ -164,6 +164,7 @@ pub fn read_clipboard_filtered(
 }
 pub(crate) fn pick_excluded_app(
     _: &tauri::Window,
+    _: bool,
     _: impl FnOnce(Result<Option<crate::clipboard_preferences::ExcludedApp>, String>) + 'static,
 ) -> Result<(), String> {
     Err(UNAVAILABLE.into())

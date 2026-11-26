@@ -108,7 +108,7 @@ pub(crate) fn install_window_shortcuts(app: &AppHandle) {
                 if MONITOR.with(|slot| slot.borrow().is_some()) {
                     return event.as_ptr();
                 }
-                crate::windows::hide(&app, "settings")
+                crate::windows::request_settings_close(&app)
             } else {
                 crate::records_runtime::dismiss_records_window(&app, window.label())
             }

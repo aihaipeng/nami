@@ -388,6 +388,7 @@ pub async fn backup_import_apply(
     .await?;
 
     let _ = clipboard_runtime::changed(&app);
+    crate::tray_menu::refresh_disk_usage(&app, 0);
 
     if let Some((
         ui_locale,
@@ -420,9 +421,10 @@ pub async fn backup_import_apply(
         let sync_app = app.clone();
         let _ = on_main(&app, move |_| {
             sync_global_shortcuts(&sync_app);
+            crate::tray_menu::sync(&sync_app);
+            crate::windows::sync_settings_title(&sync_app);
         })
         .await;
-        crate::tray_menu::refresh_disk_usage(&app, 0);
 
         for label in ["translation", "clipboard", "settings"] {
             if let Some(view) = app.get_webview(label) {

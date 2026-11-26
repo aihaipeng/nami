@@ -7,14 +7,17 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Default)]
-pub(crate) struct ImageTextCache(VecDeque<(String, String)>);
+pub(crate) struct ImageTextCache {
+    ocr: VecDeque<(String, String)>,
+    qr: VecDeque<(String, Vec<String>)>,
+}
 
 impl ImageTextCache {
     fn get(&mut self, key: &str) -> Option<String> {
-        let index = self.0.iter().position(|(stored, _)| stored == key)?;
-        let entry = self.0.remove(index)?;
+        let index = self.ocr.iter().position(|(stored, _)| stored == key)?;
+        let entry = self.ocr.remove(index)?;
         let text = entry.1.clone();
-        self.0.push_back(entry);
+        self.ocr.push_back(entry);
         Some(text)
     }
 
@@ -23,13 +26,42 @@ impl ImageTextCache {
         if text.len() > BUDGET {
             return;
         }
-        self.0.retain(|(stored, _)| stored != &key);
-        while self.0.len() >= 64
-            || self.0.iter().map(|(_, text)| text.len()).sum::<usize>() + text.len() > BUDGET
+        self.ocr.retain(|(stored, _)| stored != &key);
+        while self.ocr.len() >= 64
+            || self.ocr.iter().map(|(_, text)| text.len()).sum::<usize>() + text.len() > BUDGET
         {
-            self.0.pop_front();
+            self.ocr.pop_front();
         }
-        self.0.push_back((key, text));
+        self.ocr.push_back((key, text));
+    }
+
+    fn get_qr(&mut self, key: &str) -> Option<Vec<String>> {
+        let index = self.qr.iter().position(|(stored, _)| stored == key)?;
+        let entry = self.qr.remove(index)?;
+        let codes = entry.1.clone();
+        self.qr.push_back(entry);
+        Some(codes)
+    }
+
+    fn insert_qr(&mut self, key: String, codes: Vec<String>) {
+        const BUDGET: usize = 4 * 1024 * 1024;
+        let size: usize = codes.iter().map(String::len).sum();
+        if size > BUDGET {
+            return;
+        }
+        self.qr.retain(|(stored, _)| stored != &key);
+        while self.qr.len() >= 64
+            || self
+                .qr
+                .iter()
+                .map(|(_, items)| items.iter().map(String::len).sum::<usize>())
+                .sum::<usize>()
+                + size
+                > BUDGET
+        {
+            self.qr.pop_front();
+        }
+        self.qr.push_back((key, codes));
     }
 }
 
@@ -106,7 +138,7 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
     let Some(request) = PreviewQr::begin(&state, id) else {
         return Ok(Vec::new());
     };
-    let Some(turn) = request.acquire(&state).await else {
+    let Some(mut turn) = request.acquire(&state).await else {
         return Ok(Vec::new());
     };
     let id = request.id.clone();
@@ -115,22 +147,27 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         // Keep the permit with the actual work even if the IPC waiter goes away.
-        let _turn = turn;
         let state = app.state::<AppState>();
+        if !request.is_current(&state) || record.kind != "image" {
+            return Ok(Vec::new());
+        }
+        let Ok(bytes) = image_bytes(&record, &root) else {
+            return Ok(Vec::new());
+        };
         if !request.is_current(&state) {
             return Ok(Vec::new());
         }
-        let bytes = if record.kind == "image" {
-            image_bytes(&record, &root).ok()
-        } else {
-            None
-        };
-        Ok(match bytes {
-            Some(bytes) if request.is_current(&state) => {
-                platform::detect_image_qr_codes(&bytes).unwrap_or_default()
+        let fingerprint = nami::clipboard::fingerprint("image", &bytes);
+        if let Some(cached) = turn.get_qr(&fingerprint) {
+            return Ok(cached);
+        }
+        match platform::detect_image_qr_codes(&bytes) {
+            Ok(codes) => {
+                turn.insert_qr(fingerprint, codes.clone());
+                Ok(codes)
             }
-            _ => Vec::new(),
-        })
+            Err(_) => Ok(Vec::new()),
+        }
     })
     .await
     .map_err(|_| "storage_worker".to_owned())?
@@ -259,6 +296,201 @@ async fn text(
     Ok((record, result))
 }
 
+fn is_paste_current(app: &AppHandle, operation: u64, session: u64, started_visible: bool) -> bool {
+    let state = app.state::<AppState>();
+    if state.operation.load(Ordering::SeqCst) != operation {
+        return false;
+    }
+    let regions = state.windows.lock().unwrap();
+    regions.records_session == session && (!started_visible || regions.clipboard_visible)
+}
+
+fn format_qr_paste_text(codes: Vec<String>) -> Option<String> {
+    let mut joined = Vec::new();
+    for code in codes {
+        let trimmed = code.trim();
+        if !trimmed.is_empty() && !joined.iter().any(|existing| existing == trimmed) {
+            joined.push(trimmed.to_owned());
+        }
+    }
+    (!joined.is_empty()).then(|| joined.join("\n"))
+}
+
+fn valid_existing_paths(paths: &[String]) -> Option<String> {
+    if paths.is_empty()
+        || paths.len() > nami::clipboard::MAX_FILE_COUNT
+        || paths
+            .iter()
+            .any(|path| !std::path::Path::new(path).is_absolute() || path.contains('\0'))
+    {
+        return None;
+    }
+    paths
+        .iter()
+        .all(|path| std::path::Path::new(path).exists())
+        .then(|| paths.join("\n"))
+}
+
+async fn persist_ocr_index(
+    app: &AppHandle,
+    id: String,
+    fingerprint: String,
+    text: String,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let wrote = clipboard_runtime::database(app, move |db| {
+        db.clipboard_index_image(&id, &fingerprint, &text)
+    })
+    .await?;
+    drop(_write);
+    if wrote {
+        let _ = clipboard_runtime::changed(app);
+    }
+    Ok(())
+}
+
+pub(crate) async fn extract_for_paste(
+    app: &AppHandle,
+    id: String,
+    operation: u64,
+    session: u64,
+    started_visible: bool,
+) -> Result<Option<String>, String> {
+    let (record, persisted, representation) = clipboard_runtime::database(app, move |db| {
+        let record = db.clipboard_record(&id)?;
+        if record.kind != "image" {
+            return Err("invalid_argument".into());
+        }
+        let persisted = db.clipboard_ocr_text(&id)?;
+        let representation = db.clipboard_file_representation(&id)?;
+        Ok((record, persisted, representation))
+    })
+    .await?;
+    if !platform::capabilities().image_ocr {
+        return Err("platform_unavailable".into());
+    }
+    if !is_paste_current(app, operation, session, started_visible) {
+        return Err("cancelled".into());
+    }
+    if let Some(text) = persisted.filter(|text| !text.trim().is_empty()) {
+        return Ok(Some(text));
+    }
+    let state = app.state::<AppState>();
+    let mut cache = state.vision_work.lock().await;
+    if !is_paste_current(app, operation, session, started_visible) {
+        return Err("cancelled".into());
+    }
+    let record_id = record.id.clone();
+    let persisted_now =
+        clipboard_runtime::database(app, move |db| db.clipboard_ocr_text(&record_id)).await?;
+    if let Some(text) = persisted_now
+        .as_ref()
+        .filter(|text| !text.trim().is_empty())
+    {
+        return Ok(Some(text.clone()));
+    }
+    let already_indexed_empty = persisted_now.is_some();
+    let root = clipboard_runtime::image_root(app)?;
+    let source = record.clone();
+    let (bytes, fingerprint) = tauri::async_runtime::spawn_blocking(move || {
+        image_bytes(&source, &root).map(|bytes| {
+            let fingerprint = nami::clipboard::fingerprint("image", &bytes);
+            (bytes, fingerprint)
+        })
+    })
+    .await
+    .map_err(|_| "storage_worker")??;
+    let mut bytes = Some(bytes);
+    if !already_indexed_empty {
+        let ocr_text = if let Some(text) = cache.get(&fingerprint) {
+            text
+        } else {
+            let image_data = bytes.take().unwrap();
+            let (image_data, recognized) = tauri::async_runtime::spawn_blocking(move || {
+                #[cfg(all(
+                    feature = "ui-tests",
+                    target_os = "macos",
+                    not(feature = "portable-ui")
+                ))]
+                VISION_CALLS.fetch_add(1, Ordering::SeqCst);
+                let result = platform::recognize_image_text(&image_data);
+                (image_data, result)
+            })
+            .await
+            .map_err(|_| "storage_worker")?;
+            bytes = Some(image_data);
+            let recognized = recognized?;
+            cache.insert(fingerprint.clone(), recognized.clone());
+            recognized
+        };
+        if !ocr_text.trim().is_empty() {
+            drop(cache);
+            persist_ocr_index(
+                app,
+                record.id.clone(),
+                record.fingerprint.clone(),
+                ocr_text.clone(),
+            )
+            .await?;
+            if !is_paste_current(app, operation, session, started_visible) {
+                return Err("cancelled".into());
+            }
+            return Ok(Some(ocr_text));
+        }
+    }
+    if !is_paste_current(app, operation, session, started_visible) {
+        return Err("cancelled".into());
+    }
+    let qr_codes = if let Some(cached) = cache.get_qr(&fingerprint) {
+        cached
+    } else {
+        let image_data = bytes.take().unwrap();
+        let detected = tauri::async_runtime::spawn_blocking(move || {
+            platform::detect_image_qr_codes(&image_data)
+        })
+        .await
+        .map_err(|_| "storage_worker")?;
+        match detected {
+            Ok(codes) => {
+                cache.insert_qr(fingerprint.clone(), codes.clone());
+                codes
+            }
+            Err(_) => Vec::new(),
+        }
+    };
+    drop(cache);
+    if !already_indexed_empty {
+        persist_ocr_index(
+            app,
+            record.id.clone(),
+            record.fingerprint.clone(),
+            String::new(),
+        )
+        .await?;
+    }
+    if !is_paste_current(app, operation, session, started_visible) {
+        return Err("cancelled".into());
+    }
+    if let Some(qr_text) = format_qr_paste_text(qr_codes) {
+        return Ok(Some(qr_text));
+    }
+    if let Some(representation) = representation {
+        let fallback = tauri::async_runtime::spawn_blocking(move || {
+            valid_existing_paths(&representation.paths)
+        })
+        .await
+        .map_err(|_| "storage_worker")?;
+        if !is_paste_current(app, operation, session, started_visible) {
+            return Err("cancelled".into());
+        }
+        if let Some(paths_text) = fallback {
+            return Ok(Some(paths_text));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) async fn has_text(app: &AppHandle, id: String) -> Result<bool, String> {
     text(app, id, false)
         .await
@@ -281,17 +513,37 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
     }
     let state = app.state::<AppState>();
     if action == "translate" {
-        let already_translating = {
+        let toggle_close_target = {
             let regions = state.windows.lock().unwrap();
-            regions.clipboard_visible
+            (regions.clipboard_visible
                 && regions.clipboard_translation_visible
-                && regions.clipboard_translation_record_id.as_deref() == Some(id.as_str())
+                && regions.clipboard_translation_record_id.as_deref() == Some(id.as_str()))
+            .then(|| {
+                if regions.clipboard_detail_visible {
+                    None
+                } else {
+                    Some(Some(id.clone()))
+                }
+            })
         };
-        if already_translating {
+        if let Some(return_target) = toggle_close_target {
             state.image_text_operation.fetch_add(1, Ordering::SeqCst);
             state.clipboard_side_translation.bump_revision();
             state.clipboard_translation.lock().unwrap().take();
-            on_main(app, |app| windows::close_clipboard_translation(&app)).await??;
+            on_main(app, move |app| {
+                let right_focused = matches!(
+                    windows::clipboard_workspace_focus(&app),
+                    Some(windows::ClipboardFocusPane::DetailPane)
+                );
+                windows::close_clipboard_translation(&app)?;
+                if let Some(target) = return_target {
+                    if right_focused {
+                        crate::commands::restore_record_focus(&app, target)?;
+                    }
+                }
+                Ok::<_, String>(())
+            })
+            .await??;
             return Ok(());
         }
     } else {
@@ -558,9 +810,42 @@ mod tests {
         assert!(cache.get("0").is_some());
         assert_eq!(cache.get("1"), None);
         cache.insert("large".into(), "x".repeat(4 * 1024 * 1024));
-        assert_eq!(cache.0.len(), 1);
+        assert_eq!(cache.ocr.len(), 1);
         cache.insert("too-large".into(), "x".repeat(4 * 1024 * 1024 + 1));
-        assert_eq!(cache.0.len(), 1);
+        assert_eq!(cache.ocr.len(), 1);
+    }
+
+    #[test]
+    fn qr_cache_and_paste_helpers_deduplicate_and_validate_paths() {
+        let mut cache = ImageTextCache::default();
+        cache.insert_qr("empty".into(), Vec::new());
+        assert_eq!(cache.get_qr("empty"), Some(Vec::new()));
+        cache.insert_qr("qr".into(), vec!["https://example.com".into()]);
+        assert_eq!(cache.get_qr("qr"), Some(vec!["https://example.com".into()]));
+        assert_eq!(
+            format_qr_paste_text(vec![
+                "  https://example.com  ".into(),
+                "".into(),
+                "https://example.com".into(),
+                "second".into()
+            ]),
+            Some("https://example.com\nsecond".into())
+        );
+        assert_eq!(format_qr_paste_text(vec!["   ".into()]), None);
+
+        let root = std::env::temp_dir().join(format!("nami-qr-paths-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("exists.png");
+        std::fs::write(&file, b"png").unwrap();
+        let missing = root.join("missing.png");
+        let existing_path = file.to_string_lossy().into_owned();
+        let missing_path = missing.to_string_lossy().into_owned();
+        assert_eq!(
+            valid_existing_paths(std::slice::from_ref(&existing_path)),
+            Some(existing_path.clone())
+        );
+        assert_eq!(valid_existing_paths(&[existing_path, missing_path]), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

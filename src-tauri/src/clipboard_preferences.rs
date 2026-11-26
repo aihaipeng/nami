@@ -278,9 +278,10 @@ pub async fn clipboard_excluded_app_pick(
         return Err("platform_unavailable".into());
     }
     let parent = window.window();
+    let zh = crate::tray_menu::is_zh_locale(&app.state::<AppState>().locale.lock().unwrap());
     let (sender, receiver) = tokio::sync::oneshot::channel();
     on_main(&app, move |_| {
-        platform::pick_excluded_app(&parent, move |result| {
+        platform::pick_excluded_app(&parent, zh, move |result| {
             let _ = sender.send(result);
         })
     })
