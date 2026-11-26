@@ -505,6 +505,144 @@ pub fn records_navigation_resolve(
 }
 
 #[tauri::command]
+pub fn records_editor_escape(window: Webview, app: AppHandle) -> Result<bool, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let state = app.state::<AppState>();
+    if !state.windows.lock().unwrap().records_editor_open {
+        return Ok(false);
+    }
+    let preferred_view = state.records_editor_view.lock().unwrap().clone();
+    let view = preferred_view
+        .as_deref()
+        .and_then(|label| app.get_webview(label))
+        .or_else(|| app.get_webview("clipboard"))
+        .or_else(|| app.get_webview("translation"))
+        .ok_or("window_unavailable")?;
+    view.emit("records_escape_requested", ())
+        .map_err(|_| "event_emit")?;
+    windows::focus_records_view(&app, preferred_view.as_deref())?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn clipboard_detail_qr_set(
+    window: Webview,
+    app: AppHandle,
+    active: bool,
+) -> Result<(), String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let state = app.state::<AppState>();
+    let (changed, exited_translate, exited_qr) = {
+        let mut regions = state.windows.lock().unwrap();
+        if regions.records_editor_open || state.records_dirty.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let before = (
+            regions.clipboard_detail_qr,
+            regions.clipboard_detail_ocr,
+            regions.clipboard_detail_translate,
+        );
+        let was_qr = regions.clipboard_detail_qr;
+        let exited_translate = regions.set_clipboard_detail_qr(active);
+        let after = (
+            regions.clipboard_detail_qr,
+            regions.clipboard_detail_ocr,
+            regions.clipboard_detail_translate,
+        );
+        (
+            before != after,
+            exited_translate,
+            was_qr && !regions.clipboard_detail_qr,
+        )
+    };
+    if exited_translate {
+        state.clipboard_side_translation.clear();
+        state.clipboard_translation.lock().unwrap().take();
+    }
+    if exited_qr {
+        state
+            .enlarged_preview_operation
+            .fetch_add(1, Ordering::SeqCst);
+        if platform::enlarged_qr_visible() {
+            let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
+        }
+    }
+    if changed {
+        windows::emit_state(&app)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clipboard_detail_mode_exit(window: Webview, app: AppHandle) -> Result<bool, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let state = app.state::<AppState>();
+    let (exited_translate, exited_qr) = {
+        let mut regions = state.windows.lock().unwrap();
+        if regions.records_editor_open
+            || state.records_dirty.load(Ordering::SeqCst)
+            || !regions.has_clipboard_detail_mode()
+        {
+            return Ok(false);
+        }
+        let was_qr = regions.clipboard_detail_qr;
+        let exited_translate = regions.clear_clipboard_detail_modes();
+        (exited_translate, was_qr)
+    };
+    state.image_text_operation.fetch_add(1, Ordering::SeqCst);
+    if exited_translate {
+        state.clipboard_side_translation.clear();
+        state.clipboard_translation.lock().unwrap().take();
+    }
+    if exited_qr {
+        state
+            .enlarged_preview_operation
+            .fetch_add(1, Ordering::SeqCst);
+        if platform::enlarged_qr_visible() {
+            let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
+        }
+    }
+    windows::emit_state(&app)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn clipboard_detail_mode_forget(
+    window: Webview,
+    app: AppHandle,
+    record_ids: Vec<String>,
+) -> Result<(), String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    if record_ids.len() > 64 || record_ids.iter().any(|id| id.is_empty() || id.len() > 160) {
+        return Err("invalid_argument".into());
+    }
+    if record_ids.is_empty() {
+        return Ok(());
+    }
+    let state = app.state::<AppState>();
+    let (changed, exited_translate) = {
+        let mut regions = state.windows.lock().unwrap();
+        regions.forget_clipboard_detail_translate_modes(&record_ids)
+    };
+    if exited_translate {
+        state.clipboard_side_translation.clear();
+    }
+    {
+        let mut pending = state.clipboard_translation.lock().unwrap();
+        if pending
+            .as_ref()
+            .is_some_and(|context| record_ids.iter().any(|id| id == &context.record_id))
+        {
+            pending.take();
+        }
+    }
+    if changed {
+        windows::emit_state(&app)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn clipboard_width_set(
     window: Webview,
     app: AppHandle,
@@ -513,74 +651,6 @@ pub fn clipboard_width_set(
 ) -> Result<(), String> {
     authorize(&window, &["translation", "clipboard"])?;
     windows::resize_clipboard(&app, width, initialize)
-}
-
-#[tauri::command]
-pub fn clipboard_detail_width_set(
-    window: Webview,
-    app: AppHandle,
-    width: f64,
-) -> Result<(), String> {
-    authorize(&window, &["translation", "clipboard"])?;
-    if !width.is_finite() {
-        return Err("invalid_argument".into());
-    }
-    {
-        let state = app.state::<AppState>();
-        let mut regions = state.windows.lock().unwrap();
-        if !regions.clipboard_visible {
-            return Ok(());
-        }
-        regions.set_clipboard_detail_width(width);
-    }
-    windows::emit_state(&app)
-}
-
-#[tauri::command]
-pub fn clipboard_translation_close(
-    window: Webview,
-    app: AppHandle,
-    return_focus: Option<bool>,
-) -> Result<(), String> {
-    authorize(&window, &["translation", "clipboard"])?;
-    let state = app.state::<AppState>();
-    let target = {
-        let regions = state.windows.lock().unwrap();
-        (return_focus == Some(true)
-            && regions.clipboard_visible
-            && regions.clipboard_translation_visible)
-            .then(|| {
-                if regions.clipboard_detail_visible {
-                    regions.clipboard_detail_id.clone()
-                } else {
-                    regions.clipboard_translation_record_id.clone()
-                }
-            })
-    };
-    state.image_text_operation.fetch_add(1, Ordering::SeqCst);
-    state.operation.fetch_add(1, Ordering::SeqCst);
-    state.clipboard_side_translation.clear();
-    state.clipboard_translation.lock().unwrap().take();
-    windows::close_clipboard_translation(&app)?;
-    if let Some(target) = target {
-        restore_record_focus(&app, target)?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn clipboard_translation_clear_record(window: Webview, app: AppHandle) -> Result<(), String> {
-    authorize(&window, &["translation", "clipboard"])?;
-    let changed = app
-        .state::<AppState>()
-        .windows
-        .lock()
-        .unwrap()
-        .clear_clipboard_translation_record();
-    if changed {
-        windows::emit_state(&app)?;
-    }
-    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -891,9 +961,33 @@ pub async fn clipboard_record_use(
         }
     };
     drop(write);
+    let result = deliver_pasted_keys(
+        &app,
+        target,
+        version,
+        written_at,
+        image_paste,
+        operation,
+        return_session,
+    )
+    .await?;
+    let reveal_window = !(hid_window && result.copy_status == "current");
+    reveal_failure(&app, operation, &result, reveal_window).await?;
+    Ok(result)
+}
+
+async fn deliver_pasted_keys(
+    app: &AppHandle,
+    target: platform::Target,
+    version: i64,
+    written_at: std::time::Instant,
+    image_paste: bool,
+    operation: u64,
+    return_session: Option<u64>,
+) -> Result<OperationResult, String> {
     let mut activation = None;
     for _ in 0..30 {
-        let attempt = on_main(&app, move |app| {
+        let attempt = on_main(app, move |app| {
             let state = app.state::<AppState>();
             let current = platform::clipboard_version();
             let code = if state.operation.load(Ordering::SeqCst) != operation {
@@ -929,11 +1023,7 @@ pub async fn clipboard_record_use(
         .await?;
         match attempt {
             None => tokio::time::sleep(Duration::from_millis(10)).await,
-            Some(Err(result)) => {
-                let reveal_window = !(hid_window && result.copy_status == "current");
-                reveal_failure(&app, operation, &result, reveal_window).await?;
-                return Ok(result);
-            }
+            Some(Err(result)) => return Ok(result),
             Some(Ok(PasteAttempt::Wait(delay))) => tokio::time::sleep(delay).await,
             Some(Ok(PasteAttempt::Posted(epoch))) => {
                 activation = Some(epoch);
@@ -942,22 +1032,19 @@ pub async fn clipboard_record_use(
         }
     }
     let Some(activation) = activation else {
-        let result = on_main(&app, move |_| {
+        return on_main(app, move |_| {
             OperationResult::failed(
                 "focus_timeout",
                 Some(version),
                 platform::clipboard_version(),
             )
         })
-        .await?;
-        let reveal_window = !(hid_window && result.copy_status == "current");
-        reveal_failure(&app, operation, &result, reveal_window).await?;
-        return Ok(result);
+        .await;
     };
     // The gap stays off the main thread. Keyup runs even if focus or the
     // clipboard changed while it was waiting.
     tokio::time::sleep(PASTE_KEY_GAP).await;
-    let (released, focused, current) = on_main(&app, move |_| {
+    let (released, focused, current) = on_main(app, move |_| {
         (
             platform::paste_keys_up(),
             platform::target_focused(target),
@@ -985,7 +1072,7 @@ pub async fn clipboard_record_use(
         };
         // Let the target app consume Cmd+V before reclaiming pinned panel focus.
         tokio::time::sleep(PASTE_FOCUS_RETURN_DELAY).await;
-        on_main(&app, move |app| {
+        on_main(app, move |app| {
             let state = app.state::<AppState>();
             let owns_focus = handoff.still_owned(
                 &state.windows.lock().unwrap(),
@@ -1002,8 +1089,6 @@ pub async fn clipboard_record_use(
         })
         .await?;
     }
-    let reveal_window = !(hid_window && result.copy_status == "current");
-    reveal_failure(&app, operation, &result, reveal_window).await?;
     Ok(result)
 }
 
@@ -2293,7 +2378,8 @@ fn begin_enlarged_preview_ticket(
         || !regions.clipboard_detail_visible
         || regions.standalone_translation_visible
         || regions.records_editor_open
-        || (!allow_ocr && regions.clipboard_detail_ocr)
+        || regions.clipboard_detail_translate
+        || (!allow_ocr && (regions.clipboard_detail_ocr || regions.clipboard_detail_qr))
     {
         return None;
     }
@@ -2322,9 +2408,10 @@ fn is_enlarged_preview_ticket_current(app: &AppHandle, ticket: &EnlargedPreviewT
         && regions.clipboard_detail_visible
         && !regions.standalone_translation_visible
         && !regions.records_editor_open
+        && !regions.clipboard_detail_translate
         && regions.records_session == ticket.session
         && regions.clipboard_detail_id == ticket.record_id
-        && (ticket.allow_ocr || !regions.clipboard_detail_ocr)
+        && (ticket.allow_ocr || (!regions.clipboard_detail_ocr && !regions.clipboard_detail_qr))
 }
 
 fn should_blur_host_on_enlarged_dismiss(
@@ -2660,6 +2747,131 @@ pub async fn clipboard_text_copy(
 }
 
 #[tauri::command]
+pub async fn clipboard_text_paste(
+    window: Webview,
+    app: AppHandle,
+    text: String,
+    source_record_id: Option<String>,
+) -> Result<OperationResult, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let caps = platform::capabilities();
+    if !caps.auto_paste || !caps.clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    if text.is_empty() || text.contains('\0') || text.len() > nami::clipboard::MAX_TEXT_BYTES {
+        return Err("invalid_argument".into());
+    }
+    if source_record_id
+        .as_deref()
+        .is_some_and(|id| id.is_empty() || id.len() > 160)
+    {
+        return Err("invalid_argument".into());
+    }
+    let operation = on_main(&app, |app| {
+        let state = app.state::<AppState>();
+        let operation = state.operation.fetch_add(1, Ordering::SeqCst) + 1;
+        state.image_text_operation.fetch_add(1, Ordering::SeqCst);
+        operation
+    })
+    .await?;
+    let state = app.state::<AppState>();
+    let write = state.clipboard_writes.lock().await;
+    let payload = platform::ClipboardPayload::Text(text);
+    let initial = on_main(&app, move |app| {
+        let state = app.state::<AppState>();
+        if state.operation.load(Ordering::SeqCst) != operation {
+            return Err(OperationResult::failed(
+                "cancelled",
+                None,
+                platform::clipboard_version(),
+            ));
+        }
+        // Fail silently without modifying the clipboard, hiding the window, or promoting
+        // the source record whenever auto-paste cannot be delivered to a live target.
+        let Some(target) = *state.target.lock().unwrap() else {
+            return Err(OperationResult::failed(
+                "target_unavailable",
+                None,
+                platform::clipboard_version(),
+            ));
+        };
+        if !platform::accessibility() {
+            return Err(OperationResult::failed(
+                "permission_required",
+                None,
+                platform::clipboard_version(),
+            ));
+        }
+        if !platform::target_alive(target) {
+            return Err(OperationResult::failed(
+                "target_unavailable",
+                None,
+                platform::clipboard_version(),
+            ));
+        }
+        let version = match platform::write_clipboard(&payload) {
+            Ok(version) => version,
+            Err((code, version)) => {
+                return Err(OperationResult::failed(
+                    code,
+                    version,
+                    platform::clipboard_version(),
+                ));
+            }
+        };
+        state.clipboard_version.store(version, Ordering::SeqCst);
+        let written_at = std::time::Instant::now();
+        let return_session = if platform::capabilities().native_history
+            && window.window().is_focused().unwrap_or(false)
+        {
+            pinned_clipboard_session(&state.windows.lock().unwrap())
+        } else {
+            None
+        };
+        if !state.windows.lock().unwrap().clipboard_pinned {
+            let _ = windows::hide_after_clipboard_use(&app);
+        }
+        if !platform::activate(target) {
+            return Err(OperationResult::failed(
+                "target_unavailable",
+                Some(version),
+                platform::clipboard_version(),
+            ));
+        }
+        Ok((target, version, written_at, return_session))
+    })
+    .await?;
+    let (target, version, written_at, return_session) = match initial {
+        Ok(values) => {
+            if let Some(record_id) = source_record_id {
+                let _ = promote_pasted_record(&app, record_id).await;
+            }
+            values
+        }
+        Err(result) => {
+            if result.copy_status == "current" {
+                if let Some(record_id) = source_record_id {
+                    let _ = promote_pasted_record(&app, record_id).await;
+                }
+            }
+            drop(write);
+            return Ok(result);
+        }
+    };
+    drop(write);
+    deliver_pasted_keys(
+        &app,
+        target,
+        version,
+        written_at,
+        false,
+        operation,
+        return_session,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn clipboard_open_url(
     window: Webview,
     app: AppHandle,
@@ -2758,7 +2970,7 @@ pub async fn clipboard_record_process(
     app.state::<AppState>()
         .operation
         .fetch_add(1, Ordering::SeqCst);
-    if action == "ocr" {
+    if action == "ocr" || action == "translate" {
         app.state::<AppState>()
             .enlarged_preview_operation
             .fetch_add(1, Ordering::SeqCst);
@@ -2794,34 +3006,55 @@ pub async fn clipboard_record_update(
     let _write = state.clipboard_writes.lock().await;
     let root = crate::clipboard_runtime::image_root(&app)?;
     let deleting = action == "delete";
-    let deleted_id = deleting.then(|| record_id.clone());
-    crate::clipboard_runtime::database(&app, move |database| {
+    let invalidated_id = crate::clipboard_runtime::database(&app, move |database| {
         if action == "edit" {
+            let text_changed = text.as_deref().is_some_and(|next| {
+                database
+                    .clipboard_record(&record_id)
+                    .ok()
+                    .is_some_and(|existing| existing.kind == "text" && existing.text != next)
+            });
             database.clipboard_edit(
                 &record_id,
                 title.as_deref().ok_or("invalid_argument")?,
                 text.as_deref(),
             )?;
+            Ok(text_changed.then_some(record_id))
         } else {
             if title.is_some() || text.is_some() {
                 return Err("invalid_argument".into());
             }
             database.clipboard_update(&record_id, &action)?;
+            Ok((action == "delete").then_some(record_id))
         }
-        Ok(())
     })
     .await?;
-    if let Some(deleted_id) = deleted_id {
-        let cleared = {
+    if let Some(invalidated_id) = invalidated_id {
+        let (active_changed, exited_translate, exited_qr) = {
             let mut regions = state.windows.lock().unwrap();
-            if regions.clipboard_translation_record_id.as_deref() == Some(deleted_id.as_str()) {
-                regions.clipboard_translation_record_id = None;
-                true
-            } else {
-                false
-            }
+            regions.forget_clipboard_detail_mode(&invalidated_id)
         };
-        if cleared {
+        if exited_translate {
+            state.clipboard_side_translation.clear();
+            state.clipboard_translation.lock().unwrap().take();
+        } else {
+            let mut pending = state.clipboard_translation.lock().unwrap();
+            if pending
+                .as_ref()
+                .is_some_and(|context| context.record_id == invalidated_id)
+            {
+                pending.take();
+            }
+        }
+        if exited_qr {
+            state
+                .enlarged_preview_operation
+                .fetch_add(1, Ordering::SeqCst);
+            if platform::enlarged_qr_visible() {
+                let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
+            }
+        }
+        if active_changed {
             let _ = on_main(&app, |app| windows::emit_state(&app)).await;
         }
     }
