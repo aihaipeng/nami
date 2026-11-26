@@ -1938,12 +1938,18 @@ pub async fn clipboard_record_detail(
             if detail.kind == "image" && platform::capabilities().image_ocr {
                 let state = status_app.state::<AppState>();
                 let jobs = state.image_index_jobs.lock().unwrap();
-                detail.image_index_status =
-                    Some(match database.clipboard_ocr_text(&record_id)? {
-                        Some(text) if text.trim().is_empty() => "empty",
-                        Some(_) => "indexed",
-                        None => jobs.status(&record_id),
-                    });
+                match database.clipboard_ocr_text(&record_id)? {
+                    Some(text) if text.trim().is_empty() => {
+                        detail.image_index_status = Some("empty");
+                    }
+                    Some(text) => {
+                        detail.image_index_status = Some("indexed");
+                        detail.ocr_text = Some(text);
+                    }
+                    None => {
+                        detail.image_index_status = Some(jobs.status(&record_id));
+                    }
+                }
             }
             let representation = database.clipboard_file_representation(&record_id)?;
             let measure_files = representation.is_none();

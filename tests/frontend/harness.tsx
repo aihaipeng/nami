@@ -124,7 +124,9 @@ beforeEach(() => {
       const browsing = (args as { browsing?: boolean }).browsing;
       if (browsing !== undefined) bridge.snapshot.window.recordsBrowsing = browsing;
       else if (bridge.snapshot.window.recordsBrowsing === false) return;
-      bridge.snapshot.window.clipboardDetailId = (args as { recordId: string | null }).recordId;
+      const nextId = (args as { recordId: string | null }).recordId;
+      if (bridge.snapshot.window.clipboardDetailId !== nextId) bridge.snapshot.window.clipboardDetailOcr = false;
+      bridge.snapshot.window.clipboardDetailId = nextId;
       deliver('window_state', structuredClone(bridge.snapshot.window));
     }
     if (name === 'records_editor_set' && (args as { open?: boolean }).open !== undefined) {
@@ -139,6 +141,7 @@ beforeEach(() => {
       state.clipboardVisible = true;
       state.standaloneTranslationVisible = false;
       state.clipboardDetailVisible = !state.clipboardDetailVisible || Boolean(recordId && state.clipboardDetailId !== recordId);
+      state.clipboardDetailOcr = false;
       if (recordId) state.clipboardDetailId = recordId;
       state.clipboardExtent = state.clipboardWidth;
       state.rightExtent = rightExtentFor(state);

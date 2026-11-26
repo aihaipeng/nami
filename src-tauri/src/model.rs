@@ -177,6 +177,9 @@ pub const STANDALONE_TRANSLATION_DUAL_MIN_WIDTH: f64 = 700.0;
 pub struct WindowState {
     pub records_browsing: bool,
     pub clipboard_detail_id: Option<String>,
+    pub clipboard_detail_ocr: bool,
+    #[serde(skip)]
+    pub detail_selection_revision: u64,
     #[serde(skip)]
     pub preview_qr_revision: u64,
     pub clipboard_translation_record_id: Option<String>,
@@ -215,6 +218,8 @@ impl Default for WindowState {
         Self {
             records_browsing: true,
             clipboard_detail_id: None,
+            clipboard_detail_ocr: false,
+            detail_selection_revision: 0,
             preview_qr_revision: 0,
             clipboard_translation_record_id: None,
             records_editor_open: false,
@@ -329,6 +334,8 @@ impl WindowState {
     pub fn select_clipboard_detail(&mut self, id: Option<String>) {
         if self.clipboard_detail_id != id {
             self.clipboard_detail_id = id;
+            self.clipboard_detail_ocr = false;
+            self.detail_selection_revision = self.detail_selection_revision.wrapping_add(1);
             self.invalidate_preview_qr();
         }
     }
@@ -336,8 +343,26 @@ impl WindowState {
     fn set_clipboard_detail_visible(&mut self, visible: bool) {
         if self.clipboard_detail_visible != visible {
             self.clipboard_detail_visible = visible;
+            if !visible {
+                self.clipboard_detail_ocr = false;
+            }
+            self.detail_selection_revision = self.detail_selection_revision.wrapping_add(1);
             self.invalidate_preview_qr();
         }
+    }
+
+    pub fn open_clipboard_ocr(&mut self, record_id: String) {
+        self.standalone_translation_visible = false;
+        self.clipboard_visible = true;
+        self.records_browsing = true;
+        self.select_clipboard_detail(Some(record_id));
+        self.set_clipboard_detail_visible(true);
+        self.clipboard_detail_width = self.clipboard_detail_width.max(CLIPBOARD_DETAIL_MIN_WIDTH);
+        self.clipboard_detail_ocr = true;
+    }
+
+    pub fn close_clipboard_ocr(&mut self) {
+        self.clipboard_detail_ocr = false;
     }
 
     pub fn toggle_clipboard_details(&mut self) {
@@ -820,5 +845,41 @@ mod tests {
             compute_window_origin(WindowPositionMode::Cursor, 400.0, 500.0, anchor),
             Some(ScreenPoint { x: 400.0, y: 192.0 })
         );
+    }
+
+    #[test]
+    fn clipboard_detail_ocr_opens_toggles_and_resets_on_navigation_or_dismiss() {
+        let mut state = WindowState::default();
+        state.show_clipboard();
+        state.open_clipboard_ocr("img-1".into());
+        assert!(state.clipboard_visible);
+        assert!(state.clipboard_detail_visible);
+        assert!(state.clipboard_detail_ocr);
+        assert_eq!(state.clipboard_detail_id.as_deref(), Some("img-1"));
+        let rev_after_open = state.detail_selection_revision;
+
+        state.close_clipboard_ocr();
+        assert!(state.clipboard_detail_visible);
+        assert!(!state.clipboard_detail_ocr);
+        assert_eq!(state.clipboard_detail_id.as_deref(), Some("img-1"));
+        assert_eq!(state.detail_selection_revision, rev_after_open);
+
+        state.open_clipboard_ocr("img-1".into());
+        assert!(state.clipboard_detail_ocr);
+        state.select_clipboard_detail(Some("other".into()));
+        assert!(!state.clipboard_detail_ocr);
+        assert_eq!(state.clipboard_detail_id.as_deref(), Some("other"));
+        assert_ne!(state.detail_selection_revision, rev_after_open);
+
+        state.open_clipboard_ocr("img-1".into());
+        assert!(state.clipboard_detail_ocr);
+        state.toggle_clipboard_details();
+        assert!(!state.clipboard_detail_visible);
+        assert!(!state.clipboard_detail_ocr);
+
+        state.open_clipboard_ocr("img-1".into());
+        state.dismiss();
+        assert!(!state.clipboard_detail_visible);
+        assert!(!state.clipboard_detail_ocr);
     }
 }

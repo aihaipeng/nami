@@ -11,7 +11,7 @@ import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { RecordToolbar } from '../shared/RecordToolbar';
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
 import { useRecordBrowser } from '../shared/useRecordBrowser';
-import { historyPreview, historyScrollTarget } from '../shared/recordPreview';
+import { historyPreview } from '../shared/recordPreview';
 import { cn } from '../lib/utils';
 import { RecordHeading } from '../shared/RecordHeading';
 import { RecordActions } from '../shared/RecordActions';
@@ -55,8 +55,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const [textless, setTextless] = useState<ReadonlySet<string>>(() => new Set());
   const operation = useRef(0);
   const processingRevision = useRef(0);
-  const reveal = useRef<string | null>(null);
-  const revealContext = useRef({ browsing: true });
   const mounted = useRef(true);
   const refocus = useRef<{ id: string; previous: HTMLElement; neighbor?: string } | null>(null);
   const editorReturn = useRef<string | null>(null);
@@ -268,47 +266,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     return () => { disposed = true; void remove.then((unlisten) => unlisten()).catch(() => {}); };
   }, [native]);
 
-  revealContext.current = { browsing: snapshot.window.recordsBrowsing !== false };
   function previewRecord(id: string, explicit = false) {
     if (!explicit && snapshot.window.recordsBrowsing === false) return;
     if (!snapshot.window.clipboardDetailVisible || !explicit && snapshot.window.clipboardDetailId === id || editing) return;
     void command('clipboard_details_select', { recordId: id, ...(explicit ? { browsing: true } : {}) });
   }
   useEffect(() => {
-    if (!native) return;
-    let disposed = false;
-    const remove = listen<string>('clipboard_text_created', ({ payload }) => {
-      if (disposed || !payload || revealContext.current.browsing) return;
-      reveal.current = payload;
-      setKindFilter(null); setFavoritesOnly(false); setQuery('');
-      list.current?.scrollTo(0, 0);
-      clipboard.resetFilters({ query: '', favoritesOnly: false, kind: null });
-    });
-    return () => { disposed = true; void remove.then((unlisten) => unlisten()).catch(() => {}); };
-  }, [native, clipboard.resetFilters, setFavoritesOnly, setQuery]);
-  useEffect(() => {
-    const id = reveal.current;
-    if (snapshot.window.recordsBrowsing) { reveal.current = null; return; }
-    if (!active || !id || query || favoritesOnly || kindFilter || clipboard.loading || !clipboard.displayReady) return;
-    if (!records.some((record) => record.id === id)) { reveal.current = null; return; }
-    reveal.current = null;
-    setSelected(id);
-    if (document.activeElement?.closest('.clipboard-panel .history-row')) rowRefs.current.get(id)?.focus({ preventScroll: true });
-    scrollToRecord(id);
-  }, [active, records, query, favoritesOnly, kindFilter, clipboard.loading, clipboard.displayReady, snapshot.window.recordsBrowsing]);
-  function scrollToRecord(id: string) {
-    const element = rowRefs.current.get(id)?.closest<HTMLElement>('.history-row');
-    const scroller = element?.closest<HTMLElement>('.history-list');
-    if (element && scroller) {
-      const bounds = scroller.getBoundingClientRect();
-      const top = historyScrollTarget(scroller.scrollTop, { top: bounds.top, bottom: bounds.bottom }, element.getBoundingClientRect());
-      if (top !== null) scroller.scrollTo({ top, behavior: 'instant' });
-      return;
-    }
-    listHandle.current?.scrollToId(id, 'instant');
-  }
-  useEffect(() => {
-    if (!active || !snapshot.window.clipboardDetailVisible || clipboard.loading || !clipboard.displayReady || reveal.current) return;
+    if (!active || !snapshot.window.clipboardDetailVisible || clipboard.loading || !clipboard.displayReady) return;
     if (snapshot.window.clipboardDetailId && records.some(({ id }) => id === snapshot.window.clipboardDetailId)) return;
     if ((first?.id ?? null) !== (snapshot.window.clipboardDetailId ?? null)) void command('clipboard_details_select', { recordId: first?.id ?? null });
   }, [active, snapshot.window.clipboardDetailVisible, snapshot.window.clipboardDetailId, records, clipboard.loading, clipboard.displayReady, first, command]);
@@ -716,10 +680,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       record.title ? `Note: ${record.title}` : null,
       record.isPinned ? 'Pinned' : null,
       record.isFavorite ? 'Favorite' : null,
-      record.imageTextMatch ? t('clipboardImageTextMatch') : null,
     ].filter(Boolean).join(', ') || undefined;
     const translating = snapshot.window.clipboardTranslationVisible && snapshot.window.clipboardTranslationRecordId === record.id;
-    return <article data-record-target={active && clipboard.displayReady && visibleIds.has(record.id) && (menu?.id ?? selected) === record.id || undefined} data-translating={translating || undefined} data-keyboard-current={keyboardCurrent || undefined} onFocus={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) { setSelected(record.id); previewRecord(record.id); } }} data-note-revealed={record.title ? revealed === record.id : undefined} onMouseEnter={() => { if (record.title) setRevealed(record.id); }} onPointerEnter={pointerEnteredRow} onMouseDown={() => { cancelHoverPreview(); suppressedHoverRow.current = record.id; }} onMouseMove={(event) => {
+    const ocrActive = Boolean(snapshot.window.clipboardDetailVisible && snapshot.window.clipboardDetailOcr && snapshot.window.clipboardDetailId === record.id);
+    return <article data-record-target={active && clipboard.displayReady && visibleIds.has(record.id) && (menu?.id ?? selected) === record.id || undefined} data-translating={translating || undefined} data-ocr-active={ocrActive || undefined} data-keyboard-current={keyboardCurrent || undefined} onFocus={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) { setSelected(record.id); previewRecord(record.id); } }} data-note-revealed={record.title ? revealed === record.id : undefined} onMouseEnter={() => { if (record.title) setRevealed(record.id); }} onPointerEnter={pointerEnteredRow} onMouseDown={() => { cancelHoverPreview(); suppressedHoverRow.current = record.id; }} onMouseMove={(event) => {
       if (!active || editing || menu || !clipboard.displayReady || !visibleIds.has(record.id)) return;
       const overActions = event.target instanceof Element && Boolean(event.target.closest('.history-row-actions'));
       if (targetOnMouseMove(event, () => { setSelected(record.id); previewRecord(record.id); })) {
@@ -735,10 +699,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       <button type="button" tabIndex={tabbable ? 0 : -1} ref={(element) => { if (element) rowRefs.current.set(record.id, element); else rowRefs.current.delete(record.id); }} className="history-row-select" draggable={native && snapshot.capabilities.clipboardDrag && !editing && !menu} onDragStart={(event) => { if (!native || !snapshot.capabilities.clipboardDrag || editing || menu) return; cancelHoverPreview(); event.preventDefault(); void dragRecord(record.id); }} aria-label={`${t('clipboard')}: ${record.text || kind}`} aria-description={description} aria-keyshortcuts={quickHint ? `Meta+${quickHint}` : undefined} aria-current={keyboardCurrent || undefined} aria-pressed={selection === record.id} aria-haspopup="menu" onClick={() => { previewRecord(record.id, true); void useRecord(record.id, 'activate'); }}>
         <RecordHeading date={record.date} label={kind} sourceApp={record.sourceApp} quickPasteHint={quickHint} />
         {record.title ? <ClipboardNotePreview record={record} revealed={revealed === record.id} native={native} media={media} /> : media ? media : <ClipboardTextPreview text={historyPreview(record.text)} className="history-preview history-text-preview" />}
-        {record.imageTextMatch && <span className="clipboard-search-match">{t('clipboardImageTextMatch')}</span>}
       </button>
       <RecordActions recordId={record.id} tabIndex={-1} allowMarkedDelete t={t} native={native} favorite={record.isFavorite} pinned={record.isPinned} deleteLabel={t('deleteClipboard')}
-        busy={processing !== null} translateActive={translating} onTranslate={canTranslate ? () => processRecord(record.id, 'translate') : undefined} onOcr={canOcr ? () => processRecord(record.id, 'ocr') : undefined}
+        busy={processing !== null} translateActive={translating} ocrActive={ocrActive} onTranslate={canTranslate ? () => processRecord(record.id, 'translate') : undefined} onOcr={canOcr ? () => processRecord(record.id, 'ocr') : undefined}
         onUpdate={(action) => updateRecord(record, action)} />
     </article>;
   }

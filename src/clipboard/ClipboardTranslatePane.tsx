@@ -512,7 +512,6 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
               <span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>
               {languagePackAction(serviceError)}{retryAfterDownload}{serviceError && !partial && retryElsewhere}
             </div>}
-            {!activeResult && !activePartialError && !taskStatus && !translating && <div className="clipboard-translate-empty">{t('resultEmpty')}</div>}
           </div>}
       </HistoryList>
     </div>
