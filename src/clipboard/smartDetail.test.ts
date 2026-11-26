@@ -309,7 +309,9 @@ describe('smartDetail', () => {
       kind: 'imageData',
       sourceKind: 'data-uri',
       format: 'PNG',
+      extension: 'png',
       src: 'data:image/png;base64,iVBORw0KGgo=',
+      rawBase64: 'iVBORw0KGgo=',
       estimatedBytes: 8,
     });
 
@@ -318,6 +320,8 @@ describe('smartDetail', () => {
     expect(svgUri?.kind).toBe('imageData');
     if (svgUri?.kind === 'imageData') {
       expect(svgUri.format).toBe('SVG');
+      expect(svgUri.extension).toBe('svg');
+      expect(svgUri.svgText).toContain('xmlns="http://www.w3.org/2000/svg"');
       expect(decodeURIComponent(svgUri.src)).toContain('xmlns="http://www.w3.org/2000/svg"');
     }
 

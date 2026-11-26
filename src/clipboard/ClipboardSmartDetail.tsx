@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { CircleCheck, Copy, Download, ExternalLink, FolderOpen, ScanQrCode } from 'lucide-react';
 import type { Translate } from '../shared/i18n';
 import { useActionDone } from '../shared/useActionDone';
@@ -417,31 +417,49 @@ export function ClipboardImageDataBar({ imageData, mode, onModeChange, dimension
   </div>;
 }
 
-export function ClipboardImageDataPreview({ imageData, onDimensions, t }: {
+export function ClipboardImageDataPreview({
+  imageData,
+  canEnlarge = false,
+  onEnlarge,
+  onDimensions,
+  t,
+}: {
   imageData: SmartImageData;
+  canEnlarge?: boolean;
+  onEnlarge?: (img: HTMLImageElement | null) => Promise<boolean>;
   onDimensions?: (dims: { width: number; height: number } | null) => void;
   t: Translate;
 }) {
   const [failed, setFailed] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
   useEffect(() => { setFailed(false); }, [imageData.src]);
+  const enlargeable = !failed && canEnlarge && Boolean(onEnlarge);
+  const imgEl = <img
+    ref={imgRef}
+    className="clipboard-smart-image-img"
+    src={imageData.src}
+    alt={`${imageData.format} ${t('clipboardImagePreview')}`}
+    onLoad={(event) => {
+      const { naturalWidth, naturalHeight } = event.currentTarget;
+      onDimensions?.(naturalWidth > 0 && naturalHeight > 0 ? { width: naturalWidth, height: naturalHeight } : null);
+    }}
+    onError={() => {
+      setFailed(true);
+      onDimensions?.(null);
+    }}
+  />;
   return <div className="clipboard-smart-card clipboard-smart-image-card" data-tauri-drag-region="false">
     {failed
       ? <div className="clipboard-smart-image-error">{t('clipboardImagePreviewError')}</div>
-      : <div className="clipboard-smart-image-stage">
-        <img
-          className="clipboard-smart-image-img"
-          src={imageData.src}
-          alt={`${imageData.format} ${t('clipboardImagePreview')}`}
-          onLoad={(event) => {
-            const { naturalWidth, naturalHeight } = event.currentTarget;
-            onDimensions?.(naturalWidth > 0 && naturalHeight > 0 ? { width: naturalWidth, height: naturalHeight } : null);
-          }}
-          onError={() => {
-            setFailed(true);
-            onDimensions?.(null);
-          }}
-        />
-      </div>}
+      : enlargeable
+        ? <button
+          type="button"
+          className="clipboard-smart-image-stage clipboard-smart-image-trigger"
+          aria-label={t('clipboardImageEnlarge')}
+          onClick={() => { void onEnlarge!(imgRef.current); }}>
+          {imgEl}
+        </button>
+        : <div className="clipboard-smart-image-stage">{imgEl}</div>}
   </div>;
 }
 
