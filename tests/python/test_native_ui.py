@@ -15,7 +15,7 @@ import pytest
 from test_cross_app_fixture import build_cross_app_fixture
 
 ROOT = Path(__file__).resolve().parents[2]
-CASE_NAMES = {'clipboard-actions': 'clipboard action timing', 'clipboard-editor': 'clipboard editor layout', 'clipboard-media': 'clipboard media layout', 'clipboard-kind-text': 'clipboard kind filters and text actions', 'clipboard-translate': 'clipboard attached translate pane and 3-pane geometry', 'unified-records': 'unified records panel', 'records-geometry': 'records geometry', 'records-open': 'records open and reopen readiness', 'selection-open': 'selection empty summon and clipboard protection'}
+CASE_NAMES = {'clipboard-actions': 'clipboard action timing', 'clipboard-editor': 'clipboard editor layout', 'clipboard-media': 'clipboard media layout', 'clipboard-kind-text': 'clipboard kind filters and text actions', 'clipboard-translate': 'clipboard detail translate view', 'unified-records': 'unified records panel', 'records-geometry': 'records geometry', 'records-open': 'records open and reopen readiness', 'selection-open': 'selection empty summon and clipboard protection'}
 CASE_NAMES['record-display-shortcuts'] = 'record previews and macOS window shortcuts'
 CASE_NAMES['clipboard-quick-paste'] = 'scoped numbered clipboard paste'
 CASE_NAMES['clipboard-menu-paste'] = 'clipboard menu formats and file reveal'

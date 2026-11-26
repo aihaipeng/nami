@@ -386,7 +386,7 @@ fn reset(app: &AppHandle, clipboard: f64, right: f64) -> Result<(), String> {
         standalone_translation_visible: false,
         clipboard_visible: true,
         clipboard_detail_visible: true,
-        clipboard_translation_visible: false,
+        clipboard_detail_translate: false,
         clipboard_pinned: true,
         translation_pinned: true,
         clipboard_width: clipboard,
@@ -442,7 +442,7 @@ fn reset_standalone(app: &AppHandle, translation: f64) -> Result<(), String> {
         standalone_translation_visible: true,
         clipboard_visible: false,
         clipboard_detail_visible: false,
-        clipboard_translation_visible: false,
+        clipboard_detail_translate: false,
         clipboard_pinned: true,
         translation_pinned: true,
         translation_width: translation,
@@ -1360,7 +1360,7 @@ fn run_native_chrome_geometry(app: &AppHandle) -> DomCase {
                     state.standalone_translation_visible = false;
                     state.clipboard_visible = true;
                     state.clipboard_detail_visible = false;
-                    state.clipboard_translation_visible = false;
+                    state.clipboard_detail_translate = false;
                     state.clipboard_width = width;
                     state.clipboard_extent = width;
                 }
@@ -4696,7 +4696,7 @@ input.dispatchEvent(new Event('input',{bubbles:true}));return true;
 fn records_open_runtime_state(app: &AppHandle) -> serde_json::Value {
     let state = app.state::<AppState>();
     let regions = state.windows.lock().unwrap();
-    serde_json::json!({"clipboardVisible":regions.clipboard_visible,"standaloneTranslationVisible":regions.standalone_translation_visible,"clipboardDetailVisible":regions.clipboard_detail_visible,"clipboardTranslationVisible":regions.clipboard_translation_visible,"recordsSession":regions.records_session,
+    serde_json::json!({"clipboardVisible":regions.clipboard_visible,"standaloneTranslationVisible":regions.standalone_translation_visible,"clipboardDetailVisible":regions.clipboard_detail_visible,"clipboardDetailTranslate":regions.clipboard_detail_translate,"recordsSession":regions.records_session,
         "captureEnabled":state.clipboard_enabled.load(Ordering::SeqCst),"clipboardVersion":state.clipboard_version.load(Ordering::SeqCst),"operation":state.operation.load(Ordering::SeqCst),
         "hasTarget":state.target.lock().unwrap().is_some(),"hasSelection":state.selection.lock().unwrap().is_some(),"selectionBusy":state.selection_busy.load(Ordering::SeqCst),"hasSelectionOrigin":state.selection_origin.lock().unwrap().is_some()})
 }
@@ -5295,17 +5295,16 @@ fn run_clipboard_translate_shortcut(app: &AppHandle) -> DomCase {
         };
         command_t()?;
         samples.push(wait_dom(app, r#"
-const pane=document.querySelector('.clipboard-translate-pane');return {ready:!!pane&&pane.textContent.includes('Synthetic translation en'),action:'Command-T translated the clipboard record in attached pane'};
+const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.textContent.includes('Synthetic translation en'),action:'Command-T translated the clipboard record in detail card'};
 "#)?);
         samples.push(wait_records(app, r#"
 const row=document.querySelector('.clipboard-panel [data-record-id="translate-hotkey"]');
 const translate=row?.querySelector('[aria-label="Translate"]');
-return {ready:row?.dataset.translating==='true'&&translate?.getAttribute('aria-pressed')==='true',action:'Clipboard row marks active attached translation',record:row?.dataset.recordId,pressed:translate?.getAttribute('aria-pressed')};
+return {ready:!!row&&!!translate&&row.dataset.translating===undefined&&translate.getAttribute('aria-pressed')===null&&!translate.classList.contains('record-active'),action:'Clipboard row stays stateless during active detail translation',record:row?.dataset.recordId};
 "#)?);
         // Clicking/focusing the Detail pane must still route Command-T to clipboard translation.
         on_main(app, |app| {
             close_clipboard_translation(app)?;
-            toggle_record_details(app, Some("translate-hotkey".into()))?;
             app.get_webview("translation")
                 .ok_or("translation webview")?
                 .set_focus()
@@ -5317,14 +5316,14 @@ return {ready:row?.dataset.translating==='true'&&translate?.getAttribute('aria-p
             r#"
 const detail=document.querySelector('.clipboard-detail');
 if(detail&&document.activeElement!==detail)detail.focus();
-return {ready:document.hasFocus()&&!!detail&&!document.querySelector('.clipboard-translate-pane')};
+return {ready:document.hasFocus()&&!!detail&&detail.dataset.translateView!=='true'};
 "#,
         )?;
         command_t()?;
         samples.push(wait_dom(app, r#"
-const pane=document.querySelector('.clipboard-translate-pane');return {ready:!!pane&&pane.textContent.includes('Synthetic translation en'),action:'Command-T with detail pane focused translated clipboard record'};
+const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.textContent.includes('Synthetic translation en'),action:'Command-T with detail pane focused translated clipboard record'};
 "#)?);
-        // Close detail pane so only attached translate pane stays visible, then verify global fallback.
+        // Close detail pane so right pane is hidden, then verify global Command-T fallback.
         on_main(app, |app| {
             toggle_record_details(app, None)?;
             app.state::<AppState>()
@@ -5723,7 +5722,7 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
         )?;
         press(17, CMD, "t", "t")?;
         samples.push(wait_dom(app, r#"
-const pane=document.querySelector('.clipboard-translate-pane'),source=pane?.querySelector('[data-tab=source]');
+const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),source=pane?.querySelector('[data-tab=source]');
 if(source&&source.getAttribute('aria-pressed')!=='true'){source.click();return {ready:false};}
 return {ready:pane?.querySelector('.clipboard-detail-text')?.textContent==='Synthetic shortcut smoke keep',action:'Translate'};
 "#)?);
@@ -8695,8 +8694,7 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
             let state = app.state::<AppState>();
             let mut windows = state.windows.lock().unwrap();
             windows.clipboard_detail_visible = false;
-            windows.clipboard_translation_visible = false;
-            windows.clipboard_translation_record_id = None;
+            windows.clipboard_detail_translate = false;
             drop(windows);
             apply_translation(app)
         })?;
@@ -8706,33 +8704,26 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
             "clipboard",
             r#"document.querySelector('.clipboard-panel [data-record-id="kind-image-text"] [aria-label="Translate"]').click();return true;"#,
         )?;
-        samples.push(wait_dom(app, r#"const pane=document.querySelector('.clipboard-translate-pane'),error=pane?.querySelector('[role=alert]')?.textContent;return {ready:!!pane&&error==='translation_network_disabled_in_tests',error};"#)?);
-        let before_hover = app
-            .state::<AppState>()
-            .clipboard_side_translation
-            .revision
-            .load(Ordering::SeqCst);
-        evaluate_view_dom(app, "clipboard", "document.querySelector('.clipboard-panel [data-record-id=\"kind-text-ordinary\"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));return true;")?;
-        wait_records(app, "return {ready:true};")?;
-        let after_hover = wait_dom(
+        samples.push(wait_dom(app, r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),error=pane?.querySelector('[role=alert]')?.textContent;return {ready:!!pane&&error==='translation_network_disabled_in_tests',error};"#)?);
+        let source_sample = wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-translate-pane'),source=pane?.querySelector('[data-tab=source]');if(source&&source.getAttribute('aria-pressed')!=='true'){source.click();return {ready:false};}const text=pane?.querySelector('.clipboard-detail-text')?.textContent;return {ready:!!text,text};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),source=pane?.querySelector('[data-tab=source]');if(source&&source.getAttribute('aria-pressed')!=='true'){source.click();return {ready:false};}const text=pane?.querySelector('.clipboard-detail-text')?.textContent;return {ready:!!text,text};"#,
         )?;
-        if !after_hover["text"]
+        if !source_sample["text"]
             .as_str()
             .is_some_and(|text| text.contains("HELLO NAMI"))
-            || app
-                .state::<AppState>()
-                .clipboard_side_translation
-                .revision
-                .load(Ordering::SeqCst)
-                != before_hover
         {
             return Err(format!(
-                "browsing another clipboard record replaced the attached image translation: {after_hover}"
+                "detail translate view did not carry extracted image text: {source_sample}"
             ));
         }
-        samples.push(after_hover);
+        samples.push(source_sample);
+        // Hovering another clipboard record exits detail translate view and previews that record (aligned with OCR).
+        evaluate_view_dom(app, "clipboard", "document.querySelector('.clipboard-panel [data-record-id=\"kind-text-ordinary\"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));return true;")?;
+        samples.push(wait_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.translateView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Ordinary synthetic text',exitedTranslateOnHover:true};"#,
+        )?);
         evaluate_view_dom(
             app,
             "clipboard",
@@ -8741,7 +8732,7 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
         let translated = wait_dom(
             app,
             &format!(
-                r#"const pane=document.querySelector('.clipboard-translate-pane'),source=pane?.querySelector('[data-tab=source]');if(source&&source.getAttribute('aria-pressed')!=='true'){{source.click();return {{ready:false}};}}const value=pane?.querySelector('.clipboard-detail-text')?.textContent;return {{ready:value==={},length:value?.length}};"#,
+                r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),source=pane?.querySelector('[data-tab=source]');if(source&&source.getAttribute('aria-pressed')!=='true'){{source.click();return {{ready:false}};}}const value=pane?.querySelector('.clipboard-detail-text')?.textContent;return {{ready:value==={},length:value?.length}};"#,
                 serde_json::to_string(&full_text).unwrap()
             ),
         )?;
@@ -8749,10 +8740,11 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
             let state = app.state::<AppState>();
             let windows = state.windows.lock().unwrap();
             if !windows.clipboard_visible
-                || !windows.clipboard_translation_visible
+                || !windows.clipboard_detail_visible
+                || !windows.clipboard_detail_translate
                 || windows.standalone_translation_visible
             {
-                return Err("clipboard Translate failed to open attached translate pane".into());
+                return Err("clipboard Translate failed to open detail translate view".into());
             }
         }
         samples.push(translated);
@@ -8993,7 +8985,7 @@ return true;
             r#"
 const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-text"]');
 const btn=row?.querySelector('[aria-label="Extract text"]');
-return {ready:row?.dataset.ocrActive==='true'&&btn?.getAttribute('aria-pressed')==='true'&&btn.classList.contains('record-active'),ocrActive:row?.dataset.ocrActive};
+return {ready:!!row&&!!btn&&row.dataset.ocrActive===undefined&&btn.getAttribute('aria-pressed')===null&&!btn.classList.contains('record-active'),statelessListRow:true};
 "#,
         )?;
         let ocr_detail = wait_dom(
@@ -9003,8 +8995,10 @@ const pane=document.querySelector('.clipboard-detail');
 const text=pane?.querySelector('.clipboard-detail-text')?.textContent;
 const preview=pane?.querySelector('.clipboard-image-preview');
 const copy=pane?.querySelector('[data-action=copy] button');
+const paste=pane?.querySelector('[data-action=paste] button');
 const btn=pane?.querySelector('[data-action=ocr] button');
-return {ready:text==='HELLO NAMI'&&!preview&&!!copy&&btn?.getAttribute('aria-pressed')==='true'&&btn.classList.contains('record-active'),text};
+const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action);
+return {ready:text==='HELLO NAMI'&&!preview&&!!copy&&!!paste&&actions.slice(0,4).join(',')==='ocr,copy,paste,translate'&&btn?.getAttribute('aria-label')==='Back'&&btn?.dataset.tooltip==='Back'&&btn?.getAttribute('aria-pressed')===null&&!btn.classList.contains('record-active')&&!btn.classList.contains('record-copied')&&!!btn.querySelector('.lucide-undo-2'),text,actions};
 "#,
         )?;
         if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_cached_ocr {
@@ -9043,6 +9037,27 @@ return {ready:!!copy?.classList.contains('record-copied')&&text==='HELLO NAMI'};
         {
             return Err("detail OCR Copy button did not persist the copied text record".into());
         }
+        // Clicking list Extract text again while already in OCR keeps Detail in OCR (no toggle-off, 0 extra Vision calls).
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.querySelector('.clipboard-panel [data-record-id="kind-image-text"] [aria-label="Extract text"]').click();return true;"#,
+        )?;
+        let ocr_list_reclick = wait_dom(
+            app,
+            r#"
+const pane=document.querySelector('.clipboard-detail');
+const text=pane?.querySelector('.clipboard-detail-text')?.textContent;
+const preview=pane?.querySelector('.clipboard-image-preview');
+const btn=pane?.querySelector('[data-action=ocr] button');
+return {ready:text==='HELLO NAMI'&&!preview&&btn?.getAttribute('aria-label')==='Back',keptOcrOnListReclick:true};
+"#,
+        )?;
+        if crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst) != calls {
+            return Err(
+                "re-clicking list OCR on an indexed image unexpectedly reran Vision".into(),
+            );
+        }
         evaluate_view_dom(
             app,
             "translation",
@@ -9053,12 +9068,14 @@ return {ready:!!copy?.classList.contains('record-copied')&&text==='HELLO NAMI'};
             r#"
 const pane=document.querySelector('.clipboard-detail');
 const preview=pane?.querySelector('.clipboard-image-preview');
+const trigger=pane?.querySelector('.clipboard-image-trigger');
 const copy=pane?.querySelector('[data-action=copy] button');
+const paste=pane?.querySelector('[data-action=paste] button');
 const btn=pane?.querySelector('[data-action=ocr] button');
-return {ready:!!preview&&!copy&&btn?.getAttribute('aria-pressed')==='false'};
+return {ready:!!preview&&!!trigger&&!copy&&!paste&&btn?.getAttribute('aria-label')==='Extract text'&&btn?.getAttribute('aria-pressed')===null};
 "#,
         )?;
-        samples.push(serde_json::json!({"ocrList":ocr_list,"ocrDetail":ocr_detail,"copiedOcr":copied_ocr,"returnedPreview":returned_preview}));
+        samples.push(serde_json::json!({"ocrList":ocr_list,"ocrDetail":ocr_detail,"copiedOcr":copied_ocr,"ocrListReclick":ocr_list_reclick,"returnedPreview":returned_preview}));
         // Real macOS WebView + Tauri ACL + AppKit floating preview verification for detail image records.
         evaluate_view_dom(
             app,
@@ -9616,7 +9633,7 @@ action?.click(); return {ready:!!action};
         wait_dom(
             app,
             r#"
-const pane=document.querySelector('.clipboard-translate-pane');
+const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');
 const dispatched=pane?.querySelector('[role=alert]')?.textContent==='translation_network_disabled_in_tests';
 const retry=[...pane?.querySelectorAll('button')??[]].some(b=>b.textContent==='Retry');
 return {ready:dispatched&&retry,translationAttempted:dispatched,hasRetry:retry};
@@ -9631,7 +9648,7 @@ return {ready:dispatched&&retry,translationAttempted:dispatched,hasRetry:retry};
         samples.push(wait_dom(
             app,
             r#"
-const pane=document.querySelector('.clipboard-translate-pane');
+const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');
 const tab=pane?.querySelector('[data-tab=source]');
 if(tab&&tab.getAttribute('aria-pressed')!=='true'){tab.click();return {ready:false};}
 const source=pane?.querySelector('.clipboard-detail-text')?.textContent;
@@ -10298,7 +10315,7 @@ fn run_clipboard_translate(app: &AppHandle) -> DomCase {
             app,
             r#"return {ready:!!document.querySelector('[data-record-id="translate-first"]')&&!!document.querySelector('[data-record-id="translate-second"]')&&!document.querySelector('.history-toolbar [aria-label="Translations"]')&&!document.querySelector('.history-toolbar [aria-label="Clipboard"]')};"#,
         )?;
-        // 1. Open attached translate pane directly from list-only: [List | Translate]
+        // 1. Open detail translate view directly from list-only: [List | Detail(translate)]
         evaluate_view_dom(
             app,
             "clipboard",
@@ -10308,31 +10325,34 @@ fn run_clipboard_translate(app: &AppHandle) -> DomCase {
         samples.push(wait_dom(
             app,
             r#"
-const pane=document.querySelector('.clipboard-translate-pane'),detailHidden=!!document.querySelector('.clipboard-detail')?.closest('[hidden]');
-if(pane?.querySelector('[data-action=copy], button[aria-label^="Copy"]'))throw Error('attached translation contains a Copy button');
-return {ready:!!pane&&detailHidden&&pane.getBoundingClientRect().width>=360,width:pane?.getBoundingClientRect().width,mode:'list-translate'};
+const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');
+const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar .history-action')??[])].map(el=>el.dataset.action);
+if(document.querySelector('.clipboard-pane-divider')||document.querySelector('.clipboard-translate-slot'))throw Error('third-pane elements must not exist');
+return {ready:!!pane&&pane.getBoundingClientRect().width>=360&&actions.join(',')==='translate,copy,paste,language,engine',width:pane?.getBoundingClientRect().width,actions,mode:'detail-translate'};
 "#,
         )?);
         samples.push(wait_records(
             app,
-            r#"const row=document.querySelector('[data-record-id="translate-first"]'),btn=row?.querySelector('[aria-label="Translate"]');return {ready:row?.dataset.translating==='true'&&btn?.getAttribute('aria-pressed')==='true',pressed:btn?.getAttribute('aria-pressed')};"#,
+            r#"const row=document.querySelector('[data-record-id="translate-first"]'),btn=row?.querySelector('[aria-label="Translate"]');return {ready:!!row&&!!btn&&row.dataset.translating===undefined&&btn.getAttribute('aria-pressed')===null&&!btn.classList.contains('record-active'),statelessListRow:true};"#,
         )?);
         {
             let state = app.state::<AppState>();
             let windows = state.windows.lock().unwrap();
             if !windows.clipboard_visible
-                || windows.clipboard_detail_visible
-                || !windows.clipboard_translation_visible
-                || windows.clipboard_translation_record_id.as_deref() != Some("translate-first")
+                || !windows.clipboard_detail_visible
+                || !windows.clipboard_detail_translate
+                || windows.clipboard_detail_id.as_deref() != Some("translate-first")
                 || windows.standalone_translation_visible
             {
                 return Err(format!(
-                    "expected [List | Translate] state, got: {windows:?}"
+                    "expected [List | Detail(translate)] state, got: {windows:?}"
                 ));
             }
         }
-        // 2. Use Space from the attached pane to expand Details without moving its focus.
+        // 2. Verify ⌘1 is unhandled in translate view, standalone translation_copy rejects clipboard scope,
+        //    and toolbar Copy/Paste buttons work (Copy writes pasteboard, Paste without target stays silent).
         on_main(app, |app| {
+            *app.state::<AppState>().target.lock().unwrap() = None;
             app.get_webview("translation")
                 .ok_or("missing translation view")?
                 .set_focus()
@@ -10340,10 +10360,10 @@ return {ready:!!pane&&detailHidden&&pane.getBoundingClientRect().width>=360,widt
         })?;
         let version = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
         samples.push(evaluate_dom(app, r#"
-const tab=document.querySelector('.clipboard-translate-pane [data-tab="primary"]');
+const tab=document.querySelector('.clipboard-detail[data-translate-view="true"] [data-tab="primary"]');
 tab.focus();
 const key=new KeyboardEvent('keydown',{key:'1',code:'Digit1',metaKey:true,bubbles:true,cancelable:true});
-if(!tab.dispatchEvent(key))throw Error('attached translation must not handle the standalone copy shortcut');
+if(!tab.dispatchEvent(key))throw Error('detail translate view must not handle standalone copy shortcut');
 window.__attachedCopy=null;
 window.__TAURI_INTERNALS__.invoke('translation_copy',{scope:'clipboard',part:'source',sourceText:'Synthetic attached source'}).then(()=>window.__attachedCopy='accepted',error=>window.__attachedCopy=String(error));
 return {attachedCopyShortcutUnhandled:true};
@@ -10356,90 +10376,205 @@ return {attachedCopyShortcutUnhandled:true};
             || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version
         {
             return Err(format!(
-                "attached translation copy must reject without writing: {copy}"
+                "clipboard-scope translation_copy must reject without writing: {copy}"
             ));
         }
         samples.push(copy);
-        post_records_key(app, 49, 0, " ", " ", false)?;
-        wait_motion(app)?;
+        // Switch to Original tab so text is present offline, verify dynamic single-line hover tooltips,
+        // silent Paste without target, then Copy.
         samples.push(wait_dom(
             app,
-            r#"const detail=document.querySelector('.clipboard-detail'),divider=document.querySelector('.clipboard-pane-divider'),pane=document.querySelector('.clipboard-translate-pane'),detailBtn=detail?.querySelector('[aria-label="Translate"]');return {ready:!!detail&&!!divider&&!!pane&&detailBtn?.getAttribute('aria-pressed')==='true'&&document.activeElement===pane.querySelector('[data-tab=primary]'),detailWidth:detail?.getBoundingClientRect().width,translateWidth:pane?.getBoundingClientRect().width,mode:'three-pane'};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),src=pane?.querySelector('[data-tab="source"]');if(src&&src.getAttribute('aria-pressed')!=='true'){src.click();return {ready:false};}const paste=pane?.querySelector('[data-action="paste"] button');return {ready:!!paste&&!paste.disabled};"#,
         )?);
-        let three_pane_geo = on_main(app, |app| {
-            let window = app.get_window("translation").ok_or("missing window")?;
-            let frame = native_translation_frame(&window)?;
-            let scale = window.scale_factor().map_err(|_| "scale")?;
-            let work_width = window
-                .current_monitor()
-                .map_err(|_| "monitor")?
-                .map(|m| m.work_area().size.width as f64 / scale)
-                .unwrap_or(frame.size.width);
-            if frame.size.width > work_width + 1.0 {
-                return Err(format!(
-                    "3-pane window width {} exceeded monitor work area {}",
-                    frame.size.width, work_width
-                ));
-            }
-            Ok(serde_json::json!({"windowWidth":frame.size.width,"workWidth":work_width}))
-        })?;
-        samples.push(three_pane_geo);
-        // 3. Hover-browsing another record updates Detail without changing Translate
-        evaluate_view_dom(
-            app,
-            "clipboard",
-            r#"document.querySelector('[data-record-id="translate-second"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));return true;"#,
-        )?;
-        samples.push(wait_dom(
-            app,
-            r#"const detailText=document.querySelector('.clipboard-detail-text')?.textContent,detailBtn=document.querySelector('.clipboard-detail [aria-label="Translate"]');return {ready:detailText==='Synthetic clipboard translate second'&&detailBtn?.getAttribute('aria-pressed')==='false',detailText,detailPressed:detailBtn?.getAttribute('aria-pressed')};"#,
-        )?);
-        if app
-            .state::<AppState>()
-            .windows
-            .lock()
-            .unwrap()
-            .clipboard_translation_record_id
-            .as_deref()
-            != Some("translate-first")
-        {
-            return Err(
-                "hover-browsing another record replaced attached translation target".into(),
-            );
-        }
-        // 4. Close focused Details with Space; the surviving translation keeps its own record.
         evaluate_dom(
             app,
-            r#"document.querySelector('.clipboard-detail [aria-label="Note"]').focus();return true;"#,
+            r#"
+window.__tooltipAudit=null;
+(async ()=>{
+  const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');
+  const copy=pane.querySelector('[data-action="copy"] button');
+  const paste=pane.querySelector('[data-action="paste"] button');
+  if(copy.dataset.tooltip!=='Copy original'||paste.dataset.tooltip!=='Paste original'){
+    window.__tooltipAudit={error:`unexpected Original copy/paste tooltips: ${copy.dataset.tooltip} / ${paste.dataset.tooltip}`};
+    return;
+  }
+  const waitFrame=()=>new Promise(r=>setTimeout(r,20));
+  const buttons=[...pane.querySelectorAll('button[data-tooltip]:not(:disabled)')];
+  const checked=[];
+  for(const btn of buttons){
+    btn.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
+    await waitFrame();
+    const tip=document.querySelector('.action-tooltip');
+    if(!tip){window.__tooltipAudit={error:`missing tooltip for ${btn.dataset.tooltip}`};return;}
+    const textEl=tip.querySelector('.action-tooltip-text');
+    if(!textEl||tip.hasAttribute('data-multiline')){window.__tooltipAudit={error:`tooltip must be single-line: ${btn.dataset.tooltip}`};return;}
+    const range=document.createRange();
+    range.selectNodeContents(textEl);
+    const lineCount=range.getClientRects().length;
+    const tipRect=tip.getBoundingClientRect();
+    if(lineCount!==1||tipRect.height>30||getComputedStyle(tip).whiteSpace!=='nowrap'){
+      window.__tooltipAudit={error:`tooltip wrapped (${lineCount} lines, h=${tipRect.height}): ${btn.dataset.tooltip}`};
+      return;
+    }
+    checked.push({label:btn.dataset.tooltip,lines:lineCount,height:Math.round(tipRect.height)});
+    btn.dispatchEvent(new MouseEvent('mouseout',{bubbles:true,relatedTarget:document.body}));
+    await waitFrame();
+  }
+  window.__tooltipAudit={singleLineTooltips:checked.length,checked};
+})().catch(e=>{window.__tooltipAudit={error:String(e)};});
+return true;
+"#,
         )?;
-        post_records_key(app, 49, 0, " ", " ", false)?;
-        wait_motion(app)?;
+        let tooltip_audit = wait_dom(
+            app,
+            r#"return {ready:window.__tooltipAudit!==null,audit:window.__tooltipAudit};"#,
+        )?;
+        if let Some(error) = tooltip_audit["audit"]["error"].as_str() {
+            return Err(format!("detail translate tooltip audit failed: {error}"));
+        }
+        samples.push(tooltip_audit);
+        evaluate_dom(
+            app,
+            r#"document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action="paste"] button').click();return true;"#,
+        )?;
+        std::thread::sleep(Duration::from_millis(80));
+        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version {
+            return Err(
+                "Paste without target unexpectedly modified the isolated pasteboard".into(),
+            );
+        }
+        evaluate_dom(
+            app,
+            r#"document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action="copy"] button').click();return true;"#,
+        )?;
         samples.push(wait_dom(
             app,
-            r#"return {ready:!!document.querySelector('.clipboard-detail')?.closest('[hidden]')&&!!document.querySelector('.clipboard-translate-pane'),mode:'collapsed-detail-translate-kept'};"#,
+            r#"const copyBtn=document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action="copy"] button');return {ready:!!copyBtn&&copyBtn.classList.contains('record-copied'),copiedDone:true};"#,
         )?);
-        samples.push(wait_records(app, r#"return {ready:document.hasFocus()&&document.activeElement?.closest('[data-record-id]')?.dataset.recordId==='translate-second',detailFocusRestored:true};"#)?);
-        // 5. Clicking active record's Translate button again closes attached translate pane
+        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? == version {
+            return Err(
+                "Copy button in detail translate view did not write to isolated pasteboard".into(),
+            );
+        }
+        // Copying Original text of an already-stored plain-text record deduplicates instead of creating a 3rd row.
+        let total_after_copy = app
+            .state::<AppState>()
+            .database
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok_or("test database")?
+            .clipboard_page("", false, None, 10)?
+            .total_records;
+        if total_after_copy != 2 {
+            return Err(format!(
+                "Copy original of existing latest plain-text record must deduplicate (expected 2 records, got {total_after_copy})"
+            ));
+        }
+        // 3. Hover-browsing another record shows that record's normal preview without losing translate-first's
+        //    remembered translate view or cached result; hovering back restores translate-first on Original tab
+        //    with 0 extra translation requests.
+        let revision_before_hover_roundtrip = app
+            .state::<AppState>()
+            .clipboard_side_translation
+            .revision();
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"document.querySelector('[data-record-id="translate-first"] [aria-label="Translate"]').click();return true;"#,
+            r#"document.querySelector('[data-record-id="translate-second"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:40,clientY:120}));return true;"#,
         )?;
-        wait_motion(app)?;
-        samples.push(wait_records(
+        samples.push(wait_dom(
             app,
-            r#"const row=document.querySelector('[data-record-id="translate-first"]'),btn=row?.querySelector('[aria-label="Translate"]');return {ready:row?.dataset.translating!=='true'&&btn?.getAttribute('aria-pressed')==='false',closedByToggle:true};"#,
+            r#"const detail=document.querySelector('.clipboard-detail'),detailText=detail?.querySelector('.clipboard-detail-text')?.textContent,detailBtn=detail?.querySelector('[aria-label="Translate"]');return {ready:!!detail&&detail.dataset.translateView!=='true'&&detailText==='Synthetic clipboard translate second'&&!!detailBtn&&detailBtn.getAttribute('aria-pressed')===null,detailText,browsedOtherRecordNormally:true};"#,
         )?);
-        // 6. Reopen Translate, then 2-step Escape: first closes translate pane only, second hides clipboard
+        {
+            let state = app.state::<AppState>();
+            let windows = state.windows.lock().unwrap();
+            if windows.clipboard_detail_translate
+                || windows.clipboard_detail_id.as_deref() != Some("translate-second")
+            {
+                return Err(format!(
+                    "hover-browsing another record must show that record's normal preview: {windows:?}"
+                ));
+            }
+        }
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"document.querySelector('[data-record-id="translate-first"] [aria-label="Translate"]').click();return true;"#,
+            r#"document.querySelector('[data-record-id="translate-first"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:40,clientY:60}));return true;"#,
         )?;
-        wait_motion(app)?;
+        samples.push(wait_dom(
+            app,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.querySelector('[data-tab="source"]')?.getAttribute('aria-pressed')==='true'&&pane.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate first',restoredTranslateOnReturn:true};"#,
+        )?);
+        let revision_after_hover_roundtrip = app
+            .state::<AppState>()
+            .clipboard_side_translation
+            .revision();
+        if revision_after_hover_roundtrip != revision_before_hover_roundtrip {
+            return Err(format!(
+                "hovering away and back to translate-first must reuse cached translation without re-running (before={revision_before_hover_roundtrip}, after={revision_after_hover_roundtrip})"
+            ));
+        }
+        // 4. Open Engine menu on restored translate-first (Original tab), then click the same list row's
+        //    Translate button again -> forces fresh re-translation (stays in translate view, closes menu,
+        //    returns to Primary tab, bumps revision); then click detail's Back button to return to preview.
+        evaluate_dom(
+            app,
+            r#"document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action="engine"] button').click();return true;"#,
+        )?;
         wait_dom(
             app,
-            r#"return {ready:!!document.querySelector('.clipboard-translate-pane')};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.querySelector('[data-tab="source"]')?.getAttribute('aria-pressed')==='true'&&!!document.querySelector('.language-popover')};"#,
+        )?;
+        let revision_before_retranslate = app
+            .state::<AppState>()
+            .clipboard_side_translation
+            .revision();
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.querySelector('[data-record-id="translate-first"] [aria-label="Translate"]').click();return true;"#,
+        )?;
+        samples.push(wait_dom(
+            app,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.querySelector('[data-tab="primary"]')?.getAttribute('aria-pressed')==='true'&&!document.querySelector('.language-popover')&&!!pane.querySelector('[role=alert]'),listReclickRetranslated:true};"#,
+        )?);
+        let revision_after_retranslate = app
+            .state::<AppState>()
+            .clipboard_side_translation
+            .revision();
+        if revision_after_retranslate <= revision_before_retranslate {
+            return Err(format!(
+                "re-clicking list Translate must trigger a fresh translation revision (before={revision_before_retranslate}, after={revision_after_retranslate})"
+            ));
+        }
+        evaluate_dom(
+            app,
+            r#"document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action="translate"] button').click();return true;"#,
+        )?;
+        samples.push(wait_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.translateView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate first',toggledBackToPreview:true};"#,
+        )?);
+        samples.push(wait_records(
+            app,
+            r#"const row=document.querySelector('[data-record-id="translate-first"]'),btn=row?.querySelector('[aria-label="Translate"]');return {ready:!!row&&!!btn&&row.dataset.translating===undefined&&btn.getAttribute('aria-pressed')===null,closedByBackButton:true};"#,
+        )?);
+        // 5. Reopen Translate from detail toolbar (verifying direct clean Back icon without green checkmark),
+        //    open engine dropdown, verify Cmd+W preserved, 1st Esc closes dropdown, 2nd Esc exits Translate to preview,
+        //    then verify QR Back icon + cross-webview Esc from list exits QR -> next Esc hides clipboard.
+        evaluate_dom(
+            app,
+            r#"document.querySelector('.clipboard-detail [data-action="translate"] button').click();return true;"#,
+        )?;
+        samples.push(wait_dom(
+            app,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),btn=pane?.querySelector('[data-action="translate"] button');return {ready:!!pane&&!!btn&&btn.getAttribute('aria-label')==='Back'&&btn.dataset.tooltip==='Back'&&!btn.classList.contains('record-copied')&&!btn.classList.contains('record-active')&&!!btn.querySelector('.lucide-undo-2'),detailTranslateBackIcon:true};"#,
+        )?);
+        wait_dom(
+            app,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&!!pane.querySelector('[role=alert]')};"#,
         )?;
         on_main(app, |app| {
             app.get_webview("translation")
@@ -10449,7 +10584,7 @@ return {attachedCopyShortcutUnhandled:true};
         })?;
         evaluate_dom(
             app,
-            r#"document.querySelector('.clipboard-translate-pane [data-action=engine] button').click();return true;"#,
+            r#"document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action=engine] button').click();return true;"#,
         )?;
         wait_dom(
             app,
@@ -10457,35 +10592,77 @@ return {attachedCopyShortcutUnhandled:true};
         )?;
         post_records_key(app, 13, 1 << 20, "w", "w", false)?;
         wait_motion(app)?;
-        samples.push(wait_dom(app, r#"return {ready:!!document.activeElement?.closest('.language-popover')&&!!document.querySelector('.clipboard-translate-pane'),commandWPreservedMenu:true};"#)?);
+        samples.push(wait_dom(app, r#"return {ready:!!document.activeElement?.closest('.language-popover')&&!!document.querySelector('.clipboard-detail[data-translate-view="true"]'),commandWPreservedMenu:true};"#)?);
+        // 1st Esc closes only engine dropdown
         post_records_key(app, 53, 0, "\u{1b}", "\u{1b}", false)?;
-        samples.push(wait_dom(app, r#"const trigger=document.querySelector('.clipboard-translate-pane [data-action=engine] button');return {ready:!!trigger&&!document.querySelector('.language-popover')&&document.activeElement===trigger,escapeClosedOnlyMenu:true};"#)?);
+        samples.push(wait_dom(app, r#"const trigger=document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action=engine] button');return {ready:!!trigger&&!document.querySelector('.language-popover')&&document.activeElement===trigger,escapeClosedOnlyMenu:true};"#)?);
+        // 2nd Esc exits Translate back to normal detail preview without hiding clipboard
         post_records_key(app, 53, 0, "\u{1b}", "\u{1b}", false)?;
-        samples.push(wait_records(app, r#"return {ready:document.hasFocus()&&document.activeElement?.closest('[data-record-id]')?.dataset.recordId==='translate-first',translateFocusRestored:true};"#)?);
-        wait_motion(app)?;
-        {
-            let state = app.state::<AppState>();
-            let windows = state.windows.lock().unwrap();
-            if !windows.clipboard_visible || windows.clipboard_translation_visible {
-                return Err(format!(
-                    "first Escape should close only attached translate pane, got: {windows:?}"
-                ));
-            }
-        }
+        samples.push(wait_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.translateView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate first',escapeExitedTranslate:true};"#,
+        )?);
+        // Open QR code in detail -> verify Back icon + QR persists across hover round-trip + cross-webview Esc from list webview exits QR
+        evaluate_dom(
+            app,
+            r#"document.querySelector('.clipboard-detail [data-action="qrcode"] button').click();return true;"#,
+        )?;
+        samples.push(wait_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail[data-qr-view="true"]'),btn=detail?.querySelector('[data-action="qrcode"] button');return {ready:!!detail&&!!btn&&btn.getAttribute('aria-label')==='Back'&&btn.dataset.tooltip==='Back'&&!btn.classList.contains('record-copied')&&!btn.classList.contains('record-active')&&!!btn.querySelector('.lucide-undo-2'),detailQrBackIcon:true};"#,
+        )?);
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"document.querySelector('.clipboard-panel .history-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true;"#,
+            r#"document.querySelector('[data-record-id="translate-second"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:44,clientY:124}));return true;"#,
         )?;
-        wait_motion(app)?;
-        {
-            let state = app.state::<AppState>();
-            let windows = state.windows.lock().unwrap();
-            if windows.clipboard_visible {
-                return Err("second Escape did not hide clipboard window".into());
+        wait_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.qrView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate second'};"#,
+        )?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.querySelector('[data-record-id="translate-first"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:44,clientY:64}));return true;"#,
+        )?;
+        samples.push(wait_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail[data-qr-view="true"]');return {ready:!!detail&&!!detail.querySelector('.clipboard-qr-canvas, .clipboard-qr-preview'),qrPersistedAcrossHover:true};"#,
+        )?);
+        on_main(app, |app| {
+            app.get_webview("clipboard")
+                .ok_or("missing clipboard view")?
+                .set_focus()
+                .map_err(|error| error.to_string())
+        })?;
+        post_records_key(app, 53, 0, "\u{1b}", "\u{1b}", false)?;
+        samples.push(wait_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.qrView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate first',escapeFromListExitedQr:true};"#,
+        )?);
+        // Final Esc hides clipboard window
+        post_records_key(app, 53, 0, "\u{1b}", "\u{1b}", false)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let visible = app
+                .state::<AppState>()
+                .windows
+                .lock()
+                .unwrap()
+                .clipboard_visible;
+            if !visible {
+                break;
             }
+            if std::time::Instant::now() >= deadline {
+                let windows = app.state::<AppState>().windows.lock().unwrap().clone();
+                return Err(format!(
+                    "Final Escape after exiting detail modes should hide clipboard window, got: {windows:?}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        samples.push(serde_json::json!({"twoStepEscape":true}));
+        wait_motion(app)?;
+        samples.push(serde_json::json!({"escapeHidClipboard":true}));
         Ok(())
     })();
     let _ = on_main(app, |_| {
@@ -10498,7 +10675,7 @@ return {attachedCopyShortcutUnhandled:true};
         let _ = crate::clipboard_runtime::changed(app);
     }
     DomCase {
-        name: "clipboard attached translate pane and 3-pane geometry",
+        name: "clipboard detail translate view",
         passed: result.is_ok(),
         error: result.err(),
         samples,

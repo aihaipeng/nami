@@ -650,8 +650,12 @@ it('renders L2 color, JSON, timestamp, and QR code views in details without modi
   expect(qrActions.getByRole('button', { name: 'Download' })).toBeTruthy();
   expect(qrActions.queryByRole('button', { name: 'Favorite' })).toBeNull();
   expect(qrActions.queryByRole('button', { name: 'Enlarge' })).toBeNull();
-  const hideQr = within(pane()).getByRole('button', { name: 'Hide QR Code' });
-  expect(hideQr.classList.contains('record-active')).toBe(true);
+  const hideQr = within(pane()).getByRole('button', { name: 'Back' });
+  expect(hideQr.dataset.tooltip).toBe('Back');
+  expect(hideQr.classList.contains('record-active')).toBe(false);
+  expect(hideQr.classList.contains('record-copied')).toBe(false);
+  expect(hideQr.getAttribute('aria-pressed')).toBeNull();
+  expect(hideQr.querySelector('.lucide-undo-2')).toBeTruthy();
   fireEvent.click(hideQr);
   expect(pane().dataset.qrView).toBeUndefined();
   expect(within(pane()).queryByRole('img', { name: 'QR Code' })).toBeNull();
@@ -1336,6 +1340,18 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   expect(screen.getAllByRole('tooltip')).toHaveLength(1);
   expect(screen.getByRole('tooltip').textContent).toBe('Plain');
   expect(screen.getByRole('tooltip').getAttribute('data-side')).toBe('bottom');
+  expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
+  expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Plain');
+
+  // Detail tooltips always flatten to a single line even if a button tooltip contains a newline.
+  const originalTooltip = plainButton.dataset.tooltip;
+  plainButton.dataset.tooltip = 'Line one\nLine two';
+  await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Line one Line two'));
+  expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
+  expect(screen.getByRole('tooltip').querySelector('.action-tooltip-lines')).toBeNull();
+  expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Line one Line two');
+  plainButton.dataset.tooltip = originalTooltip;
+  await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Plain'));
 
   // Switching to plain JSON view exposes Format/Minify/Original buttons, all with tooltips.
   fireEvent.click(plainButton);
@@ -1436,13 +1452,16 @@ it('plays transparent green completion animation on translate, favorite, qr code
   await waitFor(() => expect(openTargetBtn.classList.contains('record-copied')).toBe(true));
   expect(openTargetBtn.querySelector('.copy-success')).toBeTruthy();
 
-  // Generate QR code shows green checkmark completion state while preserving active state.
+  // Generate QR code switches directly to clean Back icon (no green checkmark or pressed box).
   const qrBtn = within(pane()).getByRole('button', { name: 'Show QR Code' });
   fireEvent.click(qrBtn);
-  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Hide QR Code' }).classList.contains('record-copied')).toBe(true));
-  expect(within(pane()).getByRole('button', { name: 'Hide QR Code' }).querySelector('.copy-success')).toBeTruthy();
-  // Hiding QR code clears completion state instead of flashing success.
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Hide QR Code' }));
+  const backFromQr = within(pane()).getByRole('button', { name: 'Back' });
+  expect(backFromQr.dataset.tooltip).toBe('Back');
+  expect(backFromQr.classList.contains('record-copied')).toBe(false);
+  expect(backFromQr.classList.contains('record-active')).toBe(false);
+  expect(backFromQr.querySelector('.copy-success')).toBeNull();
+  expect(backFromQr.querySelector('.lucide-undo-2')).toBeTruthy();
+  fireEvent.click(backFromQr);
   await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Show QR Code' }).classList.contains('record-copied')).toBe(false));
 
   // Favorite shows green checkmark completion state when marking favorite.
@@ -1451,11 +1470,12 @@ it('plays transparent green completion animation on translate, favorite, qr code
   await waitFor(() => expect(favBtn.classList.contains('record-copied')).toBe(true));
   expect(favBtn.querySelector('.copy-success')).toBeTruthy();
 
-  // Translate shows green checkmark completion state when triggered.
+  // Translate in Detail triggers directly without green checkmark transition.
   const translateBtn = within(pane()).getByRole('button', { name: 'Translate' });
   fireEvent.click(translateBtn);
-  await waitFor(() => expect(translateBtn.classList.contains('record-copied')).toBe(true));
-  expect(translateBtn.querySelector('.copy-success')).toBeTruthy();
+  await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'translate' }));
+  expect(translateBtn.classList.contains('record-copied')).toBe(false);
+  expect(translateBtn.querySelector('.copy-success')).toBeNull();
 
   // Single-image detail: Reveal file & QR Open Link both show green checkmark completion states.
   records[1] = {
@@ -1501,19 +1521,26 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   const deliver = (event: string, payload: unknown) => {
     bridge.listeners.get(event)?.forEach((callback) => callback({ payload }));
   };
+  let pasteOutcome: { status: 'dispatched' | 'failed'; copyStatus: 'not_written' | 'current' | 'superseded'; code: string | null } = { status: 'dispatched', copyStatus: 'current', code: null };
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name, args) => {
     if (name === 'clipboard_record_process' && (args as { action?: string })?.action === 'ocr') {
+      const targetId = (args as { recordId?: string })?.recordId ?? 'first';
+      bridge.detailModes.delete(targetId);
+      bridge.detailModes.set(targetId, 'ocr');
       bridge.snapshot.window = {
         ...bridge.snapshot.window,
         clipboardDetailVisible: true,
-        clipboardDetailOcr: !bridge.snapshot.window.clipboardDetailOcr,
-        clipboardDetailId: 'first',
+        clipboardDetailOcr: true,
+        clipboardDetailTranslate: false,
+        clipboardDetailQr: false,
+        clipboardDetailId: targetId,
       };
       deliver('window_state', structuredClone(bridge.snapshot.window));
       return;
     }
     if (name === 'clipboard_text_copy') return null;
+    if (name === 'clipboard_text_paste') return pasteOutcome;
     return baseInvoke(name, args);
   });
   await mount('translation');
@@ -1522,21 +1549,26 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
 
   const ocrBtn = within(pane()).getByRole('button', { name: 'Extract text' });
-  expect(ocrBtn.getAttribute('aria-pressed')).toBe('false');
+  expect(ocrBtn.getAttribute('aria-pressed')).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
 
-  // Click OCR: enter detail OCR view with sustained pressed button and Copy before Translate.
+  // Click OCR: enter detail OCR view with clean Back icon (no pressed box or green checkmark) and Copy + Paste before Translate.
   fireEvent.click(ocrBtn);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
   expect(pane().querySelector('.clipboard-image-preview')).toBeNull();
-  const activeOcrBtn = within(pane()).getByRole('button', { name: 'Extract text' });
-  expect(activeOcrBtn.getAttribute('aria-pressed')).toBe('true');
-  expect(activeOcrBtn.classList.contains('record-active')).toBe(true);
-  expect(row('first').dataset.ocrActive).toBe('true');
-  expect(within(row('first')).getByRole('button', { name: 'Extract text' }).getAttribute('aria-pressed')).toBe('true');
+  const activeOcrBtn = within(pane()).getByRole('button', { name: 'Back' });
+  expect(activeOcrBtn.dataset.tooltip).toBe('Back');
+  expect(activeOcrBtn.getAttribute('aria-pressed')).toBeNull();
+  expect(activeOcrBtn.classList.contains('record-active')).toBe(false);
+  expect(activeOcrBtn.classList.contains('record-copied')).toBe(false);
+  expect(activeOcrBtn.querySelector('.lucide-undo-2')).toBeTruthy();
+  expect(row('first').dataset.ocrActive).toBeUndefined();
+  const rowOcrBtn = within(row('first')).getByRole('button', { name: 'Extract text' });
+  expect(rowOcrBtn.getAttribute('aria-pressed')).toBeNull();
+  expect(rowOcrBtn.classList.contains('record-active')).toBe(false);
   const actions = [...pane().querySelectorAll('[data-action]')].map((el) => (el as HTMLElement).dataset.action);
-  expect(actions.indexOf('copy')).toBeGreaterThanOrEqual(0);
-  expect(actions.indexOf('copy')).toBeLessThan(actions.indexOf('translate'));
+  expect(actions.slice(0, 4)).toEqual(['ocr', 'copy', 'paste', 'translate']);
   expect(within(pane()).queryByText('Dimensions')).toBeNull();
   expect(within(pane()).queryByText('640 × 480')).toBeNull();
   expect(within(pane()).queryByText('Size')).toBeNull();
@@ -1551,27 +1583,79 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   expect(copyBtn.querySelector('.copy-success')).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2');
 
-  // Escape keeps window-level dismissal rather than swallowing one extra press.
-  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-  await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' }));
+  // Click Paste in toolbar: silent on failed auto-paste, green checkmark on dispatched auto-paste.
+  const pasteBtn = within(pane()).getByRole('button', { name: 'Paste' });
+  pasteOutcome = { status: 'failed', copyStatus: 'not_written', code: 'target_unavailable' };
+  fireEvent.click(pasteBtn);
+  await waitFor(() => expect(calls('clipboard_text_paste')).toHaveLength(1));
+  expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Recognized line 1\nRecognized line 2', sourceRecordId: 'first' });
+  expect(pasteBtn.classList.contains('record-copied')).toBe(false);
+  expect(pane().querySelector('.record-feedback')).toBeNull();
 
-  // Click OCR again: switches back to original image preview and restores Dimensions/Size metadata.
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Extract text' }));
+  pasteOutcome = { status: 'dispatched', copyStatus: 'current', code: null };
+  fireEvent.click(pasteBtn);
+  await waitFor(() => expect(calls('clipboard_text_paste')).toHaveLength(2));
+  await waitFor(() => expect(pasteBtn.classList.contains('record-copied')).toBe(true));
+  expect(pasteBtn.querySelector('.copy-success')).toBeTruthy();
+
+  // First Escape exits OCR back to image preview without hiding clipboard; second Escape hides clipboard.
+  const hidesBefore = calls('window_hide').length;
+  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
+  expect(calls('clipboard_detail_mode_exit')).toHaveLength(1);
+  expect(calls('window_hide')).toHaveLength(hidesBefore);
   expect(within(pane()).getByText('Dimensions')).toBeTruthy();
   expect(within(pane()).getByText('640 × 480')).toBeTruthy();
   expect(within(pane()).getByText('Size')).toBeTruthy();
   expect(within(pane()).queryByText('Characters')).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
-  expect(within(pane()).getByRole('button', { name: 'Extract text' }).getAttribute('aria-pressed')).toBe('false');
+  expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
+  expect(within(pane()).getByRole('button', { name: 'Extract text' }).getAttribute('aria-pressed')).toBeNull();
+
+  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+  await waitFor(() => expect(calls('window_hide')).toHaveLength(hidesBefore + 1));
+  expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' });
+
+  // Re-enter OCR; clicking list OCR again keeps OCR view active, while Detail Back exits via clipboard_detail_mode_exit.
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Extract text' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
+  const ocrProcessCount = calls('clipboard_record_process').length;
+  fireEvent.click(within(row('first')).getByRole('button', { name: 'Extract text' }));
+  await waitFor(() => expect(calls('clipboard_record_process')).toHaveLength(ocrProcessCount + 1));
+  expect(bridge.snapshot.window.clipboardDetailOcr).toBe(true);
+  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2');
+  const exitsBeforeBack = calls('clipboard_detail_mode_exit').length;
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Back' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
+  expect(calls('clipboard_detail_mode_exit')).toHaveLength(exitsBeforeBack + 1);
+  expect(within(pane()).getByRole('button', { name: 'Extract text' })).toBeTruthy();
   expect(row('first').dataset.ocrActive).toBeUndefined();
 
-  // Switching to another record exits OCR mode automatically.
+  // Switching to another record shows that record's own view and preserves first record's OCR & second record's QR across round-trip switches.
   fireEvent.click(within(pane()).getByRole('button', { name: 'Extract text' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
   fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Second text'));
   expect(bridge.snapshot.window.clipboardDetailOcr).toBe(false);
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Show QR Code' }));
+  await waitFor(() => expect(pane().dataset.qrView).toBe('true'));
+
+  // Returning to first record restores its remembered OCR view without re-running OCR!
+  const ocrCallsBeforeReturn = calls('clipboard_record_process').length;
+  fireEvent.mouseMove(row('first'), { clientX: 40, clientY: 40 });
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
+  expect(bridge.snapshot.window.clipboardDetailOcr).toBe(true);
+  expect(calls('clipboard_record_process')).toHaveLength(ocrCallsBeforeReturn);
+
+  // Returning to second record restores its remembered QR view!
+  fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
+  await waitFor(() => expect(pane().dataset.qrView).toBe('true'));
+  expect(bridge.snapshot.window.clipboardDetailQr).toBe(true);
+
+  // Hiding clipboard clears all remembered sub-views.
+  await windowState({ clipboardVisible: false, clipboardDetailVisible: false, clipboardDetailQr: false, clipboardDetailOcr: false, clipboardDetailId: null, recordsSession: 1 });
+  await windowState({ clipboardVisible: true, clipboardDetailVisible: true, clipboardDetailId: 'first', recordsSession: 1 });
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
 });
 
 it('enlarges detail image records and single image files on click without adding copy/save actions or affecting list rows', async () => {

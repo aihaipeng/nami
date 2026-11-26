@@ -8,6 +8,7 @@ const bridge = vi.hoisted(() => ({
   label: 'translation',
   snapshot: undefined as unknown as AppSnapshot,
   translationOutputs: { standalone: null as TranslationOutput | null, clipboard: null as TranslationOutput | null },
+  detailModes: new Map<string, 'translate' | 'ocr' | 'qr'>(),
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   invoke: vi.fn(),
   listen: vi.fn(),
@@ -29,8 +30,7 @@ let nextFrame = 0;
 function rightExtentFor(window: WindowState) {
   if (window.standaloneTranslationVisible) return window.translationWidth;
   if (!window.clipboardVisible) return 0;
-  return (window.clipboardDetailVisible ? window.clipboardDetailWidth : 0)
-    + (window.clipboardTranslationVisible ? window.clipboardTranslationWidth : 0);
+  return window.clipboardDetailVisible ? window.clipboardDetailWidth : 0;
 }
 
 export const scrollTo = vi.fn(function (this: HTMLElement, first?: number | ScrollToOptions, second?: number) {
@@ -76,11 +76,13 @@ beforeEach(() => {
   bridge.snapshot.translationEngine = 'edge';
   bridge.snapshot.translationPreferences = { engine: 'edge', sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, selectionEnabled: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
+  bridge.detailModes.clear();
   bridge.snapshot.window.standaloneTranslationVisible = true;
   bridge.snapshot.window.clipboardVisible = false;
   bridge.snapshot.window.clipboardDetailVisible = false;
-  bridge.snapshot.window.clipboardTranslationVisible = false;
-  bridge.snapshot.window.clipboardTranslationRecordId = null;
+  bridge.snapshot.window.clipboardDetailOcr = false;
+  bridge.snapshot.window.clipboardDetailTranslate = false;
+  bridge.snapshot.window.clipboardDetailQr = false;
   bridge.snapshot.window.clipboardExtent = 0;
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.translationWidth;
   bridge.listeners.clear(); frames.clear(); reducedMotion = false;
@@ -120,14 +122,81 @@ beforeEach(() => {
       deliver('window_position_mode_changed', mode);
       return;
     }
+    const applyDetailMode = (state: WindowState) => {
+      const activeId = state.clipboardVisible && state.clipboardDetailVisible ? state.clipboardDetailId : null;
+      const mode = activeId ? bridge.detailModes.get(activeId) : undefined;
+      if (activeId && mode) {
+        bridge.detailModes.delete(activeId);
+        bridge.detailModes.set(activeId, mode);
+      }
+      state.clipboardDetailTranslate = mode === 'translate';
+      state.clipboardDetailOcr = mode === 'ocr';
+      state.clipboardDetailQr = mode === 'qr';
+    };
+    const rememberDetailMode = (recordId: string, mode: 'translate' | 'ocr' | 'qr') => {
+      bridge.detailModes.delete(recordId);
+      while (bridge.detailModes.size >= 32) {
+        const oldest = bridge.detailModes.keys().next().value;
+        if (oldest === undefined) break;
+        bridge.detailModes.delete(oldest);
+      }
+      bridge.detailModes.set(recordId, mode);
+    };
     if (name === 'clipboard_details_select') {
       const browsing = (args as { browsing?: boolean }).browsing;
       if (browsing !== undefined) bridge.snapshot.window.recordsBrowsing = browsing;
       else if (bridge.snapshot.window.recordsBrowsing === false) return;
       const nextId = (args as { recordId: string | null }).recordId;
-      if (bridge.snapshot.window.clipboardDetailId !== nextId) bridge.snapshot.window.clipboardDetailOcr = false;
       bridge.snapshot.window.clipboardDetailId = nextId;
+      applyDetailMode(bridge.snapshot.window);
       deliver('window_state', structuredClone(bridge.snapshot.window));
+    }
+    if (name === 'clipboard_detail_qr_set') {
+      const state = bridge.snapshot.window;
+      const active = Boolean((args as { active?: boolean } | undefined)?.active)
+        && state.clipboardVisible
+        && state.clipboardDetailVisible
+        && Boolean(state.clipboardDetailId);
+      if (state.clipboardDetailId) {
+        if (active) rememberDetailMode(state.clipboardDetailId, 'qr');
+        else if (bridge.detailModes.get(state.clipboardDetailId) === 'qr') bridge.detailModes.delete(state.clipboardDetailId);
+      }
+      applyDetailMode(state);
+      deliver('window_state', structuredClone(state));
+      return;
+    }
+    if (name === 'clipboard_detail_mode_exit') {
+      const state = bridge.snapshot.window;
+      if (state.recordsEditorOpen) return false;
+      const hadMode = Boolean(state.clipboardDetailVisible && (state.clipboardDetailTranslate || state.clipboardDetailOcr || state.clipboardDetailQr));
+      if (!hadMode) return false;
+      if (state.clipboardDetailId) bridge.detailModes.delete(state.clipboardDetailId);
+      state.clipboardDetailOcr = false;
+      state.clipboardDetailTranslate = false;
+      state.clipboardDetailQr = false;
+      deliver('window_state', structuredClone(state));
+      return true;
+    }
+    if (name === 'clipboard_detail_mode_forget') {
+      const ids = ((args as { recordIds?: string[] } | undefined)?.recordIds ?? []);
+      const state = bridge.snapshot.window;
+      let changed = false;
+      for (const id of ids) {
+        if (bridge.detailModes.get(id) === 'translate') {
+          bridge.detailModes.delete(id);
+          if (state.clipboardDetailId === id && state.clipboardDetailTranslate) {
+            state.clipboardDetailTranslate = false;
+            changed = true;
+          }
+        }
+      }
+      if (changed) deliver('window_state', structuredClone(state));
+      return;
+    }
+    if (name === 'records_editor_escape') {
+      if (!bridge.snapshot.window.recordsEditorOpen) return false;
+      deliver('records_escape_requested', undefined);
+      return true;
     }
     if (name === 'records_editor_set' && (args as { open?: boolean }).open !== undefined) {
       bridge.snapshot.window.recordsEditorOpen = (args as { open: boolean }).open;
@@ -146,43 +215,16 @@ beforeEach(() => {
       state.clipboardVisible = true;
       state.standaloneTranslationVisible = false;
       state.clipboardDetailVisible = !state.clipboardDetailVisible || Boolean(recordId && state.clipboardDetailId !== recordId);
-      state.clipboardDetailOcr = false;
       if (recordId) state.clipboardDetailId = recordId;
+      applyDetailMode(state);
       state.clipboardExtent = state.clipboardWidth;
       state.rightExtent = rightExtentFor(state);
       deliver('window_state', structuredClone(state));
       if (returnFocus && !state.clipboardDetailVisible) deliver('clipboard_focus_requested', state.clipboardDetailId ?? null);
     }
-    if (name === 'clipboard_translation_close') {
-      const state = bridge.snapshot.window;
-      const focusId = state.clipboardDetailVisible ? state.clipboardDetailId : state.clipboardTranslationRecordId;
-      state.clipboardTranslationVisible = false;
-      state.clipboardTranslationRecordId = null;
-      state.rightExtent = rightExtentFor(state);
-      deliver('window_state', structuredClone(state));
-      if ((args as { returnFocus?: boolean } | undefined)?.returnFocus) deliver('clipboard_focus_requested', focusId ?? null);
-    }
-    if (name === 'clipboard_translation_clear_record') {
-      bridge.snapshot.window.clipboardTranslationRecordId = null;
-      deliver('window_state', structuredClone(bridge.snapshot.window));
-    }
+    if (name === 'clipboard_text_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
     if (name === 'clipboard_width_set') return undefined;
     if (name === 'settings_close_complete') return undefined;
-    if (name === 'clipboard_detail_width_set') {
-      const state = bridge.snapshot.window;
-      const requested = Number((args as { width: number }).width);
-      if (state.clipboardDetailVisible && state.clipboardTranslationVisible) {
-        const total = state.clipboardDetailWidth + state.clipboardTranslationWidth;
-        const maxDetail = Math.max(360, total - 360);
-        const clamped = Math.round(Math.min(maxDetail, Math.max(360, requested)));
-        state.clipboardDetailWidth = clamped;
-        state.clipboardTranslationWidth = Math.round(Math.max(360, total - clamped));
-      } else {
-        state.clipboardDetailWidth = Math.round(Math.max(360, requested));
-      }
-      state.rightExtent = rightExtentFor(state);
-      deliver('window_state', structuredClone(state));
-    }
     if (name === 'translation_preferences_set') {
       const patch = args as Partial<TranslationPreferences>;
       const next = { ...bridge.snapshot.translationPreferences, ...patch };
@@ -342,6 +384,9 @@ export async function emit(name: string, payload: unknown) {
 }
 
 export async function windowState(patch: Partial<WindowState>) {
+  if (patch.clipboardVisible === false || patch.recordsSession !== undefined) {
+    bridge.detailModes.clear();
+  }
   Object.assign(bridge.snapshot.window, patch);
   await emit('window_state', structuredClone(bridge.snapshot.window));
 }
