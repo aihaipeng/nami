@@ -2257,3 +2257,22 @@ it('injects contrasting ink for background-only rich text highlights, formats by
   await act(async () => { releaseDetail?.({ ...first(), id: 'second' }); });
   bridge.invoke.mockImplementation(origInvoke);
 });
+
+it('reuses a single clipboard_changed subscription across detail switches and skips redundant open_target IPC when bundled', async () => {
+  records = [
+    { ...first(), id: 'first', text: 'https://example.test/one', openTargetKind: 'link' },
+    { ...first(), id: 'second', text: 'plain without target', openTargetKind: null },
+  ];
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toContain('example.test/one'));
+  expect(within(pane()).getByRole('button', { name: 'Open Link' })).toBeTruthy();
+  const listenersAfterFirst = bridge.listeners.get('clipboard_changed')?.size ?? 0;
+
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toContain('plain without target'));
+  expect(within(pane()).queryByRole('button', { name: 'Open Link' })).toBeNull();
+  expect(bridge.listeners.get('clipboard_changed')?.size ?? 0).toBe(listenersAfterFirst);
+  expect(calls('clipboard_open_target')).toHaveLength(0);
+});

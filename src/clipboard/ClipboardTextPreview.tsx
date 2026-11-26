@@ -1,8 +1,8 @@
-import type { CSSProperties } from 'react';
+import { memo, useMemo, type CSSProperties } from 'react';
 import { Link, Mail } from 'lucide-react';
 import { recognizeClipboardText } from './contentRecognition';
 
-export function ClipboardTextPreview({
+export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   text,
   className,
   as = 'span',
@@ -13,7 +13,7 @@ export function ClipboardTextPreview({
   as?: 'span' | 'div';
   'data-tauri-drag-region'?: string;
 }) {
-  const { leading, trimmed, trailing, match } = recognizeClipboardText(text);
+  const { leading, trimmed, trailing, match } = useMemo(() => recognizeClipboardText(text), [text]);
   const Tag = as;
   const kind = match.kind === 'plain' ? undefined : match.kind;
 
@@ -64,4 +64,4 @@ export function ClipboardTextPreview({
       {text}
     </Tag>
   );
-}
+});

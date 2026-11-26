@@ -56,6 +56,7 @@ export interface ClipboardDetailData extends ClipboardRecord {
   files: FileEntry[];
   imageIndexStatus?: 'unindexed' | 'pending' | 'failed' | 'empty' | 'indexed';
   ocrText?: string;
+  openTargetKind?: 'file' | 'link' | 'email' | null;
 }
 
 const QR_PREVIEW_DWELL_MS = 150;
@@ -116,10 +117,35 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   useEffect(() => {
     setShowQr(Boolean(snapshot.window.clipboardDetailQr));
   }, [snapshot.window.clipboardDetailQr]);
+  const [subAttempt, setSubAttempt] = useState(0);
+  const subFailed = useRef(false);
+  const loadDetailRef = useRef<((silent?: boolean) => Promise<void>) | null>(null);
+  const changedListenerReady = useRef<Promise<void> | null>(null);
+  useEffect(() => {
+    if (!active || !native) {
+      changedListenerReady.current = null;
+      subFailed.current = false;
+      return;
+    }
+    let disposed = false;
+    subFailed.current = false;
+    const subscription = listen('clipboard_changed', () => {
+      if (!disposed) void loadDetailRef.current?.(true);
+    });
+    changedListenerReady.current = subscription.then(() => undefined, (error) => {
+      if (!disposed) subFailed.current = true;
+      throw error;
+    });
+    return () => {
+      disposed = true;
+      changedListenerReady.current = null;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [active, native, subAttempt]);
   useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setShowQr(Boolean(snapshot.window.clipboardDetailQr)); setQrCodes([]); setImagePalette([]); setOpenTargetKind(null);
     list.current?.scrollTo(0, 0);
-    if (!active || !native || !id) { setDetail(null); setLoading(false); return; }
+    if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); return; }
     let disposed = false;
     let request = 0;
     const load = async (silent = false) => {
@@ -139,10 +165,11 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
         }
       } finally { if (!disposed && current === request) setLoading(false); }
     };
-    const remove = listen('clipboard_changed', () => { void load(true); });
+    loadDetailRef.current = load;
     setLoading(true);
-    void remove.then(() => load(false)).catch(() => { if (!disposed) { setDetail(null); setFailed('retry'); setLoading(false); } });
-    return () => { disposed = true; ++operation.current; void remove.then((unlisten) => unlisten()).catch(() => {}); };
+    const ready = changedListenerReady.current ?? Promise.resolve();
+    void ready.then(() => load(false)).catch(() => { if (!disposed) { setDetail(null); setFailed('retry'); setLoading(false); } });
+    return () => { disposed = true; if (loadDetailRef.current === load) loadDetailRef.current = null; ++operation.current; };
   }, [id, active, native, snapshot.window.recordsSession, attempt]);
   const shown = active && detail && !failed ? detail : null;
   const current = shown?.id === id ? shown : null;
@@ -161,12 +188,16 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const canShowQr = Boolean(current?.kind === 'text' && canEncodeQr(displayedText));
   useEffect(() => {
     if (!active || !native || !current || current.kind !== 'text' || !snapshot.capabilities.clipboardOpenTarget) { setOpenTargetKind(null); return; }
+    if (current.openTargetKind !== undefined) {
+      setOpenTargetKind(current.openTargetKind === 'file' || current.openTargetKind === 'link' || current.openTargetKind === 'email' ? current.openTargetKind : null);
+      return;
+    }
     let disposed = false;
     void clipboardOpenTarget(current.id, false)
       .then((kind) => { if (!disposed) setOpenTargetKind(kind === 'file' || kind === 'link' || kind === 'email' ? kind : null); })
       .catch(() => { if (!disposed) setOpenTargetKind(null); });
     return () => { disposed = true; };
-  }, [active, native, current?.id, current?.kind, current?.text, snapshot.capabilities.clipboardOpenTarget]);
+  }, [active, native, current?.id, current?.kind, current?.text, current?.openTargetKind, snapshot.capabilities.clipboardOpenTarget]);
   useEffect(() => {
     if (!singleImage) { paletteRecord.current = null; setImagePalette([]); }
   }, [singleImage]);
@@ -413,11 +444,14 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const qrInteractive = native && current !== null && !loading;
   const language = resolveLanguage(snapshot.locale);
   const mac = snapshot.capabilities.platform === 'macos';
-  const openTargetAction = current && openTargetKind ? {
-    kind: openTargetKind,
-    label: openTargetKind === 'file' ? t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')
-      : openTargetKind === 'link' ? t('clipboardQrOpenLink') : t('clipboardShortcutOpenTarget'),
-    tooltip: openTargetKind === 'email' ? t('clipboardOpenEmail') : undefined,
+  const effectiveOpenTarget = current?.kind === 'text' && snapshot.capabilities.clipboardOpenTarget && current.openTargetKind !== undefined
+    ? (current.openTargetKind === 'file' || current.openTargetKind === 'link' || current.openTargetKind === 'email' ? current.openTargetKind : null)
+    : openTargetKind;
+  const openTargetAction = current && effectiveOpenTarget ? {
+    kind: effectiveOpenTarget,
+    label: effectiveOpenTarget === 'file' ? t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')
+      : effectiveOpenTarget === 'link' ? t('clipboardQrOpenLink') : t('clipboardShortcutOpenTarget'),
+    tooltip: effectiveOpenTarget === 'email' ? t('clipboardOpenEmail') : undefined,
     onClick: () => openCurrentTarget(),
   } : undefined;
   const qrAction = canShowQr ? {
@@ -528,7 +562,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
               : <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
                 onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
                 revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
-        </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" data-tooltip={t('retry')} onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</div> : null}
+        </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" data-tooltip={t('retry')} onClick={() => { if (subFailed.current) setSubAttempt((value) => value + 1); setAttempt((value) => value + 1); }}>{t('retry')}</button>}</div> : null}
       </HistoryList>
       {current && <footer className="clipboard-detail-metadata">
         <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
