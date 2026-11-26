@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::collections::VecDeque;
 
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,11 +167,18 @@ pub const CLIPBOARD_MAX_WIDTH: f64 = 720.0;
 pub const CLIPBOARD_DEFAULT_WIDTH: f64 = 360.0;
 pub const CLIPBOARD_DETAIL_MIN_WIDTH: f64 = 360.0;
 pub const CLIPBOARD_DETAIL_DEFAULT_WIDTH: f64 = 480.0;
-pub const CLIPBOARD_TRANSLATION_MIN_WIDTH: f64 = 360.0;
-pub const CLIPBOARD_TRANSLATION_DEFAULT_WIDTH: f64 = 440.0;
 pub const STANDALONE_TRANSLATION_DEFAULT_WIDTH: f64 = 920.0;
 pub const STANDALONE_TRANSLATION_SINGLE_MIN_WIDTH: f64 = 480.0;
 pub const STANDALONE_TRANSLATION_DUAL_MIN_WIDTH: f64 = 700.0;
+
+pub const CLIPBOARD_DETAIL_MODE_LIMIT: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardDetailMode {
+    Translate,
+    Ocr,
+    Qr,
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,11 +186,14 @@ pub struct WindowState {
     pub records_browsing: bool,
     pub clipboard_detail_id: Option<String>,
     pub clipboard_detail_ocr: bool,
+    pub clipboard_detail_translate: bool,
+    pub clipboard_detail_qr: bool,
+    #[serde(skip)]
+    pub clipboard_detail_modes: VecDeque<(String, ClipboardDetailMode)>,
     #[serde(skip)]
     pub detail_selection_revision: u64,
     #[serde(skip)]
     pub preview_qr_revision: u64,
-    pub clipboard_translation_record_id: Option<String>,
     pub records_editor_open: bool,
     pub records_session: u64,
     pub records_focus: u64,
@@ -191,12 +202,10 @@ pub struct WindowState {
     pub standalone_translation_visible: bool,
     pub clipboard_visible: bool,
     pub clipboard_detail_visible: bool,
-    pub clipboard_translation_visible: bool,
     pub translation_pinned: bool,
     pub clipboard_pinned: bool,
     pub clipboard_width: f64,
     pub clipboard_detail_width: f64,
-    pub clipboard_translation_width: f64,
     pub translation_width: f64,
     pub clipboard_extent: f64,
     pub right_extent: f64,
@@ -219,9 +228,11 @@ impl Default for WindowState {
             records_browsing: true,
             clipboard_detail_id: None,
             clipboard_detail_ocr: false,
+            clipboard_detail_translate: false,
+            clipboard_detail_qr: false,
+            clipboard_detail_modes: VecDeque::new(),
             detail_selection_revision: 0,
             preview_qr_revision: 0,
-            clipboard_translation_record_id: None,
             records_editor_open: false,
             records_session: 0,
             records_focus: 0,
@@ -229,12 +240,10 @@ impl Default for WindowState {
             standalone_translation_visible: false,
             clipboard_visible: false,
             clipboard_detail_visible: false,
-            clipboard_translation_visible: false,
             translation_pinned: false,
             clipboard_pinned: false,
             clipboard_width: CLIPBOARD_DEFAULT_WIDTH,
             clipboard_detail_width: CLIPBOARD_DETAIL_DEFAULT_WIDTH,
-            clipboard_translation_width: CLIPBOARD_TRANSLATION_DEFAULT_WIDTH,
             translation_width: STANDALONE_TRANSLATION_DEFAULT_WIDTH,
             clipboard_extent: 0.0,
             right_extent: 0.0,
@@ -251,8 +260,7 @@ impl Default for WindowState {
 impl WindowState {
     pub fn right_visible(&self) -> bool {
         self.standalone_translation_visible
-            || (self.clipboard_visible
-                && (self.clipboard_detail_visible || self.clipboard_translation_visible))
+            || (self.clipboard_visible && self.clipboard_detail_visible)
     }
 
     pub fn any_visible(&self) -> bool {
@@ -262,16 +270,8 @@ impl WindowState {
     pub fn right_target_width(&self) -> f64 {
         if self.standalone_translation_visible {
             self.translation_width
-        } else if self.clipboard_visible {
-            (if self.clipboard_detail_visible {
-                self.clipboard_detail_width
-            } else {
-                0.0
-            }) + (if self.clipboard_translation_visible {
-                self.clipboard_translation_width
-            } else {
-                0.0
-            })
+        } else if self.clipboard_visible && self.clipboard_detail_visible {
+            self.clipboard_detail_width
         } else {
             0.0
         }
@@ -288,16 +288,8 @@ impl WindowState {
     pub fn right_min_width(&self) -> f64 {
         if self.standalone_translation_visible {
             self.standalone_translation_min_width()
-        } else if self.clipboard_visible {
-            (if self.clipboard_detail_visible {
-                CLIPBOARD_DETAIL_MIN_WIDTH
-            } else {
-                0.0
-            }) + (if self.clipboard_translation_visible {
-                CLIPBOARD_TRANSLATION_MIN_WIDTH
-            } else {
-                0.0
-            })
+        } else if self.clipboard_visible && self.clipboard_detail_visible {
+            CLIPBOARD_DETAIL_MIN_WIDTH
         } else {
             0.0
         }
@@ -306,10 +298,9 @@ impl WindowState {
     pub fn summon_standalone_translation(&mut self) {
         self.records_browsing = false;
         self.clipboard_visible = false;
+        self.reset_clipboard_detail_modes();
         self.set_clipboard_detail_visible(false);
-        self.clipboard_translation_visible = false;
         self.select_clipboard_detail(None);
-        self.clipboard_translation_record_id = None;
         self.standalone_translation_visible = true;
     }
 
@@ -319,10 +310,9 @@ impl WindowState {
         self.clipboard_visible = true;
         self.records_browsing = true;
         if !was_clipboard {
+            self.reset_clipboard_detail_modes();
             self.set_clipboard_detail_visible(false);
-            self.clipboard_translation_visible = false;
             self.select_clipboard_detail(None);
-            self.clipboard_translation_record_id = None;
         }
     }
 
@@ -331,10 +321,127 @@ impl WindowState {
         self.preview_qr_revision
     }
 
+    pub fn has_clipboard_detail_mode(&self) -> bool {
+        self.clipboard_detail_visible
+            && (self.clipboard_detail_translate
+                || self.clipboard_detail_ocr
+                || self.clipboard_detail_qr)
+    }
+
+    fn remember_clipboard_detail_mode(&mut self, record_id: String, mode: ClipboardDetailMode) {
+        self.clipboard_detail_modes
+            .retain(|(stored, _)| stored != &record_id);
+        while self.clipboard_detail_modes.len() >= CLIPBOARD_DETAIL_MODE_LIMIT {
+            self.clipboard_detail_modes.pop_front();
+        }
+        self.clipboard_detail_modes.push_back((record_id, mode));
+    }
+
+    fn recalled_clipboard_detail_mode(&mut self, record_id: &str) -> Option<ClipboardDetailMode> {
+        let index = self
+            .clipboard_detail_modes
+            .iter()
+            .position(|(stored, _)| stored == record_id)?;
+        let entry = self.clipboard_detail_modes.remove(index)?;
+        let mode = entry.1;
+        self.clipboard_detail_modes.push_back(entry);
+        Some(mode)
+    }
+
+    fn apply_active_clipboard_detail_mode(&mut self) {
+        let mode = if self.clipboard_visible && self.clipboard_detail_visible {
+            self.clipboard_detail_id
+                .clone()
+                .and_then(|id| self.recalled_clipboard_detail_mode(&id))
+        } else {
+            None
+        };
+        self.clipboard_detail_translate = mode == Some(ClipboardDetailMode::Translate);
+        self.clipboard_detail_ocr = mode == Some(ClipboardDetailMode::Ocr);
+        self.clipboard_detail_qr = mode == Some(ClipboardDetailMode::Qr);
+    }
+
+    pub fn reset_clipboard_detail_modes(&mut self) {
+        self.clipboard_detail_modes.clear();
+        self.clipboard_detail_ocr = false;
+        self.clipboard_detail_translate = false;
+        self.clipboard_detail_qr = false;
+    }
+
+    pub fn forget_clipboard_detail_mode(&mut self, record_id: &str) -> (bool, bool, bool) {
+        self.clipboard_detail_modes
+            .retain(|(stored, _)| stored != record_id);
+        if self.clipboard_detail_id.as_deref() == Some(record_id) {
+            let exited_translate = self.clipboard_detail_translate;
+            let exited_qr = self.clipboard_detail_qr;
+            let active_changed = self.clipboard_detail_ocr
+                || self.clipboard_detail_translate
+                || self.clipboard_detail_qr;
+            self.clipboard_detail_ocr = false;
+            self.clipboard_detail_translate = false;
+            self.clipboard_detail_qr = false;
+            (active_changed, exited_translate, exited_qr)
+        } else {
+            (false, false, false)
+        }
+    }
+
+    pub fn forget_clipboard_detail_translate_modes(
+        &mut self,
+        record_ids: &[String],
+    ) -> (bool, bool) {
+        self.clipboard_detail_modes.retain(|(stored, mode)| {
+            !(*mode == ClipboardDetailMode::Translate && record_ids.iter().any(|id| id == stored))
+        });
+        if self.clipboard_detail_translate
+            && self
+                .clipboard_detail_id
+                .as_deref()
+                .is_some_and(|active| record_ids.iter().any(|id| id == active))
+        {
+            self.clipboard_detail_translate = false;
+            (true, true)
+        } else {
+            (false, false)
+        }
+    }
+
+    pub fn clear_clipboard_detail_modes(&mut self) -> bool {
+        let exited_translate = self.clipboard_detail_translate;
+        if let Some(record_id) = self.clipboard_detail_id.clone() {
+            self.clipboard_detail_modes
+                .retain(|(stored, _)| stored != &record_id);
+        }
+        self.clipboard_detail_ocr = false;
+        self.clipboard_detail_translate = false;
+        self.clipboard_detail_qr = false;
+        exited_translate
+    }
+
+    pub fn set_clipboard_detail_qr(&mut self, active: bool) -> bool {
+        if active && (!self.clipboard_visible || !self.clipboard_detail_visible) {
+            return false;
+        }
+        let Some(record_id) = self.clipboard_detail_id.clone() else {
+            self.clipboard_detail_qr = false;
+            return false;
+        };
+        let exited_translate = active && self.clipboard_detail_translate;
+        if active {
+            self.remember_clipboard_detail_mode(record_id, ClipboardDetailMode::Qr);
+        } else {
+            self.clipboard_detail_modes.retain(|(stored, mode)| {
+                !(stored == &record_id && *mode == ClipboardDetailMode::Qr)
+            });
+        }
+        self.apply_active_clipboard_detail_mode();
+        exited_translate
+    }
+
     pub fn select_clipboard_detail(&mut self, id: Option<String>) {
         if self.clipboard_detail_id != id {
             self.clipboard_detail_id = id;
-            self.clipboard_detail_ocr = false;
+            self.apply_active_clipboard_detail_mode();
             self.detail_selection_revision = self.detail_selection_revision.wrapping_add(1);
             self.invalidate_preview_qr();
         }
@@ -343,9 +450,7 @@ impl WindowState {
     fn set_clipboard_detail_visible(&mut self, visible: bool) {
         if self.clipboard_detail_visible != visible {
             self.clipboard_detail_visible = visible;
-            if !visible {
-                self.clipboard_detail_ocr = false;
-            }
+            self.apply_active_clipboard_detail_mode();
             self.detail_selection_revision = self.detail_selection_revision.wrapping_add(1);
             self.invalidate_preview_qr();
         }
@@ -355,13 +460,19 @@ impl WindowState {
         self.standalone_translation_visible = false;
         self.clipboard_visible = true;
         self.records_browsing = true;
+        self.remember_clipboard_detail_mode(record_id.clone(), ClipboardDetailMode::Ocr);
         self.select_clipboard_detail(Some(record_id));
         self.set_clipboard_detail_visible(true);
         self.clipboard_detail_width = self.clipboard_detail_width.max(CLIPBOARD_DETAIL_MIN_WIDTH);
-        self.clipboard_detail_ocr = true;
+        self.apply_active_clipboard_detail_mode();
     }
 
     pub fn close_clipboard_ocr(&mut self) {
+        if let Some(record_id) = self.clipboard_detail_id.as_deref() {
+            self.clipboard_detail_modes.retain(|(stored, mode)| {
+                !(stored == record_id && *mode == ClipboardDetailMode::Ocr)
+            });
+        }
         self.clipboard_detail_ocr = false;
     }
 
@@ -391,20 +502,21 @@ impl WindowState {
     pub fn open_clipboard_translation(&mut self, record_id: String) {
         self.standalone_translation_visible = false;
         self.clipboard_visible = true;
-        self.clipboard_translation_visible = true;
-        self.clipboard_translation_record_id = Some(record_id);
-        self.clipboard_translation_width = self
-            .clipboard_translation_width
-            .max(CLIPBOARD_TRANSLATION_MIN_WIDTH);
+        self.records_browsing = true;
+        self.remember_clipboard_detail_mode(record_id.clone(), ClipboardDetailMode::Translate);
+        self.select_clipboard_detail(Some(record_id));
+        self.set_clipboard_detail_visible(true);
+        self.clipboard_detail_width = self.clipboard_detail_width.max(CLIPBOARD_DETAIL_MIN_WIDTH);
+        self.apply_active_clipboard_detail_mode();
     }
 
     pub fn close_clipboard_translation(&mut self) {
-        self.clipboard_translation_visible = false;
-        self.clipboard_translation_record_id = None;
-    }
-
-    pub fn clear_clipboard_translation_record(&mut self) -> bool {
-        self.clipboard_translation_record_id.take().is_some()
+        if let Some(record_id) = self.clipboard_detail_id.as_deref() {
+            self.clipboard_detail_modes.retain(|(stored, mode)| {
+                !(stored == record_id && *mode == ClipboardDetailMode::Translate)
+            });
+        }
+        self.clipboard_detail_translate = false;
     }
 
     pub fn sync_records_session(&mut self) -> bool {
@@ -414,10 +526,9 @@ impl WindowState {
             self.records_session += 1;
             self.records_browsing = true;
             self.records_editor_open = false;
+            self.reset_clipboard_detail_modes();
             self.select_clipboard_detail(None);
             self.set_clipboard_detail_visible(false);
-            self.clipboard_translation_visible = false;
-            self.clipboard_translation_record_id = None;
         }
         self.records_open = open;
         ended
@@ -429,65 +540,29 @@ impl WindowState {
         }
         if self.clipboard_visible && !self.clipboard_pinned {
             self.clipboard_visible = false;
+            self.reset_clipboard_detail_modes();
             self.set_clipboard_detail_visible(false);
-            self.clipboard_translation_visible = false;
-            self.clipboard_translation_record_id = None;
         }
     }
 
     pub fn dismiss(&mut self) {
         self.standalone_translation_visible = false;
         self.clipboard_visible = false;
+        self.reset_clipboard_detail_modes();
         self.set_clipboard_detail_visible(false);
-        self.clipboard_translation_visible = false;
-        self.clipboard_translation_record_id = None;
     }
 
     pub fn clamp_right_panes_to_available(&mut self, max_total_width: f64) {
-        if !self.clipboard_visible || !max_total_width.is_finite() || max_total_width <= 0.0 {
+        if !self.clipboard_visible
+            || !self.clipboard_detail_visible
+            || !max_total_width.is_finite()
+            || max_total_width <= 0.0
+        {
             return;
         }
         let available_right = (max_total_width - self.clipboard_width).max(0.0);
-        match (
-            self.clipboard_detail_visible,
-            self.clipboard_translation_visible,
-        ) {
-            (true, true) => {
-                let total = self.clipboard_detail_width + self.clipboard_translation_width;
-                if total > available_right {
-                    let min_total = CLIPBOARD_DETAIL_MIN_WIDTH + CLIPBOARD_TRANSLATION_MIN_WIDTH;
-                    if available_right <= min_total {
-                        self.clipboard_detail_width = CLIPBOARD_DETAIL_MIN_WIDTH;
-                        self.clipboard_translation_width = CLIPBOARD_TRANSLATION_MIN_WIDTH;
-                    } else {
-                        let extra = available_right - min_total;
-                        let current_extra = (total - min_total).max(1.0);
-                        let detail_extra =
-                            ((self.clipboard_detail_width - CLIPBOARD_DETAIL_MIN_WIDTH).max(0.0)
-                                / current_extra)
-                                * extra;
-                        let detail = (CLIPBOARD_DETAIL_MIN_WIDTH + detail_extra).round();
-                        let translate = (available_right - detail)
-                            .max(CLIPBOARD_TRANSLATION_MIN_WIDTH)
-                            .round();
-                        self.clipboard_detail_width = detail;
-                        self.clipboard_translation_width = translate;
-                    }
-                }
-            }
-            (true, false) => {
-                if self.clipboard_detail_width > available_right {
-                    self.clipboard_detail_width =
-                        available_right.max(CLIPBOARD_DETAIL_MIN_WIDTH).round();
-                }
-            }
-            (false, true) => {
-                if self.clipboard_translation_width > available_right {
-                    self.clipboard_translation_width =
-                        available_right.max(CLIPBOARD_TRANSLATION_MIN_WIDTH).round();
-                }
-            }
-            (false, false) => {}
+        if self.clipboard_detail_width > available_right {
+            self.clipboard_detail_width = available_right.max(CLIPBOARD_DETAIL_MIN_WIDTH).round();
         }
     }
 
@@ -500,55 +575,14 @@ impl WindowState {
         if !self.clipboard_visible {
             return;
         }
-        if !self.clipboard_detail_visible && !self.clipboard_translation_visible {
+        if !self.clipboard_detail_visible {
             self.clipboard_width = visible_width.clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
             self.clipboard_extent = self.clipboard_width;
             return;
         }
-        let right = (visible_width - self.clipboard_width).max(self.right_min_width());
-        match (
-            self.clipboard_detail_visible,
-            self.clipboard_translation_visible,
-        ) {
-            (true, false) => {
-                self.clipboard_detail_width = right.max(CLIPBOARD_DETAIL_MIN_WIDTH);
-            }
-            (false, true) => {
-                self.clipboard_translation_width = right.max(CLIPBOARD_TRANSLATION_MIN_WIDTH);
-            }
-            (true, true) => {
-                // Keep clipboard detail width stable unless total shrinks below its space;
-                // rightmost attached translate pane absorbs outer resize first.
-                let next_translate = right - self.clipboard_detail_width;
-                if next_translate >= CLIPBOARD_TRANSLATION_MIN_WIDTH {
-                    self.clipboard_translation_width = next_translate;
-                } else {
-                    self.clipboard_translation_width = CLIPBOARD_TRANSLATION_MIN_WIDTH;
-                    self.clipboard_detail_width =
-                        (right - CLIPBOARD_TRANSLATION_MIN_WIDTH).max(CLIPBOARD_DETAIL_MIN_WIDTH);
-                }
-            }
-            (false, false) => {}
-        }
+        let right = (visible_width - self.clipboard_width).max(CLIPBOARD_DETAIL_MIN_WIDTH);
+        self.clipboard_detail_width = right;
         self.right_extent = self.right_target_width();
-    }
-
-    pub fn set_clipboard_detail_width(&mut self, width: f64) {
-        if !width.is_finite() {
-            return;
-        }
-        if self.clipboard_detail_visible && self.clipboard_translation_visible {
-            let total = self.clipboard_detail_width + self.clipboard_translation_width;
-            let max_detail =
-                (total - CLIPBOARD_TRANSLATION_MIN_WIDTH).max(CLIPBOARD_DETAIL_MIN_WIDTH);
-            let clamped = width.clamp(CLIPBOARD_DETAIL_MIN_WIDTH, max_detail).round();
-            self.clipboard_detail_width = clamped;
-            self.clipboard_translation_width = (total - clamped)
-                .max(CLIPBOARD_TRANSLATION_MIN_WIDTH)
-                .round();
-        } else {
-            self.clipboard_detail_width = width.max(CLIPBOARD_DETAIL_MIN_WIDTH).round();
-        }
     }
 }
 
@@ -654,57 +688,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clipboard_details_and_attached_translation_toggle_independently() {
+    fn clipboard_detail_translate_shares_detail_pane_and_is_mutually_exclusive_with_ocr() {
         let mut state = WindowState::default();
         state.show_clipboard();
         assert!(state.clipboard_visible);
         assert!(!state.clipboard_detail_visible);
-        assert!(!state.clipboard_translation_visible);
+        assert!(!state.clipboard_detail_translate);
         assert_eq!(state.right_target_width(), 0.0);
 
-        // Open translation directly from list-only: [list | translate]
+        // Open translation directly from list-only: expands detail pane into translate mode
         state.open_clipboard_translation("rec-1".into());
         assert!(state.clipboard_visible);
-        assert!(!state.clipboard_detail_visible);
-        assert!(state.clipboard_translation_visible);
-        assert_eq!(
-            state.clipboard_translation_record_id.as_deref(),
-            Some("rec-1")
-        );
-        assert_eq!(
-            state.right_target_width(),
-            CLIPBOARD_TRANSLATION_DEFAULT_WIDTH
-        );
-
-        // Open details while translate is open: [list | detail | translate]
-        state.toggle_clipboard_details();
-        assert!(state.clipboard_detail_visible && state.clipboard_translation_visible);
-        assert_eq!(
-            state.right_target_width(),
-            CLIPBOARD_DETAIL_DEFAULT_WIDTH + CLIPBOARD_TRANSLATION_DEFAULT_WIDTH
-        );
-
-        // Collapse details while translate is open: [list | translate]
-        state.toggle_clipboard_details();
-        assert!(!state.clipboard_detail_visible && state.clipboard_translation_visible);
-        assert_eq!(
-            state.right_target_width(),
-            CLIPBOARD_TRANSLATION_DEFAULT_WIDTH
-        );
-
-        // Reopen details then close translation: [list | detail]
-        state.toggle_clipboard_details();
-        state.close_clipboard_translation();
-        assert!(state.clipboard_detail_visible && !state.clipboard_translation_visible);
-        assert!(state.clipboard_translation_record_id.is_none());
+        assert!(state.clipboard_detail_visible);
+        assert!(state.clipboard_detail_translate);
+        assert!(!state.clipboard_detail_ocr);
+        assert_eq!(state.clipboard_detail_id.as_deref(), Some("rec-1"));
         assert_eq!(state.right_target_width(), CLIPBOARD_DETAIL_DEFAULT_WIDTH);
+
+        // Closing translation returns to normal detail preview while keeping detail open
+        state.close_clipboard_translation();
+        assert!(state.clipboard_detail_visible);
+        assert!(!state.clipboard_detail_translate);
+        assert_eq!(state.clipboard_detail_id.as_deref(), Some("rec-1"));
+        assert_eq!(state.right_target_width(), CLIPBOARD_DETAIL_DEFAULT_WIDTH);
+
+        // Switching between translate and OCR is mutually exclusive
+        state.open_clipboard_translation("img-1".into());
+        assert!(state.clipboard_detail_translate && !state.clipboard_detail_ocr);
+        state.open_clipboard_ocr("img-1".into());
+        assert!(state.clipboard_detail_ocr && !state.clipboard_detail_translate);
+        state.open_clipboard_translation("img-1".into());
+        assert!(state.clipboard_detail_translate && !state.clipboard_detail_ocr);
+
+        // Navigating to another record shows that record's view (normal preview when none remembered)
+        // and returning to img-1 restores its remembered translate mode.
+        state.select_clipboard_detail(Some("rec-2".into()));
+        assert!(state.clipboard_detail_visible);
+        assert!(!state.clipboard_detail_translate);
+        assert_eq!(state.clipboard_detail_id.as_deref(), Some("rec-2"));
+        state.select_clipboard_detail(Some("img-1".into()));
+        assert!(state.clipboard_detail_translate);
+
+        // Collapsing detail hides active flags while preserving remembered mode across re-expand.
+        state.open_clipboard_translation("rec-2".into());
+        state.toggle_clipboard_details();
+        assert!(!state.clipboard_detail_visible);
+        assert!(!state.clipboard_detail_translate);
+        assert_eq!(state.right_target_width(), 0.0);
+        state.toggle_clipboard_details();
+        assert!(state.clipboard_detail_visible);
+        assert!(state.clipboard_detail_translate);
     }
 
     #[test]
     fn standalone_translation_and_clipboard_have_independent_pins_and_blur() {
         let mut state = WindowState::default();
         state.show_clipboard();
-        state.toggle_clipboard_details();
         state.open_clipboard_translation("rec-1".into());
         state.clipboard_pinned = true;
         state.translation_pinned = false;
@@ -712,14 +751,14 @@ mod tests {
         assert!(
             state.clipboard_visible
                 && state.clipboard_detail_visible
-                && state.clipboard_translation_visible,
-            "pinned clipboard keeps list, detail, and attached translation on blur"
+                && state.clipboard_detail_translate,
+            "pinned clipboard keeps list and detail translation on blur"
         );
 
         state.clipboard_pinned = false;
         state.blur();
         assert!(!state.any_visible());
-        assert!(state.clipboard_translation_record_id.is_none());
+        assert!(!state.clipboard_detail_translate);
 
         state.summon_standalone_translation();
         state.translation_pinned = true;
@@ -745,36 +784,33 @@ mod tests {
     }
 
     #[test]
-    fn clamp_right_panes_fits_three_panes_within_narrow_screen() {
+    fn clamp_right_panes_fits_detail_pane_within_narrow_screen() {
         let mut state = WindowState::default();
         state.show_clipboard();
-        state.toggle_clipboard_details();
+        state.clipboard_detail_width = 700.0;
         state.open_clipboard_translation("rec-1".into());
-        state.clamp_right_panes_to_available(1200.0);
+        state.clamp_right_panes_to_available(900.0);
         assert!(
-            state.clipboard_width + state.right_target_width() <= 1200.0 + 1.0,
-            "total {} exceeds 1200",
+            state.clipboard_width + state.right_target_width() <= 900.0 + 1.0,
+            "total {} exceeds 900",
             state.clipboard_width + state.right_target_width()
         );
         assert!(state.clipboard_detail_width >= CLIPBOARD_DETAIL_MIN_WIDTH);
-        assert!(state.clipboard_translation_width >= CLIPBOARD_TRANSLATION_MIN_WIDTH);
     }
 
     #[test]
-    fn session_ends_when_clipboard_closes_and_resets_attached_state() {
+    fn session_ends_when_clipboard_closes_and_resets_detail_modes() {
         let mut state = WindowState::default();
         state.show_clipboard();
         assert!(!state.sync_records_session());
-        state.toggle_clipboard_details();
-        state.clipboard_detail_id = Some("rec-1".into());
         state.open_clipboard_translation("rec-1".into());
         state.dismiss();
         assert!(state.sync_records_session());
         assert_eq!(state.records_session, 1);
         assert!(state.clipboard_detail_id.is_none());
-        assert!(state.clipboard_translation_record_id.is_none());
         assert!(!state.clipboard_detail_visible);
-        assert!(!state.clipboard_translation_visible);
+        assert!(!state.clipboard_detail_translate);
+        assert!(!state.clipboard_detail_ocr);
     }
 
     #[test]
@@ -881,5 +917,106 @@ mod tests {
         state.dismiss();
         assert!(!state.clipboard_detail_visible);
         assert!(!state.clipboard_detail_ocr);
+    }
+
+    #[test]
+    fn clipboard_detail_qr_shares_unified_mode_lifecycle_with_ocr_and_translate() {
+        let mut state = WindowState::default();
+        state.show_clipboard();
+        // QR cannot activate while detail is hidden.
+        assert!(!state.set_clipboard_detail_qr(true));
+        assert!(!state.clipboard_detail_qr);
+        assert!(!state.has_clipboard_detail_mode());
+
+        state.preview_clipboard_record("rec-1".into());
+        assert!(!state.has_clipboard_detail_mode());
+
+        // Enter QR mode
+        assert!(!state.set_clipboard_detail_qr(true));
+        assert!(state.clipboard_detail_qr);
+        assert!(state.has_clipboard_detail_mode());
+
+        // Entering translate clears QR
+        state.open_clipboard_translation("rec-1".into());
+        assert!(state.clipboard_detail_translate && !state.clipboard_detail_qr);
+        assert!(state.has_clipboard_detail_mode());
+
+        // Entering QR from translate clears translate and reports exited_translate
+        assert!(state.set_clipboard_detail_qr(true));
+        assert!(state.clipboard_detail_qr && !state.clipboard_detail_translate);
+
+        // Unified clear exits QR without closing detail
+        assert!(!state.clear_clipboard_detail_modes());
+        assert!(state.clipboard_detail_visible);
+        assert!(!state.has_clipboard_detail_mode());
+
+        // Switching records preserves per-record QR mode across round-trip and detail collapse,
+        // while explicit clear and clipboard hide reset it.
+        state.set_clipboard_detail_qr(true);
+        state.select_clipboard_detail(Some("rec-2".into()));
+        assert!(!state.clipboard_detail_qr);
+        state.select_clipboard_detail(Some("rec-1".into()));
+        assert!(state.clipboard_detail_qr);
+
+        state.toggle_clipboard_details();
+        assert!(!state.clipboard_detail_visible && !state.clipboard_detail_qr);
+        state.toggle_clipboard_details();
+        assert!(state.clipboard_detail_visible && state.clipboard_detail_qr);
+
+        state.open_clipboard_translation("rec-2".into());
+        assert!(state.clear_clipboard_detail_modes());
+        assert!(state.clipboard_detail_visible && !state.has_clipboard_detail_mode());
+        // Returning to rec-1 still recalls QR, while rec-2 stays cleared.
+        state.select_clipboard_detail(Some("rec-1".into()));
+        assert!(state.clipboard_detail_qr);
+        state.select_clipboard_detail(Some("rec-2".into()));
+        assert!(!state.has_clipboard_detail_mode());
+    }
+
+    #[test]
+    fn clipboard_detail_modes_enforce_32_entry_lru_and_selective_translate_forget() {
+        let mut state = WindowState::default();
+        state.show_clipboard();
+        assert!(!state.sync_records_session());
+        state.open_clipboard_ocr("rec-1".into());
+        for idx in 2..=CLIPBOARD_DETAIL_MODE_LIMIT {
+            state.open_clipboard_translation(format!("rec-{idx}"));
+        }
+        // Touch rec-1 so rec-2 becomes the oldest entry.
+        state.select_clipboard_detail(Some("rec-1".into()));
+        assert!(state.clipboard_detail_ocr);
+
+        // Remembering rec-33 evicts rec-2 (not rec-1).
+        state.open_clipboard_translation("rec-33".into());
+        state.select_clipboard_detail(Some("rec-2".into()));
+        assert!(!state.has_clipboard_detail_mode());
+        state.select_clipboard_detail(Some("rec-1".into()));
+        assert!(state.clipboard_detail_ocr);
+
+        // Selective translate forget removes Translate entries without touching OCR/QR entries.
+        let (changed, exited) = state.forget_clipboard_detail_translate_modes(&[
+            "rec-1".into(),
+            "rec-3".into(),
+            "rec-33".into(),
+        ]);
+        assert!(!changed && !exited);
+        assert!(state.clipboard_detail_ocr);
+        state.select_clipboard_detail(Some("rec-3".into()));
+        assert!(!state.has_clipboard_detail_mode());
+        state.select_clipboard_detail(Some("rec-33".into()));
+        assert!(!state.has_clipboard_detail_mode());
+
+        // Forgetting an active translate record reports active change and clears flag.
+        state.open_clipboard_translation("rec-4".into());
+        let (changed, exited) = state.forget_clipboard_detail_translate_modes(&["rec-4".into()]);
+        assert!(changed && exited);
+        assert!(!state.clipboard_detail_translate);
+
+        // Hiding clipboard clears every remembered sub-view.
+        state.dismiss();
+        assert!(state.sync_records_session());
+        state.show_clipboard();
+        state.preview_clipboard_record("rec-1".into());
+        assert!(!state.has_clipboard_detail_mode());
     }
 }

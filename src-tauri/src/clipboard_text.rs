@@ -73,6 +73,10 @@ impl ImageTextCache {
 pub(crate) static VISION_CALLS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
+fn should_persist_image_index(kind: &str, action: &str, needs_index: bool) -> bool {
+    kind == "image" && needs_index && matches!(action, "ocr" | "translate")
+}
+
 fn eligible(record: &ClipboardRecord) -> Result<(), String> {
     if !["text", "image"].contains(&record.kind.as_str()) {
         return Err("invalid_argument".into());
@@ -512,54 +516,6 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         return Err("invalid_argument".into());
     }
     let state = app.state::<AppState>();
-    if action == "translate" {
-        let toggle_close_target = {
-            let regions = state.windows.lock().unwrap();
-            (regions.clipboard_visible
-                && regions.clipboard_translation_visible
-                && regions.clipboard_translation_record_id.as_deref() == Some(id.as_str()))
-            .then(|| {
-                if regions.clipboard_detail_visible {
-                    None
-                } else {
-                    Some(Some(id.clone()))
-                }
-            })
-        };
-        if let Some(return_target) = toggle_close_target {
-            state.image_text_operation.fetch_add(1, Ordering::SeqCst);
-            state.clipboard_side_translation.bump_revision();
-            state.clipboard_translation.lock().unwrap().take();
-            on_main(app, move |app| {
-                let right_focused = matches!(
-                    windows::clipboard_workspace_focus(&app),
-                    Some(windows::ClipboardFocusPane::DetailPane)
-                );
-                windows::close_clipboard_translation(&app)?;
-                if let Some(target) = return_target {
-                    if right_focused {
-                        crate::commands::restore_record_focus(&app, target)?;
-                    }
-                }
-                Ok::<_, String>(())
-            })
-            .await??;
-            return Ok(());
-        }
-    } else {
-        let already_ocr = {
-            let regions = state.windows.lock().unwrap();
-            regions.clipboard_visible
-                && regions.clipboard_detail_visible
-                && regions.clipboard_detail_ocr
-                && regions.clipboard_detail_id.as_deref() == Some(id.as_str())
-        };
-        if already_ocr {
-            state.image_text_operation.fetch_add(1, Ordering::SeqCst);
-            on_main(app, |app| windows::close_clipboard_ocr(&app)).await??;
-            return Ok(());
-        }
-    }
     let operation = state.image_text_operation.fetch_add(1, Ordering::SeqCst) + 1;
     let translation_revision = if action == "translate" {
         state.clipboard_side_translation.bump_revision()
@@ -593,8 +549,8 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
     .await?;
     if text.trim().is_empty() {
         // An empty Vision result is a finished image, same as Maccy leaving the title blank.
-        // Persist it so the list can drop Extract text. Translate still does not write a projection.
-        if record.kind == "image" && action == "ocr" && needs_index {
+        // Persist it for both Extract text and Translate so image actions stay hidden consistently.
+        if should_persist_image_index(&record.kind, &action, needs_index) {
             let id = record.id.clone();
             let fingerprint = record.fingerprint.clone();
             let wrote = clipboard_runtime::database(app, move |database| {
@@ -612,7 +568,7 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         nami::translation::validate_text(&text)?;
     }
     let is_ocr = action == "ocr";
-    if is_ocr && record.kind == "image" && needs_index {
+    if should_persist_image_index(&record.kind, &action, needs_index) {
         let id = record.id.clone();
         let fingerprint = record.fingerprint.clone();
         let indexed_text = text.clone();
@@ -646,15 +602,18 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
             {
                 return Err("cancelled".into());
             }
-            if is_ocr && regions.detail_selection_revision != start_detail_revision {
+            if regions.detail_selection_revision != start_detail_revision {
                 return Ok(());
             }
         }
         if let Some(record_id) = ocr_record_id {
+            state.clipboard_side_translation.clear();
+            state.clipboard_translation.lock().unwrap().take();
             return windows::open_clipboard_ocr(&app, record_id);
         }
         if let Some(translation) = translation {
             let translated_record_id = translation.record_id.clone();
+            state.clipboard_side_translation.clear();
             *state.clipboard_translation.lock().unwrap() = Some(translation);
             let delivery = windows::open_clipboard_translation(&app, translated_record_id)
                 .and_then(|_| {
@@ -885,5 +844,10 @@ mod tests {
         );
         record.kind = "unknown".into();
         assert_eq!(eligible(&record), Err("invalid_argument".into()));
+        assert!(should_persist_image_index("image", "ocr", true));
+        assert!(should_persist_image_index("image", "translate", true));
+        assert!(!should_persist_image_index("image", "translate", false));
+        assert!(!should_persist_image_index("text", "translate", true));
+        assert!(!should_persist_image_index("image", "index", true));
     }
 }
