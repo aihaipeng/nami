@@ -301,14 +301,15 @@ describe('unified records workspace', () => {
     expect(document.activeElement).toBe(input);
     const favorite = within(panel()).getByRole('button', { name: 'Favorite clipboard records' });
     expect(favorite.getAttribute('aria-pressed')).toBe('false');
-    // Empty search allows Left/Right arrows to switch category while keeping focus in search.
+    // Empty search allows Left/Right arrows to switch category and immediately focus the target group's first unpinned item.
     expect(key(input, 'ArrowRight')).toBe(false);
     expect(favorite.getAttribute('aria-pressed')).toBe('true');
-    expect(document.activeElement).toBe(input);
-    expect(key(input, 'ArrowLeft')).toBe(false);
+    expect(document.activeElement).toBe(panel().querySelector('.history-unpinned .history-row:not([hidden]) .history-row-select'));
+    expect(key(document.activeElement!, 'ArrowLeft')).toBe(false);
     expect(favorite.getAttribute('aria-pressed')).toBe('false');
-    expect(document.activeElement).toBe(input);
+    expect(document.activeElement).toBe(panel().querySelector('.history-unpinned .history-row:not([hidden]) .history-row-select'));
     // Non-empty search preserves Left/Right cursor editing instead of switching category.
+    input.focus();
     fireEvent.change(input, { target: { value: 'a' } });
     expect(key(input, 'ArrowRight')).toBe(true);
     expect(favorite.getAttribute('aria-pressed')).toBe('false');
@@ -862,5 +863,125 @@ describe('unified records workspace', () => {
     fireEvent.scroll(clipList);
     expect(panel().querySelector('[data-record-id="clip-160"]')).not.toBeNull();
     expect(panel().querySelector('[data-record-id="clip-0"]')).toBeNull();
+  });
+
+  it('focuses the first unpinned record (or first pinned when only pinned exist) and resets scroll immediately on arrow category switch', async () => {
+    const grouped = [
+      { id: 'pin-text-fav', kind: 'text', title: '', text: 'Pinned favorite text', date: '2026-11-15T12:00:00Z', isFavorite: true, isPinned: true, sourceAppId: null },
+      { id: 'pin-img-only', kind: 'image', title: '', text: '', date: '2026-11-15T11:50:00Z', isFavorite: false, isPinned: true, sourceAppId: null },
+      { id: 'unpin-text-1', kind: 'text', title: '', text: 'First ordinary text', date: '2026-11-15T11:40:00Z', isFavorite: false, isPinned: false, sourceAppId: null },
+      { id: 'unpin-text-fav-1', kind: 'text', title: '', text: 'First ordinary favorite', date: '2026-11-15T11:30:00Z', isFavorite: true, isPinned: false, sourceAppId: null },
+      { id: 'unpin-text-fav-2', kind: 'text', title: '', text: 'Second ordinary favorite', date: '2026-11-15T11:20:00Z', isFavorite: true, isPinned: false, sourceAppId: null },
+    ];
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_query') {
+        const { favoritesOnly = false, kind } = (args ?? {}) as { favoritesOnly?: boolean; kind?: string };
+        const filter = (fav: boolean) => grouped.filter((r) => (!fav || r.isFavorite) && (!kind || r.kind === kind));
+        const page = (list: typeof grouped) => ({ records: list, sources: {}, totalRecords: list.length, hasMore: false, cursor: null });
+        return { page: page(filter(favoritesOnly)), alternate: page(filter(!favoritesOnly)) };
+      }
+      if (name === 'clipboard_record_detail') {
+        const { recordId } = args as { recordId: string };
+        const found = grouped.find((r) => r.id === recordId);
+        if (!found) throw new Error('not_found');
+        return { ...found, sourceApp: null, width: null, height: null, size: null, characterCount: found.text.length, files: [] };
+      }
+      return original(name, args);
+    });
+
+    await mount('translation');
+    const rowButton = (id: string) => panel().querySelector<HTMLButtonElement>(`[data-record-id="${id}"] .history-row-select`);
+    await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-1')));
+
+    // Expand details and move focus to the pinned record + scroll down.
+    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    await waitFor(() => expect(bridge.snapshot.window.clipboardDetailVisible).toBe(true));
+    const list = panel().querySelector<HTMLElement>('.history-list')!;
+    Object.defineProperties(list, { clientHeight: { configurable: true, value: 120 }, scrollHeight: { configurable: true, value: 800 } });
+    list.scrollTop = 240;
+    fireEvent.scroll(list);
+    act(() => rowButton('pin-text-fav')!.focus());
+    expect(document.activeElement).toBe(rowButton('pin-text-fav'));
+
+    // ArrowRight -> Favorites (has both pinned & unpinned): must immediately land on first unpinned item, not pinned!
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-fav-1')));
+    expect(panel().querySelector('[data-record-id="unpin-text-fav-1"]')?.hasAttribute('data-record-target')).toBe(true);
+    expect(bridge.snapshot.window.clipboardDetailId).toBe('unpin-text-fav-1');
+
+    // ArrowRight -> Text (has pinned + unpinned): lands on first unpinned text.
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-1')));
+    expect(bridge.snapshot.window.clipboardDetailId).toBe('unpin-text-1');
+
+    // ArrowRight -> Images (ONLY pinned record exists): must focus the first pinned record!
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(rowButton('pin-img-only')));
+    expect(panel().querySelector('[data-record-id="pin-img-only"]')?.hasAttribute('data-record-target')).toBe(true);
+    expect(bridge.snapshot.window.clipboardDetailId).toBe('pin-img-only');
+
+    // ArrowRight -> Files (empty), then ArrowRight -> All (previously scrolled to 240): must reset scroll to 0 and focus first unpinned!
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
+    await waitFor(() => expect(panel().querySelector('.clipboard-empty')).toBeTruthy());
+    expect(fireEvent.keyDown(document.activeElement ?? document.body, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-1')));
+    expect(list.scrollTop).toBe(0);
+    expect(bridge.snapshot.window.clipboardDetailId).toBe('unpin-text-1');
+  });
+
+  it('synchronously re-mounts and focuses index 0 when arrow-switching back to a deeply scrolled virtualized list and previews filtered totalRecords', async () => {
+    const deep = Array.from({ length: 220 }, (_, index) => ({
+      id: `clip-${index}`,
+      kind: index < 2 ? 'image' : 'text',
+      title: '',
+      text: index < 2 ? '' : `Clipboard item ${index}`,
+      date: `2026-11-15T12:${String(Math.floor(index / 60)).padStart(2, '0')}:${String(index % 60).padStart(2, '0')}Z`,
+      isFavorite: index === 0,
+      isPinned: false,
+      sourceAppId: null,
+    }));
+    let holdImagesQuery: (() => void) | null = null;
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_query') {
+        const { favoritesOnly = false, kind } = (args ?? {}) as { favoritesOnly?: boolean; kind?: string };
+        if (kind === 'image') {
+          await new Promise<void>((resolve) => { holdImagesQuery = resolve; });
+        }
+        const filter = (fav: boolean) => deep.filter((r) => (!fav || r.isFavorite) && (!kind || r.kind === kind));
+        const page = (list: typeof deep) => ({ records: list, sources: {}, totalRecords: list.length, hasMore: false, cursor: null });
+        return { page: page(filter(favoritesOnly)), alternate: page(filter(!favoritesOnly)) };
+      }
+      return original(name, args);
+    });
+
+    await mount('translation');
+    await waitFor(() => expect(panel().querySelector('[data-record-id="clip-0"]')).toBeTruthy());
+
+    // Scroll deep into the virtualized list so clip-0 is unmounted.
+    const list = panel().querySelector<HTMLElement>('.history-list')!;
+    Object.defineProperties(list, {
+      clientHeight: { configurable: true, value: 360 },
+      scrollHeight: { configurable: true, value: 220 * 72 },
+    });
+    list.scrollTop = 160 * 72;
+    fireEvent.scroll(list);
+    await waitFor(() => expect(panel().querySelector('[data-record-id="clip-0"]')).toBeNull());
+    expect(panel().querySelector('[data-record-id="clip-160"]')).toBeTruthy();
+
+    // Switch to Favorites (ArrowRight), then back to All (ArrowLeft): must synchronously reset scroll and focus clip-0.
+    fireEvent.keyDown(document.activeElement ?? panel(), { key: 'ArrowRight', code: 'ArrowRight' });
+    await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('[data-record-id="clip-0"] .history-row-select')));
+
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft', code: 'ArrowLeft' });
+    await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('[data-record-id="clip-0"] .history-row-select')));
+    expect(list.scrollTop).toBe(0);
+
+    // Switching to an uncached category (Images) must immediately preview filtered totalRecords (2), not flash 220.
+    fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
+    await waitFor(() => expect(panel().querySelector('.history-record-count')?.textContent).toBe('2 records'));
+    await act(async () => { holdImagesQuery?.(); });
+    await waitFor(() => expect(panel().querySelector('.history-record-count')?.textContent).toBe('2 records'));
   });
 });

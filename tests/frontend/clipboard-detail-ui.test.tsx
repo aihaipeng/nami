@@ -3,8 +3,12 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount, windowState } from './harness';
 import { ClipboardDetail, type ClipboardDetailData } from '../../src/clipboard/ClipboardDetail';
+import { useRecordPointer } from '../../src/shared/recordFocus';
+import { computeVectorRasterSize, decodeUtf8Base64, prepareSmartImageForEnlarge, sizeSvgMarkup } from '../../src/clipboard/imageDataExport';
 import { listen } from '@tauri-apps/api/event';
 import { translator } from '../../src/shared/i18n';
+// @ts-expect-error Vitest runs in Node; the app's TypeScript configuration includes browser types only.
+import { readFileSync } from 'node:fs';
 
 let records: ClipboardDetailData[];
 let fetchDetail: ((id: string) => Promise<ClipboardDetailData>) | undefined;
@@ -1538,10 +1542,10 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   expect(within(pane()).getByText('Characters')).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('35');
 
-  // Click Copy in toolbar: copies text, shows green checkmark, keeps OCR view active.
+  // Click Copy in toolbar: copies text, passes sourceRecordId to inherit image source app, shows green checkmark, keeps OCR view active.
   const copyBtn = within(pane()).getByRole('button', { name: 'Copy' });
   fireEvent.click(copyBtn);
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'Recognized line 1\nRecognized line 2' }));
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'Recognized line 1\nRecognized line 2', sourceRecordId: 'first' }));
   await waitFor(() => expect(copyBtn.classList.contains('record-copied')).toBe(true));
   expect(copyBtn.querySelector('.copy-success')).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2');
@@ -1567,4 +1571,499 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Second text'));
   expect(bridge.snapshot.window.clipboardDetailOcr).toBe(false);
+});
+
+it('enlarges detail image records and single image files on click without adding copy/save actions or affecting list rows', async () => {
+  bridge.snapshot.capabilities.nativeChrome = true;
+  let failEnlarge = false;
+  const original = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_image_enlarge') {
+      if (failEnlarge) throw new Error('image_enlarge_failed');
+      return null;
+    }
+    return original(name, args);
+  });
+
+  // Normal clipboard image record: detail preview enlarges on click, list row stays click-to-paste (no trigger).
+  first().kind = 'image';
+  first().text = '';
+  first().width = 800;
+  first().height = 600;
+  first().size = 12345;
+  const rendered = await mount();
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  expect(row('first').querySelector('.clipboard-image-trigger')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview img')).toBeTruthy());
+  const imgTrigger = within(pane()).getByRole('button', { name: 'Enlarge' });
+  expect(imgTrigger.hasAttribute('data-tooltip')).toBe(false);
+  // Normal image records must NOT gain Copy/Download action buttons.
+  expect(pane().querySelector('.clipboard-qr-actions')).toBeNull();
+  expectNoCopyButtons();
+  expect(within(pane()).queryByRole('button', { name: 'Download' })).toBeNull();
+
+  fireEvent.click(imgTrigger);
+  await waitFor(() => expect(calls('clipboard_image_enlarge').at(-1)?.[1]).toEqual({ recordId: 'first' }));
+
+  // Failed enlargement surfaces localized error feedback in a non-overlapping frosted detail toast above metadata.
+  failEnlarge = true;
+  fireEvent.click(imgTrigger);
+  const feedbackEl = await within(pane()).findByText('Image action failed. Try again.');
+  expect(feedbackEl.classList.contains('record-feedback')).toBe(true);
+  expect(pane().querySelector('.clipboard-detail-metadata')).toBeTruthy();
+  const detailCss = readFileSync('src/clipboard/clipboard.css', 'utf8') as string;
+  expect(detailCss).toContain('.clipboard-detail:has(.clipboard-detail-metadata) .record-feedback { bottom: 90px; }');
+  expect(detailCss).toContain('.clipboard-detail .record-feedback {');
+  expect(detailCss).toContain('background: var(--glass-surface);');
+  failEnlarge = false;
+
+  // Single image file record also supports click-to-enlarge without Copy/Download buttons.
+  records[2].kind = 'files';
+  records[2].text = JSON.stringify(['/synthetic/photo.png']);
+  records[2].files = [{ path: '/synthetic/photo.png', name: 'photo.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }];
+  fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview img')).toBeTruthy());
+  expect(pane().querySelector('.clipboard-qr-actions')).toBeNull();
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Enlarge' }));
+  await waitFor(() => expect(calls('clipboard_image_enlarge').at(-1)?.[1]).toEqual({ recordId: 'second' }));
+
+  // Without nativeChrome capability, detail image preview renders non-clickable image without Enlarge trigger.
+  rendered.unmount();
+  bridge.snapshot.capabilities.nativeChrome = false;
+  direct();
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview img')).toBeTruthy());
+  expect(within(pane()).queryByRole('button', { name: 'Enlarge' })).toBeNull();
+});
+
+it('supports click-to-enlarge without Copy or Download actions for SVG and data:image/* previews', async () => {
+  bridge.snapshot.capabilities.nativeChrome = true;
+  bridge.snapshot.capabilities.clipboardWrite = true;
+  bridge.snapshot.capabilities.localBackup = true;
+  const original = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_data_image_enlarge') return null;
+    return original(name, args);
+  });
+
+  // 1) data:image/png;base64,... preview
+  const pngPayload = 'iVBORw0KGgo=';
+  first().text = `data:image/png;base64,${pngPayload}`;
+  direct();
+  await within(pane()).findByRole('img', { name: 'PNG Preview' });
+
+  const enlargeBtn = within(pane()).getByRole('button', { name: 'Enlarge' });
+  expect(enlargeBtn.hasAttribute('data-tooltip')).toBe(false);
+  expect(pane().querySelector('.clipboard-qr-actions')).toBeNull();
+  expectNoCopyButtons();
+  expect(within(pane()).queryByRole('button', { name: 'Download' })).toBeNull();
+
+  fireEvent.click(enlargeBtn);
+  await waitFor(() => expect(calls('clipboard_data_image_enlarge').at(-1)?.[1]).toEqual({
+    imageBase64: pngPayload,
+    naturalWidth: null,
+    naturalHeight: null,
+    vector: false,
+  }));
+
+  // Switching to Source hides enlarge trigger.
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Source' }));
+  expect(within(pane()).queryByRole('button', { name: 'Enlarge' })).toBeNull();
+
+  // 2) Inline SVG preview rasterizes crisply for Enlarge and hides actions when broken.
+  const svgSource = '<svg viewBox="0 0 24 24"><path stroke-width="1.5" d="M2 2h20v20H2z"/></svg>';
+  first().text = svgSource;
+  await emit('clipboard_changed', 2);
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  const svgImg = await within(pane()).findByRole('img', { name: 'SVG Preview' });
+  expect(pane().querySelector('.clipboard-qr-actions')).toBeNull();
+  expectNoCopyButtons();
+  expect(within(pane()).queryByRole('button', { name: 'Download' })).toBeNull();
+
+  const drawImage = vi.fn();
+  const clearRect = vi.fn();
+  const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ clearRect, drawImage } as unknown as CanvasRenderingContext2D);
+  const dataUrlSpy = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,U1ZHUkFTVEVS');
+  const origImage = globalThis.Image;
+  class InstantImage {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  }
+  vi.stubGlobal('Image', InstantImage);
+  try {
+    fireEvent.click(within(pane()).getByRole('button', { name: 'Enlarge' }));
+    await waitFor(() => expect(calls('clipboard_data_image_enlarge').at(-1)?.[1]).toEqual({
+      imageBase64: 'U1ZHUkFTVEVS',
+      naturalWidth: 24,
+      naturalHeight: 24,
+      vector: true,
+    }));
+  } finally {
+    ctxSpy.mockRestore();
+    dataUrlSpy.mockRestore();
+    vi.stubGlobal('Image', origImage);
+  }
+
+  // Broken image preview hides Enlarge trigger.
+  fireEvent.error(svgImg);
+  expect(await within(pane()).findByText('Unable to preview this image data')).toBeTruthy();
+  expect(within(pane()).queryByRole('button', { name: 'Enlarge' })).toBeNull();
+});
+
+it('sizes vector SVG markup safely and decodes UTF-8 base64 payloads for imageDataExport', () => {
+  expect(computeVectorRasterSize(24, 24, 360, 2, 2048)).toEqual({ width: 720, height: 720 });
+  expect(computeVectorRasterSize(200, 100, 360, 2, 2048)).toEqual({ width: 1440, height: 720 });
+  expect(computeVectorRasterSize(2000, 100, 360, 2, 2048)).toEqual({ width: 2048, height: 102 });
+
+  // Preserves stroke-width while updating root width/height and injecting missing viewBox/xmlns.
+  const resized = sizeSvgMarkup('<svg width="24" height="24" stroke-width="2"><circle cx="12" cy="12" r="10"/></svg>', 720, 720, 24, 24);
+  expect(resized).toContain('xmlns="http://www.w3.org/2000/svg"');
+  expect(resized).toContain('viewBox="0 0 24 24"');
+  expect(resized).toContain('width="720"');
+  expect(resized).toContain('height="720"');
+  expect(resized).toContain('stroke-width="2"');
+
+  expect(decodeUtf8Base64('5L2g5aW9IE5hbWk=')).toBe('你好 Nami');
+});
+
+it('keeps clipboard shortcuts working after clicking inside the detail pane while preserving native text copy and dialog isolation', async () => {
+  await open();
+  const detail = pane();
+  const text = detail.querySelector<HTMLElement>('.clipboard-detail-text')!;
+  // Clicking a detail toolbar button must not trap DOM focus on the button.
+  const favoriteBtn = within(detail).getByRole('button', { name: 'Favorite' });
+  expect(fireEvent.mouseDown(favoriteBtn)).toBe(false);
+
+  // Clicking empty detail area moves focus into the detail pane.
+  act(() => detail.focus());
+  expect(document.activeElement).toBe(detail);
+
+  // ⌘P pins the clipboard window from inside the detail pane without moving focus away.
+  const pinsBefore = calls('window_pin').length;
+  expect(fireEvent.keyDown(detail, { key: 'p', code: 'KeyP', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('window_pin').length).toBe(pinsBefore + 1));
+  expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'clipboard', pinned: true });
+
+  // ⌘D favorites the current record from inside the detail pane.
+  const updatesBefore = calls('clipboard_record_update').length;
+  expect(fireEvent.keyDown(detail, { key: 'd', code: 'KeyD', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_update').length).toBe(updatesBefore + 1));
+  expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'favorite' });
+
+  // Enter pastes the current record when detail surface (not an explicitly focused button) has focus.
+  const usesBefore = calls('clipboard_record_use').length;
+  expect(fireEvent.keyDown(detail, { key: 'Enter', code: 'Enter' })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_use').length).toBe(usesBefore + 1));
+  expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'activate' });
+
+  // ⌘1 quick-pastes the first ordinary record from inside the detail pane.
+  expect(fireEvent.keyDown(detail, { key: '1', code: 'Digit1', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_use').length).toBe(usesBefore + 2));
+  expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'paste' });
+
+  // Native ⌘C on selected detail text is never intercepted.
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(text);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  try {
+    expect(fireEvent.keyDown(text, { key: 'c', code: 'KeyC', metaKey: true })).toBe(true);
+  } finally {
+    selection.removeAllRanges();
+  }
+
+  // ArrowDown navigates to the next record and returns focus to the list.
+  expect(fireEvent.keyDown(detail, { key: 'ArrowDown', code: 'ArrowDown' })).toBe(false);
+  await waitFor(() => expect(document.activeElement).toBe(row('second').querySelector('.history-row-select')));
+  expect(bridge.snapshot.window.clipboardDetailId).toBe('second');
+
+  // Clicking detail again and pressing ⌘F focuses and selects the search input.
+  act(() => detail.focus());
+  expect(fireEvent.keyDown(detail, { key: 'f', code: 'KeyF', metaKey: true })).toBe(false);
+  const search = screen.getByRole('searchbox');
+  expect(document.activeElement).toBe(search);
+
+  // Clicking detail again and pressing ⌘K opens the shortcuts popover.
+  act(() => detail.focus());
+  expect(fireEvent.keyDown(detail, { key: 'k', code: 'KeyK', metaKey: true })).toBe(false);
+  expect(await screen.findByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+
+  // Opening the detail note editor blocks shortcut forwarding until closed.
+  fireEvent.click(within(detail).getByRole('button', { name: 'Note' }));
+  await screen.findByRole('dialog', { name: 'Note' });
+  const noteInput = screen.getByRole('textbox', { name: 'Content' });
+  const usesDuringEdit = calls('clipboard_record_use').length;
+  const updatesDuringEdit = calls('clipboard_record_update').length;
+  expect(fireEvent.keyDown(noteInput, { key: 'ArrowDown', code: 'ArrowDown' })).toBe(true);
+  expect(fireEvent.keyDown(noteInput, { key: 'd', code: 'KeyD', metaKey: true })).toBe(true);
+  expect(fireEvent.keyDown(noteInput, { key: '1', code: 'Digit1', metaKey: true })).toBe(true);
+  expect(calls('clipboard_record_use')).toHaveLength(usesDuringEdit);
+  expect(calls('clipboard_record_update')).toHaveLength(updatesDuringEdit);
+});
+
+it('forwards detail shortcuts and macOS Command-T through clipboard_key_forward in native dual-webview mode', async () => {
+  bridge.snapshot.capabilities.nativeHistory = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('translation');
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
+  act(() => detail.focus());
+
+  expect(fireEvent.keyDown(detail, { key: 'ArrowDown', code: 'ArrowDown' })).toBe(false);
+  expect(calls('clipboard_key_forward').at(-1)?.[1]).toEqual({
+    event: {
+      eventType: 'keydown',
+      key: 'ArrowDown',
+      code: 'ArrowDown',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      focusClipboard: true,
+    },
+  });
+
+  expect(fireEvent.keyDown(detail, { key: 'd', code: 'KeyD', metaKey: true })).toBe(false);
+  expect(calls('clipboard_key_forward').at(-1)?.[1]).toEqual({
+    event: {
+      eventType: 'keydown',
+      key: 'd',
+      code: 'KeyD',
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      focusClipboard: false,
+    },
+  });
+
+  const focusedSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  try {
+    await emit('clipboard_translate_requested', null);
+  } finally {
+    focusedSpy.mockRestore();
+  }
+  expect(calls('clipboard_key_forward').at(-1)?.[1]).toEqual({
+    event: {
+      eventType: 'keydown',
+      key: 't',
+      code: 'KeyT',
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      focusClipboard: false,
+    },
+  });
+});
+
+it('keeps locked detail shortcuts bound to the displayed record and opens detail-scoped Note and Delete modals', async () => {
+  await open();
+  const detail = pane();
+  // Hovering another row while recordsBrowsing is false must not hijack shortcuts pressed in Detail.
+  await windowState({ recordsBrowsing: false });
+  fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 120 });
+  fireEvent.mouseMove(row('second'), { clientX: 46, clientY: 124 });
+  act(() => detail.focus());
+
+  const updatesBefore = calls('clipboard_record_update').length;
+  expect(fireEvent.keyDown(detail, { key: 'd', code: 'KeyD', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_update').length).toBe(updatesBefore + 1));
+  expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'favorite' });
+
+  // ⌘N in Detail opens the Note editor scoped inside .clipboard-detail-slot (not the left list).
+  expect(fireEvent.keyDown(detail, { key: 'n', code: 'KeyN', metaKey: true })).toBe(false);
+  const noteDialog = await screen.findByRole('dialog', { name: 'Note' });
+  expect(noteDialog.closest('.clipboard-detail-slot')).toBeTruthy();
+  fireEvent.keyDown(noteDialog, { key: 'Escape', code: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note' })).toBeNull());
+
+  // ⌘⌫ in Detail for a marked record opens the Delete confirmation inside Detail.
+  first().isFavorite = true;
+  await emit('clipboard_changed', 2);
+  act(() => detail.focus());
+  expect(fireEvent.keyDown(detail, { key: 'Backspace', code: 'Backspace', metaKey: true })).toBe(false);
+  const confirm = await screen.findByRole('alertdialog');
+  expect(confirm.closest('.clipboard-detail-slot')).toBeTruthy();
+  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+});
+
+it('prefers SVG viewBox over default 300x150 naturalWidth and enforces concurrency lock, error mapping, and auto-dismiss on enlarge', async () => {
+  // 1) SVG viewBox beats WebKit default 300x150 naturalWidth/naturalHeight.
+  const drawImage = vi.fn();
+  const clearRect = vi.fn();
+  const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ clearRect, drawImage } as unknown as CanvasRenderingContext2D);
+  const dataUrlSpy = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,U1ZHVklFV0JPWA==');
+  const origImage = globalThis.Image;
+  class InstantImage {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  }
+  vi.stubGlobal('Image', InstantImage);
+  try {
+    const fakeImg = document.createElement('img');
+    Object.defineProperties(fakeImg, {
+      naturalWidth: { configurable: true, value: 300 },
+      naturalHeight: { configurable: true, value: 150 },
+    });
+    const prepared = await prepareSmartImageForEnlarge({
+      kind: 'imageData',
+      sourceKind: 'svg',
+      format: 'SVG',
+      extension: 'svg',
+      src: 'data:image/svg+xml;utf8,%3Csvg%3E%3C/svg%3E',
+      svgText: '<svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg>',
+      estimatedBytes: 60,
+    }, fakeImg);
+    expect(prepared.naturalWidth).toBe(24);
+    expect(prepared.naturalHeight).toBe(24);
+    expect(prepared.vector).toBe(true);
+  } finally {
+    ctxSpy.mockRestore();
+    dataUrlSpy.mockRestore();
+    vi.stubGlobal('Image', origImage);
+  }
+
+  // 2) Image enlarge trigger locks concurrent clicks, activates ActivityBeam, maps specific errors, and auto-dismisses.
+  bridge.snapshot.capabilities.nativeChrome = true;
+  first().kind = 'image';
+  first().text = '';
+  first().width = 800;
+  first().height = 600;
+  first().size = 4096;
+  first().characterCount = null;
+  let resolveEnlarge: (() => void) | null = null;
+  let enlargeError: string | null = null;
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_image_enlarge') {
+      if (enlargeError) return Promise.reject(enlargeError);
+      return new Promise<void>((resolve) => { resolveEnlarge = resolve; });
+    }
+    return baseInvoke(name, args);
+  });
+
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview img')).toBeTruthy());
+  const trigger = within(pane()).getByRole('button', { name: 'Enlarge' });
+
+  // Double-click while in-flight triggers only one IPC call and activates ActivityBeam.
+  fireEvent.click(trigger);
+  fireEvent.click(trigger);
+  expect(calls('clipboard_image_enlarge')).toHaveLength(1);
+  expect(pane().querySelector('.activity-beam')).toBeTruthy();
+  await act(async () => { resolveEnlarge?.(); });
+
+  // Specific error code mapping: clipboard_image_missing, clipboard_file_missing, clipboard_image_limit.
+  enlargeError = 'clipboard_image_missing';
+  fireEvent.click(trigger);
+  expect(await within(pane()).findByText('The saved image is unavailable and cannot be restored')).toBeTruthy();
+
+  enlargeError = 'clipboard_file_missing';
+  fireEvent.click(trigger);
+  expect(await within(pane()).findByText('The original file was moved or deleted and cannot be restored')).toBeTruthy();
+
+  enlargeError = 'clipboard_image_limit';
+  fireEvent.click(trigger);
+  expect(await within(pane()).findByText('Image is too large to enlarge.')).toBeTruthy();
+
+  // Error toast auto-dismisses after 4 seconds instead of covering detail content permanently.
+  vi.useFakeTimers();
+  try {
+    enlargeError = 'clipboard_capture_limit';
+    fireEvent.click(trigger);
+    await act(async () => { await Promise.resolve(); });
+    expect(within(pane()).getByText('Image is too large to enlarge.')).toBeTruthy();
+    await act(async () => { vi.advanceTimersByTime(4100); });
+    expect(within(pane()).queryByText('Image is too large to enlarge.')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('syncs Meta Command hints across dual-webview even when autoPaste is disabled', async () => {
+  bridge.snapshot.capabilities.nativeHistory = true;
+  bridge.snapshot.capabilities.autoPaste = false;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('translation');
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
+  act(() => detail.focus());
+
+  fireEvent.keyDown(detail, { key: 'Meta', code: 'MetaLeft', metaKey: true });
+  expect(calls('clipboard_key_forward').at(-1)?.[1]).toEqual({
+    event: {
+      eventType: 'keydown',
+      key: 'Meta',
+      code: 'MetaLeft',
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      focusClipboard: false,
+    },
+  });
+
+  fireEvent.keyUp(detail, { key: 'Meta', code: 'MetaLeft', metaKey: false });
+  expect(calls('clipboard_key_forward').at(-1)?.[1]).toEqual({
+    event: {
+      eventType: 'keyup',
+      key: 'Meta',
+      code: 'MetaLeft',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      focusClipboard: false,
+    },
+  });
+});
+
+it('ignores the first trusted stationary mouseMove after window blur so dismissing an overlay does not hijack detail', () => {
+  let handler: ReturnType<typeof useRecordPointer> | null = null;
+  function Probe() {
+    handler = useRecordPointer();
+    return null;
+  }
+  const { unmount } = render(<Probe />);
+  try {
+    const target = document.createElement('article');
+    const onTarget = vi.fn();
+    const move = (clientX: number, clientY: number, isTrusted: boolean) =>
+      handler!({ clientX, clientY, buttons: 0, currentTarget: target, isTrusted } as unknown as React.MouseEvent<HTMLElement>, onTarget);
+
+    // First trusted mousemove after window blur only seeds coordinates.
+    fireEvent.blur(window);
+    expect(move(60, 120, true)).toBe(false);
+    expect(onTarget).not.toHaveBeenCalled();
+    // Stationary coordinates remain ignored; real pointer motion fires onTarget.
+    expect(move(60, 120, true)).toBe(false);
+    expect(onTarget).not.toHaveBeenCalled();
+    expect(move(62, 121, true)).toBe(true);
+    expect(onTarget).toHaveBeenCalledTimes(1);
+
+    // Untrusted programmatic mousemove still targets immediately after blur.
+    fireEvent.blur(window);
+    expect(move(80, 140, false)).toBe(true);
+    expect(onTarget).toHaveBeenCalledTimes(2);
+  } finally {
+    unmount();
+  }
 });

@@ -287,7 +287,11 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     }
     if (!queryChanged && (favoritesChanged || kindChanged)) {
       // Show known matches immediately; the database still supplies the complete first page.
-      const preview = { ...latest.current, records: latest.current.records.filter((record) => (!favoritesOnly || record.isFavorite) && (!kind || record.kind === kind)), cursor: null, hasMore: false };
+      const sourceRecords = !query && defaultPage.current?.revision === defaultRevision.current
+        ? defaultPage.current.page.records
+        : latest.current.records;
+      const filtered = sourceRecords.filter((record) => (!favoritesOnly || record.isFavorite) && (!kind || record.kind === kind));
+      const preview = { ...latest.current, records: filtered, totalRecords: filtered.length, cursor: null, hasMore: false };
       latest.current = preview;
       setPage(preview);
       void fetchPage(false, false);
@@ -399,7 +403,16 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
   const restoringDefault = !query && !kind && !favoritesOnly && (loadedFilters.current.query !== query || loadedFilters.current.favoritesOnly !== favoritesOnly || loadedFilters.current.kind !== kind);
   const home = defaultPage.current?.revision === defaultRevision.current ? defaultPage.current.page : null;
   const searchChanged = loadedFilters.current.searchKey !== searchKey;
-  const displayedPage = restoringDefault ? home ?? emptyPage : searchChanged ? emptyPage : filters.current.query === query && (loadedFilters.current.favoritesOnly !== favoritesOnly || loadedFilters.current.kind !== kind) ? (!invalidPages.current.has(cacheKey(kind, favoritesOnly)) ? pages.current.get(cacheKey(kind, favoritesOnly)) : undefined) ?? page : page;
+  const sameQueryCache = !searchChanged && loadedFilters.current.query === query && !invalidPages.current.has(cacheKey(kind, favoritesOnly))
+    ? pages.current.get(cacheKey(kind, favoritesOnly))
+    : undefined;
+  const displayedPage = restoringDefault
+    ? home ?? sameQueryCache ?? emptyPage
+    : searchChanged
+      ? emptyPage
+      : filters.current.query === query && (loadedFilters.current.favoritesOnly !== favoritesOnly || loadedFilters.current.kind !== kind)
+        ? sameQueryCache ?? page
+        : page;
   const displayedIds = new Set(displayedPage.records.map(({ id }) => id));
   const retained = [...(defaultPage.current?.page.records ?? []), ...[...pages.current.values()].flatMap((cached) => cached.records)];
   const retainedRecords = [...displayedPage.records, ...new Map(retained.filter(({ id }) => !displayedIds.has(id)).map((record) => [record.id, record])).values()];
@@ -422,5 +435,5 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
   const refreshPending = panelActive && hiddenDirty.current;
   // Keep Retry available for an unacknowledged write even if a background search also failed.
   const searchError = writeError || queryError === 'load' ? null : queryError;
-  return { applyEdit, noteCopied, page: displayedPage, displayReady: !refreshPending && (Boolean(restoringDefault && home) || !searchChanged && loadedFilters.current.query === query && ((loadedFilters.current.favoritesOnly === favoritesOnly && loadedFilters.current.kind === kind) || !invalidPages.current.has(cacheKey(kind, favoritesOnly)) && pages.current.has(cacheKey(kind, favoritesOnly)))), retainedRecords, loading: (restoringDefault && home ? false : loading) || refreshPending, showActivity: restoringDefault ? false : showActivity, error: writeError || queryError !== null || captureError, searchError, update, resetFilters, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
+  return { applyEdit, noteCopied, page: displayedPage, displayReady: !refreshPending && (Boolean(restoringDefault && (home || sameQueryCache)) || !searchChanged && loadedFilters.current.query === query && ((loadedFilters.current.favoritesOnly === favoritesOnly && loadedFilters.current.kind === kind) || Boolean(sameQueryCache))), retainedRecords, loading: (restoringDefault && (home || sameQueryCache) ? false : loading) || refreshPending, showActivity: restoringDefault ? false : showActivity, error: writeError || queryError !== null || captureError, searchError, update, resetFilters, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
 }

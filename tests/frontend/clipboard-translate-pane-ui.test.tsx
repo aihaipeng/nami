@@ -617,4 +617,47 @@ describe('clipboard attached translate pane', () => {
     expect(within(pane).queryByText('Your translation will appear here')).toBeNull();
     expect(pane.querySelector('.clipboard-translate-empty')).toBeNull();
   });
+
+  it('routes clipboard navigation and window shortcuts after clicking inside attached translate pane without triggering quick-paste ⌘1/⌘2', async () => {
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+    fireEvent.click(within(listRow('first')).getByRole('button', { name: 'Translate' }));
+    const pane = await screen.findByRole('region', { name: 'Translation pane' });
+    await within(pane).findByText('Synthetic translation 1');
+    act(() => pane.focus());
+
+    // ⌘1 / ⌘2 remain no-ops inside attached translate pane.
+    const usesBefore = calls('clipboard_record_use').length;
+    expect(fireEvent.keyDown(pane, { key: '1', code: 'Digit1', metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(pane, { key: '2', code: 'Digit2', metaKey: true })).toBe(true);
+    expect(calls('clipboard_record_use')).toHaveLength(usesBefore);
+
+    // ⌘P toggles clipboard pin from inside translate pane.
+    const pinsBefore = calls('window_pin').length;
+    expect(fireEvent.keyDown(pane, { key: 'p', code: 'KeyP', metaKey: true })).toBe(false);
+    await waitFor(() => expect(calls('window_pin').length).toBe(pinsBefore + 1));
+    expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'clipboard', pinned: true });
+
+    // ⌘F focuses the clipboard search input.
+    act(() => pane.focus());
+    expect(fireEvent.keyDown(pane, { key: 'f', code: 'KeyF', metaKey: true })).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('searchbox'));
+
+    // ⌘K opens the shortcuts popover.
+    act(() => pane.focus());
+    expect(fireEvent.keyDown(pane, { key: 'k', code: 'KeyK', metaKey: true })).toBe(false);
+    expect(await screen.findByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull());
+
+    // ArrowDown returns focus to the clipboard list and advances selection.
+    act(() => pane.focus());
+    expect(fireEvent.keyDown(pane, { key: 'ArrowDown', code: 'ArrowDown' })).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(listRow('second').querySelector('.history-row-select')));
+
+    // ArrowRight switches category from inside translate pane.
+    act(() => pane.focus());
+    expect(fireEvent.keyDown(pane, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Favorite clipboard records' }).getAttribute('aria-pressed')).toBe('true'));
+  });
 });
