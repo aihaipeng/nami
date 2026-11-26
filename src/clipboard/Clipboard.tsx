@@ -17,6 +17,7 @@ import { RecordActions } from '../shared/RecordActions';
 import { useClipboard, type ClipboardKind, type ClipboardRecord } from './useClipboard';
 import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
 import { dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
+import { useClipboardEscape } from '../shared/clipboardEscape';
 import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_HOVER_PREVIEW_DELAY_MS, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey } from '../shared/clipboardShortcuts';
 import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
@@ -356,26 +357,25 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
   }
 
-  useEffect(() => {
-    const keydown = (event: KeyboardEvent) => {
-      if (!active || event.defaultPrevented || composing.current || event.isComposing || event.keyCode === 229 || ((editorBlocked || pendingDelete) && event.key === 'Escape')) return;
-      if (matchesBinding({ code: 'Escape', modifiers: [] }, event)) {
-        event.preventDefault();
-        if (event.repeat) return;
-        if (menuOpen && menuRecord) {
-          setMenu(null);
-          focusRow(menuRecord.id);
-          return;
-        }
-        ++operation.current;
-        setPastingOcr(false);
-        if (snapshot.window.clipboardTranslationVisible) void command('clipboard_translation_close');
-        else void command('window_hide', { region: 'clipboard' });
+  useClipboardEscape({
+    active,
+    windowState: snapshot.window,
+    command,
+    composing: () => composing.current,
+    localModalOpen: editing !== null || pendingDelete !== null,
+    onLocalOverlayEscape: () => {
+      if (menuOpen && menuRecord) {
+        setMenu(null);
+        focusRow(menuRecord.id);
+        return true;
       }
-    };
-    window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
-  }, [snapshot.window.clipboardTranslationVisible, command, editorBlocked, pendingDelete, menuOpen, menuRecord, active]);
+      return false;
+    },
+    onBeforeHide: () => {
+      ++operation.current;
+      setPastingOcr(false);
+    },
+  });
   function focusRow(id: string) {
     setSelected(id);
     const button = rowRefs.current.get(id);
@@ -765,12 +765,12 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       record.isPinned ? 'Pinned' : null,
       record.isFavorite ? 'Favorite' : null,
     ].filter(Boolean).join(', ') || undefined;
-    const translating = snapshot.window.clipboardTranslationVisible && snapshot.window.clipboardTranslationRecordId === record.id;
+    const translating = Boolean(snapshot.window.clipboardDetailVisible && snapshot.window.clipboardDetailTranslate && snapshot.window.clipboardDetailId === record.id);
     const ocrActive = Boolean(snapshot.window.clipboardDetailVisible && snapshot.window.clipboardDetailOcr && snapshot.window.clipboardDetailId === record.id);
     const targetId = (menuOpen ? menu?.id : undefined) ?? (snapshot.window.clipboardDetailVisible
       ? (detailLocked ? (snapshot.window.clipboardDetailId ?? selected) : (selected && visibleIds.has(selected) ? selected : snapshot.window.clipboardDetailId))
       : selected);
-    return <article data-record-target={active && clipboard.displayReady && visibleIds.has(record.id) && targetId === record.id || undefined} data-translating={translating || undefined} data-ocr-active={ocrActive || undefined} data-keyboard-current={keyboardCurrent || undefined} onFocus={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) { setSelected(record.id); previewRecord(record.id); } }} data-note-revealed={record.title ? revealed === record.id : undefined} onMouseEnter={() => { if (record.title) setRevealed(record.id); }} onPointerEnter={pointerEnteredRow} onMouseDown={() => { cancelHoverPreview(); suppressedHoverRow.current = record.id; }} onMouseMove={(event) => {
+    return <article data-record-target={active && clipboard.displayReady && visibleIds.has(record.id) && targetId === record.id || undefined} data-keyboard-current={keyboardCurrent || undefined} onFocus={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) { setSelected(record.id); previewRecord(record.id); } }} data-note-revealed={record.title ? revealed === record.id : undefined} onMouseEnter={() => { if (record.title) setRevealed(record.id); }} onPointerEnter={pointerEnteredRow} onMouseDown={() => { cancelHoverPreview(); suppressedHoverRow.current = record.id; }} onMouseMove={(event) => {
       if (!active || editorBlocked || menuOpen || !clipboard.displayReady || !visibleIds.has(record.id)) return;
       const overActions = event.target instanceof Element && Boolean(event.target.closest('.history-row-actions'));
       if (targetOnMouseMove(event, () => {

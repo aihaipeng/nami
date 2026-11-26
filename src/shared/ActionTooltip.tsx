@@ -232,11 +232,14 @@ function ActionTooltipPortal() {
     function place() {
       if (!tip || !element || !element.isConnected) return;
       const anchor = element.getBoundingClientRect();
+      const prevLeft = tip.style.left;
+      tip.style.left = `${EDGE_MARGIN}px`;
       const box = tip.getBoundingClientRect();
+      const tipWidth = tip.offsetWidth || box.width;
+      const tipHeight = tip.offsetHeight || box.height;
+      tip.style.left = prevLeft;
       const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 1024;
       const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 768;
-      const tipWidth = box.width;
-      const tipHeight = box.height;
 
       const above = anchor.top - tipHeight - GAP;
       const below = anchor.bottom + GAP;
@@ -256,7 +259,17 @@ function ActionTooltipPortal() {
       const arrowX = Math.max(arrowPadding, Math.min(tipWidth - arrowPadding, anchorCenterX - left));
 
       const offset = fixedContainingBlockOffset(target.container);
-      setLayout({ left: left - offset.left, top: top - offset.top, side, arrowX, ready: true });
+      const nextLeft = left - offset.left;
+      const nextTop = top - offset.top;
+      setLayout((current) => (
+        current.ready
+        && Math.abs(current.left - nextLeft) < 0.5
+        && Math.abs(current.top - nextTop) < 0.5
+        && current.side === side
+        && Math.abs(current.arrowX - arrowX) < 0.5
+          ? current
+          : { left: nextLeft, top: nextTop, side, arrowX, ready: true }
+      ));
     }
 
     place();
@@ -268,7 +281,10 @@ function ActionTooltipPortal() {
 
   if (!target || !target.element.isConnected) return null;
 
-  const lines = target.text.split('\n').filter(Boolean);
+  const forceSingleLine = Boolean(target.element.closest('.clipboard-detail, .clipboard-detail-slot'));
+  const rawLines = target.text.split('\n').map((line) => line.trim()).filter(Boolean);
+  const lines = forceSingleLine ? [rawLines.join(' ')] : rawLines;
+  const multiline = lines.length > 1;
   const style = {
     left: `${layout.left}px`,
     top: `${layout.top}px`,
@@ -282,15 +298,16 @@ function ActionTooltipPortal() {
       role="tooltip"
       className="action-tooltip"
       data-side={layout.side}
+      data-multiline={multiline || undefined}
       data-ready={layout.ready || undefined}
       style={style}
     >
-      {lines.length > 1
+      {multiline
         ? <span className="action-tooltip-lines">
           <span className="action-tooltip-title">{lines[0]}</span>
           {lines.slice(1).map((line, index) => <span className="action-tooltip-desc" key={index}>{line}</span>)}
         </span>
-        : lines[0]}
+        : <span className="action-tooltip-text">{lines[0]}</span>}
     </div>,
     target.container,
   );

@@ -36,18 +36,17 @@ export interface WindowState {
   recordsEditorOpen?: boolean;
   clipboardDetailId?: string | null;
   clipboardDetailOcr?: boolean;
-  clipboardTranslationRecordId?: string | null;
+  clipboardDetailTranslate?: boolean;
+  clipboardDetailQr?: boolean;
   recordsSession?: number;
   recordsFocus?: number;
   standaloneTranslationVisible: boolean;
   clipboardVisible: boolean;
   clipboardDetailVisible: boolean;
-  clipboardTranslationVisible: boolean;
   translationPinned: boolean;
   clipboardPinned: boolean;
   clipboardWidth: number;
   clipboardDetailWidth: number;
-  clipboardTranslationWidth: number;
   translationWidth: number;
   clipboardExtent: number;
   rightExtent: number;
@@ -143,18 +142,17 @@ export const initialSnapshot: AppSnapshot = {
     recordsBrowsing: true,
     clipboardDetailId: null,
     clipboardDetailOcr: false,
-    clipboardTranslationRecordId: null,
+    clipboardDetailTranslate: false,
+    clipboardDetailQr: false,
     recordsSession: 0,
     recordsFocus: 0,
     standaloneTranslationVisible: true,
     clipboardVisible: false,
     clipboardDetailVisible: false,
-    clipboardTranslationVisible: false,
     translationPinned: false,
     clipboardPinned: false,
     clipboardWidth: 360,
     clipboardDetailWidth: 480,
-    clipboardTranslationWidth: 440,
     translationWidth: 920,
     clipboardExtent: 0,
     rightExtent: 920,

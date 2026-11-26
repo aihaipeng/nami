@@ -38,11 +38,6 @@ function isQuickPasteModifier(event: KeyboardEvent) {
   return event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
 }
 
-function isInTranslatePane(target: EventTarget | null, snapshot: AppSnapshot) {
-  if (target instanceof Element && target.closest('.clipboard-translate-slot')) return true;
-  return !snapshot.window.clipboardDetailVisible && snapshot.window.clipboardTranslationVisible;
-}
-
 function isBlockedTarget(target: EventTarget | null, nativeHistory: boolean) {
   if (document.querySelector(BLOCKING_OVERLAY_SELECTOR)) return true;
   if (target instanceof Element) {
@@ -62,15 +57,14 @@ export function classifyClipboardRightKey(
 ): ClipboardRightKeyDecision | null {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Dead') return null;
   if (!snapshot.window.clipboardVisible
-    || (!snapshot.window.clipboardDetailVisible && !snapshot.window.clipboardTranslationVisible)
+    || !snapshot.window.clipboardDetailVisible
     || snapshot.window.standaloneTranslationVisible
     || snapshot.window.recordsEditorOpen) return null;
   if (isBlockedTarget(event.target, snapshot.capabilities.nativeHistory)) return null;
 
   const target = event.target;
-  const inTranslatePane = isInTranslatePane(target, snapshot);
+  const inTranslateView = Boolean(snapshot.window.clipboardDetailTranslate);
   if (target instanceof Element) {
-    if (target.closest('.clipboard-pane-divider') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return null;
     if (target.closest('[role=scrollbar]') && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) return null;
   }
 
@@ -98,7 +92,7 @@ export function classifyClipboardRightKey(
   if (!action && globalBinding) return null;
 
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
-  if (!inTranslatePane && quickPaste && isQuickPasteModifier(event)) {
+  if (!inTranslateView && quickPaste && isQuickPasteModifier(event)) {
     if (/^Digit([1-5])$/.test(event.code)) {
       return { focusClipboard: false, repeatable: false };
     }
@@ -127,7 +121,7 @@ export function classifyClipboardRightKey(
   }
 
   if (action && clipboardShortcutAvailable(snapshot, native, action)) {
-    const localAction = !inTranslatePane && snapshot.window.clipboardDetailVisible && (action === 'note' || action === 'delete')
+    const localAction = snapshot.window.clipboardDetailVisible && (action === 'note' || action === 'delete')
       ? action
       : undefined;
     return {
@@ -201,8 +195,8 @@ export function useClipboardRightKeyBridge({
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!active || composing.current) return;
     const decision = classifyClipboardRightKey(event, snapshot, native);
-    const inTranslatePane = isInTranslatePane(event.target, snapshot);
-    if (dualWebview && macCommandHints && !inTranslatePane && !isBlockedTarget(event.target, true) && !snapshot.window.recordsEditorOpen) {
+    const inTranslateView = Boolean(snapshot.window.clipboardDetailTranslate);
+    if (dualWebview && macCommandHints && !inTranslateView && !isBlockedTarget(event.target, true) && !snapshot.window.recordsEditorOpen) {
       const held = isQuickPasteModifier(event);
       if (held && event.key === 'Meta') {
         syncCommandHeld(true);
@@ -244,7 +238,7 @@ export function useClipboardRightKeyBridge({
   });
 
   const onTranslateLaunchKey = useEffectEvent(() => {
-    const rightPaneVisible = snapshot.window.clipboardDetailVisible || snapshot.window.clipboardTranslationVisible;
+    const rightPaneVisible = snapshot.window.clipboardDetailVisible;
     if (!active || !dualWebview || !rightPaneVisible || !document.hasFocus() || composing.current || snapshot.window.recordsEditorOpen) return;
     if (isBlockedTarget(document.activeElement, true)) return;
     const shortcut = clipboardPanelShortcuts(snapshot).find(({ action }) => action === 'translate');
