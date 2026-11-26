@@ -294,18 +294,30 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
             on_main(app, |app| windows::close_clipboard_translation(&app)).await??;
             return Ok(());
         }
+    } else {
+        let already_ocr = {
+            let regions = state.windows.lock().unwrap();
+            regions.clipboard_visible
+                && regions.clipboard_detail_visible
+                && regions.clipboard_detail_ocr
+                && regions.clipboard_detail_id.as_deref() == Some(id.as_str())
+        };
+        if already_ocr {
+            state.image_text_operation.fetch_add(1, Ordering::SeqCst);
+            on_main(app, |app| windows::close_clipboard_ocr(&app)).await??;
+            return Ok(());
+        }
     }
     let operation = state.image_text_operation.fetch_add(1, Ordering::SeqCst) + 1;
-    let clipboard_operation = state.operation.fetch_add(1, Ordering::SeqCst) + 1;
     let translation_revision = if action == "translate" {
         state.clipboard_side_translation.bump_revision()
     } else {
         0
     };
-    let session = state.windows.lock().unwrap().records_session;
-    if action == "ocr" {
-        on_main(app, |app| crate::records_runtime::protect_result(&app)).await??;
-    }
+    let (session, start_detail_revision) = {
+        let regions = state.windows.lock().unwrap();
+        (regions.records_session, regions.detail_selection_revision)
+    };
     let (record, text) = text(app, id, false).await?;
     if action == "ocr" && record.kind == "text" {
         return Err("invalid_argument".into());
@@ -314,30 +326,27 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
     let record_id = record.id.clone();
     let fingerprint = record.fingerprint.clone();
     let kind = record.kind.clone();
-    let text = clipboard_runtime::database(app, move |database| {
+    let (text, needs_index) = clipboard_runtime::database(app, move |database| {
         let current = database.clipboard_record(&record_id)?;
         revalidate(&current, &kind, &fingerprint)?;
         // Corrections can commit while this operation is waiting on Vision or the write lock.
-        Ok(if kind == "image" {
-            database.clipboard_ocr_text(&record_id)?.unwrap_or(text)
+        if kind == "image" {
+            let existing = database.clipboard_ocr_text(&record_id)?;
+            let needs_index = existing.is_none();
+            Ok((existing.unwrap_or(text), needs_index))
         } else {
-            text
-        })
+            Ok((text, false))
+        }
     })
     .await?;
     if text.trim().is_empty() {
         // An empty Vision result is a finished image, same as Maccy leaving the title blank.
         // Persist it so the list can drop Extract text. Translate still does not write a projection.
-        if record.kind == "image" && action == "ocr" {
+        if record.kind == "image" && action == "ocr" && needs_index {
             let id = record.id.clone();
             let fingerprint = record.fingerprint.clone();
             let wrote = clipboard_runtime::database(app, move |database| {
-                if database.clipboard_ocr_text(&id)?.is_some() {
-                    return Ok(false);
-                }
-                database
-                    .clipboard_index_image(&id, &fingerprint, "")
-                    .map(|_| true)
+                database.clipboard_index_image(&id, &fingerprint, "")
             })
             .await?;
             if wrote {
@@ -351,12 +360,28 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         nami::translation::validate_text(&text)?;
     }
     let is_ocr = action == "ocr";
+    if is_ocr && record.kind == "image" && needs_index {
+        let id = record.id.clone();
+        let fingerprint = record.fingerprint.clone();
+        let indexed_text = text.clone();
+        let wrote = clipboard_runtime::database(app, move |database| {
+            database.clipboard_index_image(&id, &fingerprint, &indexed_text)
+        })
+        .await?;
+        drop(_write);
+        if wrote {
+            clipboard_runtime::changed(app)?;
+        }
+    } else {
+        drop(_write);
+    }
     let translation = (!is_ocr).then(|| crate::ClipboardTranslationContext {
         record_id: record.id.clone(),
-        text: text.clone(),
+        text,
         source_app: record.source_app.clone(),
         error: None,
     });
+    let ocr_record_id = is_ocr.then(|| record.id.clone());
     on_main(app, move |app| {
         let state = app.state::<AppState>();
         {
@@ -369,6 +394,12 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
             {
                 return Err("cancelled".into());
             }
+            if is_ocr && regions.detail_selection_revision != start_detail_revision {
+                return Ok(());
+            }
+        }
+        if let Some(record_id) = ocr_record_id {
+            return windows::open_clipboard_ocr(&app, record_id);
         }
         if let Some(translation) = translation {
             let translated_record_id = translation.record_id.clone();
@@ -387,53 +418,6 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         Ok::<_, String>(())
     })
     .await??;
-    if is_ocr {
-        let captured = ClipboardRecord {
-            id: uuid::Uuid::new_v4().to_string(),
-            kind: "text".into(),
-            fingerprint: nami::clipboard::fingerprint("text", text.as_bytes()),
-            text,
-            date: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            is_favorite: false,
-            is_pinned: false,
-            source_app: Some(serde_json::json!({"name":"Nami"})),
-            image_path: None,
-        };
-        let saved_id = clipboard_runtime::database(app, move |database| {
-            database
-                .clipboard_insert_ocr_result(&record.id, &captured)
-                .map(|record| record.id)
-        })
-        .await?;
-        crate::clipboard_preferences::enforce_history_locked(app).await;
-        drop(_write);
-        let selected_id = saved_id.clone();
-        let follow_result = on_main(app, move |app| {
-            let state = app.state::<AppState>();
-            let mut windows = state.windows.lock().unwrap();
-            let follow = windows.records_session == session
-                && !windows.records_browsing
-                && state.image_text_operation.load(Ordering::SeqCst) == operation
-                && state.operation.load(Ordering::SeqCst) == clipboard_operation;
-            if follow {
-                windows.select_clipboard_detail(Some(selected_id));
-            }
-            drop(windows);
-            windows::emit_state(&app)?;
-            Ok::<_, String>(follow)
-        })
-        .await??;
-        clipboard_runtime::changed(app)?;
-        if !follow_result {
-            return Ok(());
-        }
-        for label in ["clipboard", "translation"] {
-            if let Some(view) = app.get_webview(label) {
-                view.emit("clipboard_text_created", saved_id.clone())
-                    .map_err(|_| "event_emit")?;
-            }
-        }
-    }
     Ok(())
 }
 

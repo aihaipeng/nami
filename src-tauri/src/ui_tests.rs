@@ -8060,6 +8060,15 @@ return {{ready:true,deleteAvailableWith:{action:?}}};
             app,
             r#"const b=document.querySelector('.clipboard-panel .history-toolbar > button'),r=b?.getBoundingClientRect(),id=document.querySelector('.clipboard-panel .history-row.selected')?.dataset.recordId;return {ready:id==='detail-first',selected:id,toolbarCenter:r.y+r.height/2,sameList:window.__detailList===document.querySelector('.clipboard-panel')};"#,
         )?;
+        let retained_before = evaluate_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail'),buttons=['note','favorite','pin','delete'].map(a=>detail.querySelector(`[data-action=${a}] button`));detail.setAttribute('data-switching','true');buttons.forEach(b=>b.disabled=true);const switchingOpacity=buttons.map(b=>getComputedStyle(b).opacity);detail.removeAttribute('data-switching');buttons.forEach(b=>b.disabled=false);return {rects:buttons.map(b=>{const r=b.getBoundingClientRect();return [r.left,r.top,r.width,r.height];}),switchingOpacity};"#,
+        )?;
+        if retained_before["switchingOpacity"] != serde_json::json!(["1", "1", "1", "1"]) {
+            return Err(format!(
+                "detail retained buttons dimmed during switching: {retained_before}"
+            ));
+        }
         let toolbar = evaluate_dom(
             app,
             r#"const b=document.querySelector('.clipboard-detail-toolbar button'),r=b.getBoundingClientRect();return {toolbarCenter:r.y+r.height/2};"#,
@@ -8181,6 +8190,15 @@ return {{ready:true,deleteAvailableWith:{action:?}}};
             r#"const row=document.querySelector('.clipboard-panel [data-record-id="detail-second"]'),rect=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:rect.left+2,clientY:rect.top+2}));return true;"#,
         )?;
         samples.push(wait_dom(app, r#"const text=document.querySelector('.clipboard-detail-text')?.textContent;return {ready:text==='Second synthetic detail',text};"#)?);
+        let retained_after = evaluate_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail');return {rects:['note','favorite','pin','delete'].map(a=>{const r=detail.querySelector(`[data-action=${a}] button`).getBoundingClientRect();return [r.left,r.top,r.width,r.height];})};"#,
+        )?;
+        if retained_before["rects"] != retained_after["rects"] {
+            return Err(format!(
+                "detail retained buttons shifted on record switch: before={retained_before}, after={retained_after}"
+            ));
+        }
         wait_records(
             app,
             r#"return {ready:document.querySelector('.clipboard-panel .history-row.selected')?.dataset.recordId==='detail-second'};"#,
@@ -8496,16 +8514,13 @@ return {ready:rows.length===5&&image.includes('ocr'),text,image,blank,files,icon
             1500,
         )?;
         for (key, expected) in [
-            (
-                "text",
-                vec!["translate", "note", "favorite", "pin", "delete"],
-            ),
+            ("text", vec!["translate", "favorite", "pin", "delete"]),
             (
                 "image",
-                vec!["translate", "ocr", "note", "favorite", "pin", "delete"],
+                vec!["translate", "ocr", "favorite", "pin", "delete"],
             ),
-            ("blank", vec!["note", "favorite", "pin", "delete"]),
-            ("files", vec!["note", "favorite", "pin", "delete"]),
+            ("blank", vec!["favorite", "pin", "delete"]),
+            ("files", vec!["favorite", "pin", "delete"]),
         ] {
             if actions[key] != serde_json::json!(expected) {
                 return Err(format!("clipboard text actions: {actions}"));
@@ -8703,7 +8718,7 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
 const p=document.querySelector('.clipboard-panel');
 const actions=id=>[...p.querySelectorAll(`[data-record-id="${id}"] .history-row-actions button:not([aria-hidden=true])`)].map(button=>button.getAttribute('aria-label'));
 const image=actions('kind-image-file'),multiple=actions('kind-multiple-files');
-return {ready:[image,multiple].every(actions=>actions.includes('Note')&&!actions.includes('Copy')&&!actions.includes('Translate')&&!actions.includes('Extract text')),image,multiple};
+return {ready:[image,multiple].every(actions=>actions.includes('Favorite')&&!actions.includes('Note')&&!actions.includes('Copy')&&!actions.includes('Translate')&&!actions.includes('Extract text')),image,multiple};
 "#, 1500)?);
         evaluate_view_dom(
             app,
@@ -8764,27 +8779,6 @@ return true;
             let _ = finished_send.send(result);
         });
         wait_records(app, "return {ready:true};")?;
-        for _ in 0..100 {
-            if !app
-                .state::<AppState>()
-                .windows
-                .lock()
-                .unwrap()
-                .records_browsing
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if app
-            .state::<AppState>()
-            .windows
-            .lock()
-            .unwrap()
-            .records_browsing
-        {
-            return Err("OCR processing did not protect its result".into());
-        }
         evaluate_view_dom(
             app,
             "clipboard",
@@ -8798,16 +8792,14 @@ return true;
         if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_ocr {
             return Err("background OCR unexpectedly changed the isolated pasteboard".into());
         }
-        if app
-            .state::<AppState>()
-            .windows
-            .lock()
-            .unwrap()
-            .clipboard_detail_id
-            .as_deref()
-            != Some("kind-text-ordinary")
         {
-            return Err("background OCR replaced explicit clipboard navigation".into());
+            let state = app.state::<AppState>();
+            let windows = state.windows.lock().unwrap();
+            if windows.clipboard_detail_id.as_deref() != Some("kind-text-ordinary")
+                || windows.clipboard_detail_ocr
+            {
+                return Err("background OCR replaced explicit clipboard navigation".into());
+            }
         }
         let saved = app
             .state::<AppState>()
@@ -8817,19 +8809,18 @@ return true;
             .as_ref()
             .ok_or("test database")?
             .clipboard_page("HELLO NAMI", false, None, 100)?;
-        if saved.total_records != 2
-            || !saved
-                .records
-                .iter()
-                .any(|record| record.kind == "text" && record.text.contains("HELLO NAMI"))
+        if saved.total_records != 1
             || !saved
                 .records
                 .iter()
                 .any(|record| record.id == "kind-image-text" && record.text == "Needle image")
         {
-            return Err(format!("explicit OCR search must find only the original image and extracted text; got {} records", saved.total_records));
+            return Err(format!(
+                "explicit OCR must not create an automatic text record; got {} records",
+                saved.total_records
+            ));
         }
-        samples.push(serde_json::json!({"backgroundOcrSaved":true,"browsedRecordRetained":true,"originalImageSearchable":true,"fileExcludedFromOcrSearch":true,"extractedTextDeduplicated":true}));
+        samples.push(serde_json::json!({"backgroundOcrIndexed":true,"browsedRecordRetained":true,"originalImageSearchable":true,"fileExcludedFromOcrSearch":true,"noAutoTextInserted":true}));
         evaluate_view_dom(
             app,
             "clipboard",
@@ -8904,11 +8895,50 @@ return true;
         samples.push(wait_records(app, "return {ready:window.__removedOcrEdit===true,removedOcrEditRejected:window.__removedOcrEdit};")?);
         let calls = crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst);
         let before_cached_ocr = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
-        tauri::async_runtime::block_on(crate::clipboard_text::process(
+        evaluate_view_dom(
             app,
-            "kind-image-text".into(),
-            "ocr".into(),
-        ))?;
+            "clipboard",
+            r#"document.querySelector('.clipboard-panel [data-record-id="kind-image-text"] [aria-label="Extract text"]').click();return true;"#,
+        )?;
+        let ocr_list = wait_records(
+            app,
+            r#"
+const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-text"]');
+const btn=row?.querySelector('[aria-label="Extract text"]');
+return {ready:row?.dataset.ocrActive==='true'&&btn?.getAttribute('aria-pressed')==='true'&&btn.classList.contains('record-active'),ocrActive:row?.dataset.ocrActive};
+"#,
+        )?;
+        let ocr_detail = wait_dom(
+            app,
+            r#"
+const pane=document.querySelector('.clipboard-detail');
+const text=pane?.querySelector('.clipboard-detail-text')?.textContent;
+const preview=pane?.querySelector('.clipboard-image-preview');
+const copy=pane?.querySelector('[data-action=copy] button');
+const btn=pane?.querySelector('[data-action=ocr] button');
+return {ready:text==='HELLO NAMI'&&!preview&&!!copy&&btn?.getAttribute('aria-pressed')==='true'&&btn.classList.contains('record-active'),text};
+"#,
+        )?;
+        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_cached_ocr {
+            return Err("toggling detail OCR unexpectedly changed the isolated pasteboard".into());
+        }
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail [data-action=copy] button').click();return true;"#,
+        )?;
+        let copied_ocr = wait_dom(
+            app,
+            r#"
+const pane=document.querySelector('.clipboard-detail');
+const copy=pane?.querySelector('[data-action=copy] button');
+const text=pane?.querySelector('.clipboard-detail-text')?.textContent;
+return {ready:!!copy?.classList.contains('record-copied')&&text==='HELLO NAMI'};
+"#,
+        )?;
+        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? == before_cached_ocr {
+            return Err("detail OCR Copy button did not write the isolated pasteboard".into());
+        }
         let saved = app
             .state::<AppState>()
             .database
@@ -8923,11 +8953,24 @@ return true;
                 .first()
                 .is_none_or(|record| record.text != "HELLO NAMI")
         {
-            return Err("Extract text did not reuse the cached OCR record".into());
+            return Err("detail OCR Copy button did not persist the copied text record".into());
         }
-        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_cached_ocr {
-            return Err("cached OCR unexpectedly changed the isolated pasteboard".into());
-        }
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail [data-action=ocr] button').click();return true;"#,
+        )?;
+        let returned_preview = wait_dom(
+            app,
+            r#"
+const pane=document.querySelector('.clipboard-detail');
+const preview=pane?.querySelector('.clipboard-image-preview');
+const copy=pane?.querySelector('[data-action=copy] button');
+const btn=pane?.querySelector('[data-action=ocr] button');
+return {ready:!!preview&&!copy&&btn?.getAttribute('aria-pressed')==='false'};
+"#,
+        )?;
+        samples.push(serde_json::json!({"ocrList":ocr_list,"ocrDetail":ocr_detail,"copiedOcr":copied_ocr,"returnedPreview":returned_preview}));
         records_mode(app, "clipboard")?;
         wait_records(
             app,

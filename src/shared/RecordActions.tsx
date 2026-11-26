@@ -8,12 +8,13 @@ import { useActionDone } from './useActionDone';
 
 type ActionOutcome = boolean | void | Promise<boolean | void>;
 
-export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onQrCode, onUpdate, onTranslate, translateActive = false, onOcr, onNote, busy = false, retainDelete = false, allowMarkedDelete = false, tabIndex, tooltipSide, recordId }: Pick<ViewProps, 't' | 'native'> & {
+export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onCopy, onQrCode, onUpdate, onTranslate, translateActive = false, onOcr, ocrActive = false, onNote, busy = false, retainDelete = false, allowMarkedDelete = false, tabIndex, tooltipSide, recordId }: Pick<ViewProps, 't' | 'native'> & {
   favorite: boolean; pinned: boolean; deleteLabel: string;
   onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; tooltip?: string; onClick: () => ActionOutcome };
+  onCopy?: () => ActionOutcome;
   onQrCode?: { active: boolean; label: string; onClick: () => ActionOutcome };
   onUpdate: (action: 'favorite' | 'pin' | 'delete') => ActionOutcome;
-  onTranslate?: () => ActionOutcome; translateActive?: boolean; onOcr?: () => ActionOutcome; onNote?: () => void; busy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; tabIndex?: number; tooltipSide?: 'top' | 'bottom'; recordId?: string;
+  onTranslate?: () => ActionOutcome; translateActive?: boolean; onOcr?: () => ActionOutcome; ocrActive?: boolean; onNote?: () => void; busy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; tabIndex?: number; tooltipSide?: 'top' | 'bottom'; recordId?: string;
 }) {
   const { doneKey, run } = useActionDone(recordId);
   const reduceMotion = useReducedMotion();
@@ -21,9 +22,10 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
   const animatedDelete = !retainDelete && !allowMarkedDelete;
   const staticActions = [
     ...(onOpenTarget ? [{ id: 'openTarget', label: onOpenTarget.label, tooltip: onOpenTarget.tooltip ?? onOpenTarget.label, customIcon: onOpenTarget.kind === 'file' ? <FolderOpen aria-hidden="true" /> : <ExternalLink aria-hidden="true" />, onClick: () => { void run('openTarget', onOpenTarget.onClick); } }] : []),
+    ...(onCopy ? [{ id: 'copy', label: t('copy'), tooltip: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true }); } }] : []),
     ...(onQrCode ? [{ id: 'qrcode', label: onQrCode.label, tooltip: onQrCode.label, customIcon: <ScanQrCode aria-hidden="true" />, pressed: onQrCode.active, onClick: () => { void run('qrcode', onQrCode.onClick, { animate: !onQrCode.active }); } }] : []),
     ...(onTranslate ? [{ id: 'translate', label: 'Translate', tooltip: t('translation'), description: t('clipboardTranslatePrivacy'), icon: 'languages' as const, pressed: translateActive, disabled: busy, onClick: () => { void run('translate', onTranslate, { animate: !translateActive }); } }] : []),
-    ...(onOcr ? [{ id: 'ocr', label: 'Extract text', tooltip: t('extractText'), description: t('clipboardOcrPrivacy'), icon: 'ocr' as const, disabled: busy, onClick: () => { void run('ocr', onOcr); } }] : []),
+    ...(onOcr ? [{ id: 'ocr', label: 'Extract text', tooltip: t('extractText'), description: t('clipboardOcrPrivacy'), icon: 'ocr' as const, pressed: ocrActive, disabled: busy, onClick: () => { void run('ocr', onOcr, { animate: !ocrActive }); } }] : []),
     ...(onNote ? [{ id: 'note', label: 'Note', tooltip: t('recordNote'), icon: 'note' as const, onClick: onNote }] : []),
     { id: 'favorite', label: favorite ? t('unfavorite') : t('favorite'), tooltip: favorite ? t('unfavorite') : t('favorite'), icon: 'star' as const, pressed: favorite, onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite }); } },
     { id: 'pin', label: pinned ? t('unpinRecord') : t('pinRecord'), tooltip: pinned ? t('unpinRecord') : t('pinRecord'), icon: pinned ? 'pin.fill' as const : 'pin' as const, pressed: pinned, onClick: () => { void run('pin', () => onUpdate('pin'), { animate: !pinned }); } },
@@ -31,7 +33,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
   ];
   const renderButton = (action: typeof staticActions[number]) => {
     const description = 'description' in action ? action.description : undefined;
-    const activeToggle = (action.id === 'qrcode' || action.id === 'translate') && 'pressed' in action && action.pressed;
+    const activeToggle = (action.id === 'qrcode' || action.id === 'translate' || action.id === 'ocr') && 'pressed' in action && action.pressed;
     const done = doneKey === action.id;
     const className = [
       'icon-button',

@@ -641,7 +641,7 @@ describe('clipboard text processing', () => {
     expect((within(row('first')).getByRole('button', { name: 'Translate' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('selects the text record created by OCR, clearing filters that would hide it', async () => {
+  it('keeps active filters on OCR and mirrors sustained pressed state on the active image row', async () => {
     records = [
       { id: 'picture', kind: 'image', text: 'Image', date: '2026-11-14T12:00:00Z', isFavorite: false, isPinned: false },
       { id: 'pinned', kind: 'text', text: 'Pinned text', date: '2026-11-14T11:00:00Z', isFavorite: true, isPinned: true },
@@ -651,41 +651,23 @@ describe('clipboard text processing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'image' } });
     await waitFor(() => expect(calls('clipboard_query').at(-1)?.[1]).toMatchObject({ query: 'image', kind: 'image' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
-    await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('picture'));
-    act(() => row('picture').querySelector<HTMLButtonElement>('.history-row-select')!.focus());
-    records.unshift({ id: 'ocr-text', kind: 'text', text: 'Recognized sentence', date: '2026-11-14T13:00:00Z', isFavorite: false, isPinned: false });
-    await windowState({ recordsBrowsing: false, clipboardDetailId: 'ocr-text' });
-    await emit('clipboard_text_created', 'ocr-text');
-    await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('ocr-text'));
-    expect(document.activeElement).toBe(row('ocr-text').querySelector('.history-row-select'));
-    fireEvent.keyDown(document.activeElement!, { key: 'Enter', code: 'Enter' });
-    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ocr-text', action: 'activate' });
-    expect(row('ocr-text').classList.contains('selected')).toBe(true);
-    expect(row('picture').classList.contains('selected')).toBe(false);
-    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
-    expect(screen.getByRole('button', { name: 'Image clipboard records' }).getAttribute('aria-pressed')).toBe('false');
-    const selects = calls('clipboard_details_select').length;
-    records.unshift({ id: 'ocr-later', kind: 'text', text: 'Second sentence', date: '2026-11-14T14:00:00Z', isFavorite: false, isPinned: false });
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse details' }));
-    await waitFor(() => expect(bridge.snapshot.window.clipboardDetailVisible).toBe(false));
-    await windowState({ recordsBrowsing: false, clipboardDetailId: 'ocr-later' });
-    await emit('clipboard_text_created', 'ocr-later');
-    await waitFor(() => expect(row('ocr-later').classList.contains('selected')).toBe(true));
-    expect(calls('clipboard_details_select')).toHaveLength(selects);
-    expect(bridge.snapshot.window.clipboardDetailVisible).toBe(false);
-  });
+    const ocrButton = within(row('picture')).getByRole('button', { name: 'Extract text' });
+    fireEvent.click(ocrButton);
+    await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'picture', action: 'ocr' }));
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('image');
+    expect(screen.getByRole('button', { name: 'Image clipboard records' }).getAttribute('aria-pressed')).toBe('true');
 
-  it('does not replace an explicitly browsed record when an OCR completion arrives later', async () => {
-    await mount('clipboard');
-    await waitFor(() => expect(row('first')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
-    await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('first'));
-    const selections = calls('clipboard_details_select').length;
-    records.unshift({ ...records[0], id: 'late-ocr', text: 'Late recognized text' });
-    await emit('clipboard_text_created', 'late-ocr');
-    expect(bridge.snapshot.window.clipboardDetailId).toBe('first');
-    expect(calls('clipboard_details_select')).toHaveLength(selections);
+    await windowState({ clipboardDetailVisible: true, clipboardDetailOcr: true, clipboardDetailId: 'picture' });
+    expect(row('picture').dataset.ocrActive).toBe('true');
+    expect(ocrButton.getAttribute('aria-pressed')).toBe('true');
+    expect(ocrButton.classList.contains('record-active')).toBe(true);
+
+    fireEvent.click(ocrButton);
+    await waitFor(() => expect(calls('clipboard_record_process')).toHaveLength(2));
+    await windowState({ clipboardDetailVisible: true, clipboardDetailOcr: false, clipboardDetailId: 'picture' });
+    expect(row('picture').dataset.ocrActive).toBeUndefined();
+    expect(ocrButton.getAttribute('aria-pressed')).toBe('false');
+    expect(ocrButton.classList.contains('record-active')).toBe(false);
   });
 });
 
@@ -1526,8 +1508,10 @@ describe('database clipboard history', () => {
     expect(listRows()).toHaveLength(0);
     await waitFor(() => expect(respond).toBeDefined());
     await act(async () => respond!());
-    expect(within(row('ocr')).getByText('Matched image text')).toBeTruthy();
-    expect(within(row('ocr')).getByRole('button', { name: /^Clipboard:/ }).getAttribute('aria-description')).toBe('Matched image text');
+    expect(row('ocr')).toBeTruthy();
+    expect(within(row('ocr')).queryByText('Matched image text')).toBeNull();
+    expect(row('ocr').querySelector('.clipboard-search-match')).toBeNull();
+    expect(within(row('ocr')).getByRole('button', { name: /^Clipboard:/ }).getAttribute('aria-description')).toBeNull();
     fireEvent.keyDown(search, { key: '1', code: 'Digit1', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ocr', action: 'paste' }));
   });

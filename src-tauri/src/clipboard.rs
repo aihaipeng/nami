@@ -375,6 +375,8 @@ pub struct ClipboardDetail {
     pub rich_text_html: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_index_status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ocr_text: Option<String>,
     pub files: Vec<FileEntry>,
     #[serde(skip)]
     pub image_path: Option<String>,
