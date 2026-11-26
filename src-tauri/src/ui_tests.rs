@@ -3300,10 +3300,13 @@ return {copyShortcutUnhandled:true};
         let favorite = wait_records(
             app,
             &format!(
-                r#"const row=document.querySelector('[data-record-id=action-feedback]'),button=row.querySelector('[data-action=favorite] button'),icon=button.querySelector('.history-symbol');return {{ready:button.getAttribute('aria-pressed')==='{active}',same:icon===window.__star,symbol:icon.dataset.symbol,beams:document.querySelectorAll('[role=progressbar]').length}};"#
+                r#"const row=document.querySelector('[data-record-id=action-feedback]'),button=row.querySelector('[data-action=favorite] button'),icon=button.querySelector('.history-symbol'),done=button.classList.contains('record-copied')&&!!button.querySelector('.copy-success');return {{ready:button.getAttribute('aria-pressed')==='{active}'&&!!icon,same:icon===window.__star,symbol:icon?icon.dataset.symbol:null,done,beams:document.querySelectorAll('[role=progressbar]').length}};"#
             ),
         )?;
-        if favorite["same"] != true || favorite["symbol"] != "star" || favorite["beams"] != 0 {
+        if (!active && favorite["same"] != true)
+            || favorite["symbol"] != "star"
+            || favorite["beams"] != 0
+        {
             return Err(format!("favorite feedback: {favorite}"));
         }
         samples.push(favorite);

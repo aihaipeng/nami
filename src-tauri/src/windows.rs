@@ -202,6 +202,7 @@ struct StageFrames {
 struct RecordsDividerState {
     app: AppHandle,
     last_x: Cell<f64>,
+    dragging: Cell<bool>,
 }
 
 objc2::define_class!(
@@ -236,14 +237,31 @@ objc2::define_class!(
         #[unsafe(method(acceptsFirstMouse:))]
         fn first_mouse(&self, _: *mut AnyObject) -> bool { true }
         #[unsafe(method(mouseDown:))]
-        fn down(&self, _: *mut AnyObject) { unsafe { let mouse: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation]; self.ivars().last_x.set(mouse.x); } }
+        fn down(&self, _: *mut AnyObject) {
+            unsafe {
+                let mouse: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation];
+                self.ivars().last_x.set(mouse.x);
+                self.ivars().dragging.set(true);
+            }
+            if let Some(window) = self.ivars().app.get_window("translation") {
+                let _ = window.set_min_size(Some(LogicalSize::new(1.0, 440.0)));
+                let _ = window.set_max_size::<LogicalSize<f64>>(None);
+            }
+        }
         #[unsafe(method(mouseDragged:))]
         fn dragged(&self, _: *mut AnyObject) {
             unsafe {
                 let mouse: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation];
                 let delta = mouse.x - self.ivars().last_x.replace(mouse.x);
                 let width = self.ivars().app.state::<AppState>().windows.lock().unwrap().clipboard_width;
-                let _ = resize_clipboard(&self.ivars().app, width + delta, false);
+                let _ = resize_clipboard_inner(&self.ivars().app, width + delta, false, false);
+            }
+        }
+        #[unsafe(method(mouseUp:))]
+        fn up(&self, _: *mut AnyObject) {
+            if self.ivars().dragging.replace(false) {
+                let width = self.ivars().app.state::<AppState>().windows.lock().unwrap().clipboard_width;
+                let _ = resize_clipboard_inner(&self.ivars().app, width, false, true);
             }
         }
         #[unsafe(method(resetCursorRects))]
@@ -656,6 +674,7 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
         let divider = RecordsDivider::alloc(marker).set_ivars(RecordsDividerState {
             app: window.app_handle().clone(),
             last_x: Cell::new(0.0),
+            dragging: Cell::new(false),
         });
         let divider: Retained<RecordsDivider> =
             objc2::msg_send![super(divider), initWithFrame: NSRect::ZERO];
@@ -1082,6 +1101,15 @@ pub fn apply_translation(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn resize_clipboard(app: &AppHandle, width: f64, initialize: bool) -> Result<(), String> {
+    resize_clipboard_inner(app, width, initialize, true)
+}
+
+fn resize_clipboard_inner(
+    app: &AppHandle,
+    width: f64,
+    initialize: bool,
+    finished: bool,
+) -> Result<(), String> {
     if !width.is_finite() {
         return Err("invalid_argument".into());
     }
@@ -1131,31 +1159,43 @@ pub fn resize_clipboard(app: &AppHandle, width: f64, initialize: bool) -> Result
             state.motion_revision,
         )
     };
-    platform::save_history_width(width.round());
+    if finished {
+        platform::save_history_width(width.round());
+    }
     if let Ok(stage) = translation_stage(&window) {
         stage.stop_motion();
     }
-    window
-        .set_min_size(Some(LogicalSize::new(1.0, 440.0)))
-        .map_err(|_| "window_geometry")?;
-    window
-        .set_max_size::<LogicalSize<f64>>(None)
-        .map_err(|_| "window_geometry")?;
+    if finished {
+        window
+            .set_min_size(Some(LogicalSize::new(1.0, 440.0)))
+            .map_err(|_| "window_geometry")?;
+        window
+            .set_max_size::<LogicalSize<f64>>(None)
+            .map_err(|_| "window_geometry")?;
+    }
     let top = window
         .outer_position()
         .map_err(|_| "window_geometry")?
         .to_logical::<f64>(scale)
         .y;
     let height = translation_window_size(&window)?.height;
-    set_panel_frame(
+    let result = set_panel_frame(
         app,
         &window,
         revision,
         (frame, PanelFrame::default()),
         top,
         height,
-        true,
-    )?;
+        finished,
+    );
+    if !finished {
+        app.state::<AppState>()
+            .windows
+            .lock()
+            .unwrap()
+            .motion_anchor = None;
+    }
+    result?;
     Ok(())
 }
 
