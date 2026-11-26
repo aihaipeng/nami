@@ -4,6 +4,7 @@ import type { Translate } from '../shared/i18n';
 import { useActionDone } from '../shared/useActionDone';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { FileIcon, type FileEntry } from './ClipboardMedia';
+import { decodeUtf8Base64, parseSvgIntrinsicDimensions } from './imageDataExport';
 import { encodeQrCode, type QrMatrix } from './qrEncoder';
 import {
   computeNextCronRuns,
@@ -432,7 +433,16 @@ export function ClipboardImageDataPreview({
 }) {
   const [failed, setFailed] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
+  const svgDims = useMemo(() => {
+    if (imageData.extension !== 'svg') return null;
+    const rawSvg = imageData.svgText ?? (imageData.rawBase64 ? decodeUtf8Base64(imageData.rawBase64) : null);
+    const parsed = rawSvg ? parseSvgIntrinsicDimensions(rawSvg) : null;
+    return parsed ? { width: Math.round(parsed.width), height: Math.round(parsed.height) } : null;
+  }, [imageData.extension, imageData.svgText, imageData.rawBase64]);
   useEffect(() => { setFailed(false); }, [imageData.src]);
+  useEffect(() => {
+    if (svgDims) onDimensions?.(svgDims);
+  }, [svgDims, onDimensions]);
   const enlargeable = !failed && canEnlarge && Boolean(onEnlarge);
   const imgEl = <img
     ref={imgRef}
@@ -440,6 +450,10 @@ export function ClipboardImageDataPreview({
     src={imageData.src}
     alt={`${imageData.format} ${t('clipboardImagePreview')}`}
     onLoad={(event) => {
+      if (svgDims) {
+        onDimensions?.(svgDims);
+        return;
+      }
       const { naturalWidth, naturalHeight } = event.currentTarget;
       onDimensions?.(naturalWidth > 0 && naturalHeight > 0 ? { width: naturalWidth, height: naturalHeight } : null);
     }}

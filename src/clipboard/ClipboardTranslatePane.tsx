@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowLeftRight, Globe } from 'lucide-react';
@@ -19,6 +19,8 @@ type TranslationRequest = { text: string; source: string; targets: string[] };
 type PartialTranslation = { id: string; translations: string[]; sourceLanguage: string; errors: (string | null)[] };
 type ClipboardTranslationContext = { recordId: string; text: string; error: string | null };
 
+type TranslationMapping = { totalTargets: number; targetLanguages: string[]; slotIndices: number[] };
+
 const TRANSLATION_STRATEGY_VERSION = 1;
 
 export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewProps) {
@@ -34,13 +36,15 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
   const [cachedResults, setCachedResults] = useState<string[]>([]);
   const [partial, setPartial] = useState<PartialTranslation | null>(null);
   const [partialEngine, setPartialEngine] = useState<Engine | null>(null);
-  const [failedRequest, setFailedRequest] = useState<{ request: TranslationRequest; engine: Engine; reuseTargetIndex?: number } | null>(null);
+  const [failedRequest, setFailedRequest] = useState<{ request: TranslationRequest; engine: Engine; reuseTargetIndex?: number; mapping?: TranslationMapping } | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [notice, setNotice] = useState<'inputLimit' | null>(null);
   const [serviceError, setServiceError] = useState<string | null>(null);
   const [popup, setPopup] = useState<'language' | 'engine' | null>(null);
   const [sessionEngine, setSessionEngine] = useState<Engine | null>(null);
+
+  const paneRef = useRef<HTMLElement>(null);
 
   const requestRevision = useRef(0);
   const completedOutput = useRef<TranslationOutput | null>(null);
@@ -75,9 +79,9 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
     : currentTab === 'secondary'
       ? sourceSupported && secondarySupported
       : sourceSupported && primarySupported;
-  const sourceLabel = `${languageName(source === 'auto' && detectedSource ? detectedSource : source)}${supportsLanguage(effectiveEngine, 'source', source) ? '' : ` (${t('languageUnavailable')})`}`;
-  const primaryLabel = `${languageName(primary)}${supportsLanguage(effectiveEngine, 'target', primary) ? '' : ` (${t('languageUnavailable')})`}`;
-  const secondaryLabel = `${languageName(secondary)}${secondary === 'none' || supportsLanguage(effectiveEngine, 'target', secondary) ? '' : ` (${t('languageUnavailable')})`}`;
+  const sourceLabel = `${languageName(source === 'auto' && detectedSource ? detectedSource : source, t)}${supportsLanguage(effectiveEngine, 'source', source) ? '' : ` (${t('languageUnavailable')})`}`;
+  const primaryLabel = `${languageName(primary, t)}${supportsLanguage(effectiveEngine, 'target', primary) ? '' : ` (${t('languageUnavailable')})`}`;
+  const secondaryLabel = `${languageName(secondary, t)}${secondary === 'none' || supportsLanguage(effectiveEngine, 'target', secondary) ? '' : ` (${t('languageUnavailable')})`}`;
 
   function selectTab(next: Tab) {
     setPopup(null);
@@ -174,9 +178,9 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
       if (!disposed && context) receiveContext.current(context);
     };
     const remove = listen('clipboard_translation_ready', () => {
-      void take().catch(() => { if (!disposed) setServiceError('Unable to read clipboard text.'); });
+      void take().catch(() => { if (!disposed) setServiceError(t('clipboardReadError')); });
     });
-    void remove.then(take).catch(() => { if (!disposed) setServiceError('Unable to read clipboard text.'); });
+    void remove.then(take).catch(() => { if (!disposed) setServiceError(t('clipboardReadError')); });
     return () => { disposed = true; void remove.then((unlisten) => unlisten()).catch(() => {}); };
   }, [native, active]);
 
@@ -199,7 +203,7 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
       : [];
     if (snapshot.storageError || supportedIndices.length === 0) return;
     if (!inputWithinLimits(text)) { setNotice('inputLimit'); return; }
-    if (!native) { setServiceError('Open Nami to translate.'); return; }
+    if (!native) { setServiceError(t('openNamiToTranslate')); return; }
     const revision = requestRevision.current;
     await cancellation.current;
     if (requestRevision.current !== revision) return;
@@ -220,7 +224,7 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
     request: TranslationRequest,
     revision: number,
     options: { retryId?: string; retryEngine?: Engine; reuseTargetIndex?: number },
-    mapping?: { totalTargets: number; targetLanguages: string[]; slotIndices: number[] },
+    mapping?: TranslationMapping,
   ) {
     const engine = options.retryEngine ?? (options.retryId ? partialEngine : null) ?? sessionEngineRef.current ?? snapshot.translationEngine;
     setTranslating(true);
@@ -254,7 +258,7 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
     } catch (error) {
       if (requestRevision.current === revision && String(error) !== 'cancelled') {
         setServiceError(String(error));
-        if (!options.retryId) setFailedRequest({ request, engine, reuseTargetIndex: options.reuseTargetIndex });
+        if (!options.retryId) setFailedRequest({ request, engine, reuseTargetIndex: options.reuseTargetIndex, mapping });
       }
     } finally {
       if (requestRevision.current === revision) {
@@ -357,39 +361,73 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
       setRetrying(true);
       setServiceError(null);
       void runTranslation(ticket.request, ++requestRevision.current, { retryId: ticket.id, ...(engine ? { retryEngine: engine } : {}) });
-    } else if (failedRequest && engine) {
+    } else if (failedRequest) {
+      const targetEngine = engine ?? failedRequest.engine;
+      const savedMapping = failedRequest.mapping;
+      if (engine && engine !== sessionEngineRef.current) {
+        sessionEngineRef.current = engine;
+        setSessionEngine(engine);
+      }
+      if (engine && engine !== failedRequest.engine && draftRef.current.trim()) {
+        const fullTargets = [primaryRef.current, ...(secondaryRef.current === 'none' ? [] : [secondaryRef.current])];
+        const nextSource = supportsLanguage(targetEngine, 'source', sourceRef.current) ? sourceRef.current : 'auto';
+        const nextSupportedTargets = fullTargets.filter((target) => supportsLanguage(targetEngine, 'target', target));
+        const targetsChanged = savedMapping !== undefined
+          || nextSource !== failedRequest.request.source
+          || nextSupportedTargets.length !== failedRequest.request.targets.length
+          || nextSupportedTargets.some((target, index) => target !== failedRequest.request.targets[index]);
+        if (targetsChanged) {
+          if (nextSource !== sourceRef.current) {
+            sourceRef.current = nextSource;
+            setSource(nextSource);
+          }
+          void translateText(draftRef.current, nextSource, fullTargets, undefined, undefined, targetEngine);
+          return;
+        }
+      }
       setRetrying(true);
       setServiceError(null);
       setFailedRequest(null);
-      void runTranslation(failedRequest.request, ++requestRevision.current, {
-        retryEngine: engine,
-        ...(failedRequest.reuseTargetIndex !== undefined ? { reuseTargetIndex: failedRequest.reuseTargetIndex } : {}),
-      });
+      void runTranslation(
+        failedRequest.request,
+        ++requestRevision.current,
+        {
+          retryEngine: targetEngine,
+          ...(failedRequest.reuseTargetIndex !== undefined ? { reuseTargetIndex: failedRequest.reuseTargetIndex } : {}),
+        },
+        savedMapping,
+      );
     }
   }
 
   const languagePackAction = (error: string | null | undefined) => capabilities.appleTranslation && appleLanguagePackMissing(error) &&
     <button type="button" data-tooltip={t('openTranslationLanguages')} onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button>;
-  const retryAfterDownload = !partial && appleLanguagePackMissing(serviceError) &&
-    <button type="button" data-tooltip={t('retry')} disabled={retrying || !!snapshot.storageError} onClick={() => retryTranslation('apple')}>{t('retry')}</button>;
+  const retryCurrent = !partial && failedRequest &&
+    <button type="button" data-tooltip={t(retrying ? 'translationRetrying' : 'retry')} disabled={retrying || !!snapshot.storageError} onClick={() => retryTranslation(failedRequest.engine)}>{t(retrying ? 'translationRetrying' : 'retry')}</button>;
   const retryElsewhere = retryServices.map(({ code, retry }) => <button key={code} type="button" data-tooltip={t(retry)} disabled={retrying || !!snapshot.storageError} onClick={() => retryTranslation(code)}>
     {t(retry)}
   </button>);
 
-  function keydown(event: ReactKeyboardEvent) {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    const closeWindow = matchesBinding({ code: 'Escape', modifiers: [] }, event);
-    if (!closeWindow) return;
+  const onWindowEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (!active || snapshot.window.recordsEditorOpen || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (!matchesBinding({ code: 'Escape', modifiers: [] }, event)) return;
+    if (document.querySelector('.clipboard-editor-layer, .clipboard-delete-confirm, .history-shortcuts-panel, .clipboard-context-menu')) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return;
-    setPopup(null);
     if (popup) {
-      restorePanelFocus(event.currentTarget.querySelector<HTMLButtonElement>('button[aria-haspopup=dialog][aria-expanded=true]'));
+      setPopup(null);
+      restorePanelFocus(paneRef.current?.querySelector<HTMLButtonElement>('button[aria-haspopup=dialog][aria-expanded=true]') ?? null);
     } else {
       void command('clipboard_translation_close', { returnFocus: true });
     }
-  }
+  });
+  useEffect(() => {
+    if (!active) return;
+    const handle = (event: KeyboardEvent) => onWindowEscape(event);
+    window.addEventListener('keydown', handle, true);
+    return () => window.removeEventListener('keydown', handle, true);
+  }, [active]);
 
   function selectEngine(nextEngine: Engine) {
     setPopup(null);
@@ -417,11 +455,11 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
   const activePickerValue = currentTab === 'source' ? source : currentTab === 'primary' ? primary : secondary;
   const activePickerValueLabel = currentTab === 'source' ? sourceLabel : currentTab === 'primary' ? primaryLabel : secondaryLabel;
   const activePickerItems = [
-    ...(currentTab === 'source' ? [{ code: 'auto', name: 'Auto-Detect' }] : currentTab === 'secondary' ? [{ code: 'none', name: 'None' }] : []),
+    ...(currentTab === 'source' ? [{ code: 'auto', name: t('autoDetect') }] : currentTab === 'secondary' ? [{ code: 'none', name: t('noneOption') }] : []),
     ...providerLanguages(effectiveEngine, currentTab === 'source' ? 'source' : 'target'),
   ];
   const activePickerDescription = currentTab === 'source' && source === 'auto' && detectedSource
-    ? `${t('detectedLanguage')}: ${languageName(detectedSource)}`
+    ? `${t('detectedLanguage')}: ${languageName(detectedSource, t)}`
     : undefined;
 
   const activeIndex = currentTab === 'secondary' ? 1 : 0;
@@ -429,8 +467,8 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
   const activePartialError = currentTab === 'source' ? null : partial?.errors[activeIndex] ?? null;
   const taskStatus = serviceError ?? (notice ? t(notice) : !activeTabSupported ? t('languageNotSupported') : null);
   const activeEngine: Engine = (currentTab !== 'source'
-    ? (completedOutput.current?.translation.targetEngines?.[activeIndex] ?? completedOutput.current?.translation.engine ?? partialEngine)
-    : (completedOutput.current?.translation.engine ?? partialEngine)) ?? effectiveEngine;
+    ? (completedOutput.current?.translation.targetEngines?.[activeIndex] ?? completedOutput.current?.translation.engine ?? partialEngine ?? failedRequest?.engine)
+    : (completedOutput.current?.translation.engine ?? partialEngine ?? failedRequest?.engine)) ?? effectiveEngine;
   const serviceMeta = translationServices[activeEngine];
   const engineItems = availableTranslationServices(capabilities.appleTranslation);
   const displayedText = currentTab === 'source' ? draft : activeResult;
@@ -438,7 +476,7 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
   const activeMetaRoleLabel = t(currentTab === 'source' ? 'translateTabSource' : currentTab === 'secondary' ? 'translateTabSecondary' : 'translateTabPrimary');
   const activeMetaLanguageLabel = currentTab === 'source'
     ? (source === 'auto'
-      ? (detectedSource ? `Auto-Detect · ${languageName(detectedSource)}` : 'Auto-Detect')
+      ? (detectedSource ? `${t('autoDetect')} · ${languageName(detectedSource, t)}` : t('autoDetect'))
       : sourceLabel)
     : currentTab === 'secondary'
       ? secondaryLabel
@@ -447,12 +485,15 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
     ? `${t('translateTabSource')} · ${sourceLabel}`
     : t('translateTabSource');
 
-  return <section inert={Boolean(snapshot.window.recordsEditorOpen)} className="history-panel clipboard-translate-pane" aria-label={t('translatePane')} aria-busy={translating} tabIndex={-1} onKeyDown={keydown} onMouseDown={(event) => {
+  return <section ref={paneRef} inert={Boolean(snapshot.window.recordsEditorOpen)} className="history-panel clipboard-translate-pane" aria-label={t('translatePane')} aria-busy={translating} tabIndex={-1} onMouseDownCapture={(event) => {
     const target = event.target;
-    if (target instanceof HTMLElement
+    if (target instanceof Element
       && target.closest('button:not([aria-haspopup=dialog])')
       && !target.closest('[role=dialog], [role=menu]')) {
       event.preventDefault();
+      if (paneRef.current && document.activeElement !== paneRef.current) {
+        paneRef.current.focus({ preventScroll: true });
+      }
     }
   }}>
     <ActivityBeam label={t('working')} active={active && translating} />
@@ -513,11 +554,11 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
             </div>}
             {taskStatus && !activeResult && !activePartialError && <div className="translation-status">
               <span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>
-              {languagePackAction(serviceError)}{retryAfterDownload}{serviceError && retryElsewhere}
+              {languagePackAction(serviceError)}{retryCurrent}{serviceError && retryElsewhere}
             </div>}
             {taskStatus && activeResult && <div className="translation-status with-results">
               <span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>
-              {languagePackAction(serviceError)}{retryAfterDownload}{serviceError && !partial && retryElsewhere}
+              {languagePackAction(serviceError)}{retryCurrent}{serviceError && !partial && retryElsewhere}
             </div>}
           </div>}
       </HistoryList>

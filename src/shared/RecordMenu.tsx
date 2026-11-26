@@ -31,6 +31,7 @@ export function RecordMenu({ x, y, items, mac, onClose, onReturnFocus, onAction 
   onClose: () => void; onReturnFocus: () => void; onAction: (action: string) => void;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
+  const pointer = useRef({ x, y });
   const showKeys = items.some((item) => item.shortcut !== undefined);
   return <>
     <span ref={anchor} tabIndex={-1} onFocus={onReturnFocus} className="record-menu-anchor" style={{ left: x, top: y }} />
@@ -61,7 +62,14 @@ export function RecordMenu({ x, y, items, mac, onClose, onReturnFocus, onAction 
       }}>
         {items.map((item) => <Fragment key={item.action}>
           {item.separatorBefore && <div role="separator" className="record-menu-divider" />}
-          <button type="button" role="menuitem" disabled={item.disabled} onClick={() => { if (item.action !== 'note') onReturnFocus(); onAction(item.action); }}
+          <button type="button" role="menuitem" disabled={item.disabled}
+            onPointerMove={(event) => {
+              if (item.disabled) return;
+              if (pointer.current.x === event.clientX && pointer.current.y === event.clientY) return;
+              pointer.current = { x: event.clientX, y: event.clientY };
+              if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
+            }}
+            onClick={() => { if (item.action !== 'note') onReturnFocus(); onAction(item.action); }}
             aria-description={item.description} aria-keyshortcuts={item.shortcut?.aria}
             className={item.destructive ? 'clipboard-menu-delete' : item.action === 'favorite' && item.active ? 'record-favorite' : undefined}>
             {item.icon}<span className="record-menu-label">{item.label}</span>

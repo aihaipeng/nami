@@ -1,11 +1,10 @@
-import { clipboardOpenError, clipboardOpenTarget } from './openTarget';
+import { clipboardOpenTarget } from './openTarget';
 import { focusRecordList, useRecordPointer, useRecordsOpenFocus } from '../shared/recordFocus';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type CSSProperties } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import type { ViewProps } from '../App';
 import type { ClipboardResult } from '../shared/contracts';
-import type { MessageKey } from '../shared/i18n';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { RecordToolbar } from '../shared/RecordToolbar';
@@ -15,7 +14,6 @@ import { historyPreview } from '../shared/recordPreview';
 import { cn } from '../lib/utils';
 import { RecordHeading } from '../shared/RecordHeading';
 import { RecordActions } from '../shared/RecordActions';
-import { RecordFeedback } from '../shared/RecordFeedback';
 import { useClipboard, type ClipboardKind, type ClipboardRecord } from './useClipboard';
 import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
 import { dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
@@ -29,7 +27,6 @@ import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardEditor } from './ClipboardEditor';
 import { ClipboardMenu } from './ClipboardMenu';
-import { clipboardProcessError, clipboardUseError, clipboardUseFeedback } from './feedback';
 import './clipboard.css';
 
 const clipboardRecordKey = (record: ClipboardRecord) => record.id;
@@ -44,21 +41,21 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const [commandHeld, setCommandHeld] = useState(false);
   const [kindFilter, setKindFilter] = useState<ClipboardKind | null>(null);
   const [processing, setProcessing] = useState<string | null>(null);
-  const [processingError, setProcessingError] = useState<string | null>(null);
+  const [pastingOcr, setPastingOcr] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
   const [pointerOutside, setPointerOutside] = useState(false);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
   const [resumingCapture, setResumingCapture] = useState(false);
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number; seq: number } | null>(null);
+  const menuSeq = useRef(0);
   const [selected, setSelected] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<MessageKey | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<{ record: ClipboardRecord; source: HTMLElement | null } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ record: ClipboardRecord; source: HTMLElement | null; returnToSearch: boolean } | null>(null);
   const [textless, setTextless] = useState<ReadonlySet<string>>(() => new Set());
   const operation = useRef(0);
   const processingRevision = useRef(0);
   const mounted = useRef(true);
   const refocus = useRef<{ id: string; previous: HTMLElement; neighbor?: string } | null>(null);
-  const editorReturn = useRef<string | null>(null);
+  const editorReturn = useRef<{ kind: 'row'; id: string } | { kind: 'search' } | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const search = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
@@ -72,6 +69,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const hoverPreviewOpening = useRef(false);
   const hoveredRow = useRef<string | null>(null);
   const suppressedHoverRow = useRef<string | null>(null);
+  const pendingDetailSelect = useRef<string | null>(null);
   const wasDetailVisible = useRef(snapshot.window.clipboardDetailVisible);
   const hoverPreviewEnabled = Boolean(snapshot.clipboardControls.hoverPreviewEnabled);
   const hoverPreviewDelayMs = snapshot.clipboardControls.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
@@ -90,6 +88,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const clipboard = useClipboard(native, query, favoritesOnly, () => (list.current?.scrollTop ?? 0) > 0, kindFilter, searchKey, active);
   const records = clipboard.page.records;
   const menuRecord = menu ? records.find((record) => record.id === menu.id) : null;
+  const menuOpen = Boolean(menu && menuRecord);
+  useEffect(() => {
+    if (menu && !menuRecord) setMenu(null);
+  }, [menu, menuRecord]);
   const textlessImage = (record: ClipboardRecord) => record.kind === 'image' && (record.imageTextEmpty || textless.has(record.id));
   const canTranslateRecord = (record: ClipboardRecord) => record.kind === 'text' ? !!record.text.trim() : record.kind === 'image' && snapshot.capabilities.imageOcr && !textlessImage(record);
   const canOcrRecord = (record: ClipboardRecord) => record.kind === 'image' && canTranslateRecord(record);
@@ -104,7 +106,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
   const editorBlocked = editing !== null || Boolean(snapshot.window.recordsEditorOpen);
   const showQuickPasteHints = commandHeld && quickPaste;
-  const commandHints = commandHeld && !menu && !editorBlocked && !pendingDelete;
+  const commandHints = commandHeld && !menuOpen && !editorBlocked && !pendingDelete;
   const commandLetter = (binding: KeyBinding | null) => {
     if (!binding) return;
     const letter = commandKeyLabel(binding, snapshot.capabilities.platform === 'macos', t);
@@ -129,7 +131,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     detailVisible: snapshot.window.clipboardDetailVisible,
     enabled: hoverPreviewEnabled,
     delayMs: hoverPreviewDelayMs,
-    blocked: Boolean(editing || menu || pendingDelete),
+    blocked: Boolean(editing || menuOpen || pendingDelete),
     displayReady: clipboard.displayReady,
     visibleIds,
   });
@@ -139,7 +141,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     detailVisible: snapshot.window.clipboardDetailVisible,
     enabled: hoverPreviewEnabled,
     delayMs: hoverPreviewDelayMs,
-    blocked: Boolean(editing || menu || pendingDelete),
+    blocked: Boolean(editing || menuOpen || pendingDelete),
     displayReady: clipboard.displayReady,
     visibleIds,
   };
@@ -203,18 +205,25 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, [active, cancelHoverPreview]);
   useEffect(() => { cancelHoverPreview(); }, [hoverPreviewEnabled, hoverPreviewDelayMs, snapshot.window.recordsSession, cancelHoverPreview]);
   useEffect(() => {
-    if (editorBlocked || menu || pendingDelete) cancelHoverPreview();
-  }, [editorBlocked, menu, pendingDelete, cancelHoverPreview]);
+    if (editorBlocked || menuOpen || pendingDelete) cancelHoverPreview();
+  }, [editorBlocked, menuOpen, pendingDelete, cancelHoverPreview]);
+  useEffect(() => {
+    if (editorBlocked || pendingDelete) setCommandHeld(false);
+  }, [editorBlocked, pendingDelete]);
   useEffect(() => {
     if (!active) { setCommandHeld(false); return; }
-    const update = (event: KeyboardEvent) => setCommandHeld(isQuickPasteModifier(event));
+    const down = (event: KeyboardEvent) => {
+      if (event.key === 'Meta' && isQuickPasteModifier(event)) setCommandHeld(true);
+      else if (!isQuickPasteModifier(event)) setCommandHeld(false);
+    };
+    const up = (event: KeyboardEvent) => setCommandHeld(isQuickPasteModifier(event));
     const reset = () => setCommandHeld(false);
-    window.addEventListener('keydown', update, true);
-    window.addEventListener('keyup', update, true);
+    window.addEventListener('keydown', down, true);
+    window.addEventListener('keyup', up, true);
     window.addEventListener('blur', reset);
     return () => {
-      window.removeEventListener('keydown', update, true);
-      window.removeEventListener('keyup', update, true);
+      window.removeEventListener('keydown', down, true);
+      window.removeEventListener('keyup', up, true);
       window.removeEventListener('blur', reset);
     };
   }, [active]);
@@ -226,22 +235,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (disposed || payload.label !== 'clipboard' || snapshot.window.recordsSession !== undefined) return;
       ++operation.current;
       ++processingRevision.current;
-      setEditing(null); setMenu(null); setRevealed(null); setSelected(null); setFeedback(null);
-      setQuery(''); setFavoritesOnly(false); setKindFilter(null); setProcessing(null); setProcessingError(null); setSession((value) => value + 1);
+      setEditing(null); setMenu(null); setPendingDelete(null); setRevealed(null); setSelected(null);
+      setQuery(''); setFavoritesOnly(false); setKindFilter(null); setProcessing(null); setPastingOcr(false); setSession((value) => value + 1);
       list.current?.scrollTo(0, 0); pinnedList.current?.scrollTo(0, 0);
       if (!payload.visible) (document.activeElement as HTMLElement | null)?.blur();
-    }).then((unlisten) => { if (disposed) unlisten(); else remove = unlisten; }).catch(() => { if (!disposed) setFeedback('nativeError'); });
+    }).then((unlisten) => { if (disposed) unlisten(); else remove = unlisten; }).catch(() => {});
     return () => { disposed = true; remove?.(); };
   }, [native, snapshot.window.recordsSession]);
-  useEffect(() => {
-    if (!native) return;
-    let disposed = false;
-    const subscription = listen<ClipboardResult>('clipboard_use_failed', ({ payload }) => {
-      if (disposed) return;
-      setFeedback(clipboardUseFeedback(payload));
-    });
-    return () => { disposed = true; void subscription.then((remove) => remove()); };
-  }, [native]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; ++operation.current; }; }, []);
   useEffect(() => { cancelHoverPreview(); setMenu(null); setRevealed(null); }, [query, favoritesOnly, kindFilter, cancelHoverPreview]);
   useEffect(() => {
@@ -255,10 +255,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     ++operation.current;
     ++processingRevision.current;
     pendingCategoryFocus.current = null;
-    setKindFilter(null); setProcessing(null); setProcessingError(null);
-    setEditing(null); setMenu(null); setRevealed(null); setFeedback(null); setSession((value) => value + 1);
+    setKindFilter(null); setProcessing(null); setPastingOcr(false);
+    setEditing(null); setMenu(null); setPendingDelete(null); setRevealed(null); setSession((value) => value + 1);
   }, [snapshot.window.recordsSession]);
-  useEffect(() => { if (!active) { ++operation.current; ++processingRevision.current; pendingCategoryFocus.current = null; setEditing(null); setMenu(null); setRevealed(null); setFeedback(null); setProcessing(null); setProcessingError(null); setSession((value) => value + 1); } }, [active]);
+  useEffect(() => { if (!active) { ++operation.current; ++processingRevision.current; pendingCategoryFocus.current = null; setEditing(null); setMenu(null); setPendingDelete(null); setRevealed(null); setProcessing(null); setPastingOcr(false); setSession((value) => value + 1); } }, [active]);
   useRecordsOpenFocus(search, active, snapshot.window.clipboardVisible, snapshot.window.recordsFocus, snapshot.clipboardControls.recordsOpenFocus === 'list',
     clipboard.displayReady, !clipboard.loading, setSelected);
 
@@ -266,7 +266,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (!native) return;
     let disposed = false;
     const remove = listen<string>('clipboard_note_requested', ({ payload }) => {
-      if (!disposed) { setMenu(null); setEditing({ id: payload }); }
+      if (!disposed) { setMenu(null); setPendingDelete(null); setEditing({ id: payload }); }
     });
     return () => { disposed = true; void remove.then((unlisten) => unlisten()).catch(() => {}); };
   }, [native]);
@@ -274,8 +274,21 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   function previewRecord(id: string, explicit = false) {
     if (!explicit && snapshot.window.recordsBrowsing === false) return;
     if (!snapshot.window.clipboardDetailVisible || !explicit && snapshot.window.clipboardDetailId === id || editorBlocked) return;
+    pendingDetailSelect.current = id;
     void command('clipboard_details_select', { recordId: id, ...(explicit ? { browsing: true } : {}) });
   }
+  useEffect(() => {
+    if (!snapshot.window.clipboardDetailVisible) {
+      pendingDetailSelect.current = null;
+      return;
+    }
+    const detailId = snapshot.window.clipboardDetailId;
+    if (pendingDetailSelect.current !== null) {
+      if (detailId === pendingDetailSelect.current) pendingDetailSelect.current = null;
+      return;
+    }
+    if (detailId) setSelected(detailId);
+  }, [snapshot.window.clipboardDetailVisible, snapshot.window.clipboardDetailId]);
   useEffect(() => {
     if (!active || !snapshot.window.clipboardDetailVisible || clipboard.loading || !clipboard.displayReady) return;
     if (snapshot.window.clipboardDetailId && records.some(({ id }) => id === snapshot.window.clipboardDetailId)) return;
@@ -290,34 +303,30 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     await command('records_details_toggle');
   }
 
-  async function useRecord(recordId: string, action: 'paste' | 'pastePlain' | 'pastePaths' | 'activate') {
+  async function useRecord(recordId: string, action: 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'activate') {
     if (!native || !snapshot.capabilities.autoPaste) return;
     const current = ++operation.current;
-    setSelected(recordId); setFeedback(null);
+    setSelected(recordId);
+    setPastingOcr(action === 'pasteOcr');
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_use', { recordId, action });
       if (!mounted.current) return;
       if (result.copyStatus === 'current') clipboard.noteCopied(recordId);
-      if (operation.current === current) setFeedback(clipboardUseFeedback(result));
-    } catch (error) {
-      if (mounted.current && operation.current === current) setFeedback(clipboardUseError(error));
+    } catch {
+      // Paste failures stay silent without floating bottom feedback captions.
+    } finally {
+      if (mounted.current && operation.current === current) setPastingOcr(false);
     }
   }
 
   async function dragRecord(recordId: string) {
     if (!native || !snapshot.capabilities.clipboardDrag) return;
-    const current = ++operation.current;
-    setFeedback(null);
-    setProcessingError(null);
+    ++operation.current;
+    setPastingOcr(false);
     try {
       await invoke('clipboard_record_drag', { recordId });
-    } catch (error) {
-      if (!mounted.current || operation.current !== current) return;
-      const code = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
-      if (code === 'cancelled') return;
-      setFeedback(code === 'clipboard_file_missing' || code === 'clipboard_image_missing' || code === 'storage_corrupt'
-        ? clipboardUseError(error)
-        : 'clipboardDragFailed');
+    } catch {
+      // Drag failures stay silent without floating bottom feedback captions.
     }
   }
 
@@ -325,18 +334,18 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (!native || processing !== null) return false;
     const current = ++operation.current;
     const revision = ++processingRevision.current;
-    setProcessing(recordId); setProcessingError(null); setFeedback(null);
+    setPastingOcr(false);
+    setProcessing(recordId);
     try {
       await invoke('clipboard_record_process', { recordId, action });
       return mounted.current && operation.current === current;
     } catch (error) {
-      if (mounted.current && operation.current === current && String(error) !== 'cancelled') {
-        const message = clipboardProcessError(error, action);
-        if (message) setProcessingError(message);
-        else setTextless((current) => {
+      const code = error instanceof Error ? error.message : String(error);
+      if (mounted.current && operation.current === current && code === 'ocr_no_text') {
+        setTextless((currentSet) => {
           const record = records.find(({ id }) => id === recordId);
-          if (record?.kind !== 'image' || current.has(recordId)) return current;
-          const next = new Set(current);
+          if (record?.kind !== 'image' || currentSet.has(recordId)) return currentSet;
+          const next = new Set(currentSet);
           next.add(recordId);
           return next;
         });
@@ -349,18 +358,24 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (!active || event.defaultPrevented || composing.current || event.isComposing || event.keyCode === 229 || (editing && event.key === 'Escape')) return;
+      if (!active || event.defaultPrevented || composing.current || event.isComposing || event.keyCode === 229 || ((editorBlocked || pendingDelete) && event.key === 'Escape')) return;
       if (matchesBinding({ code: 'Escape', modifiers: [] }, event)) {
         event.preventDefault();
         if (event.repeat) return;
+        if (menuOpen && menuRecord) {
+          setMenu(null);
+          focusRow(menuRecord.id);
+          return;
+        }
         ++operation.current;
+        setPastingOcr(false);
         if (snapshot.window.clipboardTranslationVisible) void command('clipboard_translation_close');
         else void command('window_hide', { region: 'clipboard' });
       }
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [snapshot.window.clipboardTranslationVisible, command, editing, active]);
+  }, [snapshot.window.clipboardTranslationVisible, command, editorBlocked, pendingDelete, menuOpen, menuRecord, active]);
   function focusRow(id: string) {
     setSelected(id);
     const button = rowRefs.current.get(id);
@@ -372,7 +387,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (listHandle.current?.scrollToId(id, 'instant')) pendingFocus.current = id;
   }
   const returnFocus = useEffectEvent((id: string | null) => {
-    if (!active || editing) return;
+    if (!active || editorBlocked || pendingDelete) return;
     if (clipboard.displayReady && id && visibleIds.has(id)) focusRow(id);
     else search.current?.focus({ preventScroll: true });
   });
@@ -404,7 +419,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   useLayoutEffect(() => {
     const pending = pendingCategoryFocus.current;
     if (!pending) return;
-    if (!active || editing || menu || pendingDelete || (document.activeElement !== pending.origin && document.activeElement !== document.body)) {
+    if (!active || editorBlocked || menuOpen || pendingDelete || (document.activeElement !== pending.origin && document.activeElement !== document.body)) {
       pendingCategoryFocus.current = null; return;
     }
     if (!clipboard.displayReady || clipboard.loading) return;
@@ -451,6 +466,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   useLayoutEffect(() => {
     const pending = refocus.current;
     if (!pending) return;
+    if (editorBlocked) return;
     if (!active || document.activeElement !== pending.previous && document.activeElement !== document.body) { refocus.current = null; return; }
     if (pending.previous.isConnected) return;
     refocus.current = null;
@@ -460,10 +476,16 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   });
   useLayoutEffect(() => {
     if (editorBlocked || !editorReturn.current) return;
-    const id = editorReturn.current;
+    const target = editorReturn.current;
     editorReturn.current = null;
-    if (active && visibleIds.has(id)) focusRow(id);
-    else if (active) search.current?.focus({ preventScroll: true });
+    if (!active) return;
+    if (target.kind === 'search') {
+      search.current?.focus({ preventScroll: true });
+    } else if (visibleIds.has(target.id)) {
+      focusRow(target.id);
+    } else {
+      search.current?.focus({ preventScroll: true });
+    }
   });
   const shortcuts = clipboardPanelShortcuts(snapshot);
   const usableShortcut = (action: typeof shortcuts[number]['action']) => clipboardShortcutAvailable(snapshot, native, action);
@@ -492,7 +514,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
 
   async function openRecordTarget(recordId: string) {
     const revision = operation.current;
-    setFeedback(null); setProcessingError(null);
     try {
       const result = await clipboardOpenTarget(recordId, true);
       if (result !== 'files' || !mounted.current || operation.current !== revision) return;
@@ -501,14 +522,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       } else {
         await command('records_details_toggle', { recordId });
       }
-    } catch (error) {
-      if (mounted.current && operation.current === revision) setFeedback(clipboardOpenError(error));
+    } catch {
+      // Target lookup failures stay silent without floating bottom feedback captions.
     }
   }
 
   function commitDelete(record: ClipboardRecord, origin: HTMLElement | null) {
     if (processing) return;
-    setFeedback(null);
     const index = ordered.findIndex(({ id }) => id === record.id);
     if (origin?.closest('article')) {
       refocus.current = { id: record.id, previous: origin, neighbor: (ordered[index + 1] ?? ordered[index - 1])?.id };
@@ -517,9 +537,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }
   function updateRecord(record: ClipboardRecord, action: 'favorite' | 'pin' | 'delete', source?: HTMLElement | null): Promise<boolean> | boolean {
     if (action === 'delete') {
-      const origin = source ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      if (processing !== null) return false;
+      const returnToSearch = document.activeElement === search.current;
+      const origin = source === undefined
+        ? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+        : source;
       if (record.isFavorite || record.isPinned) {
-        setPendingDelete({ record, source: origin });
+        setPendingDelete({ record, source: origin, returnToSearch });
         return false;
       }
       commitDelete(record, origin);
@@ -534,7 +558,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }
 
   const handleClipboardKeyDown = useEffectEvent((key: KeyboardEvent) => {
-    if (!active || menu || editorBlocked || pendingDelete || key.defaultPrevented || composing.current || key.isComposing || key.keyCode === 229 || key.key === 'Dead') return;
+    if (!active || menuOpen || editorBlocked || pendingDelete || key.defaultPrevented || composing.current || key.isComposing || key.keyCode === 229 || key.key === 'Dead') return;
     if (document.querySelector('.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel, .clipboard-navigation-confirm, .clipboard-delete-confirm')) return;
     const target = key.target;
     const fromPage = target === document.body || target === document.documentElement || target === document || target === window;
@@ -594,7 +618,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       key.preventDefault();
       if (!key.repeat) {
         const bounds = target.getBoundingClientRect();
-        setMenu({ id: record.id, x: bounds.left, y: bounds.bottom });
+        setMenu({ id: record.id, x: bounds.left, y: bounds.bottom, seq: ++menuSeq.current });
       }
       return;
     }
@@ -654,12 +678,16 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       key.preventDefault();
       if (key.repeat || !usableShortcut(action)) return;
       if (action === 'openTarget') { if (record.kind !== 'image' || record.hasFilePaths) void openRecordTarget(record.id); }
-      else if (action === 'pastePlain') { if (record.kind === 'text') { previewRecord(record.id, true); void useRecord(record.id, 'pastePlain'); } }
+      else if (action === 'pastePlain') {
+        if (record.kind === 'text') { previewRecord(record.id, true); void useRecord(record.id, 'pastePlain'); }
+        else if (record.kind === 'files') { previewRecord(record.id, true); void useRecord(record.id, 'pastePaths'); }
+        else if (record.kind === 'image' && snapshot.capabilities.imageOcr) { previewRecord(record.id, true); void useRecord(record.id, 'pasteOcr'); }
+      }
       else if (action === 'note') setEditing({ id: record.id });
       else if (action === 'translate' || action === 'ocr') {
         if (action === 'translate' ? canTranslateRecord(record) : canOcrRecord(record)) void processRecord(record.id, action);
       } else if (action === 'delete') {
-        updateRecord(record, 'delete', target instanceof HTMLButtonElement ? target : rowButton ?? null);
+        updateRecord(record, 'delete', !fromSearch ? (target instanceof HTMLButtonElement ? target : rowButton ?? null) : null);
       } else {
         updateRecord(record, action, !fromSearch ? rowButton : null);
       }
@@ -728,7 +756,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
           : t('clipboardPlainText');
     const keyboardCurrent = keyboardId === record.id;
     const slot = quickPaste && clipboard.displayReady && !clipboard.error ? quickPasteCandidates.findIndex(({ id }) => id === record.id) : -1;
-    const quickHint = active && showQuickPasteHints && !menu && !editing && !pendingDelete
+    const quickHint = active && showQuickPasteHints && !menuOpen && !editorBlocked && !pendingDelete
       ? (record.isPinned ? record.pinPasteKey : slot >= 0 ? String(slot + 1) : undefined)
       : undefined;
     const description = [
@@ -739,8 +767,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     ].filter(Boolean).join(', ') || undefined;
     const translating = snapshot.window.clipboardTranslationVisible && snapshot.window.clipboardTranslationRecordId === record.id;
     const ocrActive = Boolean(snapshot.window.clipboardDetailVisible && snapshot.window.clipboardDetailOcr && snapshot.window.clipboardDetailId === record.id);
-    return <article data-record-target={active && clipboard.displayReady && visibleIds.has(record.id) && (menu?.id ?? selected) === record.id || undefined} data-translating={translating || undefined} data-ocr-active={ocrActive || undefined} data-keyboard-current={keyboardCurrent || undefined} onFocus={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) { setSelected(record.id); previewRecord(record.id); } }} data-note-revealed={record.title ? revealed === record.id : undefined} onMouseEnter={() => { if (record.title) setRevealed(record.id); }} onPointerEnter={pointerEnteredRow} onMouseDown={() => { cancelHoverPreview(); suppressedHoverRow.current = record.id; }} onMouseMove={(event) => {
-      if (!active || editorBlocked || menu || !clipboard.displayReady || !visibleIds.has(record.id)) return;
+    const targetId = (menuOpen ? menu?.id : undefined) ?? (snapshot.window.clipboardDetailVisible
+      ? (detailLocked ? (snapshot.window.clipboardDetailId ?? selected) : (selected && visibleIds.has(selected) ? selected : snapshot.window.clipboardDetailId))
+      : selected);
+    return <article data-record-target={active && clipboard.displayReady && visibleIds.has(record.id) && targetId === record.id || undefined} data-translating={translating || undefined} data-ocr-active={ocrActive || undefined} data-keyboard-current={keyboardCurrent || undefined} onFocus={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) { setSelected(record.id); previewRecord(record.id); } }} data-note-revealed={record.title ? revealed === record.id : undefined} onMouseEnter={() => { if (record.title) setRevealed(record.id); }} onPointerEnter={pointerEnteredRow} onMouseDown={() => { cancelHoverPreview(); suppressedHoverRow.current = record.id; }} onMouseMove={(event) => {
+      if (!active || editorBlocked || menuOpen || !clipboard.displayReady || !visibleIds.has(record.id)) return;
       const overActions = event.target instanceof Element && Boolean(event.target.closest('.history-row-actions'));
       if (targetOnMouseMove(event, () => {
         if (detailLocked) return;
@@ -755,7 +786,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       } else if (overActions && hoverPreviewTarget.current === record.id) {
         cancelHoverPreview();
       }
-    }} onPointerLeave={(event) => pointerLeftRow(event, record.id)} onMouseLeave={() => setRevealed((current) => current === record.id ? null : current)} onContextMenu={(event) => { event.preventDefault(); setMenu({ id: record.id, x: event.clientX, y: event.clientY }); }} key={record.id} hidden={!visibleIds.has(record.id)} data-record-id={record.id} className={cn('history-row', selection === record.id && 'selected', menu?.id === record.id && 'context-target', record.isPinned && 'pinned')} style={{ '--history-actions-width': `${99 + 25 * (Number(canTranslate) + Number(canOcr))}px` } as CSSProperties}>
+    }} onPointerLeave={(event) => pointerLeftRow(event, record.id)} onMouseLeave={() => setRevealed((current) => current === record.id ? null : current)} onContextMenu={(event) => { event.preventDefault(); setMenu({ id: record.id, x: event.clientX, y: event.clientY, seq: ++menuSeq.current }); }} key={record.id} hidden={!visibleIds.has(record.id)} data-record-id={record.id} className={cn('history-row', selection === record.id && 'selected', menu?.id === record.id && 'context-target', record.isPinned && 'pinned')} style={{ '--history-actions-width': `${99 + 25 * (Number(canTranslate) + Number(canOcr))}px` } as CSSProperties}>
       <button type="button" tabIndex={tabbable ? 0 : -1} ref={(element) => {
         if (element) {
           rowRefs.current.set(record.id, element);
@@ -766,9 +797,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         } else {
           rowRefs.current.delete(record.id);
         }
-      }} className="history-row-select" draggable={native && snapshot.capabilities.clipboardDrag && !editorBlocked && !menu} onDragStart={(event) => { if (!native || !snapshot.capabilities.clipboardDrag || editorBlocked || menu) return; cancelHoverPreview(); event.preventDefault(); void dragRecord(record.id); }} aria-label={`${t('clipboard')}: ${record.text || kind}`} aria-description={description} aria-keyshortcuts={quickHint ? `Meta+${quickHint}` : undefined} aria-current={keyboardCurrent || undefined} aria-pressed={selection === record.id} aria-haspopup="menu" onClick={() => { previewRecord(record.id, true); void useRecord(record.id, 'activate'); }}>
+      }} className="history-row-select" draggable={native && snapshot.capabilities.clipboardDrag && !editorBlocked && !menuOpen} onDragStart={(event) => { if (!native || !snapshot.capabilities.clipboardDrag || editorBlocked || menuOpen) return; cancelHoverPreview(); event.preventDefault(); void dragRecord(record.id); }} aria-label={`${t('clipboard')}: ${record.text || kind}`} aria-description={description} aria-keyshortcuts={quickHint ? `Meta+${quickHint}` : undefined} aria-current={keyboardCurrent || undefined} aria-pressed={selection === record.id} aria-haspopup="menu" onClick={() => { previewRecord(record.id, true); void useRecord(record.id, 'activate'); }}>
         <RecordHeading date={record.date} label={kind} sourceApp={record.sourceApp} quickPasteHint={quickHint} />
-        {record.title ? <ClipboardNotePreview record={record} revealed={revealed === record.id} native={native} media={media} /> : media ? media : <ClipboardTextPreview text={historyPreview(record.text)} className="history-preview history-text-preview" />}
+        {record.title ? <ClipboardNotePreview record={record} revealed={revealed === record.id} native={native} media={media} t={t} /> : media ? media : <ClipboardTextPreview text={historyPreview(record.text)} className="history-preview history-text-preview" />}
       </button>
       <RecordActions recordId={record.id} tabIndex={-1} allowMarkedDelete t={t} native={native} favorite={record.isFavorite} pinned={record.isPinned} deleteLabel={t('deleteClipboard')}
         busy={processing !== null} translateActive={translating} ocrActive={ocrActive} onTranslate={canTranslate ? () => processRecord(record.id, 'translate') : undefined} onOcr={canOcr ? () => processRecord(record.id, 'ocr') : undefined}
@@ -776,7 +807,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     </article>;
   }
   return <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} data-pointer-outside={pointerOutside || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={{ '--history-preview-lines': snapshot.clipboardControls.previewLines?.clipboard } as CSSProperties} aria-label={t('clipboard')}>
-    <ActivityBeam label={t('working')} active={active && clipboard.showActivity} />
+    <ActivityBeam label={t('working')} active={active && (clipboard.showActivity || pastingOcr || processing !== null)} />
     <div className="drag-strip" data-tauri-drag-region />
     <RecordToolbar t={t} snapshot={snapshot} command={command} query={query} onQuery={setQuery} search={search} onDetailsToggle={() => { void toggleDetails(); }} searchHint={windowShortcut('focusSearch')} pinHint={windowShortcut('pin')} />
     {clipboard.error && <p role="alert" className="history-error">{t(clipboard.searchError === 'invalidRegex' ? 'clipboardSearchInvalidRegex' : clipboard.searchError === 'tooBroad' ? 'clipboardSearchTooBroad' : 'nativeError')}
@@ -807,23 +838,21 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         {!query && !favoritesOnly && !kindFilter && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite && !snapshot.clipboardCaptureEnabled && <button type="button" data-tooltip={t('clipboardResumeRecording')} disabled={resumingCapture} onClick={() => {
           if (resumingCapture) return;
           setResumingCapture(true);
-          setFeedback(null);
-          void invoke('clipboard_capture_set', { enabled: true }).catch(() => { if (mounted.current) setFeedback('clipboardSettingsSaveFailed'); }).finally(() => { if (mounted.current) setResumingCapture(false); });
+          void invoke('clipboard_capture_set', { enabled: true }).catch(() => {}).finally(() => { if (mounted.current) setResumingCapture(false); });
         }}>{t('clipboardResumeRecording')}</button>}
       </div>}
     </HistoryList>
-    <HistoryFooter key={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menu && !editorBlocked && !pendingDelete} search={search} favoritesOnly={favoritesOnly} onFavorites={() => { applyCategoryFilter(kindFilter !== null || !favoritesOnly, null, { revealActions: false }); }} kind={kindFilter} onKindChange={(next) => { applyCategoryFilter(false, next, { revealActions: false }); }} total={clipboard.page.totalRecords} clipboard shortcutsHint={windowShortcut('showShortcuts')} />
-    {menu && menuRecord && <ClipboardMenu key={menuRecord.id} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} canPaste={native && snapshot.capabilities.autoPaste} canTranslate={canTranslateRecord(menuRecord)} canOcr={canOcrRecord(menuRecord)} canOpenTarget={usableShortcut('openTarget')} t={t} busy={processing !== null} onClose={() => setMenu(null)} onReturnFocus={() => focusRow(menuRecord.id)} onAction={(action) => {
+    <HistoryFooter key={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={favoritesOnly} onFavorites={() => { applyCategoryFilter(kindFilter !== null || !favoritesOnly, null, { revealActions: false }); }} kind={kindFilter} onKindChange={(next) => { applyCategoryFilter(false, next, { revealActions: false }); }} total={clipboard.page.totalRecords} clipboard shortcutsHint={windowShortcut('showShortcuts')} />
+    {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} canPaste={native && snapshot.capabilities.autoPaste} canTranslate={canTranslateRecord(menuRecord)} canOcr={canOcrRecord(menuRecord)} canOpenTarget={usableShortcut('openTarget')} t={t} busy={processing !== null} onClose={() => setMenu(null)} onReturnFocus={() => focusRow(menuRecord.id)} onAction={(action) => {
       setMenu(null);
-      if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths') void useRecord(menuRecord.id, action);
+      if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths' || action === 'pasteOcr') void useRecord(menuRecord.id, action);
       else if (action === 'translate' || action === 'ocr') void processRecord(menuRecord.id, action);
       else if (action === 'openTarget') void openRecordTarget(menuRecord.id);
       else if (action === 'note') setEditing({ id: menuRecord.id });
       else updateRecord(menuRecord, action, rowRefs.current.get(menuRecord.id));
     }} />}
-    {editing && <ClipboardEditor recordId={editing.id} onClose={() => setEditing(null)} onSaved={(detail) => clipboard.applyEdit(editing.id, detail)} onReturnFocus={() => { editorReturn.current = editing.id; }} />}
-    {pendingDelete && <ClipboardDeleteConfirm t={t} description={markedDeleteDescription(t, pendingDelete.record)} onCancel={() => setPendingDelete(null)} onConfirm={() => { const pending = pendingDelete; setPendingDelete(null); commitDelete(pending.record, pending.source); }} />}
-    <RecordFeedback message={active ? processingError ?? (feedback ? t(feedback) : null) : null} />
+    {editing && <ClipboardEditor recordId={editing.id} onClose={() => setEditing(null)} onSaved={(detail) => clipboard.applyEdit(editing.id, detail)} onReturnFocus={() => { editorReturn.current = { kind: 'row', id: editing.id }; }} />}
+    {pendingDelete && <ClipboardDeleteConfirm t={t} native={native} description={markedDeleteDescription(t, pendingDelete.record)} onCancel={() => { const pending = pendingDelete; setPendingDelete(null); editorReturn.current = pending.returnToSearch ? { kind: 'search' } : { kind: 'row', id: pending.record.id }; }} onConfirm={() => { const pending = pendingDelete; setPendingDelete(null); if (pending.returnToSearch) editorReturn.current = { kind: 'search' }; commitDelete(pending.record, pending.source); }} />}
     <ActionTooltipHost />
   </section>;
 }
