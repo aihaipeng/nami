@@ -307,6 +307,7 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     if (!native || !active.current) return false;
     setWriteError(false);
     const session = lifecycle.current;
+    const prevDefaultRevision = defaultRevision.current;
     ++defaultRevision.current;
     const pending = writeQueue.current;
     let release!: () => void;
@@ -319,12 +320,29 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
       await invoke('clipboard_record_update', { recordId, action });
       if (!active.current || session !== lifecycle.current) return false;
       if (action === 'pin') copiedMark.current = null;
-      if (action === 'delete' && defaultPage.current) defaultPage.current.page = { ...defaultPage.current.page, records: defaultPage.current.page.records.filter((record) => record.id !== recordId) };
-      if (!shouldDefer.current?.()) {
+      const inDefaultView = !filters.current.query && !filters.current.kind && !filters.current.favoritesOnly;
+      const canPatchInPlace = previous !== undefined
+        && (shouldDefer.current?.()
+          || action === 'favorite'
+          || (action === 'delete' && !latest.current.hasMore));
+      if (!canPatchInPlace) {
+        if (action === 'delete' && defaultPage.current) defaultPage.current.page = { ...defaultPage.current.page, records: defaultPage.current.page.records.filter((record) => record.id !== recordId) };
         pages.current.clear(); invalidPages.current.clear(); deferred.current = null; void fetchPage(false, false);
-      } else if (previous) {
+      } else {
         const updated = action === 'delete' ? null : { ...previous, ...(action === 'favorite' ? { isFavorite: !previous.isFavorite } : { isPinned: !previous.isPinned }) };
         const pinOrder = new Map(latest.current.records.filter((record) => record.isPinned).map((record, index) => [record.id, index]));
+        if (defaultPage.current) {
+          const def = defaultPage.current.page;
+          const hadDef = def.records.some((record) => record.id === recordId);
+          const nextRevision = inDefaultView && defaultPage.current.revision === prevDefaultRevision
+            ? defaultRevision.current
+            : defaultPage.current.revision;
+          if (action === 'delete' && hadDef) {
+            defaultPage.current = { revision: nextRevision, page: { ...def, records: def.records.filter((record) => record.id !== recordId), totalRecords: Math.max(0, def.totalRecords - 1) } };
+          } else if (updated && action === 'favorite' && hadDef) {
+            defaultPage.current = { revision: nextRevision, page: { ...def, records: def.records.map((record) => record.id === recordId ? updated : record) } };
+          }
+        }
         for (const [key, cached] of pages.current) {
           const before = matchesCache(previous, key);
           const after = updated !== null && matchesCache(updated, key);
@@ -345,7 +363,12 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
                 }
                 const index = records.findIndex((record) => !record.isPinned || pinOrder.get(record.id)! > pinOrder.get(recordId)!);
                 records.splice(index < 0 ? records.length : index, 0, updated);
-              } else records.splice(oldIndex < 0 ? records.length : oldIndex, 0, updated);
+              } else if (oldIndex < 0) {
+                const tail = records[records.length - 1];
+                if (!cached.hasMore || !tail || tail.isPinned || updated.date >= tail.date) {
+                  insertByLastCopy(records, updated);
+                }
+              } else records.splice(oldIndex, 0, updated);
             }
           }
           pages.current.set(key, { ...cached, records, totalRecords });

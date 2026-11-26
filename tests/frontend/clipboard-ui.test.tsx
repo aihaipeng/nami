@@ -2289,15 +2289,19 @@ describe('database clipboard history', () => {
     expect(document.querySelector('.record-feedback')).toBeNull();
   });
 
-  it('refreshes both first pages only once per committed record update event', async () => {
+  it('patches favorite updates in place across cached pages and refreshes only once on pin update', async () => {
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
-    const initial=calls('clipboard_query').length;
+    const initial = calls('clipboard_query').length;
     await act(async () => fireEvent.click(within(row('first')).getByRole('button', { name: 'Favorite' })));
     await waitFor(() => expect(within(row('first')).getByRole('button', { name: 'Remove favorite' })).toBeTruthy());
-    expect(calls('clipboard_query')).toHaveLength(initial+1);
+    expect(calls('clipboard_query')).toHaveLength(initial);
     fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
     expect(listRows()).toHaveLength(2);
-    expect(calls('clipboard_query')).toHaveLength(initial+1);
+    expect(calls('clipboard_query')).toHaveLength(initial);
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    await act(async () => fireEvent.click(within(row('first')).getByRole('button', { name: 'Pin record' })));
+    await waitFor(() => expect(within(row('first')).getByRole('button', { name: 'Unpin record' })).toBeTruthy());
+    expect(calls('clipboard_query')).toHaveLength(initial + 1);
   });
 
   it('uses record IDs for pasting and persists record actions', async () => {
@@ -3752,5 +3756,47 @@ describe('clipboard open target', () => {
     expect(await screen.findByRole('alertdialog')).toBeTruthy();
     await emit('records_escape_requested', undefined);
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
+
+  it('highlights the active target during typed search while keeping empty initial search unhighlighted and skips unpinned activate preview', async () => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'search';
+    bridge.snapshot.window.clipboardPinned = false;
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+    // Empty initial search stays unhighlighted.
+    expect(document.querySelector('[data-record-target="true"]')).toBeNull();
+
+    // Typing a query highlights the keyboard target row so Enter target is visually clear.
+    const searchInput = screen.getByRole('searchbox', { name: 'Search clipboard' });
+    fireEvent.change(searchInput, { target: { value: 'Saved' } });
+    await waitFor(() => expect(row('first').getAttribute('data-record-target')).toBe('true'));
+
+    // Clicking an unpinned row activates directly without emitting a transient clipboard_details_select preview.
+    const selectsBefore = calls('clipboard_details_select').length;
+    fireEvent.click(row('first').querySelector('.history-row-select')!);
+    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'activate' });
+    expect(calls('clipboard_details_select')).toHaveLength(selectsBefore);
+  });
+
+  it('caches file list previews across virtual-list remounts within the same session', async () => {
+    const fileRecord = { ...records[0], id: 'files-1', kind: 'files' as const, text: '["/tmp/a.txt"]' };
+    records = [fileRecord];
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_files') {
+        return [{ path: '/tmp/a.txt', name: 'a.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }];
+      }
+      return baseInvoke(name, args);
+    });
+    await mount('clipboard');
+    await waitFor(() => expect(within(row('files-1')).getByText('a.txt')).toBeTruthy());
+    expect(calls('clipboard_files')).toHaveLength(1);
+
+    // Filter away and return within the same session so FilesPreview unmounts and remounts.
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    await waitFor(() => expect(listRows()).toHaveLength(0));
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    await waitFor(() => expect(within(row('files-1')).getByText('a.txt')).toBeTruthy());
+    expect(calls('clipboard_files')).toHaveLength(1);
   });
 });
