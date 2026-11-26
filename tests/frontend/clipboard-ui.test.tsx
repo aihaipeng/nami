@@ -396,10 +396,10 @@ describe('clipboard text processing', () => {
     expect(screen.getByRole('menuitem', { name: 'Translate' }).getAttribute('aria-description')).toBe(online);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     const actions = (id: string) => within(row(id)).getAllByRole('button').filter((button) => button.closest('.history-row-actions')).map((button) => button.getAttribute('aria-label'));
-    expect(actions('first')).toEqual(['Translate', 'Remove favorite', 'Pin record', 'Delete clipboard record']);
-    expect(actions('text-image')).toEqual(['Translate', 'Extract text', 'Remove favorite', 'Pin record', 'Delete clipboard record']);
-    expect(actions('ordinary')).toEqual(['Translate', 'Favorite', 'Pin record', 'Delete clipboard record']);
-    expect(actions('ordinary-image')).toEqual(['Translate', 'Extract text', 'Favorite', 'Pin record', 'Delete clipboard record']);
+    expect(actions('first')).toEqual(['Translate', 'Note', 'Remove favorite', 'Pin record', 'Delete clipboard record']);
+    expect(actions('text-image')).toEqual(['Translate', 'Extract text', 'Note', 'Remove favorite', 'Pin record', 'Delete clipboard record']);
+    expect(actions('ordinary')).toEqual(['Translate', 'Note', 'Favorite', 'Pin record', 'Delete clipboard record']);
+    expect(actions('ordinary-image')).toEqual(['Translate', 'Extract text', 'Note', 'Favorite', 'Pin record', 'Delete clipboard record']);
     // Delete and OCR tooltips use concise action labels.
     expect(within(row('text-image')).getByRole('button', { name: 'Extract text' }).getAttribute('data-tooltip')).toBe('Extract Text');
     expect(within(row('text-image')).getByRole('button', { name: 'Delete clipboard record' }).getAttribute('data-tooltip')).toBe('Delete');
@@ -3492,8 +3492,8 @@ describe('clipboard open target', () => {
     fireEvent.change(searchInput, { target: { value: 'Saved' } });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Clear clipboard search' })).toBeTruthy());
 
-    // List rows omit the inline Note button (kept in details and context menu).
-    expect(within(row('first')).queryByRole('button', { name: 'Note' })).toBeNull();
+    // List rows place Note to the left of Favorite, matching the context menu and details bar.
+    expect(within(row('first')).getByRole('button', { name: 'Note' })).toBeTruthy();
     fireEvent.contextMenu(row('first'));
     expect(screen.getByRole('menuitem', { name: 'Note' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });

@@ -1,5 +1,5 @@
 import { clipboardOpenError, clipboardOpenTarget } from './openTarget';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ViewProps } from '../App';
@@ -11,6 +11,7 @@ import { RecordFeedback } from '../shared/RecordFeedback';
 import { HistoryList } from '../shared/HistoryList';
 import { matchesBinding } from '../shared/shortcuts';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
+import { ClipboardEditor } from './ClipboardEditor';
 import { ImagePreview, isSingleImage, type FileEntry } from './ClipboardMedia';
 import { ClipboardRichText } from './ClipboardRichText';
 import {
@@ -83,12 +84,24 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const [openTargetKind, setOpenTargetKind] = useState<'file' | 'link' | 'email' | null>(null);
   const [recognizedEmpty, setRecognizedEmpty] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editing, setEditing] = useState<{ id: string } | null>(null);
   const operation = useRef(0);
   const feedbackOperation = useRef(0);
   const processing = useRef(false);
   const paletteRecord = useRef<string | null>(null);
+  const panel = useRef<HTMLElement>(null);
+  const editorReturn = useRef(false);
   const list = useRef<HTMLDivElement>(null);
   const pinned = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setEditing(null);
+  }, [active, snapshot.window.recordsSession]);
+  useLayoutEffect(() => {
+    if (editing !== null || snapshot.window.recordsEditorOpen || !editorReturn.current) return;
+    editorReturn.current = false;
+    const target = panel.current?.querySelector<HTMLElement>('[data-action=note] button:not(:disabled)') ?? panel.current;
+    target?.focus({ preventScroll: true });
+  });
   useEffect(() => {
     ++operation.current; processing.current = false; paletteRecord.current = null; setBusy(false); setFeedback(null); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setShowQr(false); setQrCodes([]); setImagePalette([]); setOpenTargetKind(null);
     list.current?.scrollTo(0, 0);
@@ -256,7 +269,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     else void action('delete');
   }
   useEffect(() => {
-    if (!active || snapshot.window.recordsEditorOpen) return;
+    if (!active || editing !== null || snapshot.window.recordsEditorOpen) return;
     const dismiss = (event: KeyboardEvent) => {
       if (confirmDelete || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (matchesBinding({ code: 'Escape', modifiers: [] }, event)) {
@@ -268,7 +281,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     };
     window.addEventListener('keydown', dismiss);
     return () => window.removeEventListener('keydown', dismiss);
-  }, [active, confirmDelete, snapshot.window.recordsEditorOpen, snapshot.window.clipboardTranslationVisible, command]);
+  }, [active, confirmDelete, editing, snapshot.window.recordsEditorOpen, snapshot.window.clipboardTranslationVisible, command]);
   const canCopyDerived = native && current !== null && snapshot.capabilities.clipboardWrite;
   const ocrActive = Boolean(
     active
@@ -294,7 +307,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     label: t(showQr ? 'clipboardQrHide' : 'clipboardQrGenerate'),
     onClick: () => { setShowQr((value) => !value); return true; },
   } : undefined;
-  return <section inert={snapshot.window.recordsEditorOpen} className="history-panel clipboard-detail" data-qr-view={(showQr && canShowQr) || undefined} data-switching={!current || loading || undefined} aria-label="Clipboard details" aria-busy={loading}>
+  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null} className="history-panel clipboard-detail" data-qr-view={(showQr && canShowQr) || undefined} data-switching={!current || loading || undefined} aria-label="Clipboard details" aria-busy={loading}>
     <ActivityBeam label={t('working')} active={active && (loading || (ocrActive && !ocrText))} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       {hasRichPreview && <div className="clipboard-detail-mode" role="group" aria-label={t('clipboardRichPreviewMode')} data-tauri-drag-region="false">
@@ -306,7 +319,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
         translateActive={snapshot.window.clipboardTranslationVisible && snapshot.window.clipboardTranslationRecordId === shown.id}
         ocrActive={ocrActive}
         onTranslate={canTranslate ? () => action('translate') : undefined} onOcr={canOcr ? () => action('ocr') : undefined}
-        onNote={() => { if (current) void command('clipboard_note_open', { recordId: current.id }); }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } return action(type); }} busy={busy} retainDelete />}
+        onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } return action(type); }} busy={busy} retainDelete />}
     </header>
     <HistoryList scrollOnly active={active} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
       {current ? <div className="clipboard-detail-content" key={current.id}>
@@ -363,11 +376,12 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     </HistoryList>
     {current && <footer className="clipboard-detail-metadata">
       <div><span>Application</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
-      {current.width != null && current.height != null && <div><span>Dimensions</span><span>{current.width} × {current.height}</span></div>}
-      {current.size != null && <div><span>Size</span><span>{formatSize(current.size)}</span></div>}
-      {current.kind === 'text' && <div><span>Characters</span><span>{current.characterCount?.toLocaleString('en')}</span></div>}
+      {!ocrActive && current.width != null && current.height != null && <div><span>Dimensions</span><span>{current.width} × {current.height}</span></div>}
+      {!ocrActive && current.size != null && <div><span>Size</span><span>{formatSize(current.size)}</span></div>}
+      {(current.kind === 'text' || ocrActive) && <div><span>Characters</span><span>{(current.kind === 'text' ? current.characterCount : ocrText ? Array.from(ocrText).length : null)?.toLocaleString('en')}</span></div>}
       {current.kind === 'text' && current.richTextFormat && <div><span>{t('clipboardDetailFormat')}</span><span>{richFormatLabel(current.richTextFormat)}</span></div>}
     </footer>}
+    {editing && <ClipboardEditor recordId={editing.id} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => setDetail((value) => value && value.id === editing.id ? { ...value, title: saved.title, ...(saved.kind === 'text' ? { text: saved.text, characterCount: Array.from(saved.text).length } : {}) } : value)} onReturnFocus={() => { editorReturn.current = true; }} />}
     {confirmDelete && current && <ClipboardDeleteConfirm t={t} description={markedDeleteDescription(t, current)} onCancel={() => setConfirmDelete(false)} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
     <RecordFeedback message={feedback} />
     <ActionTooltipHost />
