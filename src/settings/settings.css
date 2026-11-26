@@ -34,7 +34,7 @@
 .settings-field-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .settings-field-content p { margin: 3px 0 0; color: var(--settings-secondary); font-size: 12px; }
 .settings-field-note, .settings-callout { margin: 8px 2px 0; color: var(--settings-secondary); font-size: 12px; }
-.settings-group > .settings-field-note { margin: 0 0 8px; }
+.settings-group > .settings-field-note { margin: 0; padding: 0 0 8px; }
 .settings-error, .settings-field-note[role=alert], .clipboard-setting-note[role=alert] { color: hsl(var(--destructive)); }
 .settings-permission-actions { justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .settings-badge { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; max-width: 45%; color: var(--settings-secondary); font-size: 12px; text-align: end; }
@@ -78,7 +78,7 @@
 .settings-shortcut-name { flex: 1; display: flex; align-items: center; gap: 5px; min-width: 0; }
 .settings-shortcut-name > .settings-field-content { flex: 0 1 auto; }
 .settings-shell .settings-shortcut-tip { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: hsl(var(--foreground) / .35); cursor: pointer; }
-.settings-shell .settings-shortcut-tip:focus-visible { color: var(--settings-secondary); }
+.settings-shell .settings-shortcut-tip:focus-visible { background: hsl(var(--primary) / .17); color: hsl(var(--foreground)); }
 .settings-shell .settings-shortcut-tip:hover, .settings-shell .settings-shortcut-tip:active, .settings-shell .settings-shortcut-tip[aria-expanded=true] { background: transparent; border-color: transparent; color: hsl(var(--foreground)); }
 .settings-shell .settings-shortcut-tip[data-conflict=true], .settings-shell .settings-shortcut-tip[data-conflict=true]:hover { color: hsl(var(--destructive)); }
 .settings-shortcut-tip svg { width: 13.5px; height: 13.5px; }
@@ -98,6 +98,7 @@
 
 .clipboard-setting-icon { width: 14px; height: 14px; flex: none; color: var(--settings-secondary); }
 .clipboard-recording-types, .clipboard-search-scopes { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.clipboard-recording-types { border-top: 1px solid var(--settings-stroke); }
 .clipboard-recording-types .settings-field, .clipboard-search-scopes .settings-field { min-height: 34px; }
 .clipboard-search-scopes legend { padding: 8px 0 0; color: var(--settings-secondary); font-size: 12px; }
 .clipboard-setting-note { margin: 0; padding: 7px 0; color: var(--settings-secondary); font-size: 12px; }
@@ -141,8 +142,9 @@
 .clipboard-rule-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.25; }
 .clipboard-rule-edit-trigger { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; cursor: text; text-align: start; }
 .clipboard-rule-edit-trigger:focus-visible { outline: 1.5px solid hsl(var(--foreground) / .35); outline-offset: 2px; border-radius: 4px; }
-.clipboard-ignore-chip-editing { width: 100%; padding: 4px; }
-.clipboard-rule-inline-editor { display: flex; align-items: center; gap: 6px; width: 100%; }
+.clipboard-ignore-chip-editing { padding: 1px 2px; }
+.clipboard-rule-inline-editor { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.settings-shell .clipboard-ignore-chip-editing .clipboard-rule-input { flex: 0 1 auto; min-height: 24px; padding-inline: 6px; }
 .clipboard-rule-composer { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; }
 .settings-shell .clipboard-rule-input { flex: 1; grid-column: auto; grid-row: auto; min-height: 30px; padding-inline: 10px; border-color: hsl(var(--foreground) / .10); background: hsl(var(--foreground) / .04); text-align: start; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .settings-shell .clipboard-rule-input:focus { border-color: hsl(var(--foreground) / .24); background: hsl(var(--foreground) / .065); }
@@ -150,7 +152,7 @@
 .settings-shell .clipboard-composer-submit { flex: none; min-height: 30px; padding-inline: 11px; background: hsl(var(--foreground) / .08); border-color: hsl(var(--foreground) / .08); }
 .settings-shell .clipboard-composer-submit:disabled { background: transparent; border-color: transparent; }
 
-.settings-dialog { box-sizing: border-box; width: min(410px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 20px; border: 0; border-radius: 12px; background: rgb(var(--settings-page)); color: hsl(var(--foreground)); box-shadow: 0 18px 50px rgb(0 0 0 / .25); }
+.settings-dialog { box-sizing: border-box; width: min(410px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 20px; border: 1px solid var(--settings-stroke); border-radius: 12px; background: rgb(var(--settings-page)); color: hsl(var(--foreground)); box-shadow: 0 18px 50px rgb(0 0 0 / .25); }
 .settings-dialog::backdrop { background: rgb(0 0 0 / .32); }
 .settings-dialog h3 { margin: 0 0 6px; font-size: 16px; line-height: 22px; font-weight: 650; }
 .settings-dialog p { margin: 0; color: var(--settings-secondary); }
@@ -167,6 +169,7 @@
 }
 @media (prefers-color-scheme: dark) {
   .settings-shell { --settings-sidebar: 30 26 29; --settings-page: 20 18 19; --settings-card: 27 25 27; }
+  .settings-dialog { background: rgb(var(--settings-card)); }
 }
 @media (prefers-reduced-transparency: reduce) {
   .settings-sidebar, .settings-content { background: rgb(var(--settings-page)); -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -261,7 +264,7 @@
 .storage-usage-row { gap: 10px; }
 .storage-usage-meta { display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; }
 .storage-usage-count { color: var(--settings-secondary); font-size: 12px; }
-.storage-usage-size { min-width: 56px; text-align: end; }
+.storage-usage-size { min-width: 76px; text-align: end; }
 @media (prefers-reduced-motion: no-preference) {
   .storage-usage-segment { transition: width 180ms ease-out; }
 }

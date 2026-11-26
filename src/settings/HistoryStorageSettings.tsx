@@ -12,7 +12,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import type { MessageKey, Translate } from '../shared/i18n';
-import { SETTINGS_AUTO_SAVE_DELAY_MS } from './autoSave';
+import { SETTINGS_AUTO_SAVE_DELAY_MS, registerSettingsFlush } from './autoSave';
 import { BackupSettings } from './BackupSettings';
 import { SettingsDialog } from './SettingsDialog';
 import { SettingHintTip } from './SettingHintTip';
@@ -51,10 +51,12 @@ const TOAST_DURATION_MS = 3000;
 const MAX_STORAGE_MB = 100_000;
 
 function storageSize(bytes: number, locale: string) {
+  if (bytes < 1000) return `${bytes} B`;
   let value = bytes;
-  for (const unit of ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte'] as const) {
-    if (value < 1000 || unit === 'terabyte') return new Intl.NumberFormat(locale, { style: 'unit', unit, maximumFractionDigits: 1 }).format(value);
+  const formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+  for (const unit of ['KB', 'MB', 'GB', 'TB'] as const) {
     value /= 1000;
+    if (value < 1000 || unit === 'TB') return `${formatter.format(value)} ${unit}`;
   }
   return `${bytes} B`;
 }
@@ -71,22 +73,28 @@ function migrationErrorKey(error: unknown): MessageKey {
 export function HistoryStorageSettings({
   t,
   available,
+  storageUnavailable = false,
   locationsAvailable,
+  locationsWritable = locationsAvailable,
   backupAvailable,
   locale,
+  activity,
 }: {
   t: Translate;
   available: boolean;
+  storageUnavailable?: boolean;
   locationsAvailable: boolean;
+  locationsWritable?: boolean;
   backupAvailable: boolean;
   locale: string;
+  activity?: (delta: 1 | -1) => void;
 }) {
   const id = useId();
   const [storage, setStorage] = useState<Storage>();
   const [storageError, setStorageError] = useState(false);
   const [location, setLocation] = useState<StorageLocationInfo>();
   const [locationBusy, setLocationBusy] = useState<'openData' | 'changeData' | 'resetData' | 'openLog' | null>(null);
-  const [locationFeedback, setLocationFeedback] = useState<{ text: string; error?: boolean }>();
+  const [locationFeedback, setLocationFeedback] = useState<{ key: MessageKey; error?: boolean }>();
   const [toast, setToast] = useState<{ id: number; text: string; error?: boolean }>();
   const [storageVersion, setStorageVersion] = useState(0);
   const [limitDraft, setLimitDraft] = useState<string | null>(null);
@@ -102,6 +110,9 @@ export function HistoryStorageSettings({
   const mounted = useRef(false);
   const toastSequence = useRef(0);
   const policyAutoSaveTimer = useRef<number | null>(null);
+  const manualCleanupButton = useRef<HTMLButtonElement>(null);
+  const clickingManualCleanup = useRef(false);
+  const inFlightPolicy = useRef<Promise<'ok' | 'blocked'> | null>(null);
 
   const currentLimit = storage?.limit ?? 500;
   const currentAge = storage?.maxAgeDays ?? 0;
@@ -180,14 +191,14 @@ export function HistoryStorageSettings({
   }, [available, storageVersion]);
 
   useEffect(() => {
-    if (!available) return;
+    if (!locationsAvailable) return;
     let current = true;
     void invoke<StorageLocationInfo>('storage_location_info').then(
       (value) => { if (current) setLocation(value); },
       () => {},
     );
     return () => { current = false; };
-  }, [available]);
+  }, [locationsAvailable]);
 
   useEffect(() => {
     if (!available) return;
@@ -236,6 +247,7 @@ export function HistoryStorageSettings({
 
   async function apply({ policy, token }: Preview & { policy: Policy | null }, selected?: number) {
     const result = await invoke<CleanupApplyResult>('records_cleanup_apply', { policy, token, ...(selected === undefined ? {} : { categories: selected }) });
+    if (!mounted.current) return;
     if (policy) {
       setStorage((previous) => previous && {
         bytes: previous.bytes,
@@ -246,7 +258,7 @@ export function HistoryStorageSettings({
       setAgeDraft(null);
       setStorageLimitDraft(null);
       setIntervalDraft(null);
-    } else if (mounted.current && result.removed > 0) {
+    } else if (result.removed > 0) {
       const reclaimed = storageSize(result.reclaimedBytes ?? 0, locale);
       showToast(
         (result.removed === 1 ? t('storageManualCleanedOne') : t('storageManualCleaned'))
@@ -268,25 +280,38 @@ export function HistoryStorageSettings({
     });
   }
 
-  function preview(policy: Policy | null) {
+  function preview(policy: Policy | null): Promise<'ok' | 'blocked'> {
     clearPolicyAutoSave();
-    if (!available || cleanup) return;
-    void perform(async () => {
+    if (!available || cleanup) return Promise.resolve('ok');
+    if (pending.current) return inFlightPolicy.current ?? Promise.resolve('ok');
+    let outcome: 'ok' | 'blocked' = 'ok';
+    const task = perform(async () => {
       const result = await invoke<Preview>('records_cleanup_preview', { policy });
-      if (!mounted.current) return;
       const candidate = { ...result, policy };
-      if (!policy || candidate.count) { setMask(0); setCleanup(candidate); }
-      else await apply(candidate);
-    });
+      if (policy && !candidate.count) {
+        await apply(candidate);
+      } else if (mounted.current) {
+        setMask(0);
+        setCleanup(candidate);
+        if (policy) outcome = 'blocked';
+      }
+    }).then(() => outcome);
+    if (policy) {
+      inFlightPolicy.current = task;
+      void task.finally(() => {
+        if (inFlightPolicy.current === task) inFlightPolicy.current = null;
+      });
+    }
+    return task;
   }
 
   const latestAutoSaveRef = useRef(() => {
     const nextPolicy = buildMergedPolicy();
-    if (nextPolicy) preview(nextPolicy);
+    if (nextPolicy) void preview(nextPolicy);
   });
   latestAutoSaveRef.current = () => {
     const nextPolicy = buildMergedPolicy();
-    if (nextPolicy) preview(nextPolicy);
+    if (nextPolicy) void preview(nextPolicy);
   };
 
   useEffect(() => {
@@ -304,23 +329,49 @@ export function HistoryStorageSettings({
 
   useEffect(() => clearPolicyAutoSave, []);
 
+  const policyFlushRef = useRef<() => 'ok' | 'blocked' | Promise<'ok' | 'blocked'>>(() => {
+    clearPolicyAutoSave();
+    if (inFlightPolicy.current) return inFlightPolicy.current;
+    const nextPolicy = buildMergedPolicy();
+    if (!nextPolicy) return 'ok';
+    return preview(nextPolicy);
+  });
+  policyFlushRef.current = () => {
+    clearPolicyAutoSave();
+    if (inFlightPolicy.current) return inFlightPolicy.current;
+    const nextPolicy = buildMergedPolicy();
+    if (!nextPolicy) return 'ok';
+    return preview(nextPolicy);
+  };
+  useEffect(() => registerSettingsFlush(() => policyFlushRef.current()), []);
+
   function close() {
     if (pending.current) return;
     clearPolicyAutoSave();
-    if (cleanup?.policy) {
+    const hadPolicy = Boolean(cleanup?.policy);
+    if (hadPolicy) {
       setLimitDraft(null);
       setAgeDraft(null);
       setStorageLimitDraft(null);
       setIntervalDraft(null);
     }
     setCleanup(undefined);
+    if (!hadPolicy && hasValidPolicyChange && !hasInvalidDraft) {
+      setDraftRevision((v) => v + 1);
+    }
   }
 
   function confirm() {
     if (!cleanup || (!cleanup.policy && !mask)) return;
+    const hadPolicy = Boolean(cleanup.policy);
     void perform(async () => {
       try { await apply(cleanup, cleanup.policy ? undefined : mask); }
-      finally { setCleanup(undefined); }
+      finally {
+        setCleanup(undefined);
+        if (!hadPolicy && hasValidPolicyChange && !hasInvalidDraft) {
+          setDraftRevision((v) => v + 1);
+        }
+      }
     });
   }
 
@@ -331,44 +382,48 @@ export function HistoryStorageSettings({
     try {
       await invoke('storage_open_data_dir');
     } catch {
-      if (mounted.current) setLocationFeedback({ text: t('storageOpenDirFailed'), error: true });
+      if (mounted.current) setLocationFeedback({ key: 'storageOpenDirFailed', error: true });
     } finally {
       if (mounted.current) setLocationBusy(null);
     }
   }
 
   async function handleChangeDataDir() {
-    if (!locationsAvailable || locationBusy) return;
+    if (!locationsWritable || locationBusy) return;
     setLocationBusy('changeData');
     setLocationFeedback(undefined);
+    activity?.(1);
     try {
       const updated = await invoke<StorageLocationInfo | null>('storage_data_dir_pick');
       if (mounted.current && updated) {
         setLocation(updated);
-        setLocationFeedback({ text: t('storageDirMigrated') });
+        setLocationFeedback({ key: 'storageDirMigrated' });
         reload();
       }
     } catch (error) {
-      if (mounted.current) setLocationFeedback({ text: t(migrationErrorKey(error)), error: true });
+      if (mounted.current) setLocationFeedback({ key: migrationErrorKey(error), error: true });
     } finally {
+      activity?.(-1);
       if (mounted.current) setLocationBusy(null);
     }
   }
 
   async function handleResetDataDir() {
-    if (!locationsAvailable || !location?.isCustomDataDir || locationBusy) return;
+    if (!locationsWritable || !location?.isCustomDataDir || locationBusy) return;
     setLocationBusy('resetData');
     setLocationFeedback(undefined);
+    activity?.(1);
     try {
       const updated = await invoke<StorageLocationInfo>('storage_data_dir_reset');
       if (mounted.current) {
         setLocation(updated);
-        setLocationFeedback({ text: t('storageDirResetDone') });
+        setLocationFeedback({ key: 'storageDirResetDone' });
         reload();
       }
     } catch (error) {
-      if (mounted.current) setLocationFeedback({ text: t(migrationErrorKey(error)), error: true });
+      if (mounted.current) setLocationFeedback({ key: migrationErrorKey(error), error: true });
     } finally {
+      activity?.(-1);
       if (mounted.current) setLocationBusy(null);
     }
   }
@@ -380,7 +435,7 @@ export function HistoryStorageSettings({
     try {
       await invoke('storage_open_log_dir');
     } catch {
-      if (mounted.current) setLocationFeedback({ text: t('storageOpenDirFailed'), error: true });
+      if (mounted.current) setLocationFeedback({ key: 'storageOpenDirFailed', error: true });
     } finally {
       if (mounted.current) setLocationBusy(null);
     }
@@ -407,7 +462,7 @@ export function HistoryStorageSettings({
               <span className="settings-field-content">{t('clipboardStorageUsed')}</span>
               <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('clipboardStorageUsed'))} text={storageHelp} />
             </div>
-            <span className="storage-usage-total" aria-live="polite">{storageError ? t('clipboardStorageUnavailable') : storage ? storageSize(storage.bytes, locale) : '—'}</span>
+            <span className="storage-usage-total" aria-live="polite">{storageUnavailable || storageError ? t('clipboardStorageUnavailable') : storage ? storageSize(storage.bytes, locale) : '—'}</span>
           </div>
           <div className="storage-usage-bar" aria-hidden="true">
             {breakdownTotal > 0 && breakdown && breakdownKinds.map(({ key }) => {
@@ -447,10 +502,10 @@ export function HistoryStorageSettings({
                 aria-label={t('storageOpenFolder')} disabled={!locationsAvailable || locationBusy !== null}
                 onClick={() => void handleOpenDataDir()}><FolderOpen aria-hidden="true" /></button>
               <button type="button" className="settings-action clipboard-icon-button" title={t('storageChangeFolder')}
-                aria-label={t('storageChangeFolder')} disabled={!locationsAvailable || locationBusy !== null}
+                aria-label={t('storageChangeFolder')} disabled={!locationsWritable || locationBusy !== null}
                 onClick={() => void handleChangeDataDir()}><FolderSync aria-hidden="true" /></button>
               <button type="button" className="settings-action clipboard-icon-button" title={t('storageResetFolder')}
-                aria-label={t('storageResetFolder')} disabled={!locationsAvailable || !location?.isCustomDataDir || locationBusy !== null}
+                aria-label={t('storageResetFolder')} disabled={!locationsWritable || !location?.isCustomDataDir || locationBusy !== null}
                 onClick={() => void handleResetDataDir()}><RotateCcw aria-hidden="true" /></button>
             </div>
           </div>
@@ -470,21 +525,32 @@ export function HistoryStorageSettings({
           </div>
         </div>
         {locationFeedback && <p className={`settings-field-note${locationFeedback.error ? '' : ' storage-location-status'}`}
-          role={locationFeedback.error ? 'alert' : 'status'}>{locationFeedback.text}</p>}
+          role={locationFeedback.error ? 'alert' : 'status'}>{t(locationFeedback.key)}</p>}
       </div>
     </section>
 
     <section aria-labelledby="clipboard-storage-heading">
       <div className="settings-section-heading clipboard-section-heading">
         <h2 id="clipboard-storage-heading">{t('clipboardHistoryStorage')}</h2>
-        <button type="button" className="settings-action clipboard-clear-records" aria-haspopup="dialog" disabled={!available} aria-disabled={busy || undefined}
-          onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); preview(null); }}>{t('clipboardManualCleanup')}</button>
+        <button ref={manualCleanupButton} type="button" className="settings-action clipboard-clear-records" aria-haspopup="dialog" disabled={!available} aria-disabled={busy || undefined}
+          onMouseDown={() => {
+            clickingManualCleanup.current = true;
+            requestAnimationFrame(() => { clickingManualCleanup.current = false; });
+          }}
+          onClick={(event) => { clickingManualCleanup.current = false; event.currentTarget.focus({ preventScroll: true }); preview(null); }}>{t('clipboardManualCleanup')}</button>
       </div>
-      <div className="settings-group">
-        <form className="settings-field" onSubmit={(event) => {
+      <div className="settings-group" onBlur={(event) => {
+        if (!available || !storage || cleanup || busy) return;
+        const next = event.relatedTarget as Node | null;
+        if (clickingManualCleanup.current || (next && (event.currentTarget.contains(next) || next === manualCleanupButton.current))) return;
+        const nextPolicy = buildMergedPolicy();
+        if (nextPolicy) preview(nextPolicy);
+      }}>
+        <form noValidate className="settings-field" onSubmit={(event) => {
           event.preventDefault();
           clearPolicyAutoSave();
-          if (canSaveAge) preview(buildPolicy({ maxAgeDays: parsedAge }));
+          const next = buildMergedPolicy();
+          if (next) preview(next);
         }}>
           <div className="settings-shortcut-name">
             <label className="settings-field-content" htmlFor={`${id}-retention`}>{t('clipboardHistoryAge')}</label>
@@ -495,14 +561,15 @@ export function HistoryStorageSettings({
               value={ageDraft ?? String(currentAge)} readOnly={busy} aria-invalid={ageInvalid || undefined} aria-description={t('clipboardHistoryAgeHelp')}
               onChange={(event) => { setAgeDraft(event.target.value); setDraftRevision((v) => v + 1); }}
               onBlur={() => { if (ageDraft !== null && (!ageValid || parsedAge === currentAge)) { setAgeDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setAgeDraft(null); } }} />
+              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setAgeDraft(null); setDraftRevision((v) => v + 1); } }} />
             <span className="settings-input-unit">{t('storageUnitDays')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
-        <form className="settings-field" onSubmit={(event) => {
+        <form noValidate className="settings-field" onSubmit={(event) => {
           event.preventDefault();
           clearPolicyAutoSave();
-          if (canSaveLimit) preview(buildPolicy({ limit: parsedLimit }));
+          const next = buildMergedPolicy();
+          if (next) preview(next);
         }}>
           <div className="settings-shortcut-name">
             <label className="settings-field-content" htmlFor={`${id}-limit`}>{t('clipboardHistoryLimit')}</label>
@@ -513,14 +580,15 @@ export function HistoryStorageSettings({
               value={limitDraft ?? String(currentLimit)} readOnly={busy} aria-invalid={limitInvalid || undefined} aria-description={t('clipboardHistoryLimitHelp')}
               onChange={(event) => { setLimitDraft(event.target.value); setDraftRevision((v) => v + 1); }}
               onBlur={() => { if (limitDraft !== null && (!limitValid || parsedLimit === currentLimit)) { setLimitDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setLimitDraft(null); } }} />
+              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setLimitDraft(null); setDraftRevision((v) => v + 1); } }} />
             <span className="settings-input-unit">{t('storageUnitItems')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
-        <form className="settings-field" onSubmit={(event) => {
+        <form noValidate className="settings-field" onSubmit={(event) => {
           event.preventDefault();
           clearPolicyAutoSave();
-          if (canSaveStorageMb) preview(buildPolicy({ maxStorageMb: parsedStorageMb }));
+          const next = buildMergedPolicy();
+          if (next) preview(next);
         }}>
           <div className="settings-shortcut-name">
             <label className="settings-field-content" htmlFor={`${id}-storage-limit`}>{t('clipboardStorageLimit')}</label>
@@ -531,14 +599,15 @@ export function HistoryStorageSettings({
               value={storageLimitDraft ?? String(currentStorageMb)} readOnly={busy} aria-invalid={storageMbInvalid || undefined} aria-description={t('clipboardStorageLimitHelp')}
               onChange={(event) => { setStorageLimitDraft(event.target.value); setDraftRevision((v) => v + 1); }}
               onBlur={() => { if (storageLimitDraft !== null && (!storageMbValid || parsedStorageMb === currentStorageMb)) { setStorageLimitDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setStorageLimitDraft(null); } }} />
+              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setStorageLimitDraft(null); setDraftRevision((v) => v + 1); } }} />
             <span className="settings-input-unit">{t('storageUnitMb')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
-        <form className="settings-field" onSubmit={(event) => {
+        <form noValidate className="settings-field" onSubmit={(event) => {
           event.preventDefault();
           clearPolicyAutoSave();
-          if (canSaveInterval) preview(buildPolicy({ autoCleanupIntervalHours: parsedInterval }));
+          const next = buildMergedPolicy();
+          if (next) preview(next);
         }}>
           <div className="settings-shortcut-name">
             <label className="settings-field-content" htmlFor={`${id}-cleanup-interval`}>{t('storageAutoCleanupInterval')}</label>
@@ -549,7 +618,7 @@ export function HistoryStorageSettings({
               value={intervalDraft ?? String(currentInterval)} readOnly={busy} aria-invalid={intervalInvalid || undefined} aria-description={t('storageAutoCleanupIntervalHelp')}
               onChange={(event) => { setIntervalDraft(event.target.value); setDraftRevision((v) => v + 1); }}
               onBlur={() => { if (intervalDraft !== null && (!intervalValid || parsedInterval === currentInterval)) { setIntervalDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setIntervalDraft(null); } }} />
+              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setIntervalDraft(null); setDraftRevision((v) => v + 1); } }} />
             <span className="settings-input-unit">{t('storageUnitHours')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
@@ -557,21 +626,25 @@ export function HistoryStorageSettings({
       </div>
     </section>
 
-    <BackupSettings t={t} available={backupAvailable} />
+    <BackupSettings t={t} available={backupAvailable} storageUnavailable={storageUnavailable} activity={activity} onImported={reload} />
 
     {cleanup && <SettingsDialog className="settings-cleanup-dialog" title={t(cleanup.policy ? 'clipboardHistoryPolicyHeading' : 'clipboardManualCleanup')}
       description={cleanup.policy ? t(cleanup.count === 1 ? 'clipboardCleanupMessageOne' : 'clipboardCleanupMessage').replace('{count}', number.format(cleanup.count)) : undefined} onClose={close} onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === 'Escape' || event.key === 'Enter') {
+        if (event.key === 'Escape') {
           event.preventDefault();
-          if (!event.repeat) { if (event.key === 'Escape') close(); else confirm(); }
+          if (!event.repeat) close();
+        } else if (event.key === 'Enter' && !cleanup.policy) {
+          if (event.target instanceof HTMLButtonElement) return;
+          event.preventDefault();
+          if (!event.repeat) confirm();
         }
       }}>
       <form onSubmit={(event) => { event.preventDefault(); confirm(); }}>
         {cleanup.categories && <fieldset className="clipboard-cleanup-categories" aria-label={t('clipboardCleanupCategories')} disabled={busy}>
           {cleanup.categories.map((count, index) => <label className="clipboard-cleanup-category" key={categories[index]}>
             <input type="checkbox" className="settings-checkbox" checked={Boolean(mask & (1 << index))} disabled={!count}
-              onChange={() => setMask((current) => current ^ (1 << index))} />
+              onChange={(event) => { event.currentTarget.focus({ preventScroll: true }); setMask((current) => current ^ (1 << index)); }} />
             <span>{t(categories[index])}</span><span className="clipboard-cleanup-count">{number.format(count)}</span>
           </label>)}
         </fieldset>}
@@ -579,8 +652,8 @@ export function HistoryStorageSettings({
           <button type="button" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy || undefined} onClick={close}>
             {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
           </button>
-          <button type="submit" className="settings-action clipboard-confirm-action" aria-keyshortcuts="Enter" disabled={!cleanup.policy && !mask} aria-disabled={busy || undefined}>
-            {t(cleanup.policy ? 'clipboardCleanupApply' : 'clipboardCleanupClear')}<span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span>
+          <button type="submit" className="settings-action clipboard-confirm-action" aria-keyshortcuts={!cleanup.policy ? 'Enter' : undefined} disabled={!cleanup.policy && !mask} aria-disabled={busy || undefined}>
+            {t(cleanup.policy ? 'clipboardCleanupApply' : 'clipboardCleanupClear')}{!cleanup.policy && <span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span>}
           </button>
         </div>
       </form>
