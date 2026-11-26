@@ -2457,7 +2457,7 @@ return {ready:true,editableWhilePaused:!image.matches(':disabled'),opacity};
                 r#"
 const capture=document.querySelector('#clipboard-capture-heading').closest('section');
 const master=capture.querySelector('#clipboard-capture-enabled'), image=capture.querySelector('#clipboard-type-image'), paused=!!capture.querySelector('[role=status]');
-return {{ready:master?.checked==={enabled}&&paused!=={enabled}&&!image.checked&&!image.matches(':disabled'),paused,imageEnabled:image.checked}};
+return {{ready:master?.checked==={enabled}&&!paused&&!image.checked&&!image.matches(':disabled'),paused,imageEnabled:image.checked}};
 "#
             );
             samples.push(wait_view_dom(app, "settings", &script)?);
@@ -4465,18 +4465,16 @@ return {ready:true,width:bounds.width,centerOffset:(filters.left+filters.right)/
         on_main(app, |app| {
             app.get_webview("clipboard").ok_or("clipboard child")?.emit("clipboard_use_failed",serde_json::json!({"status":"failed","copyStatus":"not_written","code":"clipboard_file_missing"})).map_err(|_|"failure event".to_owned())
         })?;
-        let mut visible_failure = false;
-        for _ in 0..100 {
-            visible_failure=evaluate_view_dom(app,"clipboard","return document.querySelector('.record-feedback')?.textContent==='The original file was moved or deleted and cannot be restored';")?==true;
-            if visible_failure {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(80));
+        if evaluate_view_dom(
+            app,
+            "clipboard",
+            "return !!document.querySelector('.record-feedback');",
+        )? == serde_json::json!(true)
+        {
+            return Err("clipboard must not render floating record-feedback captions".into());
         }
-        if !visible_failure {
-            return Err("restored clipboard lost operation failure feedback after reset".into());
-        }
-        samples.push(serde_json::json!({"failureFeedbackAfterReset":true}));
+        samples.push(serde_json::json!({"failureRemainsSilentAfterReset":true}));
         for _ in 0..100 {
             let editor = evaluate_view_dom(
                 app,
@@ -6030,6 +6028,7 @@ return {ready:true,fileMenu:items,pathPaste:true,ordinaryFilePaste:true};
             let before = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
             if paste_record(&rich_id, "pastePaths")?["error"] != "invalid_argument"
                 || paste_record("smoke-open-files", "pastePlain")?["error"] != "invalid_argument"
+                || paste_record("smoke-open-files", "pasteOcr")?["error"] != "invalid_argument"
                 || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before
             {
                 return Err(
@@ -6048,16 +6047,41 @@ window.__openTypes=null;Promise.all(['web','mail','plain'].map(id=>invoke('clipb
             samples.push(wait_records(app, r#"return {ready:JSON.stringify(window.__openTypes)===JSON.stringify(['link','email',null]),openTypes:window.__openTypes};"#)?);
             let choose = r#"
 const detail=document.querySelector('.clipboard-detail'),buttons=[...detail?.querySelectorAll('button[data-action=reveal-file]')??[]];
-if(detail?.querySelector('[data-action=copy], button[aria-label^="Copy"]'))throw Error('file detail contains a Copy button');
+if(detail?.querySelector('.clipboard-detail-toolbar [data-action=copy]'))throw Error('file detail toolbar contains a Copy button');
 return {ready:buttons.length===2&&buttons[1].getAttribute('aria-label')==='Show in Finder: second file.txt'&&!buttons[1].disabled,action:'Choose either file in details'};
 "#;
             samples.push(wait_dom(app, choose)?);
-            // Removing the second file after details load catches routing to the wrong index.
+            // Removing the second file after details load catches routing to the wrong index
+            // while keeping missing-file reveal and pastePaths silent with no floating captions.
             std::fs::remove_file(&second).map_err(|error| error.to_string())?;
+            let before_missing_paths = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+            let missing_paths = paste_record("smoke-open-files", "pastePaths")?;
+            if missing_paths["code"] != "clipboard_file_missing"
+                || missing_paths["copyStatus"] != "not_written"
+                || on_main(app, |_| Ok(crate::platform::clipboard_version()))?
+                    != before_missing_paths
+            {
+                return Err(format!(
+                    "missing file pastePaths must stay silent without changing pasteboard: {missing_paths}"
+                ));
+            }
+            let reveals_before_missing = crate::platform::FINDER_REVEALS.load(Ordering::SeqCst);
             evaluate_view_dom(app, "translation", "document.querySelectorAll('.clipboard-detail button[data-action=reveal-file]')[1].click();return true;")?;
-            samples.push(wait_dom(app, r#"
-const pane=document.querySelector('.clipboard-detail');return {ready:pane?.textContent.includes('The original file was moved or deleted and cannot be located'),action:'Revalidate the selected file at execution time'};
-"#)?);
+            std::thread::sleep(Duration::from_millis(120));
+            if crate::platform::FINDER_REVEALS.load(Ordering::SeqCst) != reveals_before_missing {
+                return Err("missing file reveal unexpectedly dispatched to Finder".into());
+            }
+            if evaluate_view_dom(
+                app,
+                "translation",
+                "return !!document.querySelector('.clipboard-detail .record-feedback');",
+            )? == serde_json::json!(true)
+            {
+                return Err(
+                    "missing file reveal must not display a floating feedback caption".into(),
+                );
+            }
+            samples.push(serde_json::json!({"missingFileRevealSilent":true}));
             let reveals = crate::platform::FINDER_REVEALS.load(Ordering::SeqCst);
             evaluate_view_dom(
                 app,
@@ -8883,7 +8907,7 @@ const panel=document.querySelector('.record-context-menu');if(!panel)return {rea
 const nodes=[...panel.querySelectorAll('[role=menuitem],[role=separator]')];
 const width=panel.getBoundingClientRect().width;
 const menu=nodes.map(el=>el.getAttribute('role')==='separator'?'/':`${el.querySelector('.record-menu-label')?.textContent.trim()} ${el.querySelector('kbd')?.textContent}`);
-const expected=['Paste ↵','/','Favorite ⌘D','Pin ⌥⌘P','Note ⌘N','/','Translate ⌘T','Extract Text ⇧⌘O','/','Delete ⌘⌫'];
+const expected=['Paste ↵','Paste as Text ⌘↵','/','Favorite ⌘D','Pin ⌥⌘P','Note ⌘N','/','Translate ⌘T','Extract Text ⇧⌘O','/','Delete ⌘⌫'];
 const pinned=document.querySelector('.clipboard-panel .history-pinned');
 if(!pinned)return {ready:false};
 const empty=pinned.classList.contains('empty');pinned.classList.remove('empty');
@@ -9267,14 +9291,16 @@ return {ready:!!preview&&!copy&&btn?.getAttribute('aria-pressed')==='false'};
             drop(windows);
             emit_state(app)
         })?;
-        wait_dom(
+        let svg_meta = wait_dom(
             app,
             r#"
 const trigger=document.querySelector('.clipboard-detail .clipboard-smart-image-trigger');
 const img=trigger?.querySelector('img');
-return {ready:!!trigger&&!!img&&img.complete&&img.naturalWidth>0};
+const meta=document.querySelector('.clipboard-detail .clipboard-smart-meta')?.textContent??'';
+return {ready:!!trigger&&!!img&&img.complete&&img.naturalWidth>0&&meta.includes('24 × 24'),meta};
 "#,
         )?;
+        samples.push(serde_json::json!({"svgDetailMeta": svg_meta["meta"]}));
         if let Some(win) = app.get_window("translation") {
             if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
                 save_shot("04_main_window_detail_svg.png", &png);
@@ -9445,17 +9471,31 @@ return {ready:document.hasFocus()&&!!detail&&detail.getAttribute('aria-busy')===
                 r#"return {{ready:document.querySelector('.clipboard-panel .history-pin')?.getAttribute('aria-pressed')==='{restored_state}'}};"#
             ),
         )?;
-        // ⌘N from Detail pane opens the Note editor scoped inside .clipboard-detail-slot and Esc closes it cleanly.
+        // Hold Meta then press ⌘N from Detail pane: Note editor opens scoped inside .clipboard-detail-slot
+        // and left-pane quick-paste ⌘ badges are immediately suppressed (never stuck).
         evaluate_view_dom(
             app,
             "translation",
-            r#"document.querySelector('.clipboard-detail').dispatchEvent(new KeyboardEvent('keydown',{key:'n',code:'KeyN',metaKey:true,bubbles:true,cancelable:true}));return true;"#,
+            r#"
+const detail=document.querySelector('.clipboard-detail');
+detail.dispatchEvent(new KeyboardEvent('keydown',{key:'Meta',code:'MetaLeft',metaKey:true,bubbles:true,cancelable:true}));
+detail.dispatchEvent(new KeyboardEvent('keydown',{key:'n',code:'KeyN',metaKey:true,bubbles:true,cancelable:true}));
+return true;
+"#,
         )?;
         wait_dom(
             app,
             r#"return {ready:!!document.querySelector('.clipboard-detail-slot .clipboard-editor-layer [role=dialog]')};"#,
         )?;
         std::thread::sleep(Duration::from_millis(220));
+        let stuck_badges = evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"return document.querySelectorAll('.clipboard-panel .clipboard-quick-paste-hint').length;"#,
+        )?;
+        if stuck_badges != serde_json::json!(0) {
+            return Err(format!("left pane kept stuck ⌘ quick-paste badges while Detail Note modal was open: {stuck_badges}"));
+        }
         if let Some(win) = app.get_window("translation") {
             if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
                 save_shot("05_main_window_detail_note_modal.png", &png);
@@ -9578,9 +9618,16 @@ action?.click(); return {ready:!!action};
             r#"
 const pane=document.querySelector('.clipboard-translate-pane');
 const dispatched=pane?.querySelector('[role=alert]')?.textContent==='translation_network_disabled_in_tests';
-return {ready:dispatched,translationAttempted:dispatched};
+const retry=[...pane?.querySelectorAll('button')??[]].some(b=>b.textContent==='Retry');
+return {ready:dispatched&&retry,translationAttempted:dispatched,hasRetry:retry};
 "#,
         )?;
+        wait_motion(app)?;
+        if let Some(win) = app.get_window("translation") {
+            if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
+                save_shot("09_translate_pane_error_retry.png", &png);
+            }
+        }
         samples.push(wait_dom(
             app,
             r#"
@@ -9595,6 +9642,592 @@ return {ready:source==='HELLO NAMI',cachedTranslationSource:source,translationAt
             return Err("extracting or translating cached text reran Vision".into());
         }
         samples.push(serde_json::json!({"extractedIndexedText":true,"additionalVisionCalls":0}));
+        // End-to-end polymorphic ⌘↵ smoke: unindexed OCR image, QR-only image, blank image,
+        // single image file (path only, never OCR), missing file (silent no-op), and zero floating captions.
+        let ocr_cmd_png = on_main(app, |_| {
+            clipboard_text_image(760.0, 180.0, Some("CMD RETURN OCR 42"), None)
+        })?;
+        let qr_cmd_png = on_main(app, |_| {
+            Ok(crate::platform::synthetic_qr_png(
+                "https://example.test/cmd-return-qr",
+            ))
+        })?;
+        let (ocr_cmd_path, ocr_created) =
+            nami::clipboard::store_image_with_status(&root, &ocr_cmd_png, "png")?;
+        if ocr_created {
+            owned_images.push(root.join(&ocr_cmd_path));
+        }
+        let (qr_cmd_path, qr_created) =
+            nami::clipboard::store_image_with_status(&root, &qr_cmd_png, "png")?;
+        if qr_created {
+            owned_images.push(root.join(&qr_cmd_path));
+        }
+        let missing_file_path = root.join(format!("missing-cmd-file-{}.txt", uuid::Uuid::new_v4()));
+        {
+            let state = app.state::<AppState>();
+            let mut database = state.database.lock().unwrap();
+            let database = database.as_mut().ok_or("test database")?;
+            database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                id: "kind-cmd-ocr-image".into(),
+                kind: "image".into(),
+                fingerprint: nami::clipboard::fingerprint("image", &ocr_cmd_png),
+                text: String::new(),
+                date: "2099-02-01T00:00:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: Some(ocr_cmd_path),
+            })?;
+            database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                id: "kind-cmd-qr-image".into(),
+                kind: "image".into(),
+                fingerprint: nami::clipboard::fingerprint("image", &qr_cmd_png),
+                text: String::new(),
+                date: "2099-02-02T00:00:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: Some(qr_cmd_path),
+            })?;
+            let missing_json =
+                serde_json::to_string(&[&missing_file_path]).map_err(|_| "missing fixture")?;
+            database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                id: "kind-cmd-missing-file".into(),
+                kind: "files".into(),
+                fingerprint: nami::clipboard::fingerprint("files", missing_json.as_bytes()),
+                text: missing_json,
+                date: "2099-02-03T00:00:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+            })?;
+        }
+        crate::clipboard_runtime::changed(app)?;
+        // Close attached translate pane and clear target so paste stops cleanly after writing isolated pasteboard.
+        on_main(app, |app| {
+            *app.state::<AppState>().target.lock().unwrap() = None;
+            close_clipboard_translation(app)
+        })?;
+        records_mode(app, "clipboard")?;
+        wait_records(
+            app,
+            r#"return {ready:!!document.querySelector('.clipboard-panel [data-record-id="kind-cmd-missing-file"]')};"#,
+        )?;
+        let wait_pasteboard_text = |before_ver: i64,
+                                    expected_substr: &str|
+         -> Result<String, String> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                let maybe = on_main(app, move |_| {
+                    if crate::platform::clipboard_version() == before_ver {
+                        return Ok(None);
+                    }
+                    Ok(crate::platform::read_clipboard(|_| false)?.and_then(
+                        |capture| match capture.payload {
+                            crate::platform::ClipboardPayload::Text(text) => Some(text),
+                            _ => None,
+                        },
+                    ))
+                })?;
+                if let Some(text) = maybe {
+                    if text.contains(expected_substr) {
+                        return Ok(text);
+                    }
+                    return Err(format!(
+                        "unexpected pasteboard text {text:?}, expected substring {expected_substr:?}"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(format!(
+                "timed out waiting for pasteboard text {expected_substr:?}"
+            ))
+        };
+        let dispatch_cmd_return = |record_id: &str| -> Result<(), String> {
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                &format!(
+                    r#"
+const btn=document.querySelector('.clipboard-panel [data-record-id='+CSS.escape({record_id:?})+'] .history-row-select');
+if(!btn)throw Error('missing row '+{record_id:?});
+btn.focus();
+btn.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',metaKey:true,bubbles:true,cancelable:true}}));
+return true;
+"#
+                ),
+            )?;
+            Ok(())
+        };
+        // 1) Unindexed OCR image -> ⌘↵ runs Vision OCR, writes text, indexes DB, zero floating captions.
+        let vision_before_cmd = crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst);
+        let ver_before = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        dispatch_cmd_return("kind-cmd-ocr-image")?;
+        let ocr_pasted = wait_pasteboard_text(ver_before, "CMD RETURN OCR 42")?;
+        let vision_after_first = crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst);
+        if vision_after_first != vision_before_cmd + 1 {
+            return Err(format!(
+                "expected 1 Vision call for unindexed OCR paste, got {}",
+                vision_after_first - vision_before_cmd
+            ));
+        }
+        // Second ⌘↵ hits DB cache with 0 additional Vision calls.
+        let ver_before_cached = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        dispatch_cmd_return("kind-cmd-ocr-image")?;
+        let _ = wait_pasteboard_text(ver_before_cached, "CMD RETURN OCR 42")?;
+        if crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst) != vision_after_first {
+            return Err("second ⌘↵ on indexed OCR image unexpectedly reran Vision".into());
+        }
+        // 2) QR-only image (no OCR text) -> ⌘↵ falls back to Vision QR payload.
+        let ver_before_qr = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        dispatch_cmd_return("kind-cmd-qr-image")?;
+        let qr_pasted = wait_pasteboard_text(ver_before_qr, "https://example.test/cmd-return-qr")?;
+        // 3) Single image file (kind=files) -> ⌘↵ pastes path only, never OCR text.
+        let ver_before_file = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        let expected_file_path = file_image.to_string_lossy().into_owned();
+        dispatch_cmd_return("kind-image-file")?;
+        let file_pasted = wait_pasteboard_text(ver_before_file, &expected_file_path)?;
+        if file_pasted != expected_file_path {
+            return Err(format!(
+                "single image file ⌘↵ pasted {file_pasted:?}, expected exact path {expected_file_path:?}"
+            ));
+        }
+        // 4) Blank image (no OCR, no QR) -> ⌘↵ leaves pasteboard unchanged and shows no feedback.
+        let ver_before_blank = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"
+window.__cmdBlank=null;
+window.__TAURI_INTERNALS__.invoke('clipboard_record_use',{recordId:'kind-image-blank',action:'pasteOcr'})
+  .then(r=>window.__cmdBlank=r,e=>window.__cmdBlank={error:String(e)});
+return true;
+"#,
+        )?;
+        let blank_res = wait_records(
+            app,
+            "return {ready:!!window.__cmdBlank,...window.__cmdBlank};",
+        )?;
+        if blank_res["code"] != "ocr_no_text"
+            || blank_res["copyStatus"] != "not_written"
+            || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != ver_before_blank
+        {
+            return Err(format!(
+                "blank image pasteOcr did not stay silent: {blank_res}"
+            ));
+        }
+        // 5) Missing file -> both ⌘↵ (pastePaths) and Enter (paste) stay silent, keep pasteboard unchanged, zero captions.
+        let ver_before_missing = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        dispatch_cmd_return("kind-cmd-missing-file")?;
+        std::thread::sleep(Duration::from_millis(120));
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"
+window.__cmdMissing=null;
+Promise.all([
+  window.__TAURI_INTERNALS__.invoke('clipboard_record_use',{recordId:'kind-cmd-missing-file',action:'pastePaths'}),
+  window.__TAURI_INTERNALS__.invoke('clipboard_record_use',{recordId:'kind-cmd-missing-file',action:'paste'})
+]).then(r=>window.__cmdMissing=r,e=>window.__cmdMissing={error:String(e)});
+return true;
+"#,
+        )?;
+        let missing_res = wait_records(
+            app,
+            "return {ready:!!window.__cmdMissing,res:window.__cmdMissing};",
+        )?;
+        if missing_res["res"][0]["code"] != "clipboard_file_missing"
+            || missing_res["res"][0]["copyStatus"] != "not_written"
+            || missing_res["res"][1]["code"] != "clipboard_file_missing"
+            || missing_res["res"][1]["copyStatus"] != "not_written"
+            || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != ver_before_missing
+        {
+            return Err(format!(
+                "missing file paste did not stay silent: {missing_res}"
+            ));
+        }
+        let no_captions = evaluate_view_dom(
+            app,
+            "clipboard",
+            "return !document.querySelector('.record-feedback') && !document.querySelector('.record-feedback-live');",
+        )? == serde_json::json!(true)
+            && evaluate_view_dom(
+                app,
+                "translation",
+                "return !document.querySelector('.record-feedback') && !document.querySelector('.record-feedback-live');",
+            )? == serde_json::json!(true);
+        if !no_captions {
+            return Err("floating record-feedback caption unexpectedly rendered".into());
+        }
+        if let Some(win) = app.get_window("translation") {
+            if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
+                save_shot("08_missing_file_silent.png", &png);
+            }
+        }
+        // 6) Verify image & file context menus show ⌘↵ on Paste as Text / Paste as Path.
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"const row=document.querySelector('.clipboard-panel [data-record-id="kind-cmd-ocr-image"]');row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:80,clientY:120}));return true;"#,
+        )?;
+        let img_menu = wait_records(
+            app,
+            r#"
+const menu=document.querySelector('.clipboard-context-menu');
+if(!menu)return {ready:false};
+const item=[...menu.querySelectorAll('[role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent==='Paste as Text');
+const iconRect=item?.querySelector('svg, .history-symbol')?.getBoundingClientRect();
+const labelRect=item?.querySelector('.record-menu-label')?.getBoundingClientRect();
+const iconGap=iconRect&&labelRect?(labelRect.left-iconRect.right):-999;
+return {ready:!!item&&item.querySelector('kbd')?.textContent==='⌘↵'&&iconGap>=3.5,shortcut:item?.querySelector('kbd')?.textContent??null,iconGap};
+"#,
+        )?;
+        if let Some(win) = app.get_window("translation") {
+            if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
+                save_shot("06_image_context_menu.png", &png);
+            }
+        }
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));return true;"#,
+        )?;
+        wait_records(
+            app,
+            "return {ready:!document.querySelector('.clipboard-context-menu')};",
+        )?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-file"]');row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:80,clientY:120}));return true;"#,
+        )?;
+        let file_menu = wait_records(
+            app,
+            r#"
+const menu=document.querySelector('.clipboard-context-menu');
+if(!menu)return {ready:false};
+const item=[...menu.querySelectorAll('[role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent==='Paste as Path');
+return {ready:!!item&&item.querySelector('kbd')?.textContent==='⌘↵',shortcut:item?.querySelector('kbd')?.textContent??null};
+"#,
+        )?;
+        if let Some(win) = app.get_window("translation") {
+            if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
+                save_shot("07_file_context_menu.png", &png);
+            }
+        }
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));document.querySelector('.clipboard-panel .history-list')?.scrollTo(0,0);return true;"#,
+        )?;
+        wait_records(
+            app,
+            "return {ready:!document.querySelector('.clipboard-context-menu')};",
+        )?;
+        // 7) Rich text dark-mode contrast verification + live screenshot.
+        {
+            let state = app.state::<AppState>();
+            let mut database = state.database.lock().unwrap();
+            let database = database.as_mut().ok_or("test database")?;
+            let formatting = nami::clipboard::ClipboardTextFormatting {
+                html: Some(
+                    br#"<p style="color:#000000">Dark-mode readable rich text paragraph</p><p><span style="background-color:#fef08a;color:#000000">Preserved yellow highlight</span></p><p><span style="background-color:#ffff00">Yellow highlight without explicit color</span></p>"#
+                        .to_vec(),
+                ),
+                rtf: None,
+            };
+            let rich_record = nami::clipboard::ClipboardRecord {
+                id: "kind-rich-dark".into(),
+                kind: "text".into(),
+                fingerprint: nami::clipboard::fingerprint(
+                    "text",
+                    b"Dark-mode readable rich text paragraph",
+                ),
+                text: "Dark-mode readable rich text paragraph\nPreserved yellow highlight".into(),
+                date: "2099-02-04T00:00:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: Some(serde_json::json!({ "name": "Notes" })),
+                image_path: None,
+            };
+            database.clipboard_insert_capture(&rich_record, None, Some(&formatting))?;
+        }
+        crate::clipboard_runtime::changed(app)?;
+        wait_records(
+            app,
+            r#"return {ready:!!document.querySelector('.clipboard-panel [data-record-id="kind-rich-dark"]')};"#,
+        )?;
+        on_main(app, |app| {
+            crate::platform::test_set_app_appearance(Some("dark"));
+            let state = app.state::<AppState>();
+            let mut windows = state.windows.lock().unwrap();
+            windows.clipboard_detail_visible = true;
+            windows.records_browsing = true;
+            windows.select_clipboard_detail(Some("kind-rich-dark".into()));
+            drop(windows);
+            emit_state(app)
+        })?;
+        let rich_dark = wait_dom(
+            app,
+            r#"
+const rich=document.querySelector('.clipboard-detail .clipboard-detail-rich');
+if(!rich)return {ready:false};
+const p=rich.querySelector('p');
+const spans=[...rich.querySelectorAll('span')];
+const pColor=p?getComputedStyle(p).color:'';
+const markBg=spans[0]?getComputedStyle(spans[0]).backgroundColor:'';
+const noColorInk=spans[1]?getComputedStyle(spans[1]).color:'';
+return {ready:!!p&&pColor!=='rgb(0, 0, 0)'&&!!markBg&&markBg!=='rgba(0, 0, 0, 0)'&&noColorInk==='rgb(17, 17, 17)',pColor,markBg,noColorInk};
+"#,
+        )?;
+        let detail_list_highlight = wait_records(
+            app,
+            r#"const row=document.querySelector('.clipboard-panel [data-record-id="kind-rich-dark"]');return {ready:!!row&&row.hasAttribute('data-record-target'),highlighted:row?.hasAttribute('data-record-target')??false};"#,
+        )?;
+        samples.push(detail_list_highlight);
+        std::thread::sleep(Duration::from_millis(120));
+        if let Some(win) = app.get_window("translation") {
+            if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
+                save_shot("10_detail_richtext_dark.png", &png);
+            }
+        }
+        // 8) Light-mode image context menu visual check.
+        on_main(app, |_| {
+            crate::platform::test_set_app_appearance(Some("light"));
+            Ok(())
+        })?;
+        std::thread::sleep(Duration::from_millis(150));
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"const row=document.querySelector('.clipboard-panel [data-record-id="kind-cmd-ocr-image"]');row?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:80,clientY:120}));return true;"#,
+        )?;
+        wait_records(
+            app,
+            "return {ready:!!document.querySelector('.clipboard-context-menu')};",
+        )?;
+        std::thread::sleep(Duration::from_millis(120));
+        if let Some(win) = app.get_window("translation") {
+            if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
+                save_shot("16_image_context_menu_light.png", &png);
+            }
+        }
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));return true;"#,
+        )?;
+        // 9) Settings window live walkthrough (Clipboard, Storage, HotKey, Privacy, and zh-CN switch).
+        on_main(app, |app| {
+            crate::platform::test_set_app_appearance(Some("dark"));
+            show(app, "settings")
+        })?;
+        wait_view_dom(
+            app,
+            "settings",
+            r#"return {ready:!!document.querySelector('.settings-sidebar button[aria-label="Clipboard"]')};"#,
+        )?;
+        let snapshot_settings = |name: &str| {
+            std::thread::sleep(Duration::from_millis(160));
+            if let Some(win) = app.get_window("settings") {
+                if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
+                    save_shot(name, &png);
+                }
+            }
+        };
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('.settings-sidebar button[aria-label="Clipboard"]').click();return true;"#,
+        )?;
+        let clip_settings = wait_view_dom(
+            app,
+            "settings",
+            r#"
+const heading=document.querySelector('#settings-page-title')?.textContent;
+const noImagesInfo=!document.querySelector('button[aria-label="Images info"]');
+const noPaused=!document.body.textContent.includes('Recording paused. Resume from the menu bar.');
+return {ready:heading==='Clipboard'&&noImagesInfo&&noPaused,heading,noImagesInfo,noPaused};
+"#,
+        )?;
+        snapshot_settings("11_settings_clipboard_en.png");
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('.clipboard-rule-edit-trigger[data-rule-value="de.petermaurer.TransientPasteboardType"]')?.click();return true;"#,
+        )?;
+        let chip_edit_geom = wait_view_dom(
+            app,
+            "settings",
+            r#"
+const chip=document.querySelector('.clipboard-ignore-chip-editing');
+const input=chip?.querySelector('input');
+const inputWidth=input?input.getBoundingClientRect().width:0;
+const chipHeight=chip?chip.getBoundingClientRect().height:0;
+return {ready:!!input&&inputWidth>=240&&chipHeight<=36,inputWidth,chipHeight};
+"#,
+        )?;
+        samples.push(chip_edit_geom);
+        snapshot_settings("19_settings_clipboard_chip_edit.png");
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('.clipboard-ignore-chip-editing input')?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        wait_view_dom(
+            app,
+            "settings",
+            "return {ready:!document.querySelector('.clipboard-ignore-chip-editing')};",
+        )?;
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('.settings-sidebar button[aria-label="Storage"]').click();return true;"#,
+        )?;
+        let storage_alignment = wait_view_dom(
+            app,
+            "settings",
+            r#"
+const title=document.querySelector('#settings-page-title')?.textContent;
+const total=document.querySelector('.storage-usage-total')?.textContent;
+const counts=[...document.querySelectorAll('.storage-usage-count')].map(el=>el.getBoundingClientRect().right);
+const spread=counts.length===3?(Math.max(...counts)-Math.min(...counts)):999;
+return {ready:title==='Storage'&&total&&total!=='—'&&spread<1.5,total,spread};
+"#,
+        )?;
+        samples.push(storage_alignment);
+        snapshot_settings("12_settings_storage_en.png");
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('.settings-sidebar button[aria-label="HotKey"]').click();return true;"#,
+        )?;
+        wait_view_dom(
+            app,
+            "settings",
+            r#"return {ready:document.querySelector('#settings-page-title')?.textContent==='HotKey'};"#,
+        )?;
+        snapshot_settings("13_settings_hotkey_en.png");
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('.settings-sidebar button[aria-label="Privacy & data"]').click();return true;"#,
+        )?;
+        let privacy_version = wait_view_dom(
+            app,
+            "settings",
+            r#"
+const title=document.querySelector('#settings-page-title')?.textContent;
+const ver=document.querySelector('.version-row')?.lastElementChild?.textContent??'';
+return {ready:title==='Privacy & data'&&ver==='0.1.0',ver};
+"#,
+        )?;
+        snapshot_settings("14_settings_privacy_en.png");
+        // Switch locale to zh-CN and verify localized Settings title & HotKey tab ("快捷键"), then restore en.
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"window.__TAURI_INTERNALS__.invoke('locale_set',{locale:'zh-CN'});return true;"#,
+        )?;
+        wait_view_dom(
+            app,
+            "settings",
+            r#"return {ready:!!document.querySelector('.settings-sidebar button[aria-label="快捷键"]')};"#,
+        )?;
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('.settings-sidebar button[aria-label="快捷键"]').click();return true;"#,
+        )?;
+        wait_view_dom(
+            app,
+            "settings",
+            r#"return {ready:document.querySelector('#settings-page-title')?.textContent==='快捷键'};"#,
+        )?;
+        let zh_title = on_main(app, |app| {
+            app.get_window("settings")
+                .ok_or("settings window")?
+                .title()
+                .map_err(|_| "settings title".into())
+        })?;
+        if zh_title != "Nami · 设置" {
+            return Err(format!(
+                "Settings native window title was not localized for zh-CN: {zh_title}"
+            ));
+        }
+        snapshot_settings("15_settings_hotkey_zh.png");
+        // Verify General tab shows autonym "简体中文" in zh-CN.
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('.settings-sidebar button[aria-label="通用"]').click();return true;"#,
+        )?;
+        let zh_general = wait_view_dom(
+            app,
+            "settings",
+            r#"const btn=document.querySelector('#interface-language');return {ready:!!btn&&btn.textContent.includes('简体中文'),text:btn?.textContent??''};"#,
+        )?;
+        samples.push(zh_general);
+        snapshot_settings("17_settings_general_zh.png");
+        // Verify Record Actions shortcut conflict opens centered SettingsDialog visibly above fold.
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('.settings-sidebar button[aria-label="快捷键"]').click();return true;"#,
+        )?;
+        wait_view_dom(
+            app,
+            "settings",
+            r#"return {ready:!!document.querySelector('button[aria-label="预览 快捷键"]')};"#,
+        )?;
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('button[aria-label="预览 快捷键"]').click();return true;"#,
+        )?;
+        wait_view_dom(
+            app,
+            "settings",
+            r#"return {ready:document.querySelector('button[aria-label="预览 快捷键"]')?.getAttribute('aria-pressed')==='true'};"#,
+        )?;
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"window.dispatchEvent(new KeyboardEvent('keydown',{key:'f',code:'KeyF',metaKey:true,bubbles:true,cancelable:true}));return true;"#,
+        )?;
+        let conflict_dlg = wait_view_dom(
+            app,
+            "settings",
+            r#"const dlg=document.querySelector('dialog[open].settings-dialog');return {ready:!!dlg&&dlg.textContent.includes('快捷键不可用'),text:dlg?.textContent??''};"#,
+        )?;
+        samples.push(conflict_dlg);
+        snapshot_settings("18_settings_hotkey_conflict.png");
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('dialog[open].settings-dialog button')?.click();window.__TAURI_INTERNALS__.invoke('locale_set',{locale:'en'});return true;"#,
+        )?;
+        wait_view_dom(
+            app,
+            "settings",
+            r#"return {ready:!!document.querySelector('.settings-sidebar button[aria-label="HotKey"]')};"#,
+        )?;
+        let _ = on_main(app, |app| hide(app, "settings"));
+        samples.push(serde_json::json!({
+            "cmdReturnOcrPasted": ocr_pasted,
+            "cmdReturnQrPasted": qr_pasted,
+            "cmdReturnFilePathPasted": file_pasted,
+            "cmdReturnBlankSilent": true,
+            "cmdReturnMissingFileSilent": true,
+            "noFloatingFeedbackCaptions": no_captions,
+            "imgMenuPasteAsText": img_menu,
+            "fileMenuPasteAsPath": file_menu,
+            "richDark": rich_dark,
+            "clipSettings": clip_settings,
+            "privacyVersion": privacy_version,
+            "zhSettingsTitle": zh_title,
+        }));
         Ok(())
     })();
     let _ = on_main(app, |_| {

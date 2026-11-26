@@ -110,12 +110,12 @@ describe('clipboard type filters', () => {
     await waitFor(() => expect(ids()).toEqual(['pinned', 'copy', 'newer', 'first']));
   });
 
-  it('explains a failed paste write without a loading beam', async () => {
+  it('keeps a failed paste write silent without a loading beam or floating caption', async () => {
     await mount('clipboard'); await waitFor(() => expect(row('first')).toBeTruthy());
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => name === 'clipboard_record_use' ? { status: 'failed', copyStatus: 'not_written', code: 'clipboard_write' } : original(name, args));
-    fireEvent.click(row('first').querySelector('.history-row-select')!);
-    await screen.findByText('Could not paste the content. Try again.');
+    await act(async () => { fireEvent.click(row('first').querySelector('.history-row-select')!); });
+    expect(document.querySelector('.record-feedback')).toBeNull();
     expect(screen.queryByRole('progressbar')).toBeNull();
   });
 
@@ -176,14 +176,14 @@ describe('clipboard type filters', () => {
     fireEvent.click(helpButton);
     expect(screen.queryByRole('tooltip')).toBeNull();
     expect(within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('HotKey')).toBeTruthy();
-    const entries = () => Object.fromEntries(Array.from(screen.getByRole('dialog', { name: 'HotKey' }).querySelectorAll('div'),
+    const entries = (name = 'HotKey') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
     expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Navigate Records': '↑ / ↓', 'Switch Group': '← / →', 'Paste one of first 5 items': '⌘ 1～5', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', 'Extract Text': '⇧ ⌘ O', Translate: '⌘ T', 'Hide window': 'Esc' });
     const quickPaste = within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('Paste one of first 5 items').nextElementSibling!;
     expect(quickPaste.querySelector('.record-shortcut-modifiers')?.textContent?.trim()).toBe('⌘');
     expect(quickPaste.querySelector('.record-shortcut-key')?.textContent).toBe('1～5');
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries()).toMatchObject({ '切换分组': '← / →', '粘贴前5项': '⌘ 1～5' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '切换分组': '← / →', '粘贴前5项': '⌘ 1～5', '隐藏窗口': 'Esc' });
     view.rerender(<HistoryFooter {...props} clipboard />);
     expect(entries()).not.toHaveProperty('Save Image');
     expect(entries()).not.toHaveProperty('Open Translation');
@@ -587,7 +587,7 @@ describe('clipboard text processing', () => {
     expect(document.querySelector('.record-feedback')).toBeNull();
   });
 
-  it.each([['text', 'Translate', 'Unable to open this text for translation. Try again.'], ['image', 'Extract text', 'Unable to extract text. Try again.']] as const)('reports %s processing failures in English and allows another attempt', async (kind, label, message) => {
+  it.each([['text', 'Translate'], ['image', 'Extract text']] as const)('keeps %s processing failures silent and allows another attempt', async (kind, label) => {
     records = [{ ...records[0], kind, isFavorite: true }];
     let fail = true;
     const original = bridge.invoke.getMockImplementation()!;
@@ -598,7 +598,7 @@ describe('clipboard text processing', () => {
     await mount('clipboard');
     const button = await within(row('first') ?? document.body).findByRole('button', { name: label });
     await act(async () => fireEvent.click(button));
-    expect(screen.getByRole('status').textContent).toBe(message);
+    expect(document.querySelector('.record-feedback')).toBeNull();
     expect((button as HTMLButtonElement).disabled).toBe(false);
     fail = false;
     await act(async () => fireEvent.click(button));
@@ -770,21 +770,26 @@ describe('database clipboard history', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
-  it('uses Command-Return for plain text directly on text rows and in the text menu, ignoring non-text rows', async () => {
+  it('uses Command-Return polymorphically across text, file, and image rows and menus', async () => {
     await mount('clipboard');
     await waitFor(() => expect(row('first')).toBeTruthy());
     const key = { key: 'Enter', code: 'Enter', metaKey: true };
+    // File row context menu maps Cmd+Return to Paste as Path.
     fireEvent.contextMenu(row('pinned'));
-    expect(fireEvent.keyDown(document.activeElement!, key)).toBe(false);
+    fireEvent.keyDown(document.activeElement!, { ...key, repeat: true });
     expect(calls('clipboard_record_use')).toHaveLength(0);
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    fireEvent.keyDown(document.activeElement!, key);
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pastePaths' }));
+    // Direct Cmd+Return on file row also triggers pastePaths.
     fireEvent.keyDown(row('pinned').querySelector('button')!, key);
-    expect(calls('clipboard_record_use')).toHaveLength(0);
+    await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(2));
+    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pastePaths' });
+    // Text row context menu maps Cmd+Return to Paste as Plain Text.
     fireEvent.contextMenu(row('first'));
     fireEvent.keyDown(document.activeElement!, { key: 'End' });
     expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Delete' }));
     fireEvent.keyDown(document.activeElement!, { ...key, repeat: true });
-    expect(calls('clipboard_record_use')).toHaveLength(0);
+    expect(calls('clipboard_record_use')).toHaveLength(2);
     fireEvent.keyDown(document.activeElement!, key);
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'pastePlain' }));
     expect(calls('clipboard_record_update')).toHaveLength(0);
@@ -822,7 +827,7 @@ describe('database clipboard history', () => {
     const layout = [...menu.querySelectorAll('[role=menuitem], [role=separator]')].map((item) =>
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
-      ['Paste', '↵'], '/',
+      ['Paste', '↵'], ['Paste as Text', '⌘↵'], '/',
       ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/',
       ['Translate', '⌘T'], ['Extract Text', '⇧⌘O'], '/', ['Delete', '⌘⌫'],
     ]);
@@ -834,7 +839,7 @@ describe('database clipboard history', () => {
     fireEvent.keyDown(document.activeElement!, { key: 'End', code: 'End' });
     expect(document.activeElement).toBe(within(menu).getByRole('menuitem', { name: 'Delete' }));
     const user = userEvent.setup();
-    await user.keyboard('{Home}{ArrowDown}');
+    await user.keyboard('{Home}{ArrowDown}{ArrowDown}');
     const favorite = within(menu).getByRole('menuitem', { name: 'Favorite' });
     expect(document.activeElement).toBe(favorite);
     expect(fireEvent.keyDown(favorite, { key: 'ArrowDown', altKey: true })).toBe(true);
@@ -896,22 +901,63 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'pastePlain' }));
   });
 
-  it('pastes plain text directly from a text row but ignores the shortcut on an image row', async () => {
+  it('routes Command-Return to pastePlain on text, pastePaths on files, and pasteOcr on images with ActivityBeam and capability guard', async () => {
     records = [
       { id: 'text-row', kind: 'text', text: 'Formatted body', date: '2026-11-24T00:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'file-row', kind: 'files', text: JSON.stringify(['/tmp/sample.txt']), date: '2026-11-24T00:00:00Z', isFavorite: false, isPinned: false },
       { id: 'img-row', kind: 'image', text: 'Screenshot', date: '2026-11-24T00:00:00Z', isFavorite: false, isPinned: false },
     ];
-    await mount('clipboard');
+    let resolveOcrPaste!: (value: { status: string; copyStatus: string; code: string | null }) => void;
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_record_use' && (args as { action?: string })?.action === 'pasteOcr') {
+        return new Promise((resolve) => { resolveOcrPaste = resolve; });
+      }
+      return original(name, args);
+    });
+    const rendered = await mount('clipboard');
     await waitFor(() => expect(row('text-row')).toBeTruthy());
+
     const textSelect = row('text-row').querySelector<HTMLButtonElement>('.history-row-select')!;
     textSelect.focus();
     fireEvent.keyDown(textSelect, { key: 'Enter', code: 'Enter', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'text-row', action: 'pastePlain' }));
 
+    const fileSelect = row('file-row').querySelector<HTMLButtonElement>('.history-row-select')!;
+    fileSelect.focus();
+    fireEvent.keyDown(fileSelect, { key: 'Enter', code: 'Enter', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'file-row', action: 'pastePaths' }));
+
     const imgSelect = row('img-row').querySelector<HTMLButtonElement>('.history-row-select')!;
     imgSelect.focus();
     fireEvent.keyDown(imgSelect, { key: 'Enter', code: 'Enter', metaKey: true });
-    expect(calls('clipboard_record_use')).toHaveLength(1);
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'img-row', action: 'pasteOcr' }));
+    await act(async () => { resolveOcrPaste({ status: 'failed', copyStatus: 'not_written', code: 'ocr_no_text' }); });
+    expect(document.querySelector('.record-feedback')).toBeNull();
+
+    // Image menu Cmd+Return triggers pasteOcr as well.
+    fireEvent.contextMenu(row('img-row'));
+    const imgMenu = screen.getByRole('menu');
+    expect(within(imgMenu).getByRole('menuitem', { name: 'Paste as Text' }).querySelector('kbd')?.textContent).toBe('⌘↵');
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter', code: 'Enter', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(4));
+    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'img-row', action: 'pasteOcr' });
+    // Escape cancels and clears pending OCR paste state.
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await act(async () => { resolveOcrPaste({ status: 'failed', copyStatus: 'not_written', code: 'cancelled' }); });
+
+    // Without imageOcr capability, Cmd+Return on an image row is a no-op and Paste as Text is omitted.
+    rendered.unmount();
+    bridge.snapshot.capabilities.imageOcr = false;
+    await mount('clipboard');
+    await waitFor(() => expect(row('img-row')).toBeTruthy());
+    const countBefore = calls('clipboard_record_use').length;
+    const imgNoOcr = row('img-row').querySelector<HTMLButtonElement>('.history-row-select')!;
+    imgNoOcr.focus();
+    fireEvent.keyDown(imgNoOcr, { key: 'Enter', code: 'Enter', metaKey: true });
+    expect(calls('clipboard_record_use')).toHaveLength(countBefore);
+    fireEvent.contextMenu(row('img-row'));
+    expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: 'Paste as Text' })).toBeNull();
   });
 
   it('allows resuming paused clipboard recording directly from the empty state', async () => {
@@ -1271,7 +1317,7 @@ describe('database clipboard history', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('shows a scoped paste failure after auto-hide reset without accepting an old invoke result', async () => {
+  it('keeps paste failures silent across session resets and events without rendering bottom captions', async () => {
     const original = bridge.invoke.getMockImplementation()!;
     let finish!: (value: { status: string; copyStatus: string; code: string }) => void;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -1282,9 +1328,9 @@ describe('database clipboard history', () => {
     fireEvent.click(within(row('first')).getByRole('button', { name: 'Clipboard: Saved text' }));
     await windowState({ recordsSession: 1 });
     await act(async () => finish({ status: 'failed', copyStatus: 'not_written', code: 'clipboard_file_missing' }));
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(document.querySelector('.record-feedback')).toBeNull();
     await emit('clipboard_use_failed', { status: 'failed', copyStatus: 'not_written', code: 'clipboard_image_missing' });
-    expect(screen.getByRole('status').textContent).toContain('image');
+    expect(document.querySelector('.record-feedback')).toBeNull();
   });
 
   it('retains appended pages and their scroll position across cached favorite switches', async () => {
@@ -2217,7 +2263,7 @@ describe('database clipboard history', () => {
     expect(ids()).toEqual(['plain-new', 'plain-old']);
   });
 
-  it('keeps dispatched and manual-paste copies quiet while reporting write failures and superseded clipboard changes', async () => {
+  it('keeps dispatched, manual-paste, write-failure, and superseded outcomes free of floating captions', async () => {
     const original = bridge.invoke.getMockImplementation()!;
     let status = 'dispatched';
     let copyStatus = 'current';
@@ -2231,9 +2277,9 @@ describe('database clipboard history', () => {
     expect(screen.queryByText(/Press ⌘V to paste manually/i)).toBeNull();
     copyStatus = 'not_written';
     await act(async () => fireEvent.click(row('first').querySelector('.history-row-select')!));
-    expect(screen.getByText('Could not paste the content. Try again.')).toBeTruthy();
+    expect(document.querySelector('.record-feedback')).toBeNull();
     await emit('clipboard_use_failed', { status: 'failed', copyStatus: 'superseded', code: 'clipboard_changed' });
-    expect(screen.getByText('Clipboard content changed. Paste the record again.')).toBeTruthy();
+    expect(document.querySelector('.record-feedback')).toBeNull();
   });
 
   it('refreshes both first pages only once per committed record update event', async () => {
@@ -2872,20 +2918,16 @@ describe('database clipboard history', () => {
     await screen.findByText('Copied in background');
   });
 
-  it('uses shared nonblocking feedback for a rejected activation without adding a global error', async () => {
+  it('keeps a rejected activation silent without adding a global error or floating caption', async () => {
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'clipboard_record_use') throw new Error('clipboard_write');
       return original(name, args);
     });
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
-    fireEvent.click(row('first').querySelector('.history-row-select')!);
-    const feedback = await screen.findByText('The native operation did not complete. Retry or check the P0 validation notes.');
-    expect(feedback.className).toBe('record-feedback');
-    expect(feedback.closest('.clipboard-panel')).toBeTruthy();
+    await act(async () => { fireEvent.click(row('first').querySelector('.history-row-select')!); });
+    expect(document.querySelector('.record-feedback')).toBeNull();
     expect(document.querySelector('.global-error')).toBeNull();
-    await windowState({ recordsSession: 1 });
-    expect(screen.queryByText('The native operation did not complete. Retry or check the P0 validation notes.')).toBeNull();
   });
 
   it('declines clipboard activation on unsupported platforms', async () => {
@@ -2963,7 +3005,7 @@ describe('database clipboard history', () => {
     expect(screen.queryByRole('button', { name: 'Open settings' })).toBeNull();
   });
 
-  it('reports missing saved resources when the restore command rejects before writing', async () => {
+  it('keeps missing saved resources silent when the restore command rejects before writing', async () => {
     let failure = 'clipboard_image_missing';
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -2973,10 +3015,10 @@ describe('database clipboard history', () => {
     const user = userEvent.setup(); await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     await user.click(row('first').querySelector('.history-row-select')!);
-    expect(screen.getByRole('status').textContent).toBe('The saved image is unavailable and cannot be restored');
+    expect(document.querySelector('.record-feedback')).toBeNull();
     failure = 'clipboard_file_missing';
     await user.click(row('first').querySelector('.history-row-select')!);
-    expect(screen.getByRole('status').textContent).toBe('The original file was moved or deleted and cannot be restored');
+    expect(document.querySelector('.record-feedback')).toBeNull();
   });
 
   it('releases a failed refresh so the same query can still load its next page', async () => {
@@ -3135,7 +3177,7 @@ describe('clipboard open target', () => {
     const layout = [...menu.querySelectorAll('[role=menuitem], [role=separator]')].map((item) =>
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
-      ['Paste', '↵'], ['Paste as Path', '—'], '/', ['Show in Finder', '⌘O'], '/',
+      ['Paste', '↵'], ['Paste as Path', '⌘↵'], '/', ['Show in Finder', '⌘O'], '/',
       ['Unfavorite', '⌘D'], ['Unpin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Paste as Path' }));
@@ -3208,9 +3250,8 @@ describe('clipboard open target', () => {
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(3));
 
-    // Persistent polite live feedback region is mounted even before any message renders.
-    const feedbackRegion = document.querySelector('.clipboard-panel .record-feedback-live');
-    expect(feedbackRegion?.getAttribute('aria-live')).toBe('polite');
+    // No floating record-feedback caption element is mounted in the clipboard list.
+    expect(document.querySelector('.clipboard-panel .record-feedback-live')).toBeNull();
     expect(document.querySelector('.clipboard-panel .record-feedback')).toBeNull();
 
     // Pinned section has a region landmark and rows expose kind, note, pin and favorite state.
@@ -3256,14 +3297,14 @@ describe('clipboard open target', () => {
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) =>
       name === 'clipboard_record_drag' ? Promise.reject('clipboard_file_missing') : previous(name, args),
     );
-    fireEvent.dragStart(selectButton);
-    expect(await screen.findByText('The original file was moved or deleted and cannot be restored')).toBeTruthy();
+    await act(async () => { fireEvent.dragStart(selectButton); });
+    expect(document.querySelector('.clipboard-panel .record-feedback')).toBeNull();
 
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) =>
       name === 'clipboard_record_drag' ? Promise.reject('cancelled') : previous(name, args),
     );
-    fireEvent.dragStart(selectButton);
-    await waitFor(() => expect(document.querySelector('.clipboard-panel .record-feedback')).toBeNull());
+    await act(async () => { fireEvent.dragStart(selectButton); });
+    expect(document.querySelector('.clipboard-panel .record-feedback')).toBeNull();
     view.unmount();
 
     bridge.snapshot.capabilities.clipboardDrag = false;
@@ -3557,5 +3598,141 @@ describe('clipboard open target', () => {
     expect(confirmDialog.contains(modalTooltip)).toBe(true);
     fireEvent.mouseOut(confirmDelete, { relatedTarget: document.body });
     expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('restores row focus after closing ⌘K HotKey popover, clears ⌘ badges when recordsEditorOpen turns true, and clears pasteOcr ActivityBeam when translate starts', async () => {
+    let resolvePasteOcr!: () => void;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_record_use' && (args as { action?: string })?.action === 'pasteOcr') {
+        return new Promise((resolve) => {
+          resolvePasteOcr = () => resolve({ status: 'failed', copyStatus: 'not_written', code: 'cancelled' });
+        });
+      }
+      return baseInvoke(name, args);
+    });
+    records = [
+      { id: 'img-1', date: '2026-11-29T00:00:00Z', kind: 'image', text: '', title: '', hasFilePaths: false, isFavorite: false, isPinned: false },
+      { id: 'txt-1', date: '2026-11-29T00:00:01Z', kind: 'text', text: 'Second row', title: '', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(row('img-1')).toBeTruthy());
+
+    // 1) ⌘K then Esc restores focus to the list row instead of leaving it on the HotKey footer button.
+    const rowButton = row('img-1').querySelector<HTMLButtonElement>('.history-row-select')!;
+    act(() => rowButton.focus());
+    fireEvent.keyDown(rowButton, { key: 'k', code: 'KeyK', metaKey: true });
+    expect(await screen.findByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull());
+    expect(document.activeElement).toBe(rowButton);
+
+    // 2) Holding ⌘ shows quick-paste badges, and recordsEditorOpen immediately suppresses them.
+    fireEvent.keyDown(window, { key: 'Meta', code: 'MetaLeft', metaKey: true });
+    expect(row('img-1').querySelector('.clipboard-quick-paste-hint')?.textContent).toBe('1');
+    await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: true });
+    expect(row('img-1').querySelector('.clipboard-quick-paste-hint')).toBeNull();
+    await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: false });
+    expect(row('img-1').querySelector('.clipboard-quick-paste-hint')).toBeNull();
+
+    // 3) Starting Translate while pasteOcr is running cancels pastingOcr cleanly so ActivityBeam does not stick.
+    fireEvent.keyDown(rowButton, { key: 'Enter', code: 'Enter', metaKey: true });
+    await waitFor(() => expect(document.querySelector('.clipboard-panel > .activity-beam')?.getAttribute('data-visible')).toBe('true'));
+    fireEvent.click(within(row('txt-1')).getByRole('button', { name: 'Translate' }));
+    await waitFor(() => expect(document.querySelector('.clipboard-panel > .activity-beam')?.getAttribute('data-visible')).not.toBe('true'));
+    resolvePasteOcr();
+  });
+
+  it('clears pendingDelete on session reopen, blocks Escape during cross-webview recordsEditorOpen, highlights active detail row, and restores focus after cancel', async () => {
+    records = [
+      { id: 'pin-1', date: '2026-11-29T00:00:00Z', kind: 'text', text: 'Pinned item', title: '', isFavorite: false, isPinned: true },
+      { id: 'ord-1', date: '2026-11-29T00:00:01Z', kind: 'text', text: 'Ordinary item', title: '', isFavorite: false, isPinned: false },
+    ];
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'search';
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'ord-1';
+    await mount('clipboard');
+    await waitFor(() => expect(row('ord-1')).toBeTruthy());
+
+    // 1) Left list highlights the record currently displayed in Detail even when search has focus (selected === null).
+    expect(row('ord-1').hasAttribute('data-record-target')).toBe(true);
+
+    // 2) Pressing Escape while a cross-webview editor is open (recordsEditorOpen) must never hide the clipboard window.
+    await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: true });
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    expect(calls('window_hide')).toHaveLength(0);
+    await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: false });
+
+    // 3) Cancelling marked delete restores focus to the row once recordsEditorOpen clears.
+    act(() => { row('pin-1').querySelector<HTMLButtonElement>('.history-row-select')!.focus(); });
+    fireEvent.click(within(row('pin-1')).getByRole('button', { name: 'Delete clipboard record' }));
+    const confirmDialog = await screen.findByRole('alertdialog');
+    await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: true });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: false });
+    await waitFor(() => expect(document.activeElement).toBe(row('pin-1').querySelector('.history-row-select')));
+
+    // 4) Reopening the workspace (new recordsSession) dismisses any open pendingDelete dialog cleanly.
+    fireEvent.click(within(row('pin-1')).getByRole('button', { name: 'Delete clipboard record' }));
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
+    await emit('window_state', { ...bridge.snapshot.window, recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    // 5) Hovering a button then pressing ⌘K clears the ActionTooltip immediately so it never overlaps popovers.
+    const pinBtn = screen.getByRole('button', { name: 'Pin records' });
+    fireEvent.mouseOver(pinBtn);
+    expect(screen.getByRole('tooltip')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull());
+
+    // 6) Pressing ⌘⌫ from the search box on a marked record returns focus to the search box on cancel.
+    const searchInput = screen.getByRole('searchbox');
+    act(() => searchInput.focus());
+    fireEvent.keyDown(searchInput, { key: 'Backspace', code: 'Backspace', metaKey: true });
+    const searchDeleteDialog = await screen.findByRole('alertdialog');
+    await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: true });
+    fireEvent.click(within(searchDeleteDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: false });
+    await waitFor(() => expect(document.activeElement).toBe(searchInput));
+
+    // 7) Context menu: hovering background button does not pop tooltip over menu; re-right-clicking same row repositions anchor; Escape closes only menu even if focus fell to body.
+    fireEvent.contextMenu(row('ord-1'), { clientX: 40, clientY: 60 });
+    expect(await screen.findByRole('menu')).toBeTruthy();
+    expect((document.querySelector('.record-menu-anchor') as HTMLElement).style.left).toBe('40px');
+    fireEvent.contextMenu(row('ord-1'), { clientX: 180, clientY: 140 });
+    await waitFor(() => expect((document.querySelector('.record-menu-anchor') as HTMLElement).style.left).toBe('180px'));
+    expect((document.querySelector('.record-menu-anchor') as HTMLElement).style.top).toBe('140px');
+    // Moving the pointer over a menu item transfers focus like native NSMenu (single highlight).
+    const favMenuItem = screen.getByRole('menuitem', { name: 'Favorite' });
+    fireEvent.pointerMove(favMenuItem, { clientX: 195, clientY: 200 });
+    expect(document.activeElement).toBe(favMenuItem);
+    fireEvent.mouseOver(pinBtn);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    (document.activeElement as HTMLElement | null)?.blur();
+    const hidesBefore = calls('window_hide').length;
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(calls('window_hide')).toHaveLength(hidesBefore);
+
+    // 8) Context menu target removed by background refresh clears stale menu so keyboard navigation still works.
+    fireEvent.contextMenu(row('ord-1'));
+    expect(await screen.findByRole('menu')).toBeTruthy();
+    records = [records[0]];
+    await emit('clipboard_changed', 99);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    act(() => { searchInput.focus(); });
+    fireEvent.keyDown(searchInput, { key: 'ArrowDown', code: 'ArrowDown' });
+    expect(document.activeElement).toBe(row('pin-1').querySelector('.history-row-select'));
+
+    // 9) ClipboardEditor Escape still closes the modal when focus slipped to document.body.
+    fireEvent.keyDown(row('pin-1').querySelector('.history-row-select')!, { key: 'n', code: 'KeyN', metaKey: true });
+    expect(await screen.findByRole('dialog', { name: 'Note' })).toBeTruthy();
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note' })).toBeNull());
   });
 });
