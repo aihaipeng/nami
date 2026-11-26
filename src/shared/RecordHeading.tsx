@@ -1,7 +1,19 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useState, type CSSProperties } from 'react';
 import fallbackIcon from '../assets/history/reference-nami.png';
 
-export function RecordHeading({ date: value, label, sourceApp, quickPasteHint }: {
+let cachedTodayKey = '';
+let cachedTodayAt = 0;
+
+function todayKey(): string {
+  const now = Date.now();
+  if (!cachedTodayKey || now - cachedTodayAt >= 30_000) {
+    cachedTodayKey = new Date(now).toDateString();
+    cachedTodayAt = now;
+  }
+  return cachedTodayKey;
+}
+
+export const RecordHeading = memo(function RecordHeading({ date: value, label, sourceApp, quickPasteHint }: {
   date: string;
   label: string;
   quickPasteHint?: string;
@@ -11,7 +23,7 @@ export function RecordHeading({ date: value, label, sourceApp, quickPasteHint }:
   useEffect(() => { setIconFailed(false); }, [sourceApp?.iconDataUrl]);
   const date = new Date(value);
   const two = (part: number) => String(part).padStart(2, '0');
-  const time = `${date.toDateString() === new Date().toDateString() ? '' : `${two(date.getMonth() + 1)}-${two(date.getDate())} `}${two(date.getHours())}:${two(date.getMinutes())}`;
+  const time = `${date.toDateString() === todayKey() ? '' : `${two(date.getMonth() + 1)}-${two(date.getDate())} `}${two(date.getHours())}:${two(date.getMinutes())}`;
   const name = sourceApp?.name ?? 'Nami';
   return <span className="history-row-heading">
     {quickPasteHint !== undefined
@@ -22,4 +34,4 @@ export function RecordHeading({ date: value, label, sourceApp, quickPasteHint }:
     <span className="history-languages" title={label}>{label}</span>
     <time dateTime={value}>{time}</time>
   </span>;
-}
+});

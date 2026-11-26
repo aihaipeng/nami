@@ -377,6 +377,8 @@ pub struct ClipboardDetail {
     pub image_index_status: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ocr_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_target_kind: Option<Option<&'static str>>,
     pub files: Vec<FileEntry>,
     #[serde(skip)]
     pub image_path: Option<String>,
@@ -590,7 +592,7 @@ pub fn image_extension_from_path(relative: &str) -> Option<&'static str> {
         .find(|candidate| *candidate == extension)
 }
 
-pub(crate) fn valid_image_name(relative: &str) -> bool {
+pub fn valid_image_name(relative: &str) -> bool {
     let parts: Vec<_> = relative.split('/').collect();
     if parts.len() != 3 || parts[0] != "origin" || parts[1].len() != 2 {
         return false;

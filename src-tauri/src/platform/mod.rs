@@ -30,6 +30,7 @@ pub enum DragItem {
     Files {
         paths: Vec<std::path::PathBuf>,
         preview_image: Option<std::path::PathBuf>,
+        preview_png: Option<Vec<u8>>,
     },
 }
 

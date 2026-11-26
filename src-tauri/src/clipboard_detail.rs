@@ -1,27 +1,199 @@
 use crate::platform;
-use nami::clipboard::{self, ClipboardDetail};
-use std::path::Path;
+use nami::clipboard::{self, open_target, rich_text, ClipboardDetail, ClipboardTextFormatting};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
+const MAX_VERIFIED_IMAGE_CACHE: usize = 256;
+// Classic racy-clean guard: only trust cached metadata once the file mtime is at least 1s in the past.
+const VERIFIED_IMAGE_RACY_GUARD: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct VerifiedFileStamp {
+    path: PathBuf,
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime_secs: i64,
+    #[cfg(unix)]
+    ctime_nanos: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VerifiedImageMeta {
+    pub(crate) size: u64,
+    pub(crate) width: Option<u32>,
+    pub(crate) height: Option<u32>,
+}
+
+#[derive(Default)]
+struct VerifiedImageCacheInner {
+    entries: HashMap<VerifiedFileStamp, VerifiedImageMeta>,
+    order: VecDeque<VerifiedFileStamp>,
+}
+
+#[derive(Default)]
+pub(crate) struct VerifiedImageCache {
+    inner: Mutex<VerifiedImageCacheInner>,
+}
+
+impl VerifiedImageCache {
+    fn file_stamp(path: &Path) -> Option<(VerifiedFileStamp, bool)> {
+        let metadata = std::fs::symlink_metadata(path).ok()?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return None;
+        }
+        let modified = metadata.modified().ok()?;
+        let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
+        let cacheable = SystemTime::now()
+            .duration_since(modified)
+            .is_ok_and(|age| age >= VERIFIED_IMAGE_RACY_GUARD);
+        #[cfg(unix)]
+        let stamp = {
+            use std::os::unix::fs::MetadataExt;
+            VerifiedFileStamp {
+                path: path.to_path_buf(),
+                len: metadata.len(),
+                mtime_secs: since_epoch.as_secs(),
+                mtime_nanos: since_epoch.subsec_nanos(),
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                ctime_secs: metadata.ctime(),
+                ctime_nanos: metadata.ctime_nsec(),
+            }
+        };
+        #[cfg(not(unix))]
+        let stamp = VerifiedFileStamp {
+            path: path.to_path_buf(),
+            len: metadata.len(),
+            mtime_secs: since_epoch.as_secs(),
+            mtime_nanos: since_epoch.subsec_nanos(),
+        };
+        Some((stamp, cacheable))
+    }
+
+    pub(crate) fn lookup(&self, root: &Path, relative: &str) -> Option<VerifiedImageMeta> {
+        if !clipboard::valid_image_name(relative) {
+            return None;
+        }
+        let path = root.join(relative);
+        let (stamp, cacheable) = Self::file_stamp(&path)?;
+        if !cacheable {
+            return None;
+        }
+        let inner = self.inner.lock().unwrap();
+        inner.entries.get(&stamp).copied()
+    }
+
+    #[cfg_attr(
+        any(not(target_os = "macos"), feature = "portable-ui"),
+        allow(dead_code)
+    )]
+    pub(crate) fn lookup_verified_path(&self, root: &Path, relative: &str) -> Option<PathBuf> {
+        self.lookup(root, relative)?;
+        Some(root.join(relative))
+    }
+
+    pub(crate) fn insert(&self, root: &Path, relative: &str, meta: VerifiedImageMeta) {
+        if !clipboard::valid_image_name(relative) {
+            return;
+        }
+        let path = root.join(relative);
+        let Some((stamp, cacheable)) = Self::file_stamp(&path) else {
+            return;
+        };
+        if !cacheable {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if inner.entries.insert(stamp.clone(), meta).is_none() {
+            inner.order.push_back(stamp);
+            while inner.entries.len() > MAX_VERIFIED_IMAGE_CACHE {
+                if let Some(oldest) = inner.order.pop_front() {
+                    inner.entries.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.entries.clear();
+        inner.order.clear();
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn enrich(
-    mut detail: ClipboardDetail,
+    detail: ClipboardDetail,
     root: &Path,
     measure_files: bool,
     image_file_paths: Option<Vec<String>>,
     directory_paths: &[String],
 ) -> Result<ClipboardDetail, String> {
+    enrich_with_options(
+        detail,
+        root,
+        measure_files,
+        image_file_paths,
+        directory_paths,
+        None,
+        None,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enrich_with_options(
+    mut detail: ClipboardDetail,
+    root: &Path,
+    measure_files: bool,
+    image_file_paths: Option<Vec<String>>,
+    directory_paths: &[String],
+    formatting: Option<&ClipboardTextFormatting>,
+    verified_cache: Option<&VerifiedImageCache>,
+    resolve_open_target: bool,
+) -> Result<ClipboardDetail, String> {
+    if let Some(formatting) = formatting {
+        if detail.kind == "text" {
+            let (format, html) = rich_text::preview(formatting);
+            detail.rich_text_format = format;
+            detail.rich_text_html = html;
+        }
+    }
     let image = match detail.kind.as_str() {
         "image" => {
             if let Some(paths) = image_file_paths {
                 detail.files = clipboard::file_entries_from_paths(paths)?;
             }
-            detail
-                .image_path
-                .as_deref()
-                .and_then(|relative| clipboard::open_verified_image(root, relative).ok())
-                .map(|(file, size)| {
-                    detail.size = Some(size);
-                    file
-                })
+            if let Some(relative) = detail.image_path.as_deref() {
+                if let Some(cached) = verified_cache.and_then(|cache| cache.lookup(root, relative))
+                {
+                    detail.size = Some(cached.size);
+                    detail.width = cached.width;
+                    detail.height = cached.height;
+                    None
+                } else {
+                    clipboard::open_verified_image(root, relative)
+                        .ok()
+                        .map(|(file, size)| {
+                            detail.size = Some(size);
+                            (file, Some(relative.to_owned()))
+                        })
+                }
+            } else {
+                None
+            }
         }
         "files" => {
             detail.files = clipboard::all_file_entries_with_dirs(&detail.text, directory_paths)?;
@@ -34,19 +206,46 @@ pub(crate) fn enrich(
             }
             match detail.files.as_slice() {
                 [entry] if entry.exists && entry.is_image => {
-                    clipboard::open_file_preview(Path::new(&entry.path)).ok()
+                    clipboard::open_file_preview(Path::new(&entry.path))
+                        .ok()
+                        .map(|file| (file, None))
                 }
                 _ => None,
             }
         }
-        "text" => None,
+        "text" => {
+            if resolve_open_target {
+                let kind = match open_target::resolve("text", &detail.text, None) {
+                    Ok(Some(open_target::OpenTarget::File(path))) => {
+                        path.exists().then_some("file")
+                    }
+                    Ok(Some(target)) => Some(target.kind()),
+                    _ => None,
+                };
+                detail.open_target_kind = Some(kind);
+            }
+            None
+        }
         _ => return Err("storage_corrupt".into()),
     };
-    if let Some((width, height)) =
-        image.and_then(|file| platform::image_dimensions_from_file(&file).ok())
-    {
-        detail.width = Some(width);
-        detail.height = Some(height);
+    if let Some((file, stored_relative)) = image {
+        if let Ok((width, height)) = platform::image_dimensions_from_file(&file) {
+            detail.width = Some(width);
+            detail.height = Some(height);
+        }
+        if let (Some(cache), Some(relative), Some(size)) =
+            (verified_cache, stored_relative.as_deref(), detail.size)
+        {
+            cache.insert(
+                root,
+                relative,
+                VerifiedImageMeta {
+                    size,
+                    width: detail.width,
+                    height: detail.height,
+                },
+            );
+        }
     }
     Ok(detail)
 }
@@ -295,5 +494,74 @@ mod tests {
             .unwrap()
             .get("imagePath")
             .is_none());
+    }
+
+    #[test]
+    fn enrich_with_options_bundles_open_target_and_respects_racy_guard_in_verified_cache() {
+        let root = std::env::temp_dir().join(format!("nami-detail-opt-{}", uuid::Uuid::new_v4()));
+        let link = enrich_with_options(
+            detail("text", "https://example.test/docs"),
+            &root,
+            false,
+            None,
+            &[],
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(link.open_target_kind, Some(Some("link")));
+
+        let plain = enrich_with_options(
+            detail("text", "ordinary plain text"),
+            &root,
+            false,
+            None,
+            &[],
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(plain.open_target_kind, Some(None));
+
+        let cache = VerifiedImageCache::default();
+        let relative = clipboard::store_image(&root, WIDE_PNG, "png").unwrap();
+        let mut img_detail = detail("text", "");
+        img_detail.kind = "image".into();
+        img_detail.character_count = None;
+        img_detail.image_path = Some(relative.clone());
+        let first = enrich_with_options(
+            img_detail.clone(),
+            &root,
+            false,
+            None,
+            &[],
+            None,
+            Some(&cache),
+            false,
+        )
+        .unwrap();
+        assert_eq!(first.size, Some(WIDE_PNG.len() as u64));
+        // Freshly written file (< 1s old) is not blindly trusted on same-second tamper.
+        let mut tampered = WIDE_PNG.to_vec();
+        *tampered.last_mut().unwrap() ^= 0xFF;
+        std::fs::write(root.join(&relative), &tampered).unwrap();
+        let after_tamper = enrich_with_options(
+            img_detail,
+            &root,
+            false,
+            None,
+            &[],
+            None,
+            Some(&cache),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (after_tamper.width, after_tamper.height, after_tamper.size),
+            (None, None, None)
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

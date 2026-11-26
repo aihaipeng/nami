@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
@@ -413,9 +413,19 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
       : filters.current.query === query && (loadedFilters.current.favoritesOnly !== favoritesOnly || loadedFilters.current.kind !== kind)
         ? sameQueryCache ?? page
         : page;
-  const displayedIds = new Set(displayedPage.records.map(({ id }) => id));
-  const retained = [...(defaultPage.current?.page.records ?? []), ...[...pages.current.values()].flatMap((cached) => cached.records)];
-  const retainedRecords = [...displayedPage.records, ...new Map(retained.filter(({ id }) => !displayedIds.has(id)).map((record) => [record.id, record])).values()];
+  const retainedRecords = useMemo(() => {
+    const displayedIds = new Set(displayedPage.records.map(({ id }) => id));
+    const extra = new Map<string, ClipboardRecord>();
+    for (const record of defaultPage.current?.page.records ?? []) {
+      if (!displayedIds.has(record.id) && !extra.has(record.id)) extra.set(record.id, record);
+    }
+    for (const cached of pages.current.values()) {
+      for (const record of cached.records) {
+        if (!displayedIds.has(record.id) && !extra.has(record.id)) extra.set(record.id, record);
+      }
+    }
+    return [...displayedPage.records, ...extra.values()];
+  }, [displayedPage, page]);
   const resetFilters = useCallback((next: { query: string; favoritesOnly: boolean; kind: ClipboardKind | null }) => {
     filters.current = { ...next, searchKey: next.query.trim() ? rulesKey : '' };
     pages.current.clear(); invalidPages.current.clear();

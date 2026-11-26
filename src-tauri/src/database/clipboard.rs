@@ -1677,7 +1677,16 @@ impl HistoryDatabase {
         Ok((removed, u64::try_from(bytes).unwrap_or(0)))
     }
 
-    pub fn clipboard_detail(&self, id: &str) -> Result<crate::clipboard::ClipboardDetail, String> {
+    pub fn clipboard_detail_raw(
+        &self,
+        id: &str,
+    ) -> Result<
+        (
+            crate::clipboard::ClipboardDetail,
+            Option<ClipboardTextFormatting>,
+        ),
+        String,
+    > {
         let record = self.clipboard_record(id)?;
         let title = self
             .connection
@@ -1687,34 +1696,45 @@ impl HistoryDatabase {
                 |row| row.get(0),
             )
             .map_err(storage_error)?;
-        let (rich_text_format, rich_text_html) = if record.kind == "text" {
+        let formatting = if record.kind == "text" {
             self.clipboard_text_formatting(id)?
-                .as_ref()
-                .map(crate::clipboard::rich_text::preview)
-                .unwrap_or((None, None))
         } else {
-            (None, None)
+            None
         };
-        Ok(crate::clipboard::ClipboardDetail {
-            title,
-            character_count: (record.kind == "text").then(|| record.text.chars().count()),
-            rich_text_format,
-            rich_text_html,
-            image_index_status: None,
-            ocr_text: None,
-            id: record.id,
-            date: record.date,
-            is_favorite: record.is_favorite,
-            is_pinned: record.is_pinned,
-            source_app: record.source_app,
-            image_path: record.image_path,
-            text: record.text,
-            kind: record.kind,
-            width: None,
-            height: None,
-            size: None,
-            files: Vec::new(),
-        })
+        Ok((
+            crate::clipboard::ClipboardDetail {
+                title,
+                character_count: (record.kind == "text").then(|| record.text.chars().count()),
+                rich_text_format: None,
+                rich_text_html: None,
+                image_index_status: None,
+                ocr_text: None,
+                open_target_kind: None,
+                id: record.id,
+                date: record.date,
+                is_favorite: record.is_favorite,
+                is_pinned: record.is_pinned,
+                source_app: record.source_app,
+                image_path: record.image_path,
+                text: record.text,
+                kind: record.kind,
+                width: None,
+                height: None,
+                size: None,
+                files: Vec::new(),
+            },
+            formatting,
+        ))
+    }
+
+    pub fn clipboard_detail(&self, id: &str) -> Result<crate::clipboard::ClipboardDetail, String> {
+        let (mut detail, formatting) = self.clipboard_detail_raw(id)?;
+        if let Some(formatting) = formatting.as_ref() {
+            let (format, html) = crate::clipboard::rich_text::preview(formatting);
+            detail.rich_text_format = format;
+            detail.rich_text_html = html;
+        }
+        Ok(detail)
     }
 
     pub fn clipboard_edit(
@@ -1893,6 +1913,18 @@ impl HistoryDatabase {
         expected: Option<&str>,
         image_root: Option<&std::path::Path>,
     ) -> Result<(usize, Vec<String>), String> {
+        let (removed, images, _) =
+            self.clipboard_cleanup_internal(policy, categories, expected, image_root, None)?;
+        Ok((removed, images))
+    }
+
+    pub fn clipboard_cleanup_with_media_info(
+        &mut self,
+        policy: Option<HistoryPolicy>,
+        categories: u8,
+        expected: Option<&str>,
+        image_root: Option<&std::path::Path>,
+    ) -> Result<(usize, Vec<String>, bool), String> {
         self.clipboard_cleanup_internal(policy, categories, expected, image_root, None)
     }
 
@@ -1904,7 +1936,14 @@ impl HistoryDatabase {
         image_root: Option<&std::path::Path>,
         storage_budget_override: Option<u64>,
     ) -> Result<(usize, Vec<String>), String> {
-        self.clipboard_cleanup_internal(policy, 0, expected, image_root, storage_budget_override)
+        let (removed, images, _) = self.clipboard_cleanup_internal(
+            policy,
+            0,
+            expected,
+            image_root,
+            storage_budget_override,
+        )?;
+        Ok((removed, images))
     }
 
     fn clipboard_cleanup_internal(
@@ -1914,7 +1953,7 @@ impl HistoryDatabase {
         expected: Option<&str>,
         image_root: Option<&std::path::Path>,
         storage_budget_override: Option<u64>,
-    ) -> Result<(usize, Vec<String>), String> {
+    ) -> Result<(usize, Vec<String>, bool), String> {
         if let (Some(policy), 0, None) = (policy, categories, expected) {
             if policy.valid()
                 && policy.max_age_days.is_none()
@@ -1922,7 +1961,7 @@ impl HistoryDatabase {
                 && storage_budget_override.is_none()
                 && self.clipboard_total_records <= policy.limit as usize
             {
-                return Ok((0, vec![]));
+                return Ok((0, vec![], false));
             }
         }
         let transaction = self
@@ -1940,26 +1979,31 @@ impl HistoryDatabase {
         check_cleanup(&transaction, ctx, expected)?;
         let sequences = clipboard_cleanup_sequences(&transaction, ctx)?;
         let mut images = std::collections::HashSet::new();
+        let mut removed_files = false;
         {
             let mut image_query = transaction
                 .prepare_cached(
-                    "SELECT r.image_path, f.image_path
+                    "SELECT r.kind, r.image_path, f.image_path
                     FROM clipboard_records r
                     LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
                     WHERE r.sequence = ?1",
                 )
                 .map_err(storage_error)?;
             for &seq in &sequences {
-                if let Some((primary, file_rep)) = image_query
+                if let Some((kind, primary, file_rep)) = image_query
                     .query_row([seq], |row| {
                         Ok((
-                            row.get::<_, Option<String>>(0)?,
+                            row.get::<_, String>(0)?,
                             row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
                         ))
                     })
                     .optional()
                     .map_err(storage_error)?
                 {
+                    if kind == "files" {
+                        removed_files = true;
+                    }
                     if let Some(path) = primary {
                         images.insert(path);
                     }
@@ -1991,7 +2035,7 @@ impl HistoryDatabase {
         }
         transaction.commit().map_err(storage_error)?;
         self.clipboard_total_records -= removed;
-        Ok((removed, unreferenced))
+        Ok((removed, unreferenced, removed_files))
     }
 
     pub fn clipboard_unprotected_count(&self) -> Result<usize, String> {
@@ -5735,6 +5779,32 @@ mod tests {
             .unwrap();
         assert_eq!(reused.id, "ext-img");
         assert_eq!(reused.source_app, Some(preview_app));
+    }
+
+    #[test]
+    fn clipboard_cleanup_with_media_info_tracks_whether_file_records_were_evicted() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        db.clipboard_insert(&record("old-text", "plain")).unwrap();
+        db.clipboard_insert(&record("new-text", "plain 2")).unwrap();
+        let policy = HistoryPolicy {
+            limit: 1,
+            ..HistoryPolicy::default()
+        };
+        let (removed, _, removed_files) = db
+            .clipboard_cleanup_with_media_info(Some(policy), 0, None, None)
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert!(!removed_files);
+
+        let mut file_rec = record("old-file", r#"["/tmp/a.txt"]"#);
+        file_rec.kind = "files".into();
+        file_rec.date = "2026-11-10T00:00:00Z".into();
+        db.clipboard_insert(&file_rec).unwrap();
+        let (removed, _, removed_files) = db
+            .clipboard_cleanup_with_media_info(Some(policy), 0, None, None)
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert!(removed_files);
     }
 
     use std::path::Path;

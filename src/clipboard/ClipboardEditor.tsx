@@ -74,7 +74,11 @@ export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, sav
   function close(navigate = false) {
     if (saving || closing) return;
     setClosing(true);
-    timer.current = window.setTimeout(() => { if (navigate) finishNavigation(); else { onClose(); onReturnFocus(); } }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140);
+    timer.current = window.setTimeout(() => {
+      void invoke('records_editor_set', { dirty: false, open: false }).catch(() => {});
+      if (navigate) finishNavigation();
+      else { onClose(); onReturnFocus(); }
+    }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140);
   }
   async function save(navigate = false) {
     if (!detail || saving || closing) return;

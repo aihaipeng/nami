@@ -248,9 +248,21 @@ fn prepare_drag_payload(
                                 )
                             })
                 });
+            let preview_png = preview_image.as_deref().and_then(|path| {
+                #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+                {
+                    platform::clipboard_image_preview_from_path(path, 192).ok()
+                }
+                #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+                {
+                    let _ = path;
+                    None
+                }
+            });
             Ok(platform::DragItem::Files {
                 paths: resolved,
                 preview_image,
+                preview_png,
             })
         }
         image_payload @ (platform::ClipboardPayload::Image { .. }
@@ -259,6 +271,7 @@ fn prepare_drag_payload(
             ..
         }) => {
             let png = export_png(image_payload)?;
+            let preview_png = platform::clipboard_image_preview(&png, 192).ok();
             let directory = cache_dir.join("drag-exports");
             std::fs::create_dir_all(&directory).map_err(|_| "clipboard_drag_failed")?;
             #[cfg(unix)]
@@ -278,6 +291,7 @@ fn prepare_drag_payload(
             Ok(platform::DragItem::Files {
                 paths: vec![target.clone()],
                 preview_image: Some(target),
+                preview_png,
             })
         }
     }
@@ -496,8 +510,20 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                 continue;
             }
             let state = app.state::<AppState>();
+            // Skip waking the main thread and taking clipboard_writes when NSPasteboard.changeCount is unchanged.
+            if state.selection_copy_busy.load(Ordering::SeqCst)
+                || platform::clipboard_version() == state.clipboard_version.load(Ordering::SeqCst)
+            {
+                continue;
+            }
             // Keep exclusions stable from the pre-read check through persistence.
             let _write = state.clipboard_writes.lock().await;
+            if !state.clipboard_enabled.load(Ordering::SeqCst)
+                || state.selection_copy_busy.load(Ordering::SeqCst)
+                || platform::clipboard_version() == state.clipboard_version.load(Ordering::SeqCst)
+            {
+                continue;
+            }
             let read = on_main(&app, |app| {
                 let state = app.state::<AppState>();
                 if !state.clipboard_enabled.load(Ordering::SeqCst) {
@@ -1068,13 +1094,17 @@ mod tests {
             record_payload(&store, database.clipboard_record(&id).unwrap(), None).unwrap(),
         )
         .unwrap();
-        assert_eq!(
-            live_drag,
+        match live_drag {
             platform::DragItem::Files {
-                paths: vec![source.clone()],
-                preview_image: Some(source.clone()),
+                paths,
+                preview_image,
+                ..
+            } => {
+                assert_eq!(paths, vec![source.clone()]);
+                assert_eq!(preview_image, Some(source.clone()));
             }
-        );
+            other => panic!("expected dragged image file, got {other:?}"),
+        }
 
         // Once the original file is removed/moved: detail cleanly drops image metadata & drag fails with missing.
         std::fs::remove_file(&source).unwrap();
@@ -1219,6 +1249,7 @@ mod tests {
             platform::DragItem::Files {
                 paths,
                 preview_image,
+                ..
             } => {
                 assert_eq!(paths.len(), 1);
                 assert_eq!(preview_image.as_ref(), Some(&paths[0]));
@@ -2056,6 +2087,7 @@ mod tests {
             platform::DragItem::Files {
                 paths: vec![existing.clone()],
                 preview_image: None,
+                preview_png: None,
             }
         );
         assert_eq!(
@@ -2089,6 +2121,7 @@ mod tests {
             platform::DragItem::Files {
                 paths,
                 preview_image,
+                ..
             } => {
                 assert_eq!(paths.len(), 1);
                 assert_eq!(preview_image.as_deref(), Some(paths[0].as_path()));

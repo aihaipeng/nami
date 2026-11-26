@@ -56,7 +56,7 @@ export function useRecordPointer() {
   };
 }
 
-export function useRecordsOpenFocus(search: RefObject<HTMLInputElement | null>, active: boolean, visible: boolean, request: number | undefined, preferList: boolean, canFocusList: boolean, settled: boolean, onTarget: (id: string | null) => void) {
+export function useRecordsOpenFocus(search: RefObject<HTMLInputElement | null>, active: boolean, visible: boolean, request: number | undefined, preferList: boolean, canFocusList: boolean, settled: boolean, onTarget: (id: string | null) => void, keyboardId?: string) {
   const pending = useRef<{ origin: Element | null; recordId: string | null } | null>(null);
   const options = useRef({ preferList, onTarget });
   // Entering a view while the records stay visible returns to its last keyboard record; a hidden workspace opens on the first record.
@@ -75,9 +75,13 @@ export function useRecordsOpenFocus(search: RefObject<HTMLInputElement | null>, 
   }, [active, request, search]);
   useLayoutEffect(() => {
     if (!active || pending.current) return;
+    if (keyboardId !== undefined) {
+      if (keyboardId) lastRecord.current = keyboardId;
+      return;
+    }
     const current = search.current?.closest('.history-panel')?.querySelector<HTMLElement>('.history-row[data-keyboard-current]')?.dataset.recordId;
     if (current) lastRecord.current = current;
-  });
+  }, [active, keyboardId, search]);
   useLayoutEffect(() => {
     if (!pending.current) return;
     const { origin, recordId } = pending.current;
