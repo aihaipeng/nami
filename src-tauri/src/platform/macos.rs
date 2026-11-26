@@ -300,44 +300,168 @@ pub fn test_verify_tray_disk_usage_kvo() -> Result<(), String> {
 }
 
 const MAX_CLIPBOARD_FOCUS_SOURCES: usize = 32;
+const APP_ICON_SIZE: usize = 40;
+const APP_ICON_CACHE_MAX_ENTRIES: usize = 128;
+const APP_ICON_POSITIVE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+const APP_ICON_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+const NAMI_BUNDLE_ID: &str = "dev.local.nami";
+const UNIVERSAL_CLIPBOARD_BUNDLE_ID: &str = "com.apple.finder.Open-iCloudDrive";
+
+#[derive(Clone, Debug)]
+struct AppSnapshot {
+    pid: i32,
+    is_regular: bool,
+    target: Option<Target>,
+    bundle_id: Option<String>,
+    name: Option<String>,
+    bundle_path: Option<String>,
+    executable_path: Option<String>,
+}
+
+impl AppSnapshot {
+    fn same_identity(&self, other: &Self) -> bool {
+        if self.pid > 0 && other.pid > 0 {
+            self.pid == other.pid
+        } else {
+            self.bundle_id == other.bundle_id && self.bundle_path == other.bundle_path
+        }
+    }
+}
 
 #[derive(Default)]
 struct ClipboardFocus {
-    active: Option<String>,
+    active: Option<AppSnapshot>,
+    last_regular: Option<AppSnapshot>,
     boundary: Option<i64>,
     outgoing: Vec<String>,
+    boundary_source: Option<AppSnapshot>,
+    boundary_ambiguous: bool,
+    boundary_from_activation: bool,
 }
 
 impl ClipboardFocus {
-    fn observe(&mut self, active: Option<String>, version: i64) {
-        if self.active == active {
+    #[cfg(test)]
+    fn observe_bundle(&mut self, active: Option<String>, version: i64) {
+        let snapshot = active.map(|bundle_id| AppSnapshot {
+            pid: 0,
+            is_regular: true,
+            target: None,
+            bundle_id: Some(bundle_id),
+            name: None,
+            bundle_path: None,
+            executable_path: None,
+        });
+        self.observe_snapshot(snapshot, version, -1, true);
+    }
+
+    fn observe_snapshot(
+        &mut self,
+        next: Option<AppSnapshot>,
+        version: i64,
+        self_pid: i32,
+        from_activation: bool,
+    ) {
+        if let Some(app) = &next {
+            if app.pid != self_pid && app.is_regular {
+                self.last_regular = Some(app.clone());
+            }
+        }
+        let unchanged = match (&self.active, &next) {
+            (None, None) => true,
+            (Some(left), Some(right)) => left.same_identity(right),
+            _ => false,
+        };
+        if unchanged {
+            if next.is_some() {
+                self.active = next;
+            }
             return;
         }
         if self.boundary != Some(version) {
             self.boundary = Some(version);
             self.outgoing.clear();
+            self.boundary_source = None;
+            self.boundary_ambiguous = false;
+            self.boundary_from_activation = from_activation;
+        } else if from_activation {
+            self.boundary_from_activation = true;
         }
-        if let Some(previous) = std::mem::replace(&mut self.active, active) {
-            if self.outgoing.len() < MAX_CLIPBOARD_FOCUS_SOURCES
-                && !self.outgoing.contains(&previous)
-            {
-                self.outgoing.push(previous);
+        if let Some(previous) = std::mem::replace(&mut self.active, next) {
+            if let Some(bundle) = previous.bundle_id.as_ref() {
+                if self.outgoing.len() < MAX_CLIPBOARD_FOCUS_SOURCES
+                    && !self.outgoing.contains(bundle)
+                {
+                    self.outgoing.push(bundle.clone());
+                }
+            }
+            if previous.pid != self_pid {
+                match &self.boundary_source {
+                    None if !self.boundary_ambiguous => {
+                        self.boundary_source = Some(previous);
+                    }
+                    Some(existing) if existing.same_identity(&previous) => {}
+                    // Transient Accessory/Prohibited overlays (e.g. PixPin, screencaptureui)
+                    // entering or leaving around a Regular app do not make the Regular source ambiguous.
+                    Some(existing) if !existing.is_regular && previous.is_regular => {
+                        self.boundary_source = Some(previous);
+                    }
+                    Some(existing) if existing.is_regular && !previous.is_regular => {}
+                    _ => {
+                        self.boundary_source = None;
+                        self.boundary_ambiguous = true;
+                    }
+                }
             }
         }
     }
 
     fn blocks(&self, version: i64, excluded: impl Fn(&str) -> bool) -> bool {
-        self.active.as_deref().is_some_and(&excluded)
+        self.active
+            .as_ref()
+            .and_then(|app| app.bundle_id.as_deref())
+            .is_some_and(&excluded)
             || (self.boundary == Some(version)
                 && (self.outgoing.len() == MAX_CLIPBOARD_FOCUS_SOURCES
                     || self.outgoing.iter().any(|bundle| excluded(bundle))))
+    }
+
+    fn resolve(&self, version: i64, self_pid: i32) -> Option<AppSnapshot> {
+        if self.boundary != Some(version) {
+            return self.active.clone().filter(|app| app.pid != self_pid);
+        }
+        if self.boundary_ambiguous {
+            return None;
+        }
+        let active_is_self_or_none = self.active.as_ref().is_none_or(|app| app.pid == self_pid);
+        if active_is_self_or_none {
+            return self.boundary_source.clone();
+        }
+        // When an Accessory/Prohibited overlay (e.g. screenshot tool) dismisses back to a
+        // Regular foreground app, attribute the capture to the Regular app being captured.
+        if self.active.as_ref().is_some_and(|app| app.is_regular)
+            && self
+                .boundary_source
+                .as_ref()
+                .is_some_and(|prev| !prev.is_regular)
+        {
+            return self.active.clone();
+        }
+        if self.boundary_from_activation {
+            self.boundary_source.clone()
+        } else {
+            None
+        }
     }
 }
 
 static CLIPBOARD_FOCUS: Mutex<ClipboardFocus> = Mutex::new(ClipboardFocus {
     active: None,
+    last_regular: None,
     boundary: None,
     outgoing: Vec::new(),
+    boundary_source: None,
+    boundary_ambiguous: false,
+    boundary_from_activation: false,
 });
 
 fn last_foreign_frontmost() -> Option<Target> {
@@ -382,12 +506,17 @@ pub fn install_frontmost_tracker() {
                 return;
             }
             ACTIVATION_EPOCH.fetch_add(1, Ordering::SeqCst);
-            CLIPBOARD_FOCUS
-                .lock()
-                .unwrap()
-                .observe(bundle_identifier(&*app), clipboard_version());
-            if let Some(target) = identity(&*app) {
-                if target.pid != std::process::id() as i32 {
+            let self_pid = std::process::id() as i32;
+            let snapshot = app_snapshot(&*app);
+            let target = snapshot.target;
+            CLIPBOARD_FOCUS.lock().unwrap().observe_snapshot(
+                Some(snapshot),
+                clipboard_version(),
+                self_pid,
+                true,
+            );
+            if let Some(target) = target {
+                if target.pid != self_pid {
                     remember_foreign_frontmost(target);
                 }
             }
@@ -405,9 +534,20 @@ pub fn install_frontmost_tracker() {
             // retained avoids relying on autorelease lifetime.
             std::mem::forget(Retained::retain(token));
         }
-        CLIPBOARD_FOCUS.lock().unwrap().active = frontmost()
-            .as_deref()
-            .and_then(|app| bundle_identifier(app));
+        {
+            let initial = frontmost()
+                .or_else(|| menu_bar_owner())
+                .as_deref()
+                .map(|app| app_snapshot(app));
+            let self_pid = std::process::id() as i32;
+            let mut focus = CLIPBOARD_FOCUS.lock().unwrap();
+            if let Some(app) = &initial {
+                if app.pid != self_pid && app.is_regular {
+                    focus.last_regular = Some(app.clone());
+                }
+            }
+            focus.active = initial;
+        }
         // Seed the previous owner in case an external application was already
         // frontmost when the tracker was installed.
         if let Some(target) = workspace_frontmost_target() {
@@ -609,6 +749,159 @@ unsafe fn frontmost() -> Option<Retained<AnyObject>> {
     msg_send![workspace, frontmostApplication]
 }
 
+unsafe fn menu_bar_owner() -> Option<Retained<AnyObject>> {
+    let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+    msg_send![workspace, menuBarOwningApplication]
+}
+
+pub(crate) fn frontmost_is_self() -> bool {
+    unsafe {
+        let Some(application) = frontmost() else {
+            return false;
+        };
+        let pid: i32 = msg_send![&*application, processIdentifier];
+        pid == std::process::id() as i32
+    }
+}
+
+pub(crate) fn app_is_active() -> bool {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        !app.is_null() && msg_send![app, isActive]
+    }
+}
+
+unsafe extern "C" fn run_deferred_main(context: *mut c_void) {
+    let work = Box::from_raw(context.cast::<Box<dyn FnOnce() + Send + 'static>>());
+    objc2::rc::autoreleasepool(|_| work());
+}
+
+pub(crate) fn defer_on_main(work: impl FnOnce() + Send + 'static) {
+    let boxed: Box<Box<dyn FnOnce() + Send + 'static>> = Box::new(Box::new(work));
+    unsafe {
+        dispatch_async_f(
+            std::ptr::from_ref(&_dispatch_main_q).cast_mut(),
+            Box::into_raw(boxed).cast(),
+            Some(run_deferred_main),
+        );
+    }
+}
+
+unsafe fn app_snapshot(application: &AnyObject) -> AppSnapshot {
+    let pid: i32 = msg_send![application, processIdentifier];
+    // NSApplicationActivationPolicyRegular = 0
+    let activation_policy: isize = msg_send![application, activationPolicy];
+    let is_regular = activation_policy == 0;
+    let target = identity(application);
+    let bundle_id = bundle_identifier(application);
+    let name: Option<Retained<NSString>> = msg_send![application, localizedName];
+    let name = name
+        .map(|value| value.to_string())
+        .filter(|value| !value.trim().is_empty());
+    let bundle_url: Option<Retained<NSURL>> = msg_send![application, bundleURL];
+    let bundle_path = bundle_url
+        .and_then(|url| url.path())
+        .map(|path| path.to_string());
+    let executable_url: Option<Retained<NSURL>> = msg_send![application, executableURL];
+    let executable_path = executable_url
+        .and_then(|url| url.path())
+        .map(|path| path.to_string());
+    AppSnapshot {
+        pid,
+        is_regular,
+        target,
+        bundle_id,
+        name,
+        bundle_path,
+        executable_path,
+    }
+}
+
+unsafe fn info_dict_bool(bundle: &AnyObject, key: &NSString) -> bool {
+    let value: Option<Retained<AnyObject>> = msg_send![bundle, objectForInfoDictionaryKey: key];
+    let Some(value) = value else {
+        return false;
+    };
+    if let Ok(text) = value.clone().downcast::<NSString>() {
+        let raw = text.to_string();
+        return matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        );
+    }
+    let responds: bool = msg_send![&*value, respondsToSelector: objc2::sel!(boolValue)];
+    if responds {
+        msg_send![&*value, boolValue]
+    } else {
+        false
+    }
+}
+
+fn bundle_is_accessory(bundle_id: &str) -> bool {
+    objc2::rc::autoreleasepool(|_| unsafe {
+        if let Some(app) = running_app_for_bundle_id(bundle_id) {
+            let policy: isize = msg_send![&*app, activationPolicy];
+            return policy != 0;
+        }
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let Some(path) = workspace_bundle_path_for_id(workspace, bundle_id) else {
+            return false;
+        };
+        let canonical = canonical_app_bundle_path(&path).unwrap_or(path);
+        let Some(path_str) = canonical.to_str() else {
+            return false;
+        };
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path_str));
+        let bundle: Option<Retained<AnyObject>> = msg_send![class!(NSBundle), bundleWithURL: &*url];
+        let Some(bundle) = bundle else {
+            return false;
+        };
+        info_dict_bool(&bundle, ns_string!("LSUIElement"))
+            || info_dict_bool(&bundle, ns_string!("LSBackgroundOnly"))
+    })
+}
+
+#[derive(Clone, Debug)]
+enum RegularForeground {
+    Allowed(AppSnapshot),
+    Excluded,
+    Unavailable,
+}
+
+fn resolve_regular_foreground(
+    self_pid: i32,
+    menu_bar: Option<AppSnapshot>,
+    last_regular: Option<AppSnapshot>,
+    excluded: &impl Fn(&str) -> bool,
+) -> RegularForeground {
+    if let Some(snap) = menu_bar {
+        if snap.pid != self_pid && snap.is_regular {
+            if snap.bundle_id.as_deref().is_some_and(excluded) {
+                return RegularForeground::Excluded;
+            }
+            return RegularForeground::Allowed(snap);
+        }
+    }
+    if let Some(snap) = last_regular {
+        if snap.pid != self_pid && snap.is_regular {
+            if snap.bundle_id.as_deref().is_some_and(excluded) {
+                return RegularForeground::Excluded;
+            }
+            return RegularForeground::Allowed(snap);
+        }
+    }
+    RegularForeground::Unavailable
+}
+
+fn regular_foreground_snapshot(
+    self_pid: i32,
+    last_regular: Option<AppSnapshot>,
+    excluded: &impl Fn(&str) -> bool,
+) -> RegularForeground {
+    let menu_bar = unsafe { menu_bar_owner().map(|owner| app_snapshot(&owner)) };
+    resolve_regular_foreground(self_pid, menu_bar, last_regular, excluded)
+}
+
 unsafe fn identity(application: &AnyObject) -> Option<Target> {
     let pid: i32 = msg_send![application, processIdentifier];
     if pid <= 0 {
@@ -662,33 +955,119 @@ pub fn capture_target() -> Option<Target> {
     target
 }
 
-/// None means skip the capture. A transition version can be kept without an
-/// app label if none of its possible foreground sources is excluded.
-pub(super) fn clipboard_source(
+/// None means skip the capture. Resolves explicit `org.nspasteboard.source`,
+/// Universal Clipboard, and frontmost/transition app metadata while enforcing
+/// exclusion rules across both departing and active applications.
+pub(super) fn clipboard_source_app(
     version: i64,
+    pasteboard_source_bundle: Option<&str>,
+    is_remote_clipboard: bool,
     excluded: impl Fn(&str) -> bool,
-) -> Option<Option<Target>> {
+) -> Option<Option<serde_json::Value>> {
     install_frontmost_tracker();
+    let self_pid = std::process::id() as i32;
     let application = unsafe { frontmost() };
-    let mut focus = CLIPBOARD_FOCUS.lock().unwrap();
-    // AppKit's frontmost value can change before its activation notification arrives.
-    focus.observe(
-        application
-            .as_deref()
-            .and_then(|app| unsafe { bundle_identifier(app) }),
-        version,
-    );
-    if focus.blocks(version, excluded) {
+    let current_snapshot = application
+        .as_deref()
+        .map(|app| unsafe { app_snapshot(app) });
+
+    let (blocked, focus_resolved, last_regular) = {
+        let mut focus = CLIPBOARD_FOCUS.lock().unwrap();
+        // AppKit's frontmost value can change before its activation notification arrives.
+        focus.observe_snapshot(current_snapshot.clone(), version, self_pid, false);
+        let blocked = focus.blocks(version, &excluded);
+        let resolved = (!blocked)
+            .then(|| focus.resolve(version, self_pid))
+            .flatten();
+        (blocked, resolved, focus.last_regular.clone())
+    };
+
+    let mut accessory_pasteboard_fallback: Option<serde_json::Value> = None;
+    if let Some(bundle_id) = pasteboard_source_bundle {
+        if excluded(bundle_id) {
+            return None;
+        }
+        if let Some((canonical_bundle, info)) = app_info_for_bundle_id_with_id(bundle_id) {
+            if canonical_bundle
+                .as_deref()
+                .is_some_and(|id| id != bundle_id && excluded(id))
+            {
+                return None;
+            }
+            let check_id = canonical_bundle.as_deref().unwrap_or(bundle_id);
+            if !bundle_is_accessory(check_id) {
+                return Some(Some(info));
+            }
+            accessory_pasteboard_fallback = Some(info);
+        }
+    }
+
+    if blocked {
         return None;
     }
-    Some(if focus.boundary == Some(version) {
-        None
-    } else {
+
+    if is_remote_clipboard {
+        return Some(Some(universal_clipboard_app_info()));
+    }
+
+    let resolved = match focus_resolved {
+        Some(snap) if snap.is_regular => Some(snap),
+        Some(accessory_snap) => {
+            // Prefer the Regular foreground app (e.g. browser/editor owning the menu bar)
+            // over transient Accessory/LSUIElement screenshot or overlay utilities like PixPin.
+            // If that Regular foreground app is excluded, skip the capture rather than
+            // falling back to an older Regular app or the screenshot utility itself.
+            match regular_foreground_snapshot(self_pid, last_regular, &excluded) {
+                RegularForeground::Allowed(snap) => Some(snap),
+                RegularForeground::Excluded => return None,
+                RegularForeground::Unavailable => Some(accessory_snap),
+            }
+        }
+        None => {
+            // Only fall back to menuBarOwningApplication when frontmostApplication itself is nil
+            // or an external accessory app explicitly declared org.nspasteboard.source
+            // (never when Nami itself is frontmost and initiated a local copy).
+            let self_frontmost = current_snapshot
+                .as_ref()
+                .is_some_and(|current| current.pid == self_pid);
+            if application.is_some() && (self_frontmost || accessory_pasteboard_fallback.is_none())
+            {
+                None
+            } else {
+                match regular_foreground_snapshot(self_pid, last_regular, &excluded) {
+                    RegularForeground::Allowed(snap) => Some(snap),
+                    RegularForeground::Excluded => return None,
+                    RegularForeground::Unavailable => None,
+                }
+            }
+        }
+    };
+
+    let Some(snapshot) = resolved else {
+        return Some(accessory_pasteboard_fallback);
+    };
+
+    let live_app = if current_snapshot
+        .as_ref()
+        .is_some_and(|current| current.same_identity(&snapshot))
+    {
         application
-            .as_deref()
-            .and_then(|app| unsafe { identity(app) })
-            .filter(|target| target.pid != std::process::id() as i32)
-    })
+    } else if snapshot.pid > 0 {
+        unsafe {
+            msg_send![
+                class!(NSRunningApplication),
+                runningApplicationWithProcessIdentifier: snapshot.pid
+            ]
+        }
+    } else {
+        None
+    };
+
+    let (canonical_bundle, info) = resolve_snapshot_app_info(&snapshot, live_app.as_deref());
+    if canonical_bundle.as_deref().is_some_and(&excluded) {
+        return None;
+    }
+    Some(info)
 }
 
 /// Resolves the application that owned the selection when the selection
@@ -1087,6 +1466,219 @@ unsafe fn zoom_out_cursor() -> Option<Retained<AnyObject>> {
     msg_send![cls, pointingHandCursor]
 }
 
+const ENLARGED_PREVIEW_INSET: f64 = 12.0;
+const ENLARGED_PREVIEW_MIN_CARD: f64 = 120.0;
+const ENLARGED_PREVIEW_SVG_MIN_SIDE: f64 = 360.0;
+const ENLARGED_PREVIEW_BITMAP_UP_TARGET: f64 = 320.0;
+const ENLARGED_PREVIEW_BITMAP_MAX_UPSCALE: f64 = 2.0;
+const ENLARGED_PREVIEW_SCREEN_RATIO: f64 = 0.80;
+
+// 0 = none, 1 = light checkerboard, 2 = dark checkerboard
+static ENLARGED_PREVIEW_CHECKERBOARD: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+// 0 = White, 1 = AdaptiveNeutral, 2 = Checkerboard
+static ENLARGED_PREVIEW_BACKDROP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+// Lock-free stage view pointer for AppKit appearance callbacks (main-thread only).
+static ENLARGED_PREVIEW_STAGE_VIEW: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+thread_local! {
+    static CHECKERBOARD_PATTERN_LIGHT: std::cell::RefCell<Option<Retained<AnyObject>>> =
+        const { std::cell::RefCell::new(None) };
+    static CHECKERBOARD_PATTERN_DARK: std::cell::RefCell<Option<Retained<AnyObject>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+unsafe fn cached_checkerboard_pattern_color(dark: bool) -> Option<Retained<AnyObject>> {
+    let slot = if dark {
+        &CHECKERBOARD_PATTERN_DARK
+    } else {
+        &CHECKERBOARD_PATTERN_LIGHT
+    };
+    if let Some(existing) = slot.with(|cell| cell.borrow().clone()) {
+        return Some(existing);
+    }
+    let created = checkerboard_pattern_color(dark)?;
+    slot.with(|cell| {
+        *cell.borrow_mut() = Some(created.clone());
+    });
+    Some(created)
+}
+
+unsafe fn apply_enlarged_preview_appearance(
+    content: *mut AnyObject,
+    stage_view: *mut AnyObject,
+    backdrop: super::EnlargedPreviewBackdrop,
+    dark: bool,
+) {
+    if !content.is_null() {
+        let content_layer: *mut AnyObject = msg_send![content, layer];
+        if !content_layer.is_null() {
+            let (bg_color, border_color): (Retained<AnyObject>, Retained<AnyObject>) =
+                match backdrop {
+                    super::EnlargedPreviewBackdrop::White => (
+                        msg_send![class!(NSColor), whiteColor],
+                        msg_send![class!(NSColor), colorWithWhite: 0.0_f64, alpha: 0.08_f64],
+                    ),
+                    super::EnlargedPreviewBackdrop::AdaptiveNeutral
+                    | super::EnlargedPreviewBackdrop::Checkerboard => {
+                        if dark {
+                            (
+                                msg_send![
+                                    class!(NSColor),
+                                    colorWithSRGBRed: 0.14_f64,
+                                    green: 0.14_f64,
+                                    blue: 0.16_f64,
+                                    alpha: 0.98_f64
+                                ],
+                                msg_send![class!(NSColor), colorWithWhite: 1.0_f64, alpha: 0.14_f64],
+                            )
+                        } else {
+                            (
+                                msg_send![
+                                    class!(NSColor),
+                                    colorWithSRGBRed: 0.97_f64,
+                                    green: 0.97_f64,
+                                    blue: 0.98_f64,
+                                    alpha: 0.98_f64
+                                ],
+                                msg_send![class!(NSColor), colorWithWhite: 0.0_f64, alpha: 0.10_f64],
+                            )
+                        }
+                    }
+                };
+            let cg_bg: *const c_void = msg_send![&*bg_color, CGColor];
+            let cg_border: *const c_void = msg_send![&*border_color, CGColor];
+            let _: () = msg_send![content_layer, setBackgroundColor: cg_bg];
+            let _: () = msg_send![content_layer, setBorderColor: cg_border];
+        }
+    }
+    if !stage_view.is_null() {
+        let stage_layer: *mut AnyObject = msg_send![stage_view, layer];
+        if backdrop == super::EnlargedPreviewBackdrop::Checkerboard {
+            ENLARGED_PREVIEW_CHECKERBOARD.store(if dark { 2 } else { 1 }, Ordering::SeqCst);
+            if !stage_layer.is_null() {
+                let _: () = msg_send![stage_layer, setCornerRadius: 10.0_f64];
+                let _: () = msg_send![stage_layer, setMasksToBounds: true];
+                let hairline: Retained<AnyObject> = if dark {
+                    msg_send![class!(NSColor), colorWithWhite: 1.0_f64, alpha: 0.08_f64]
+                } else {
+                    msg_send![class!(NSColor), colorWithWhite: 0.0_f64, alpha: 0.08_f64]
+                };
+                let cg_hairline: *const c_void = msg_send![&*hairline, CGColor];
+                let _: () = msg_send![stage_layer, setBorderColor: cg_hairline];
+                let _: () = msg_send![stage_layer, setBorderWidth: 0.5_f64];
+            }
+        } else {
+            ENLARGED_PREVIEW_CHECKERBOARD.store(0, Ordering::SeqCst);
+            if !stage_layer.is_null() {
+                let _: () = msg_send![stage_layer, setCornerRadius: 0.0_f64];
+                let _: () = msg_send![stage_layer, setMasksToBounds: false];
+                let _: () = msg_send![stage_layer, setBorderWidth: 0.0_f64];
+                let _: () = msg_send![stage_layer, setBorderColor: std::ptr::null::<c_void>()];
+            }
+        }
+        let _: () = msg_send![stage_view, setNeedsDisplay: true];
+    }
+}
+
+fn current_enlarged_backdrop() -> super::EnlargedPreviewBackdrop {
+    match ENLARGED_PREVIEW_BACKDROP.load(Ordering::SeqCst) {
+        1 => super::EnlargedPreviewBackdrop::AdaptiveNeutral,
+        2 => super::EnlargedPreviewBackdrop::Checkerboard,
+        _ => super::EnlargedPreviewBackdrop::White,
+    }
+}
+
+unsafe fn is_dark_appearance(target: Option<*mut AnyObject>) -> bool {
+    let appearance: *mut AnyObject = target
+        .map(|obj| msg_send![obj, effectiveAppearance])
+        .filter(|ptr: &*mut AnyObject| !ptr.is_null())
+        .unwrap_or_else(|| {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            if app.is_null() {
+                std::ptr::null_mut()
+            } else {
+                msg_send![app, effectiveAppearance]
+            }
+        });
+    if appearance.is_null() {
+        return false;
+    }
+    let aqua = NSString::from_str("NSAppearanceNameAqua");
+    let dark = NSString::from_str("NSAppearanceNameDarkAqua");
+    let names = NSArray::from_retained_slice(&[aqua, dark]);
+    let best: Option<Retained<NSString>> =
+        msg_send![appearance, bestMatchFromAppearancesWithNames: &*names];
+    best.is_some_and(|name| name.to_string().contains("Dark"))
+}
+
+unsafe fn checkerboard_pattern_color(dark: bool) -> Option<Retained<AnyObject>> {
+    let tile_px: usize = 32; // 16pt @ 2x -> 8pt crisp checkerboard squares
+    let half_px: usize = tile_px / 2;
+    let alloc: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
+    let bitmap: Option<Retained<AnyObject>> = msg_send![
+        alloc,
+        initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>(),
+        pixelsWide: tile_px as isize,
+        pixelsHigh: tile_px as isize,
+        bitsPerSample: 8isize,
+        samplesPerPixel: 4isize,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: ns_string!("NSCalibratedRGBColorSpace"),
+        bytesPerRow: (tile_px * 4) as isize,
+        bitsPerPixel: 32isize
+    ];
+    let bitmap = bitmap?;
+    let ptr: *mut u8 = msg_send![&*bitmap, bitmapData];
+    if ptr.is_null() {
+        return None;
+    }
+    let (a, b): ([u8; 4], [u8; 4]) = if dark {
+        ([0x22, 0x22, 0x26, 0xff], [0x38, 0x38, 0x3e, 0xff])
+    } else {
+        ([0xf2, 0xf2, 0xf5, 0xff], [0xdc, 0xdc, 0xe2, 0xff])
+    };
+    let slice = std::slice::from_raw_parts_mut(ptr, tile_px * tile_px * 4);
+    for y in 0..tile_px {
+        for x in 0..tile_px {
+            let color = if (x < half_px) == (y < half_px) { a } else { b };
+            let idx = (y * tile_px + x) * 4;
+            slice[idx..idx + 4].copy_from_slice(&color);
+        }
+    }
+    let point_size = NSSize::new(16.0, 16.0);
+    let _: () = msg_send![&*bitmap, setSize: point_size];
+    let img_alloc: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
+    let img: Retained<AnyObject> = msg_send![img_alloc, initWithSize: point_size];
+    let _: () = msg_send![&*img, addRepresentation: &*bitmap];
+    msg_send![class!(NSColor), colorWithPatternImage: &*img]
+}
+
+objc2::define_class!(
+    #[unsafe(super = objc2_app_kit::NSView)]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[ivars = ()]
+    struct NamiPreviewStageView;
+
+    impl NamiPreviewStageView {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, dirty_rect: NSRect) {
+            let mode = ENLARGED_PREVIEW_CHECKERBOARD.load(Ordering::SeqCst);
+            if mode == 0 {
+                return;
+            }
+            unsafe {
+                if let Some(color) = cached_checkerboard_pattern_color(mode == 2) {
+                    let _: () = msg_send![&*color, setFill];
+                    let _: () = msg_send![class!(NSBezierPath), fillRect: dirty_rect];
+                }
+            }
+        }
+    }
+);
+
 objc2::define_class!(
     #[unsafe(super = objc2_app_kit::NSView)]
     #[thread_kind = objc2::MainThreadOnly]
@@ -1101,6 +1693,26 @@ objc2::define_class!(
                 if let Some(cursor) = zoom_out_cursor() {
                     let _: () = msg_send![self, addCursorRect: bounds, cursor: &*cursor];
                 }
+            }
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            unsafe {
+                let _: () = msg_send![super(self), viewDidChangeEffectiveAppearance];
+                let self_obj = (self as *const NamiQrCardView)
+                    .cast::<AnyObject>()
+                    .cast_mut();
+                let dark = is_dark_appearance(Some(self_obj));
+                // Read stage view lock-free so AppKit synchronous appearance callbacks
+                // during window setup or live theme changes can never deadlock on ENLARGED_QR_WINDOW.
+                let stage_ptr = ENLARGED_PREVIEW_STAGE_VIEW.load(Ordering::SeqCst);
+                apply_enlarged_preview_appearance(
+                    self_obj,
+                    stage_ptr as *mut AnyObject,
+                    current_enlarged_backdrop(),
+                    dark,
+                );
             }
         }
     }
@@ -1128,11 +1740,16 @@ objc2::define_class!(
                         dismiss_enlarged_qr(false);
                         return;
                     }
-                    // NSEventTypeKeyDown (10) with Escape (keyCode 53): shrink back.
+                    // NSEventTypeKeyDown (10): Escape (53) or Space (49) shrinks back;
+                    // swallow unmodified keys so the borderless preview window never emits NSBeep.
                     if event_type == 10 {
                         let key_code: u16 = msg_send![event, keyCode];
-                        if key_code == 53 {
+                        if key_code == 53 || key_code == 49 {
                             dismiss_enlarged_qr(false);
+                            return;
+                        }
+                        let modifiers: usize = msg_send![event, modifierFlags];
+                        if (modifiers & (1usize << 20)) == 0 {
                             return;
                         }
                     }
@@ -1160,6 +1777,7 @@ type EnlargedQrDismissCallback = Box<dyn Fn(bool) + Send + Sync>;
 
 struct EnlargedQrWindowState {
     window_ptr: usize,
+    stage_view_ptr: usize,
     image_view_ptr: usize,
     visible: bool,
     closing_internally: bool,
@@ -1234,25 +1852,350 @@ pub fn hide_enlarged_qr() {
     finish_enlarged_qr_close();
 }
 
-fn compute_enlarged_qr_origin(anchor_frame: Option<NSRect>, visible: NSRect, side: f64) -> NSPoint {
+#[cfg(feature = "ui-tests")]
+pub fn test_enlarged_preview_metrics() -> Option<(f64, f64, f64)> {
+    let window_ptr = {
+        let lock = ENLARGED_QR_WINDOW.get()?;
+        let guard = lock.lock().ok()?;
+        let state = guard.as_ref()?;
+        if !state.visible {
+            return None;
+        }
+        state.window_ptr
+    };
+    unsafe {
+        let window = window_ptr as *mut AnyObject;
+        let frame: NSRect = msg_send![window, frame];
+        let screen: Option<Retained<AnyObject>> = msg_send![window, screen];
+        let scale: f64 = screen
+            .as_deref()
+            .map(|s| msg_send![s, backingScaleFactor])
+            .unwrap_or(1.0);
+        Some((frame.size.width, frame.size.height, scale))
+    }
+}
+
+#[cfg(feature = "ui-tests")]
+pub fn test_send_enlarged_preview_key(key_code: u16, chars: &str) -> bool {
+    let window_ptr = {
+        let Some(lock) = ENLARGED_QR_WINDOW.get() else {
+            return false;
+        };
+        let Ok(guard) = lock.lock() else {
+            return false;
+        };
+        let Some(state) = guard.as_ref() else {
+            return false;
+        };
+        if !state.visible {
+            return false;
+        }
+        state.window_ptr
+    };
+    unsafe {
+        let window = window_ptr as *mut AnyObject;
+        let window_number: isize = msg_send![window, windowNumber];
+        let ns_chars = NSString::from_str(chars);
+        let event: Option<Retained<AnyObject>> = msg_send![
+            class!(NSEvent),
+            keyEventWithType: 10usize,
+            location: NSPoint::new(0.0, 0.0),
+            modifierFlags: 0usize,
+            timestamp: 0.0f64,
+            windowNumber: window_number,
+            context: std::ptr::null_mut::<AnyObject>(),
+            characters: &*ns_chars,
+            charactersIgnoringModifiers: &*ns_chars,
+            isARepeat: false,
+            keyCode: key_code
+        ];
+        if let Some(event) = event {
+            let _: () = msg_send![window, sendEvent: &*event];
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(feature = "ui-tests")]
+pub fn test_resign_enlarged_preview_external() -> bool {
+    let visible = ENLARGED_QR_WINDOW
+        .get()
+        .and_then(|lock| lock.lock().ok())
+        .and_then(|guard| guard.as_ref().map(|state| state.visible))
+        .unwrap_or(false);
+    if !visible {
+        return false;
+    }
+    unsafe {
+        // Real AppKit deactivation — lets macOS WindowServer fire resignKeyWindow on NamiQrWindow.
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, deactivate];
+    }
+    true
+}
+
+#[cfg(feature = "ui-tests")]
+pub fn test_set_app_appearance(mode: Option<&str>) {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let appearance: Option<Retained<AnyObject>> = match mode {
+            Some("light") => {
+                msg_send![class!(NSAppearance), appearanceNamed: ns_string!("NSAppearanceNameAqua")]
+            }
+            Some("dark") => {
+                msg_send![class!(NSAppearance), appearanceNamed: ns_string!("NSAppearanceNameDarkAqua")]
+            }
+            _ => None,
+        };
+        let ptr = appearance.as_deref().map_or(std::ptr::null_mut(), |a| {
+            a as *const AnyObject as *mut AnyObject
+        });
+        let _: () = msg_send![app, setAppearance: ptr];
+    }
+}
+
+#[cfg(feature = "ui-tests")]
+unsafe fn snapshot_ns_window_png(window: *mut AnyObject) -> Option<(Vec<u8>, u8)> {
+    objc2::rc::autoreleasepool(|_| {
+        let content: Option<Retained<AnyObject>> = msg_send![window, contentView];
+        let content = content?;
+        let _: () = msg_send![&*content, displayIfNeeded];
+        let bounds: NSRect = msg_send![&*content, bounds];
+        if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+            return None;
+        }
+        let rep: Option<Retained<AnyObject>> =
+            msg_send![&*content, bitmapImageRepForCachingDisplayInRect: bounds];
+        let rep = rep?;
+        let _: () = msg_send![&*content, cacheDisplayInRect: bounds, toBitmapImageRep: &*rep];
+        let color: Option<Retained<AnyObject>> = msg_send![&*rep, colorAtX: 24isize, y: 24isize];
+        let luma = color
+            .and_then(|c| {
+                let srgb: *mut AnyObject = msg_send![class!(NSColorSpace), sRGBColorSpace];
+                let converted: Option<Retained<AnyObject>> =
+                    msg_send![&*c, colorUsingColorSpace: srgb];
+                converted
+            })
+            .map(|c| {
+                let r: f64 = msg_send![&*c, redComponent];
+                let g: f64 = msg_send![&*c, greenComponent];
+                let b: f64 = msg_send![&*c, blueComponent];
+                ((0.2126 * r + 0.7152 * g + 0.0722 * b) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            })
+            .unwrap_or(0);
+        let data = bitmap_png(&rep)?;
+        Some((data.to_vec(), luma))
+    })
+}
+
+#[cfg(feature = "ui-tests")]
+pub fn test_snapshot_enlarged_preview_png() -> Option<(Vec<u8>, u8)> {
+    let window_ptr = {
+        let lock = ENLARGED_QR_WINDOW.get()?;
+        let guard = lock.lock().ok()?;
+        let state = guard.as_ref()?;
+        if !state.visible {
+            return None;
+        }
+        state.window_ptr
+    };
+    unsafe { snapshot_ns_window_png(window_ptr as *mut AnyObject) }
+}
+
+#[cfg(feature = "ui-tests")]
+pub fn test_hide_self_for_external_owner() {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, hide: std::ptr::null::<AnyObject>()];
+    }
+}
+
+#[cfg(feature = "ui-tests")]
+pub fn test_unhide_self() {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, unhideWithoutActivation];
+    }
+}
+
+#[cfg(feature = "ui-tests")]
+pub fn test_has_external_menu_bar_owner() -> bool {
+    let Some(owner) = (unsafe { menu_bar_owner() }) else {
+        return false;
+    };
+    let snap = unsafe { app_snapshot(&owner) };
+    snap.is_regular && snap.pid != std::process::id() as i32 && snap.bundle_id.is_some()
+}
+
+#[cfg(feature = "ui-tests")]
+pub fn test_verify_excluded_screenshot_capture() -> Result<serde_json::Value, String> {
+    let Some(owner) = (unsafe { menu_bar_owner() }) else {
+        return Err("missing live menuBarOwningApplication".into());
+    };
+    let snap = unsafe { app_snapshot(&owner) };
+    let Some(owner_bundle) = snap.bundle_id.clone() else {
+        return Err("live menuBarOwningApplication has no bundleIdentifier".into());
+    };
+    if !snap.is_regular || snap.pid == std::process::id() as i32 {
+        return Err(format!(
+            "live menuBarOwningApplication is not an external Regular app: pid={} regular={}",
+            snap.pid, snap.is_regular
+        ));
+    }
+    let ver = clipboard_version().saturating_add(1);
+    let excluded_result =
+        clipboard_source_app(ver, Some("com.apple.screencaptureui"), false, |bundle| {
+            bundle == owner_bundle
+        });
+    if excluded_result.is_some() {
+        return Err(
+            "excluded live menuBarOwningApplication with screencaptureui was not blocked".into(),
+        );
+    }
+    let allowed_result = clipboard_source_app(
+        ver.saturating_add(1),
+        Some("com.apple.screencaptureui"),
+        false,
+        |_| false,
+    );
+    let attributed_bundle = allowed_result.flatten().and_then(|v| {
+        v.get("bundleId")
+            .and_then(|b| b.as_str())
+            .map(str::to_owned)
+    });
+    if attributed_bundle.as_deref() == Some("com.apple.screencaptureui") {
+        return Err(
+            "allowed screenshot with screencaptureui misattributed to screencaptureui instead of Regular owner"
+                .into(),
+        );
+    }
+    Ok(serde_json::json!({
+        "excludedMenuBarScreenshotBlocked": true,
+        "allowedScreenshotAttributedRegularApp": attributed_bundle.is_some(),
+        "screencaptureuiDetectedAsAccessory": bundle_is_accessory("com.apple.screencaptureui"),
+    }))
+}
+
+#[cfg(feature = "ui-tests")]
+pub fn test_snapshot_window_png(window: &tauri::Window) -> Option<Vec<u8>> {
+    let ns_window = window.ns_window().ok()? as usize;
+    // Run cacheDisplayInRect: on the GCD main queue outside tao's EventHandler mutex
+    // so TaoView::drawRect: does not re-enter handle_nonuser_event while the lock is held.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    defer_on_main(move || {
+        let png = unsafe { snapshot_ns_window_png(ns_window as *mut AnyObject).map(|(p, _)| p) };
+        let _ = tx.send(png);
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .ok()
+        .flatten()
+}
+
+fn compute_enlarged_preview_origin(
+    anchor_frame: Option<NSRect>,
+    visible: NSRect,
+    size: NSSize,
+) -> NSPoint {
     let target = anchor_frame.unwrap_or(visible);
-    let raw_x = target.origin.x + (target.size.width - side) * 0.5;
-    let raw_y = target.origin.y + (target.size.height - side) * 0.5;
+    let raw_x = target.origin.x + (target.size.width - size.width) * 0.5;
+    let raw_y = target.origin.y + (target.size.height - size.height) * 0.5;
     let margin = 12.0;
     let min_x = visible.origin.x + margin;
-    let max_x = (visible.origin.x + visible.size.width - side - margin).max(min_x);
+    let max_x = (visible.origin.x + visible.size.width - size.width - margin).max(min_x);
     let min_y = visible.origin.y + margin;
-    let max_y = (visible.origin.y + visible.size.height - side - margin).max(min_y);
+    let max_y = (visible.origin.y + visible.size.height - size.height - margin).max(min_y);
     NSPoint::new(
         raw_x.clamp(min_x, max_x).round(),
         raw_y.clamp(min_y, max_y).round(),
     )
 }
 
-pub fn show_enlarged_qr(
+#[cfg(test)]
+fn compute_enlarged_qr_origin(anchor_frame: Option<NSRect>, visible: NSRect, side: f64) -> NSPoint {
+    compute_enlarged_preview_origin(anchor_frame, visible, NSSize::new(side, side))
+}
+
+fn compute_enlarged_image_layout(
+    visible: NSRect,
+    natural_w: f64,
+    natural_h: f64,
+    vector: bool,
+) -> (NSSize, NSRect) {
+    let w = if natural_w.is_finite() && natural_w > 0.0 {
+        natural_w
+    } else {
+        320.0
+    };
+    let h = if natural_h.is_finite() && natural_h > 0.0 {
+        natural_h
+    } else {
+        320.0
+    };
+    let inset = ENLARGED_PREVIEW_INSET;
+    let max_card_w = (visible.size.width * ENLARGED_PREVIEW_SCREEN_RATIO)
+        .min((visible.size.width - inset * 2.0).max(ENLARGED_PREVIEW_MIN_CARD))
+        .max(ENLARGED_PREVIEW_MIN_CARD);
+    let max_card_h = (visible.size.height * ENLARGED_PREVIEW_SCREEN_RATIO)
+        .min((visible.size.height - inset * 2.0).max(ENLARGED_PREVIEW_MIN_CARD))
+        .max(ENLARGED_PREVIEW_MIN_CARD);
+    let max_img_w = (max_card_w - inset * 2.0).max(1.0);
+    let max_img_h = (max_card_h - inset * 2.0).max(1.0);
+    let fit_scale = (max_img_w / w).min(max_img_h / h);
+    let desired_scale = if vector {
+        let min_side = w.min(h);
+        if min_side < ENLARGED_PREVIEW_SVG_MIN_SIDE {
+            ENLARGED_PREVIEW_SVG_MIN_SIDE / min_side
+        } else {
+            1.0
+        }
+    } else {
+        let max_side = w.max(h);
+        if max_side < ENLARGED_PREVIEW_BITMAP_UP_TARGET {
+            (ENLARGED_PREVIEW_BITMAP_UP_TARGET / max_side).min(ENLARGED_PREVIEW_BITMAP_MAX_UPSCALE)
+        } else {
+            1.0
+        }
+    };
+    let scale = desired_scale.min(fit_scale);
+    let raw_img_w = (w * scale).round().max(1.0);
+    let raw_img_h = (h * scale).round().max(1.0);
+    let card_w = (raw_img_w + inset * 2.0)
+        .max(ENLARGED_PREVIEW_MIN_CARD)
+        .min(max_card_w)
+        .round();
+    let card_h = (raw_img_h + inset * 2.0)
+        .max(ENLARGED_PREVIEW_MIN_CARD)
+        .min(max_card_h)
+        .round();
+    let img_w = raw_img_w.min((card_w - inset * 2.0).max(1.0));
+    let img_h = raw_img_h.min((card_h - inset * 2.0).max(1.0));
+    let img_x = ((card_w - img_w) * 0.5).round();
+    let img_y = ((card_h - img_h) * 0.5).round();
+    (
+        NSSize::new(card_w, card_h),
+        NSRect::new(NSPoint::new(img_x, img_y), NSSize::new(img_w, img_h)),
+    )
+}
+
+fn logical_bitmap_dimensions(pixel_w: f64, pixel_h: f64, scale_factor: f64) -> (f64, f64) {
+    let scale = if scale_factor.is_finite() && scale_factor >= 1.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    ((pixel_w / scale).max(1.0), (pixel_h / scale).max(1.0))
+}
+
+fn show_enlarged_window_inner(
     png_bytes: &[u8],
-    qr_modules: u32,
+    backdrop: super::EnlargedPreviewBackdrop,
+    scaling: super::EnlargedPreviewScaling,
     anchor_window: Option<&tauri::Window>,
+    layout_for_visible: impl FnOnce(Option<NSRect>, f64) -> (NSSize, NSRect, Option<NSPoint>),
     on_dismiss: impl Fn(bool) + Send + Sync + 'static,
 ) -> Result<(), String> {
     if png_bytes.is_empty() {
@@ -1265,151 +2208,204 @@ pub fn show_enlarged_qr(
         let image: Option<Retained<AnyObject>> = msg_send![image, initWithData: &*data];
         let image = image.ok_or("qr_enlarge_failed")?;
 
-        let desired_side: f64 = if qr_modules >= 125 {
-            580.0
-        } else if qr_modules >= 69 {
-            500.0
-        } else {
-            420.0
-        };
         let anchor_ns = anchor_window.and_then(|win| win.ns_window().ok());
-        let anchor_frame = anchor_ns.map(|ns| {
-            let frame: NSRect = msg_send![ns.cast::<AnyObject>(), frame];
-            frame
-        });
-        let anchor_level: isize = anchor_ns
-            .map(|ns| msg_send![ns.cast::<AnyObject>(), level])
-            .unwrap_or(0);
-        let qr_level = anchor_level.saturating_add(1).max(4);
-        let screen: *mut AnyObject = anchor_ns
+        let anchor_obj = anchor_ns.map(|ns| ns.cast::<AnyObject>());
+        let anchor_level: isize = anchor_obj.map(|ns| msg_send![ns, level]).unwrap_or(0);
+        let preview_level = anchor_level.saturating_add(1).max(4);
+        let dark = is_dark_appearance(anchor_obj);
+        let screen: *mut AnyObject = anchor_obj
             .and_then(|ns| {
-                let s: *mut AnyObject = msg_send![ns.cast::<AnyObject>(), screen];
+                let s: *mut AnyObject = msg_send![ns, screen];
                 (!s.is_null()).then_some(s)
             })
             .unwrap_or_else(|| msg_send![class!(NSScreen), mainScreen]);
-        let (side, origin) = if !screen.is_null() {
-            let visible: NSRect = msg_send![screen, visibleFrame];
-            let clamped = desired_side
-                .min((visible.size.width - 80.0).max(300.0))
-                .min((visible.size.height - 80.0).max(300.0));
+        let (visible, screen_scale) = if !screen.is_null() {
+            let rect: NSRect = msg_send![screen, visibleFrame];
+            let scale: f64 = msg_send![screen, backingScaleFactor];
             (
-                clamped,
-                Some(compute_enlarged_qr_origin(anchor_frame, visible, clamped)),
+                Some(rect),
+                if scale.is_finite() && scale >= 1.0 {
+                    scale
+                } else {
+                    1.0
+                },
             )
         } else {
-            (desired_side, None)
+            (None, 1.0)
         };
+        let (card_size, image_frame_in_content, origin) = layout_for_visible(visible, screen_scale);
+        let inset = ENLARGED_PREVIEW_INSET;
+        let stage_frame = NSRect::new(
+            NSPoint::new(inset, inset),
+            NSSize::new(
+                (card_size.width - inset * 2.0).max(1.0),
+                (card_size.height - inset * 2.0).max(1.0),
+            ),
+        );
+        let image_frame_in_stage = NSRect::new(
+            NSPoint::new(
+                (image_frame_in_content.origin.x - inset).max(0.0),
+                (image_frame_in_content.origin.y - inset).max(0.0),
+            ),
+            image_frame_in_content.size,
+        );
 
-        let window_ptr = {
+        let mut on_dismiss: Option<EnlargedQrDismissCallback> = Some(Box::new(on_dismiss));
+        let existing = {
             let mut slot = ENLARGED_QR_WINDOW
                 .get_or_init(|| Mutex::new(None))
                 .lock()
                 .unwrap();
-            let (window, image_view) = if let Some(state) = slot.as_mut() {
+            slot.as_mut().map(|state| {
                 state.visible = true;
                 state.closing_internally = false;
-                state.on_dismiss = Some(Box::new(on_dismiss));
+                state.on_dismiss = on_dismiss.take();
                 ENLARGED_QR_VISIBLE.store(true, Ordering::SeqCst);
                 (
                     state.window_ptr as *mut AnyObject,
+                    state.stage_view_ptr as *mut AnyObject,
                     state.image_view_ptr as *mut AnyObject,
                 )
-            } else {
-                let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(side, side));
-                // Must use NamiQrWindow::class() so objc2 registers the custom class.
-                let alloc: Allocated<NamiQrWindow> = msg_send![NamiQrWindow::class(), alloc];
-                // Borderless floating card (styleMask = 0), NSBackingStoreBuffered = 2.
-                let win: Retained<NamiQrWindow> = msg_send![
-                    alloc,
-                    initWithContentRect: rect,
-                    styleMask: 0usize,
-                    backing: 2usize,
-                    defer: false
-                ];
-                let win_obj = (&*win as *const NamiQrWindow)
-                    .cast::<AnyObject>()
-                    .cast_mut();
-                let _: () = msg_send![win_obj, setReleasedWhenClosed: false];
-                let _: () = msg_send![win_obj, setOpaque: false];
-                let clear: Retained<AnyObject> = msg_send![class!(NSColor), clearColor];
-                let _: () = msg_send![win_obj, setBackgroundColor: &*clear];
-                let _: () = msg_send![win_obj, setHasShadow: true];
-                // Above normal floating panels so it renders cleanly over the clipboard window.
-                let _: () = msg_send![win_obj, setLevel: 4isize];
-                let _: () =
-                    msg_send![win_obj, setCollectionBehavior: (1usize << 1) | (1usize << 8)];
+            })
+        };
 
-                let content_alloc: Allocated<NamiQrCardView> =
-                    msg_send![NamiQrCardView::class(), alloc];
-                let content_view: Retained<NamiQrCardView> =
-                    msg_send![content_alloc, initWithFrame: rect];
-                let _: () = msg_send![win_obj, setContentView: &*content_view];
-                let content: *mut AnyObject = msg_send![win_obj, contentView];
-                let _: () = msg_send![content, setWantsLayer: true];
-                let content_layer: *mut AnyObject = msg_send![content, layer];
-                if !content_layer.is_null() {
-                    let white: Retained<AnyObject> = msg_send![class!(NSColor), whiteColor];
-                    let cg_white: *const c_void = msg_send![&*white, CGColor];
-                    let _: () = msg_send![content_layer, setBackgroundColor: cg_white];
-                    let _: () = msg_send![content_layer, setCornerRadius: 18.0_f64];
-                    let _: () = msg_send![content_layer, setMasksToBounds: true];
-                    let border: Retained<AnyObject> = msg_send![
-                        class!(NSColor),
-                        colorWithWhite: 0.0_f64,
-                        alpha: 0.08_f64
-                    ];
-                    let cg_border: *const c_void = msg_send![&*border, CGColor];
-                    let _: () = msg_send![content_layer, setBorderColor: cg_border];
-                    let _: () = msg_send![content_layer, setBorderWidth: 1.0_f64];
-                }
+        // Never hold ENLARGED_QR_WINDOW across AppKit calls: setContentView:, setContentSize:,
+        // and appearance updates can synchronously invoke NSView / NSWindow delegates.
+        let (window, stage_view, image_view) = if let Some(handles) = existing {
+            handles
+        } else {
+            let rect = NSRect::new(NSPoint::new(0.0, 0.0), card_size);
+            // Must use NamiQrWindow::class() so objc2 registers the custom class.
+            let alloc: Allocated<NamiQrWindow> = msg_send![NamiQrWindow::class(), alloc];
+            // Borderless floating card (styleMask = 0), NSBackingStoreBuffered = 2.
+            let win: Retained<NamiQrWindow> = msg_send![
+                alloc,
+                initWithContentRect: rect,
+                styleMask: 0usize,
+                backing: 2usize,
+                defer: false
+            ];
+            let win_obj = (&*win as *const NamiQrWindow)
+                .cast::<AnyObject>()
+                .cast_mut();
+            let _: () = msg_send![win_obj, setReleasedWhenClosed: false];
+            let _: () = msg_send![win_obj, setOpaque: false];
+            let clear: Retained<AnyObject> = msg_send![class!(NSColor), clearColor];
+            let _: () = msg_send![win_obj, setBackgroundColor: &*clear];
+            let _: () = msg_send![win_obj, setHasShadow: true];
+            // Above normal floating panels so it renders cleanly over the clipboard window.
+            let _: () = msg_send![win_obj, setLevel: 4isize];
+            let _: () = msg_send![win_obj, setCollectionBehavior: (1usize << 1) | (1usize << 8)];
 
-                let inset = 12.0_f64;
-                let frame = NSRect::new(
-                    NSPoint::new(inset, inset),
-                    NSSize::new((side - inset * 2.0).max(1.0), (side - inset * 2.0).max(1.0)),
-                );
-                let view_alloc: Allocated<AnyObject> = msg_send![class!(NSImageView), alloc];
-                let view: Retained<AnyObject> = msg_send![view_alloc, initWithFrame: frame];
-                let _: () = msg_send![&*view, setEditable: false];
-                // NSImageScaleProportionallyUpOrDown = 3; NSViewWidthSizable | NSViewHeightSizable = 18.
-                let _: () = msg_send![&*view, setImageScaling: 3usize];
-                let _: () = msg_send![&*view, setAutoresizingMask: 18usize];
-                let _: () = msg_send![&*view, setWantsLayer: true];
-                let layer: *mut AnyObject = msg_send![&*view, layer];
-                if !layer.is_null() {
-                    let _: () = msg_send![layer, setMagnificationFilter: ns_string!("nearest")];
-                }
-                let _: () = msg_send![content, addSubview: &*view];
-                let view_ptr = (&*view as *const AnyObject) as usize;
-                let win_ptr = Retained::into_raw(win) as usize;
-                ENLARGED_QR_VISIBLE.store(true, Ordering::SeqCst);
+            let content_alloc: Allocated<NamiQrCardView> =
+                msg_send![NamiQrCardView::class(), alloc];
+            let content_view: Retained<NamiQrCardView> =
+                msg_send![content_alloc, initWithFrame: rect];
+            let _: () = msg_send![win_obj, setContentView: &*content_view];
+            let content: *mut AnyObject = msg_send![win_obj, contentView];
+            let _: () = msg_send![content, setWantsLayer: true];
+            let content_layer: *mut AnyObject = msg_send![content, layer];
+            if !content_layer.is_null() {
+                let _: () = msg_send![content_layer, setCornerRadius: 18.0_f64];
+                let _: () = msg_send![content_layer, setMasksToBounds: true];
+                let _: () = msg_send![content_layer, setBorderWidth: 1.0_f64];
+            }
+
+            let stage_alloc: Allocated<NamiPreviewStageView> =
+                msg_send![NamiPreviewStageView::class(), alloc];
+            let stage: Retained<NamiPreviewStageView> =
+                msg_send![stage_alloc, initWithFrame: stage_frame];
+            let stage_obj = (&*stage as *const NamiPreviewStageView)
+                .cast::<AnyObject>()
+                .cast_mut();
+            let _: () = msg_send![stage_obj, setWantsLayer: true];
+            let _: () = msg_send![content, addSubview: stage_obj];
+
+            let view_alloc: Allocated<AnyObject> = msg_send![class!(NSImageView), alloc];
+            let view: Retained<AnyObject> =
+                msg_send![view_alloc, initWithFrame: image_frame_in_stage];
+            let _: () = msg_send![&*view, setEditable: false];
+            // NSImageScaleProportionallyUpOrDown = 3.
+            let _: () = msg_send![&*view, setImageScaling: 3usize];
+            let _: () = msg_send![&*view, setWantsLayer: true];
+            let _: () = msg_send![stage_obj, addSubview: &*view];
+
+            let stage_ptr = stage_obj as usize;
+            let view_ptr = (&*view as *const AnyObject) as usize;
+            let win_ptr = Retained::into_raw(win) as usize;
+            ENLARGED_PREVIEW_STAGE_VIEW.store(stage_ptr, Ordering::SeqCst);
+            ENLARGED_QR_VISIBLE.store(true, Ordering::SeqCst);
+            {
+                let mut slot = ENLARGED_QR_WINDOW
+                    .get_or_init(|| Mutex::new(None))
+                    .lock()
+                    .unwrap();
                 *slot = Some(EnlargedQrWindowState {
                     window_ptr: win_ptr,
+                    stage_view_ptr: stage_ptr,
                     image_view_ptr: view_ptr,
                     visible: true,
                     closing_internally: false,
-                    on_dismiss: Some(Box::new(on_dismiss)),
+                    on_dismiss: on_dismiss.take(),
                 });
-                (win_ptr as *mut AnyObject, view_ptr as *mut AnyObject)
-            };
-
-            let _: () = msg_send![image_view, setImage: &*image];
-            let _: () = msg_send![window, setLevel: qr_level];
-            let _: () = msg_send![window, setContentSize: NSSize::new(side, side)];
-            if let Some(pos) = origin {
-                let _: () = msg_send![window, setFrameOrigin: pos];
-            } else {
-                let _: () = msg_send![window, center];
             }
-            let _: () = msg_send![window, invalidateShadow];
-            let content: *mut AnyObject = msg_send![window, contentView];
-            if !content.is_null() {
-                let _: () = msg_send![window, invalidateCursorRectsForView: content];
-            }
-            window as usize
+            (
+                win_ptr as *mut AnyObject,
+                stage_ptr as *mut AnyObject,
+                view_ptr as *mut AnyObject,
+            )
         };
 
-        let window = window_ptr as *mut AnyObject;
+        let _: () = msg_send![window, setLevel: preview_level];
+        let _: () = msg_send![window, setContentSize: card_size];
+        let content: *mut AnyObject = msg_send![window, contentView];
+        ENLARGED_PREVIEW_BACKDROP.store(
+            match backdrop {
+                super::EnlargedPreviewBackdrop::White => 0,
+                super::EnlargedPreviewBackdrop::AdaptiveNeutral => 1,
+                super::EnlargedPreviewBackdrop::Checkerboard => 2,
+            },
+            Ordering::SeqCst,
+        );
+        let _: () = msg_send![stage_view, setFrame: stage_frame];
+        apply_enlarged_preview_appearance(content, stage_view, backdrop, dark);
+
+        let _: () = msg_send![image_view, setFrame: image_frame_in_stage];
+        let _: () = msg_send![image_view, setImage: &*image];
+        let image_layer: *mut AnyObject = msg_send![image_view, layer];
+        if !image_layer.is_null() {
+            match scaling {
+                super::EnlargedPreviewScaling::Nearest => {
+                    let _: () =
+                        msg_send![image_layer, setMagnificationFilter: ns_string!("nearest")];
+                    let _: () = msg_send![image_layer, setMinificationFilter: ns_string!("linear")];
+                }
+                super::EnlargedPreviewScaling::Smooth => {
+                    let _: () =
+                        msg_send![image_layer, setMagnificationFilter: ns_string!("linear")];
+                    let _: () =
+                        msg_send![image_layer, setMinificationFilter: ns_string!("trilinear")];
+                }
+            }
+            if backdrop == super::EnlargedPreviewBackdrop::AdaptiveNeutral {
+                let _: () = msg_send![image_layer, setCornerRadius: 6.0_f64];
+                let _: () = msg_send![image_layer, setMasksToBounds: true];
+            } else {
+                let _: () = msg_send![image_layer, setCornerRadius: 0.0_f64];
+                let _: () = msg_send![image_layer, setMasksToBounds: false];
+            }
+        }
+
+        if let Some(pos) = origin {
+            let _: () = msg_send![window, setFrameOrigin: pos];
+        } else {
+            let _: () = msg_send![window, center];
+        }
+        let _: () = msg_send![window, invalidateShadow];
+        if !content.is_null() {
+            let _: () = msg_send![window, invalidateCursorRectsForView: content];
+        }
+
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let _: () = msg_send![app, activateIgnoringOtherApps: true];
         let _: () = msg_send![window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
@@ -1421,10 +2417,110 @@ pub fn show_enlarged_qr(
     Ok(())
 }
 
+pub fn show_enlarged_qr(
+    png_bytes: &[u8],
+    qr_modules: u32,
+    anchor_window: Option<&tauri::Window>,
+    on_dismiss: impl Fn(bool) + Send + Sync + 'static,
+) -> Result<(), String> {
+    let desired_side: f64 = if qr_modules >= 125 {
+        580.0
+    } else if qr_modules >= 69 {
+        500.0
+    } else {
+        420.0
+    };
+    let anchor_frame = anchor_window
+        .and_then(|win| win.ns_window().ok())
+        .map(|ns| unsafe {
+            let frame: NSRect = msg_send![ns.cast::<AnyObject>(), frame];
+            frame
+        });
+    show_enlarged_window_inner(
+        png_bytes,
+        super::EnlargedPreviewBackdrop::White,
+        super::EnlargedPreviewScaling::Nearest,
+        anchor_window,
+        move |visible, _scale| {
+            let (side, origin) = if let Some(visible) = visible {
+                let clamped = desired_side
+                    .min((visible.size.width - 80.0).max(300.0))
+                    .min((visible.size.height - 80.0).max(300.0));
+                (
+                    clamped,
+                    Some(compute_enlarged_preview_origin(
+                        anchor_frame,
+                        visible,
+                        NSSize::new(clamped, clamped),
+                    )),
+                )
+            } else {
+                (desired_side, None)
+            };
+            let inset = ENLARGED_PREVIEW_INSET;
+            let image_side = (side - inset * 2.0).max(1.0);
+            (
+                NSSize::new(side, side),
+                NSRect::new(
+                    NSPoint::new(inset, inset),
+                    NSSize::new(image_side, image_side),
+                ),
+                origin,
+            )
+        },
+        on_dismiss,
+    )
+}
+
+pub fn show_enlarged_image(
+    png_bytes: &[u8],
+    options: super::EnlargedImageOptions,
+    anchor_window: Option<&tauri::Window>,
+    on_dismiss: impl Fn(bool) + Send + Sync + 'static,
+) -> Result<(), String> {
+    let anchor_frame = anchor_window
+        .and_then(|win| win.ns_window().ok())
+        .map(|ns| unsafe {
+            let frame: NSRect = msg_send![ns.cast::<AnyObject>(), frame];
+            frame
+        });
+    show_enlarged_window_inner(
+        png_bytes,
+        options.backdrop,
+        options.scaling,
+        anchor_window,
+        move |visible, screen_scale| {
+            let fallback_visible = NSRect::new(NSPoint::ZERO, NSSize::new(1440.0, 900.0));
+            let effective_visible = visible.unwrap_or(fallback_visible);
+            let (logical_w, logical_h) = if options.vector {
+                (options.natural_width, options.natural_height)
+            } else {
+                logical_bitmap_dimensions(
+                    options.natural_width,
+                    options.natural_height,
+                    screen_scale,
+                )
+            };
+            let (card_size, image_frame) = compute_enlarged_image_layout(
+                effective_visible,
+                logical_w,
+                logical_h,
+                options.vector,
+            );
+            let origin =
+                visible.map(|vis| compute_enlarged_preview_origin(anchor_frame, vis, card_size));
+            (card_size, image_frame, origin)
+        },
+        on_dismiss,
+    )
+}
+
 pub fn close_enlarged_qr() {
     if !is_main_thread() {
         return;
     }
+    ENLARGED_PREVIEW_CHECKERBOARD.store(0, Ordering::SeqCst);
+    ENLARGED_PREVIEW_STAGE_VIEW.store(0, Ordering::SeqCst);
     let taken = ENLARGED_QR_WINDOW.get().and_then(|lock| {
         lock.lock().ok().and_then(|mut slot| {
             slot.take().map(|mut state| {
@@ -1615,24 +2711,369 @@ pub(crate) fn pick_storage_directory(
     Ok(())
 }
 
+const HELPER_CONTAINERS: [&str; 7] = [
+    "Frameworks",
+    "Helpers",
+    "XPCServices",
+    "PlugIns",
+    "Library",
+    "SharedSupport",
+    "MacOS",
+];
+
+fn canonical_app_bundle_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut app_ancestors: Vec<std::path::PathBuf> = Vec::new();
+    for ancestor in path.ancestors() {
+        if ancestor
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        {
+            app_ancestors.push(ancestor.to_path_buf());
+        }
+    }
+    if app_ancestors.is_empty() {
+        return None;
+    }
+    let mut chosen = 0usize;
+    for outer in 1..app_ancestors.len() {
+        let Ok(relative) = app_ancestors[chosen].strip_prefix(&app_ancestors[outer]) else {
+            continue;
+        };
+        let mut components = relative.components();
+        let first = components.next().and_then(|c| c.as_os_str().to_str());
+        let second = components.next().and_then(|c| c.as_os_str().to_str());
+        if first == Some("Contents") && second.is_some_and(|dir| HELPER_CONTAINERS.contains(&dir)) {
+            chosen = outer;
+        }
+    }
+    Some(app_ancestors.swap_remove(chosen))
+}
+
+#[derive(Clone)]
+struct CachedAppPresentation {
+    bundle_id: Option<String>,
+    name: Option<String>,
+    icon_png: Option<Vec<u8>>,
+    icon_data_url: Option<String>,
+    cached_at: std::time::Instant,
+}
+
+#[derive(Default)]
+struct AppIconCache {
+    entries: std::collections::HashMap<String, CachedAppPresentation>,
+}
+
+impl AppIconCache {
+    fn get(&self, key: &str) -> Option<CachedAppPresentation> {
+        let entry = self.entries.get(key)?;
+        let ttl = if entry.icon_png.is_some() {
+            APP_ICON_POSITIVE_TTL
+        } else {
+            APP_ICON_NEGATIVE_TTL
+        };
+        (entry.cached_at.elapsed() < ttl).then(|| entry.clone())
+    }
+
+    fn insert(&mut self, key: String, entry: CachedAppPresentation) {
+        if self.entries.len() >= APP_ICON_CACHE_MAX_ENTRIES && !self.entries.contains_key(&key) {
+            if let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, value)| value.cached_at)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        self.entries.insert(key, entry);
+    }
+}
+
+static APP_ICON_CACHE: OnceLock<Mutex<AppIconCache>> = OnceLock::new();
+
+fn app_icon_cache() -> &'static Mutex<AppIconCache> {
+    APP_ICON_CACHE.get_or_init(|| Mutex::new(AppIconCache::default()))
+}
+
+unsafe fn bundle_metadata_at_path(path: &std::path::Path) -> (Option<String>, Option<String>) {
+    let Some(path_str) = path.to_str() else {
+        return (None, None);
+    };
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path_str));
+    let bundle: Option<Retained<AnyObject>> = msg_send![class!(NSBundle), bundleWithURL: &*url];
+    let Some(bundle) = bundle else {
+        return (None, None);
+    };
+    let bundle_id: Option<Retained<NSString>> = msg_send![&*bundle, bundleIdentifier];
+    let bundle_id = bundle_id
+        .map(|value| value.to_string())
+        .filter(|value| !value.trim().is_empty());
+    let name = application_bundle_name(&bundle);
+    (bundle_id, name)
+}
+
+unsafe fn workspace_bundle_path_for_id(
+    workspace: *mut AnyObject,
+    bundle_id: &str,
+) -> Option<std::path::PathBuf> {
+    let url: Option<Retained<AnyObject>> = msg_send![
+        workspace,
+        URLForApplicationWithBundleIdentifier: &*NSString::from_str(bundle_id)
+    ];
+    let path: Option<Retained<NSString>> = url.and_then(|url| msg_send![&*url, path]);
+    path.map(|value| std::path::PathBuf::from(value.to_string()))
+}
+
+unsafe fn running_app_for_bundle_id(bundle_id: &str) -> Option<Retained<AnyObject>> {
+    let apps: Option<Retained<NSArray<AnyObject>>> = msg_send![
+        class!(NSRunningApplication),
+        runningApplicationsWithBundleIdentifier: &*NSString::from_str(bundle_id)
+    ];
+    apps?.firstObject()
+}
+
+fn lookup_bundle_presentation(bundle_id: &str) -> Option<CachedAppPresentation> {
+    if bundle_id.trim().is_empty() {
+        return None;
+    }
+    let cache_key = format!("bundle:{bundle_id}");
+    if let Some(cached) = app_icon_cache().lock().unwrap().get(&cache_key) {
+        return (cached.name.is_some() || cached.icon_png.is_some()).then_some(cached);
+    }
+    let entry = objc2::rc::autoreleasepool(|_| unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let workspace_path = workspace_bundle_path_for_id(workspace, bundle_id);
+        let live_app = if workspace_path.is_none() {
+            running_app_for_bundle_id(bundle_id)
+        } else {
+            None
+        };
+        let raw_path = workspace_path.or_else(|| {
+            let app = live_app.as_deref()?;
+            let url: Option<Retained<NSURL>> = msg_send![app, bundleURL];
+            url.and_then(|u| u.path())
+                .map(|p| std::path::PathBuf::from(p.to_string()))
+        });
+        let canonical_path = raw_path
+            .as_deref()
+            .and_then(canonical_app_bundle_path)
+            .or(raw_path);
+        let (canonical_id, bundle_name) = canonical_path
+            .as_deref()
+            .map(|path| bundle_metadata_at_path(path))
+            .unwrap_or((None, None));
+        let name = bundle_name.or_else(|| {
+            let app = live_app.as_deref()?;
+            let localized: Option<Retained<NSString>> = msg_send![app, localizedName];
+            localized
+                .map(|value| value.to_string())
+                .filter(|value| !value.trim().is_empty())
+        });
+        let icon_png = canonical_path
+            .as_deref()
+            .and_then(|path| path.to_str())
+            .and_then(|path| application_thumbnail_png(workspace, &NSString::from_str(path)))
+            .or_else(|| {
+                let app = live_app.as_deref()?;
+                let icon: Option<Retained<AnyObject>> = msg_send![app, icon];
+                icon.as_deref()
+                    .and_then(|icon| render_icon_png(icon, APP_ICON_SIZE))
+            });
+        let icon_data_url = icon_png.as_deref().map(png_bytes_data_url);
+        CachedAppPresentation {
+            bundle_id: canonical_id.or_else(|| Some(bundle_id.to_owned())),
+            name,
+            icon_png,
+            icon_data_url,
+            cached_at: std::time::Instant::now(),
+        }
+    });
+    let found = entry.name.is_some() || entry.icon_png.is_some();
+    app_icon_cache()
+        .lock()
+        .unwrap()
+        .insert(cache_key, entry.clone());
+    found.then_some(entry)
+}
+
+fn app_info_for_bundle_id_with_id(bundle_id: &str) -> Option<(Option<String>, serde_json::Value)> {
+    let entry = lookup_bundle_presentation(bundle_id)?;
+    let resolved_id = entry
+        .bundle_id
+        .clone()
+        .unwrap_or_else(|| bundle_id.to_owned());
+    if resolved_id == NAMI_BUNDLE_ID {
+        return None;
+    }
+    let name = entry.name.unwrap_or_else(|| resolved_id.clone());
+    let icon_data_url = entry.icon_data_url.or_else(generic_app_icon_data_url);
+    Some((
+        Some(resolved_id.clone()),
+        serde_json::json!({
+            "bundleId": resolved_id,
+            "name": name,
+            "iconDataUrl": icon_data_url,
+        }),
+    ))
+}
+
+fn universal_clipboard_app_info() -> serde_json::Value {
+    let icon_data_url = lookup_bundle_presentation(UNIVERSAL_CLIPBOARD_BUNDLE_ID)
+        .and_then(|entry| entry.icon_data_url)
+        .or_else(generic_app_icon_data_url);
+    serde_json::json!({
+        "bundleId": UNIVERSAL_CLIPBOARD_BUNDLE_ID,
+        "name": "Universal Clipboard",
+        "iconDataUrl": icon_data_url,
+    })
+}
+
+fn resolve_snapshot_app_info(
+    snapshot: &AppSnapshot,
+    live_app: Option<&AnyObject>,
+) -> (Option<String>, Option<serde_json::Value>) {
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let raw_bundle_path = snapshot
+            .bundle_path
+            .as_deref()
+            .map(std::path::PathBuf::from);
+        let canonical_from_bundle = raw_bundle_path
+            .as_deref()
+            .and_then(canonical_app_bundle_path);
+        let canonical_from_exec = snapshot
+            .executable_path
+            .as_deref()
+            .map(std::path::Path::new)
+            .and_then(canonical_app_bundle_path);
+        let climbed_helper = match (&raw_bundle_path, &canonical_from_bundle) {
+            (Some(raw), Some(canon)) => raw != canon,
+            _ => false,
+        };
+        let mut canonical_path = canonical_from_bundle.or(canonical_from_exec);
+        if canonical_path.is_none() {
+            if let Some(bundle_id) = snapshot.bundle_id.as_deref() {
+                let ws_path = workspace_bundle_path_for_id(workspace, bundle_id);
+                canonical_path = ws_path
+                    .as_deref()
+                    .and_then(canonical_app_bundle_path)
+                    .or(ws_path);
+            }
+        }
+        let (outer_bundle_id, outer_name) = canonical_path
+            .as_deref()
+            .map(|path| bundle_metadata_at_path(path))
+            .unwrap_or((None, None));
+        let bundle_id = if climbed_helper {
+            outer_bundle_id.or_else(|| snapshot.bundle_id.clone())
+        } else {
+            snapshot.bundle_id.clone().or(outer_bundle_id)
+        };
+        if bundle_id.as_deref() == Some(NAMI_BUNDLE_ID) {
+            return (Some(NAMI_BUNDLE_ID.to_owned()), None);
+        }
+        let name = if climbed_helper {
+            outer_name.or_else(|| snapshot.name.clone())
+        } else {
+            snapshot.name.clone().or(outer_name)
+        }
+        .or_else(|| {
+            canonical_path
+                .as_deref()
+                .and_then(|path| path.file_stem())
+                .and_then(|stem| stem.to_str())
+                .filter(|stem| !stem.trim().is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            snapshot
+                .executable_path
+                .as_deref()
+                .and_then(|path| std::path::Path::new(path).file_stem())
+                .and_then(|stem| stem.to_str())
+                .filter(|stem| !stem.trim().is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| bundle_id.clone());
+
+        let Some(name) = name else {
+            return (bundle_id, None);
+        };
+
+        let cache_key = bundle_id
+            .as_deref()
+            .map(|id| format!("bundle:{id}"))
+            .or_else(|| {
+                canonical_path
+                    .as_deref()
+                    .and_then(|p| p.to_str())
+                    .map(|p| format!("path:{p}"))
+            });
+        let cached_icon = cache_key
+            .as_deref()
+            .and_then(|key| app_icon_cache().lock().unwrap().get(key))
+            .and_then(|entry| entry.icon_data_url);
+
+        let icon_data_url = cached_icon
+            .or_else(|| {
+                let icon_png = canonical_path
+                    .as_deref()
+                    .and_then(|path| path.to_str())
+                    .and_then(|path| {
+                        application_thumbnail_png(workspace, &NSString::from_str(path))
+                    })
+                    .or_else(|| {
+                        let id = bundle_id.as_deref()?;
+                        let ws_path = workspace_bundle_path_for_id(workspace, id)?;
+                        let path_str = ws_path.to_str()?;
+                        application_thumbnail_png(workspace, &NSString::from_str(path_str))
+                    })
+                    .or_else(|| {
+                        let app = live_app?;
+                        let icon: Option<Retained<AnyObject>> = msg_send![app, icon];
+                        icon.as_deref()
+                            .and_then(|icon| render_icon_png(icon, APP_ICON_SIZE))
+                    })
+                    .or_else(|| {
+                        let exec_path = snapshot.executable_path.as_deref()?;
+                        application_thumbnail_png(workspace, &NSString::from_str(exec_path))
+                    });
+                let data_url = icon_png.as_deref().map(png_bytes_data_url);
+                if let Some(key) = cache_key {
+                    app_icon_cache().lock().unwrap().insert(
+                        key,
+                        CachedAppPresentation {
+                            bundle_id: bundle_id.clone(),
+                            name: Some(name.clone()),
+                            icon_png,
+                            icon_data_url: data_url.clone(),
+                            cached_at: std::time::Instant::now(),
+                        },
+                    );
+                }
+                data_url
+            })
+            .or_else(generic_app_icon_data_url);
+
+        let mut payload = serde_json::Map::new();
+        if let Some(id) = &bundle_id {
+            payload.insert("bundleId".into(), serde_json::Value::String(id.clone()));
+        }
+        payload.insert("name".into(), serde_json::Value::String(name));
+        payload.insert(
+            "iconDataUrl".into(),
+            icon_data_url.map_or(serde_json::Value::Null, serde_json::Value::String),
+        );
+        (bundle_id, Some(serde_json::Value::Object(payload)))
+    })
+}
+
 pub fn target_app_info(target: Target) -> Option<serde_json::Value> {
     unsafe {
         let application = running(target)?;
-        let bundle: Option<Retained<NSString>> = msg_send![&*application, bundleIdentifier];
-        let bundle = bundle?.to_string();
-        let name: Option<Retained<NSString>> = msg_send![&*application, localizedName];
-        let name = name
-            .map(|name| name.to_string())
-            .unwrap_or_else(|| bundle.clone());
-        let url: Option<Retained<AnyObject>> = msg_send![&*application, bundleURL];
-        let path: Option<Retained<NSString>> = url.and_then(|url| msg_send![&*url, path]);
-        let icon_data_url =
-            path.and_then(|path| file_icon_data_url(&path.to_string(), true, false));
-        Some(serde_json::json!({
-            "bundleId": bundle,
-            "name": name,
-            "iconDataUrl": icon_data_url,
-        }))
+        let snapshot = app_snapshot(&application);
+        resolve_snapshot_app_info(&snapshot, Some(&application)).1
     }
 }
 
@@ -1862,22 +3303,53 @@ fn folder_icon_data_url() -> Option<String> {
         .clone()
 }
 
+fn generic_app_icon_png() -> Option<Vec<u8>> {
+    static GENERIC_APP_ICON: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    GENERIC_APP_ICON
+        .get_or_init(|| {
+            objc2::rc::autoreleasepool(|_| unsafe {
+                let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+                let ut_type: Option<Retained<AnyObject>> = msg_send![
+                    class!(UTType),
+                    typeWithIdentifier: ns_string!("com.apple.application-bundle")
+                ];
+                let ut_type = ut_type?;
+                let icon: Option<Retained<AnyObject>> =
+                    msg_send![workspace, iconForContentType: &*ut_type];
+                let icon = icon?;
+                render_icon_png(&icon, APP_ICON_SIZE)
+            })
+        })
+        .clone()
+}
+
+fn generic_app_icon_data_url() -> Option<String> {
+    generic_app_icon_png().as_deref().map(png_bytes_data_url)
+}
+
 pub(crate) fn application_presentation(
     bundle_id: &str,
 ) -> Option<(Option<String>, Option<String>)> {
-    objc2::rc::autoreleasepool(|_| unsafe {
-        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-        let url: Option<Retained<AnyObject>> = msg_send![workspace,
-            URLForApplicationWithBundleIdentifier: &*NSString::from_str(bundle_id)];
-        let url = url?;
-        let bundle: Option<Retained<AnyObject>> = msg_send![class!(NSBundle), bundleWithURL: &*url];
-        let name = bundle
-            .as_deref()
-            .and_then(|bundle| application_bundle_name(bundle));
-        let path: Option<Retained<NSString>> = msg_send![&*url, path];
-        let icon = path.and_then(|path| application_thumbnail(workspace, &path));
-        Some((name, icon))
-    })
+    let entry = lookup_bundle_presentation(bundle_id)?;
+    Some((entry.name, entry.icon_data_url))
+}
+
+pub(crate) fn application_icon_png(bundle_id: &str) -> Option<Vec<u8>> {
+    if bundle_id.trim().is_empty() || bundle_id == NAMI_BUNDLE_ID {
+        return None;
+    }
+    lookup_bundle_presentation(bundle_id)
+        .and_then(|entry| entry.icon_png)
+        .or_else(generic_app_icon_png)
+}
+
+pub(crate) fn application_icon_data_url(bundle_id: &str) -> Option<String> {
+    if bundle_id.trim().is_empty() || bundle_id == NAMI_BUNDLE_ID {
+        return None;
+    }
+    lookup_bundle_presentation(bundle_id)
+        .and_then(|entry| entry.icon_data_url)
+        .or_else(generic_app_icon_data_url)
 }
 
 unsafe fn application_bundle_name(bundle: &AnyObject) -> Option<String> {
@@ -1893,15 +3365,69 @@ unsafe fn application_bundle_name(bundle: &AnyObject) -> Option<String> {
     })
 }
 
-unsafe fn application_thumbnail(workspace: *mut AnyObject, path: &NSString) -> Option<String> {
+unsafe fn application_thumbnail_png(workspace: *mut AnyObject, path: &NSString) -> Option<Vec<u8>> {
     let icon: Option<Retained<AnyObject>> = msg_send![workspace, iconForFile: path];
     let icon = icon?;
-    image_thumbnail(&icon)
+    render_icon_png(&icon, APP_ICON_SIZE)
 }
 
-unsafe fn image_thumbnail(icon: &AnyObject) -> Option<String> {
-    let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(40.0, 40.0));
-    // Export a single representation; TIFFRepresentation can expand all sizes beyond 64 MiB.
+unsafe fn application_thumbnail(workspace: *mut AnyObject, path: &NSString) -> Option<String> {
+    application_thumbnail_png(workspace, path)
+        .as_deref()
+        .map(png_bytes_data_url)
+}
+
+unsafe fn render_icon_png(icon: &AnyObject, px: usize) -> Option<Vec<u8>> {
+    // Primary path: render NSImage into a fixed-size RGBA8 NSBitmapImageRep via NSGraphicsContext.
+    // Works reliably for IconServices, Asset Catalog, modern .icon bundles, and NSRunningApplication.icon.
+    let alloc: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
+    let bitmap: Option<Retained<AnyObject>> = msg_send![
+        alloc,
+        initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>(),
+        pixelsWide: px as isize,
+        pixelsHigh: px as isize,
+        bitsPerSample: 8isize,
+        samplesPerPixel: 4isize,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: ns_string!("NSCalibratedRGBColorSpace"),
+        bytesPerRow: 0isize,
+        bitsPerPixel: 0isize
+    ];
+    if let Some(bitmap) = bitmap {
+        let size = NSSize::new(px as f64, px as f64);
+        let _: () = msg_send![&*bitmap, setSize: size];
+        let ctx: Option<Retained<AnyObject>> = msg_send![
+            class!(NSGraphicsContext),
+            graphicsContextWithBitmapImageRep: &*bitmap
+        ];
+        if let Some(ctx) = ctx {
+            let _: () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
+            let _: () = msg_send![class!(NSGraphicsContext), setCurrentContext: &*ctx];
+            // NSImageInterpolationHigh = 3
+            let _: () = msg_send![&*ctx, setImageInterpolation: 3usize];
+            let dst = NSRect::new(NSPoint::new(0.0, 0.0), size);
+            let src = NSRect::ZERO;
+            // NSCompositingOperationCopy = 1
+            let _: () = msg_send![
+                icon,
+                drawInRect: dst,
+                fromRect: src,
+                operation: 1usize,
+                fraction: 1.0f64
+            ];
+            let _: () = msg_send![&*ctx, flushGraphics];
+            let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
+            if let Some(png) = bitmap_png(&bitmap) {
+                let bytes = png.as_bytes_unchecked();
+                if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    return Some(bytes.to_vec());
+                }
+            }
+        }
+    }
+    // Fallback path: CGImageForProposedRect + ImageIO thumbnail resize.
+    let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(px as f64, px as f64));
     let image: *const c_void = msg_send![icon, CGImageForProposedRect: &mut rect as *mut NSRect,
         context: std::ptr::null::<AnyObject>(), hints: std::ptr::null::<AnyObject>()];
     if image.is_null() {
@@ -1910,8 +3436,13 @@ unsafe fn image_thumbnail(icon: &AnyObject) -> Option<String> {
     let bitmap: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
     let bitmap: Option<Retained<AnyObject>> = msg_send![bitmap, initWithCGImage: image];
     let png = bitmap_png(&*bitmap?)?;
-    let thumb = super::clipboard_image_preview(png.as_bytes_unchecked(), 40).ok()?;
-    Some(png_data_url(&NSData::from_vec(thumb)))
+    super::clipboard_image_preview(png.as_bytes_unchecked(), px as u32).ok()
+}
+
+unsafe fn image_thumbnail(icon: &AnyObject) -> Option<String> {
+    render_icon_png(icon, APP_ICON_SIZE)
+        .as_deref()
+        .map(png_bytes_data_url)
 }
 
 unsafe fn file_icon_tiff(workspace: *mut AnyObject, path: &NSString) -> Option<Retained<NSData>> {
@@ -1922,6 +3453,10 @@ unsafe fn file_icon_tiff(workspace: *mut AnyObject, path: &NSString) -> Option<R
 unsafe fn bitmap_png(bitmap: &AnyObject) -> Option<Retained<NSData>> {
     let properties: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
     msg_send![bitmap, representationUsingType: 4usize, properties: properties]
+}
+
+fn png_bytes_data_url(bytes: &[u8]) -> String {
+    png_data_url(&NSData::with_bytes(bytes))
 }
 
 fn png_data_url(data: &NSData) -> String {
@@ -2410,14 +3945,211 @@ mod tests {
     fn clipboard_exclusion_follows_one_version_across_multiple_activations() {
         let mut focus = super::ClipboardFocus::default();
         let excluded = |bundle: &str| bundle == "excluded";
-        focus.observe(Some("excluded".into()), 20);
+        focus.observe_bundle(Some("excluded".into()), 20);
         assert!(focus.blocks(21, excluded));
-        focus.observe(Some("other".into()), 21);
-        focus.observe(Some("third".into()), 21);
+        focus.observe_bundle(Some("other".into()), 21);
+        focus.observe_bundle(Some("third".into()), 21);
         assert!(focus.blocks(21, excluded));
         assert!(!focus.blocks(22, excluded));
-        focus.observe(None, 22);
+        focus.observe_bundle(None, 22);
         assert!(!focus.blocks(22, excluded));
+    }
+
+    #[test]
+    fn clipboard_focus_preserves_source_on_fast_switch_and_never_misattributes_self_copy() {
+        let snap = |pid: i32, bundle: &str, is_regular: bool| super::AppSnapshot {
+            pid,
+            is_regular,
+            target: None,
+            bundle_id: Some(bundle.into()),
+            name: Some(bundle.into()),
+            bundle_path: None,
+            executable_path: None,
+        };
+        let self_pid = 999;
+        let mut focus = super::ClipboardFocus::default();
+
+        // Active in Chrome at version 10; user copies (version -> 11) and opens Nami before poll.
+        focus.observe_snapshot(
+            Some(snap(101, "com.google.Chrome", true)),
+            10,
+            self_pid,
+            true,
+        );
+        focus.observe_snapshot(
+            Some(snap(self_pid, "dev.local.nami", false)),
+            11,
+            self_pid,
+            true,
+        );
+        assert_eq!(
+            focus.resolve(11, self_pid).and_then(|app| app.bundle_id),
+            Some("com.google.Chrome".into()),
+            "copying in Chrome then opening Nami within the poll interval must attribute Chrome"
+        );
+
+        // User is now inside Nami and copies again (version -> 12): must NOT attribute Chrome.
+        assert!(focus.resolve(12, self_pid).is_none());
+
+        // User copies in Safari (version 13) then Cmd+Tabs to Terminal before poll.
+        focus.observe_snapshot(
+            Some(snap(102, "com.apple.Safari", true)),
+            12,
+            self_pid,
+            true,
+        );
+        focus.observe_snapshot(
+            Some(snap(103, "com.apple.Terminal", true)),
+            13,
+            self_pid,
+            true,
+        );
+        assert_eq!(
+            focus.resolve(13, self_pid).and_then(|app| app.bundle_id),
+            Some("com.apple.Safari".into()),
+            "activation notification observing an already-changed pasteboard attributes departing app"
+        );
+
+        // Multiple distinct Regular external apps switching on the same version becomes ambiguous.
+        focus.observe_snapshot(Some(snap(104, "com.apple.Notes", true)), 13, self_pid, true);
+        assert!(focus.resolve(13, self_pid).is_none());
+
+        // Exclusion still blocks when the departing app is excluded.
+        assert!(focus.blocks(13, |id| id == "com.apple.Safari"));
+    }
+
+    #[test]
+    fn screenshot_accessory_overlay_attributes_underlying_regular_app_and_keeps_exclusion() {
+        let snap = |pid: i32, bundle: &str, is_regular: bool| super::AppSnapshot {
+            pid,
+            is_regular,
+            target: None,
+            bundle_id: Some(bundle.into()),
+            name: Some(bundle.into()),
+            bundle_path: None,
+            executable_path: None,
+        };
+        let self_pid = 999;
+        let mut focus = super::ClipboardFocus::default();
+
+        // User views Chrome (Regular), opens PixPin (Accessory), screenshots & copies (v=20 -> 21),
+        // and PixPin closes back to Chrome.
+        focus.observe_snapshot(
+            Some(snap(101, "com.google.Chrome", true)),
+            20,
+            self_pid,
+            true,
+        );
+        focus.observe_snapshot(
+            Some(snap(201, "com.depthpicture.PixPin", false)),
+            20,
+            self_pid,
+            true,
+        );
+        focus.observe_snapshot(
+            Some(snap(101, "com.google.Chrome", true)),
+            21,
+            self_pid,
+            true,
+        );
+        assert_eq!(
+            focus.resolve(21, self_pid).and_then(|app| app.bundle_id),
+            Some("com.google.Chrome".into()),
+            "screenshot tool closing back to Chrome must attribute Chrome, not PixPin"
+        );
+        // Exclusion must STILL catch PixPin if the user explicitly excluded it.
+        assert!(focus.blocks(21, |id| id == "com.depthpicture.PixPin"));
+
+        // User immediately opens Nami on the same version 21 right after PixPin closed back to Chrome.
+        focus.observe_snapshot(
+            Some(snap(self_pid, "dev.local.nami", false)),
+            21,
+            self_pid,
+            true,
+        );
+        assert_eq!(
+            focus.resolve(21, self_pid).and_then(|app| app.bundle_id),
+            Some("com.google.Chrome".into()),
+            "PixPin -> Chrome -> Nami on the same version must still attribute Chrome"
+        );
+
+        // User screenshots Safari with PixPin and poll ticks before PixPin dismisses:
+        // focus remembers Safari as last_regular and flags PixPin as non-regular so regular_foreground_snapshot wins.
+        focus.observe_snapshot(
+            Some(snap(102, "com.apple.Safari", true)),
+            22,
+            self_pid,
+            true,
+        );
+        focus.observe_snapshot(
+            Some(snap(201, "com.depthpicture.PixPin", false)),
+            22,
+            self_pid,
+            true,
+        );
+        let active_overlay = focus
+            .resolve(23, self_pid)
+            .expect("expected overlay snapshot");
+        assert!(!active_overlay.is_regular);
+        assert_eq!(
+            focus
+                .last_regular
+                .as_ref()
+                .and_then(|app| app.bundle_id.as_deref()),
+            Some("com.apple.Safari")
+        );
+
+        // Real macOS bundles: screencaptureui is LSUIElement (accessory), Finder is Regular.
+        assert!(super::bundle_is_accessory("com.apple.screencaptureui"));
+        assert!(!super::bundle_is_accessory("com.apple.finder"));
+    }
+
+    #[test]
+    fn canonical_app_bundle_climbs_out_of_helpers_but_keeps_standalone_nested_apps() {
+        use std::path::Path;
+        assert_eq!(
+            super::canonical_app_bundle_path(Path::new(
+                "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/130/Helpers/Google Chrome Helper (Renderer).app"
+            )),
+            Some(std::path::PathBuf::from("/Applications/Google Chrome.app"))
+        );
+        assert_eq!(
+            super::canonical_app_bundle_path(Path::new(
+                "/Applications/WeChat.app/Contents/MacOS/WeChat"
+            )),
+            Some(std::path::PathBuf::from("/Applications/WeChat.app"))
+        );
+        assert_eq!(
+            super::canonical_app_bundle_path(Path::new(
+                "/Applications/Xcode.app/Contents/Applications/Simulator.app"
+            )),
+            Some(std::path::PathBuf::from(
+                "/Applications/Xcode.app/Contents/Applications/Simulator.app"
+            ))
+        );
+        assert_eq!(
+            super::canonical_app_bundle_path(Path::new("/usr/bin/pbcopy")),
+            None
+        );
+    }
+
+    #[test]
+    fn finder_icon_renders_valid_40px_png_and_populates_cache() {
+        let png =
+            super::application_icon_png("com.apple.finder").expect("expected Finder icon PNG");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let dims = super::super::image_dimensions(&png).expect("expected valid PNG dimensions");
+        assert!(
+            dims.0 > 0 && dims.0 <= 40 && dims.1 > 0 && dims.1 <= 40,
+            "unexpected icon size: {dims:?}"
+        );
+        let presentation = super::application_presentation("com.apple.finder")
+            .expect("expected cached Finder presentation");
+        assert!(presentation
+            .1
+            .as_deref()
+            .is_some_and(|url| url.starts_with("data:image/png;base64,")));
+        assert!(super::application_icon_png("dev.local.nami").is_none());
     }
 
     #[test]
@@ -2458,6 +4190,11 @@ mod tests {
         assert!(win_cls.name().to_string_lossy().contains("NamiQrWindow"));
         let view_cls = <super::NamiQrCardView as objc2::ClassType>::class();
         assert!(view_cls.name().to_string_lossy().contains("NamiQrCardView"));
+        let stage_cls = <super::NamiPreviewStageView as objc2::ClassType>::class();
+        assert!(stage_cls
+            .name()
+            .to_string_lossy()
+            .contains("NamiPreviewStageView"));
     }
 
     #[test]
@@ -2492,6 +4229,7 @@ mod tests {
                 .unwrap();
             *slot = Some(super::EnlargedQrWindowState {
                 window_ptr: 0,
+                stage_view_ptr: 0,
                 image_view_ptr: 0,
                 visible: true,
                 closing_internally: false,
@@ -2518,5 +4256,156 @@ mod tests {
 
         // Clean up synthetic test slot.
         *super::ENLARGED_QR_WINDOW.get().unwrap().lock().unwrap() = None;
+    }
+
+    #[test]
+    fn enlarged_image_layout_handles_vector_small_bitmap_and_large_screen_clamping() {
+        use super::{NSPoint, NSRect, NSSize};
+        let visible = NSRect::new(NSPoint::new(0.0, 40.0), NSSize::new(1440.0, 860.0));
+
+        // 24x24 vector SVG scales crisply up to 360x360 inside 384x384 card.
+        let (svg_card, svg_img) = super::compute_enlarged_image_layout(visible, 24.0, 24.0, true);
+        assert_eq!(svg_img.size, NSSize::new(360.0, 360.0));
+        assert_eq!(svg_card, NSSize::new(384.0, 384.0));
+        assert_eq!(svg_img.origin, NSPoint::new(12.0, 12.0));
+
+        // 200x100 rectangular SVG scales min side to 360 -> 720x360.
+        let (wide_svg_card, wide_svg_img) =
+            super::compute_enlarged_image_layout(visible, 200.0, 100.0, true);
+        assert_eq!(wide_svg_img.size, NSSize::new(720.0, 360.0));
+        assert_eq!(wide_svg_card, NSSize::new(744.0, 384.0));
+
+        // 24x24 small bitmap upscales at most 2x (48x48) centered in 120x120 minimum card.
+        let (tiny_card, tiny_img) =
+            super::compute_enlarged_image_layout(visible, 24.0, 24.0, false);
+        assert_eq!(tiny_img.size, NSSize::new(48.0, 48.0));
+        assert_eq!(tiny_card, NSSize::new(120.0, 120.0));
+        assert_eq!(tiny_img.origin, NSPoint::new(36.0, 36.0));
+
+        // 120x80 medium bitmap upscales 2x to 240x160 inside 264x184 card.
+        let (med_card, med_img) = super::compute_enlarged_image_layout(visible, 120.0, 80.0, false);
+        assert_eq!(med_img.size, NSSize::new(240.0, 160.0));
+        assert_eq!(med_card, NSSize::new(264.0, 184.0));
+
+        // 600x400 normal bitmap stays 1:1.
+        let (norm_card, norm_img) =
+            super::compute_enlarged_image_layout(visible, 600.0, 400.0, false);
+        assert_eq!(norm_img.size, NSSize::new(600.0, 400.0));
+        assert_eq!(norm_card, NSSize::new(624.0, 424.0));
+
+        // 4000x3000 huge photo clamps within 80% of visible screen (1152 x 688) preserving 4:3.
+        let (huge_card, huge_img) =
+            super::compute_enlarged_image_layout(visible, 4000.0, 3000.0, false);
+        assert!(huge_card.width <= visible.size.width * 0.80 + 0.5);
+        assert!(huge_card.height <= visible.size.height * 0.80 + 0.5);
+        assert_eq!(huge_img.size.height, 664.0);
+        assert!((huge_img.size.width / huge_img.size.height - (4.0 / 3.0)).abs() < 0.02);
+
+        // Ultra-wide 2400x120 clamps width to 80% and centers image inside 120pt min height card.
+        let (banner_card, banner_img) =
+            super::compute_enlarged_image_layout(visible, 2400.0, 120.0, false);
+        assert_eq!(banner_card.width, 1152.0);
+        assert_eq!(banner_card.height, 120.0);
+        assert_eq!(banner_img.size.width, 1128.0);
+        assert!(banner_img.origin.y > 12.0);
+    }
+
+    #[test]
+    fn enlarged_preview_origin_centers_rectangular_card_and_clamps() {
+        use super::{NSPoint, NSRect, NSSize};
+        let visible = NSRect::new(NSPoint::new(0.0, 40.0), NSSize::new(1440.0, 860.0));
+        let anchor = NSRect::new(NSPoint::new(500.0, 200.0), NSSize::new(700.0, 500.0));
+        let pos = super::compute_enlarged_preview_origin(
+            Some(anchor),
+            visible,
+            NSSize::new(800.0, 400.0),
+        );
+        assert_eq!(pos, NSPoint::new(450.0, 250.0));
+
+        let edge_anchor = NSRect::new(NSPoint::new(1100.0, 700.0), NSSize::new(400.0, 300.0));
+        let clamped = super::compute_enlarged_preview_origin(
+            Some(edge_anchor),
+            visible,
+            NSSize::new(800.0, 400.0),
+        );
+        assert_eq!(clamped.x, 1440.0 - 800.0 - 12.0);
+        assert_eq!(clamped.y, 40.0 + 860.0 - 400.0 - 12.0);
+    }
+
+    #[test]
+    fn logical_bitmap_dimensions_converts_retina_pixels_to_points() {
+        assert_eq!(
+            super::logical_bitmap_dimensions(800.0, 600.0, 2.0),
+            (400.0, 300.0)
+        );
+        assert_eq!(
+            super::logical_bitmap_dimensions(800.0, 600.0, 1.0),
+            (800.0, 600.0)
+        );
+        assert_eq!(
+            super::logical_bitmap_dimensions(800.0, 600.0, 0.0),
+            (800.0, 600.0)
+        );
+        assert_eq!(
+            super::logical_bitmap_dimensions(800.0, 600.0, f64::NAN),
+            (800.0, 600.0)
+        );
+    }
+
+    #[test]
+    fn excluded_regular_foreground_blocks_accessory_fallback() {
+        let make_app = |pid: i32, bundle: &str, is_regular: bool| super::AppSnapshot {
+            pid,
+            is_regular,
+            target: None,
+            bundle_id: Some(bundle.into()),
+            name: None,
+            bundle_path: None,
+            executable_path: None,
+        };
+        let excluded = |bundle: &str| bundle == "com.apple.Passwords";
+        let passwords = make_app(200, "com.apple.Passwords", true);
+        let safari = make_app(100, "com.apple.Safari", true);
+
+        // Excluded menu bar owner must return Excluded rather than falling through to older Safari.
+        assert!(matches!(
+            super::resolve_regular_foreground(
+                1,
+                Some(passwords.clone()),
+                Some(safari.clone()),
+                &excluded
+            ),
+            super::RegularForeground::Excluded
+        ));
+
+        // When menu bar owner is absent/non-regular, excluded last_regular must also return Excluded.
+        assert!(matches!(
+            super::resolve_regular_foreground(1, None, Some(passwords), &excluded),
+            super::RegularForeground::Excluded
+        ));
+
+        // Non-excluded menu bar owner wins over an older excluded last_regular.
+        match super::resolve_regular_foreground(
+            1,
+            Some(safari),
+            Some(make_app(200, "com.apple.Passwords", true)),
+            &excluded,
+        ) {
+            super::RegularForeground::Allowed(snap) => {
+                assert_eq!(snap.bundle_id.as_deref(), Some("com.apple.Safari"));
+            }
+            other => panic!("expected Allowed(Safari), got {other:?}"),
+        }
+
+        // Self PID is skipped cleanly.
+        assert!(matches!(
+            super::resolve_regular_foreground(
+                1,
+                Some(make_app(1, "dev.local.nami", true)),
+                None,
+                &excluded
+            ),
+            super::RegularForeground::Unavailable
+        ));
     }
 }

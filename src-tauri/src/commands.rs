@@ -2,7 +2,7 @@ use crate::{
     model::{OperationResult, WindowState},
     platform, windows, AppState,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{sync::atomic::Ordering, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
@@ -333,7 +333,7 @@ pub fn clipboard_details_select(
         return Err("invalid_argument".into());
     }
     let state = app.state::<AppState>();
-    {
+    let changed = {
         let mut regions = state.windows.lock().unwrap();
         if !regions.clipboard_visible
             || regions.records_editor_open
@@ -346,9 +346,67 @@ pub fn clipboard_details_select(
         } else if !regions.records_browsing {
             return Ok(());
         }
+        let changed = regions.clipboard_detail_id != record_id;
         regions.select_clipboard_detail(record_id);
+        changed
+    };
+    if changed {
+        state
+            .enlarged_preview_operation
+            .fetch_add(1, Ordering::SeqCst);
+        if platform::enlarged_qr_visible() {
+            let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
+        }
     }
     windows::emit_state(&app)
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForwardedClipboardKey {
+    pub event_type: String,
+    pub key: String,
+    pub code: String,
+    pub meta_key: bool,
+    pub ctrl_key: bool,
+    pub alt_key: bool,
+    pub shift_key: bool,
+    pub repeat: bool,
+    pub focus_clipboard: bool,
+}
+
+#[tauri::command]
+pub fn clipboard_key_forward(
+    window: Webview,
+    app: AppHandle,
+    event: ForwardedClipboardKey,
+) -> Result<(), String> {
+    authorize(&window, &["translation"])?;
+    if !matches!(event.event_type.as_str(), "keydown" | "keyup")
+        || event.key.is_empty()
+        || event.key.len() > 32
+        || event.code.len() > 32
+    {
+        return Err("invalid_argument".into());
+    }
+    let state = app.state::<AppState>();
+    {
+        let regions = state.windows.lock().unwrap();
+        if !regions.clipboard_visible
+            || regions.standalone_translation_visible
+            || regions.records_editor_open
+        {
+            return Ok(());
+        }
+    }
+    let Some(view) = app.get_webview("clipboard") else {
+        return Ok(());
+    };
+    if event.focus_clipboard {
+        windows::focus_records(&app)?;
+    }
+    view.emit("clipboard_key_forwarded", &event)
+        .map_err(|_| "event_emit".into())
 }
 
 #[tauri::command]
@@ -1994,6 +2052,25 @@ pub async fn clipboard_record_detail(
                     platform::file_icon_data_url(&entry.path, entry.exists, entry.is_dir);
             }
         }
+        if let Some(source) = detail.source_app.as_mut().and_then(|v| v.as_object_mut()) {
+            let missing_icon = source
+                .get("iconDataUrl")
+                .and_then(|v| v.as_str())
+                .is_none_or(|url| url.trim().is_empty());
+            if missing_icon {
+                if let Some(bundle_id) = source
+                    .get("bundleId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty() && *id != "dev.local.nami")
+                    .map(str::to_owned)
+                {
+                    if let Some(icon) = platform::application_icon_data_url(&bundle_id) {
+                        source.insert("iconDataUrl".into(), serde_json::Value::String(icon));
+                    }
+                }
+            }
+        }
         Ok::<_, String>((detail, updated_dirs))
     })
     .await
@@ -2071,6 +2148,105 @@ pub async fn clipboard_image_qr_codes(
         return Ok(Vec::new());
     }
     crate::clipboard_text::detail_qr_codes(&app, record_id).await
+}
+
+const ENLARGED_IMAGE_MAX_PIXELS: u32 = 2560;
+
+#[derive(Clone, Debug)]
+struct EnlargedPreviewTicket {
+    op: u64,
+    session: u64,
+    record_id: Option<String>,
+    allow_ocr: bool,
+}
+
+fn begin_enlarged_preview_ticket(
+    app: &AppHandle,
+    expected_record_id: Option<&str>,
+    allow_ocr: bool,
+) -> Option<EnlargedPreviewTicket> {
+    let state = app.state::<AppState>();
+    let op = state
+        .enlarged_preview_operation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let regions = state.windows.lock().unwrap();
+    if !regions.clipboard_visible
+        || !regions.clipboard_detail_visible
+        || regions.standalone_translation_visible
+        || (!allow_ocr && regions.clipboard_detail_ocr)
+    {
+        return None;
+    }
+    if let Some(expected) = expected_record_id {
+        if regions.clipboard_detail_id.as_deref() != Some(expected) {
+            return None;
+        }
+    }
+    Some(EnlargedPreviewTicket {
+        op,
+        session: regions.records_session,
+        record_id: expected_record_id
+            .map(str::to_owned)
+            .or_else(|| regions.clipboard_detail_id.clone()),
+        allow_ocr,
+    })
+}
+
+fn is_enlarged_preview_ticket_current(app: &AppHandle, ticket: &EnlargedPreviewTicket) -> bool {
+    let state = app.state::<AppState>();
+    if state.enlarged_preview_operation.load(Ordering::SeqCst) != ticket.op {
+        return false;
+    }
+    let regions = state.windows.lock().unwrap();
+    regions.clipboard_visible
+        && regions.clipboard_detail_visible
+        && !regions.standalone_translation_visible
+        && regions.records_session == ticket.session
+        && regions.clipboard_detail_id == ticket.record_id
+        && (ticket.allow_ocr || !regions.clipboard_detail_ocr)
+}
+
+fn should_blur_host_on_enlarged_dismiss(
+    clicked_outside: bool,
+    pinned: bool,
+    host_is_key: bool,
+) -> bool {
+    clicked_outside && !pinned && !host_is_key
+}
+
+fn enlarged_preview_dismiss_callback(app: AppHandle) -> impl Fn(bool) + Send + Sync + 'static {
+    move |clicked_outside| {
+        if !clicked_outside {
+            if let Some(win) = app.get_window("translation") {
+                let _ = win.set_focus();
+            }
+            if let Some(view) = app.get_webview("translation") {
+                let _ = view.set_focus();
+            }
+            return;
+        }
+        let app_for_main = app.clone();
+        // Defer strictly to the next main-queue turn so AppKit finishes transitioning
+        // key window (resignKeyWindow -> becomeKeyWindow / applicationDidResignActive)
+        // before we inspect whether Nami's own main window received focus.
+        platform::defer_on_main(move || {
+            if platform::enlarged_qr_visible() {
+                return;
+            }
+            let state = app_for_main.state::<AppState>();
+            let pinned = state.windows.lock().unwrap().clipboard_pinned;
+            let host_is_key = platform::app_is_active()
+                && app_for_main
+                    .get_window("translation")
+                    .and_then(|win| win.is_focused().ok())
+                    .unwrap_or(false);
+            if should_blur_host_on_enlarged_dismiss(true, pinned, host_is_key) {
+                state.windows.lock().unwrap().blur();
+                let _ = windows::apply_translation(&app_for_main);
+            }
+        });
+    }
 }
 
 #[tauri::command]
@@ -2192,31 +2368,121 @@ pub async fn clipboard_qr_enlarge(
     if !platform::capabilities().native_chrome {
         return Err("platform_unavailable".into());
     }
+    let Some(ticket) = begin_enlarged_preview_ticket(&app, None, true) else {
+        return Ok(());
+    };
     let png = tauri::async_runtime::spawn_blocking(move || {
         crate::qr_image::render_qr_png(size, &modules, 960)
     })
     .await
     .map_err(|_| "qr_enlarge_failed")??;
     let host_window = window.window();
-    let dismiss_app = app.clone();
-    on_main(&app, move |_| {
-        platform::show_enlarged_qr(&png, size, Some(&host_window), move |clicked_outside| {
-            if !clicked_outside {
-                if let Some(win) = dismiss_app.get_window("translation") {
-                    let _ = win.set_focus();
-                }
-                return;
-            }
-            let app = dismiss_app.clone();
-            let _ = dismiss_app.run_on_main_thread(move || {
-                let state = app.state::<AppState>();
-                let pinned = state.windows.lock().unwrap().clipboard_pinned;
-                if !pinned {
-                    state.windows.lock().unwrap().blur();
-                    let _ = windows::apply_translation(&app);
-                }
-            });
-        })
+    let dismiss = enlarged_preview_dismiss_callback(app.clone());
+    on_main(&app, move |app| {
+        if !is_enlarged_preview_ticket_current(&app, &ticket) {
+            return Ok(());
+        }
+        platform::show_enlarged_qr(&png, size, Some(&host_window), dismiss)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn clipboard_image_enlarge(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+) -> Result<(), String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    if !platform::capabilities().native_chrome {
+        return Err("platform_unavailable".into());
+    }
+    if record_id.is_empty() || record_id.len() > 160 {
+        return Err("invalid_argument".into());
+    }
+    let Some(ticket) = begin_enlarged_preview_ticket(&app, Some(&record_id), false) else {
+        return Ok(());
+    };
+    let decoded =
+        crate::media::load_enlarged_image(&app, record_id, ENLARGED_IMAGE_MAX_PIXELS).await?;
+    let options = platform::EnlargedImageOptions {
+        natural_width: f64::from(decoded.pixel_width),
+        natural_height: f64::from(decoded.pixel_height),
+        vector: false,
+        backdrop: if decoded.has_transparency {
+            platform::EnlargedPreviewBackdrop::Checkerboard
+        } else {
+            platform::EnlargedPreviewBackdrop::AdaptiveNeutral
+        },
+        scaling: platform::EnlargedPreviewScaling::Smooth,
+    };
+    let host_window = window.window();
+    let dismiss = enlarged_preview_dismiss_callback(app.clone());
+    on_main(&app, move |app| {
+        if !is_enlarged_preview_ticket_current(&app, &ticket) {
+            return Ok(());
+        }
+        platform::show_enlarged_image(&decoded.png_bytes, options, Some(&host_window), dismiss)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn clipboard_data_image_enlarge(
+    window: Webview,
+    app: AppHandle,
+    image_base64: String,
+    natural_width: Option<u32>,
+    natural_height: Option<u32>,
+    vector: bool,
+) -> Result<(), String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    if !platform::capabilities().native_chrome {
+        return Err("platform_unavailable".into());
+    }
+    if image_base64.is_empty() {
+        return Err("invalid_argument".into());
+    }
+    let Some(ticket) = begin_enlarged_preview_ticket(&app, None, false) else {
+        return Ok(());
+    };
+    let decoded = tauri::async_runtime::spawn_blocking(move || {
+        let bytes =
+            crate::media::decode_base64_bounded(&image_base64, nami::clipboard::MAX_IMAGE_BYTES)
+                .ok_or("invalid_argument")?;
+        if bytes.is_empty() {
+            return Err("invalid_argument".to_owned());
+        }
+        platform::clipboard_image_enlarge_from_bytes(&bytes, ENLARGED_IMAGE_MAX_PIXELS)
+            .map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "image_enlarge_failed")??;
+    let (logical_w, logical_h) = match (vector, natural_width, natural_height) {
+        (true, Some(w), Some(h)) if w > 0 && h > 0 => (f64::from(w), f64::from(h)),
+        _ => (
+            f64::from(decoded.pixel_width),
+            f64::from(decoded.pixel_height),
+        ),
+    };
+    let options = platform::EnlargedImageOptions {
+        natural_width: logical_w,
+        natural_height: logical_h,
+        vector,
+        backdrop: if decoded.has_transparency {
+            platform::EnlargedPreviewBackdrop::Checkerboard
+        } else {
+            platform::EnlargedPreviewBackdrop::AdaptiveNeutral
+        },
+        scaling: platform::EnlargedPreviewScaling::Smooth,
+    };
+    let host_window = window.window();
+    let dismiss = enlarged_preview_dismiss_callback(app.clone());
+    on_main(&app, move |app| {
+        if !is_enlarged_preview_ticket_current(&app, &ticket) {
+            return Ok(());
+        }
+        platform::show_enlarged_image(&decoded.png_bytes, options, Some(&host_window), dismiss)
     })
     .await?
 }
@@ -2226,12 +2492,19 @@ pub async fn clipboard_text_copy(
     window: Webview,
     app: AppHandle,
     text: String,
+    source_record_id: Option<String>,
 ) -> Result<(), String> {
     authorize(&window, &["clipboard", "translation"])?;
     if !platform::capabilities().clipboard_write {
         return Err("platform_unavailable".into());
     }
     if text.is_empty() || text.contains('\0') || text.len() > nami::clipboard::MAX_TEXT_BYTES {
+        return Err("invalid_argument".into());
+    }
+    if source_record_id
+        .as_deref()
+        .is_some_and(|id| id.is_empty() || id.len() > 160)
+    {
         return Err("invalid_argument".into());
     }
     let state = app.state::<AppState>();
@@ -2247,7 +2520,13 @@ pub async fn clipboard_text_copy(
     })
     .await??;
     match crate::clipboard_runtime::database(&app, move |database| {
-        database.clipboard_insert_text_copy(text).map(|_| ())
+        let inherited_source = source_record_id
+            .as_deref()
+            .and_then(|id| database.clipboard_record(id).ok())
+            .and_then(|record| record.source_app);
+        database
+            .clipboard_insert_text_copy_with_source(text, inherited_source)
+            .map(|_| ())
     })
     .await
     {
@@ -2356,6 +2635,14 @@ pub async fn clipboard_record_process(
     action: String,
 ) -> Result<(), String> {
     authorize(&window, &["clipboard", "translation"])?;
+    if action == "ocr" {
+        app.state::<AppState>()
+            .enlarged_preview_operation
+            .fetch_add(1, Ordering::SeqCst);
+        if platform::enlarged_qr_visible() {
+            let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
+        }
+    }
     crate::clipboard_text::process(&app, record_id, action).await
 }
 
@@ -3021,5 +3308,21 @@ mod tests {
             vec![Some("edge_down".into()), Some("edge_down".into())]
         );
         assert_eq!(batch.engines, vec!["edge", "edge"]);
+    }
+
+    #[test]
+    fn enlarged_preview_dismiss_only_blurs_when_outside_unpinned_and_host_not_key() {
+        assert!(!super::should_blur_host_on_enlarged_dismiss(
+            false, false, false
+        ));
+        assert!(!super::should_blur_host_on_enlarged_dismiss(
+            true, true, false
+        ));
+        assert!(!super::should_blur_host_on_enlarged_dismiss(
+            true, false, true
+        ));
+        assert!(super::should_blur_host_on_enlarged_dismiss(
+            true, false, false
+        ));
     }
 }
