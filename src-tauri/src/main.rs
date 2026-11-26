@@ -84,6 +84,8 @@ pub struct AppState {
     tray_disk_revision: AtomicU64,
     tray_disk_refresh_generation: AtomicU64,
     pending_settings_page: Mutex<Option<String>>,
+    settings_closing: AtomicBool,
+    settings_close_generation: AtomicU64,
     clipboard_recording_types: Mutex<RecordingTypes>,
     clipboard_shortcut: Mutex<ClipboardShortcut>,
     clipboard_version: AtomicI64,
@@ -155,6 +157,8 @@ impl Default for AppState {
             tray_disk_revision: AtomicU64::new(u64::MAX),
             tray_disk_refresh_generation: AtomicU64::new(0),
             pending_settings_page: Mutex::new(None),
+            settings_closing: AtomicBool::new(false),
+            settings_close_generation: AtomicU64::new(0),
             clipboard_recording_types: Mutex::new(RecordingTypes::default()),
             clipboard_shortcut: Mutex::new(ClipboardShortcut {
                 binding: Some(shortcuts::clipboard_binding()),
@@ -473,6 +477,7 @@ fn main() {
             commands::selection_present,
             commands::window_show,
             commands::window_hide,
+            commands::settings_close_complete,
             commands::window_pin,
             commands::records_details_toggle,
             commands::clipboard_details_select,
@@ -752,11 +757,7 @@ fn main() {
                                 .push(code);
                         }
                     } else if id == "settings" {
-                        *app.state::<AppState>()
-                            .pending_settings_page
-                            .lock()
-                            .unwrap() = None;
-                        if let Err(code) = windows::show(app, id) {
+                        if let Err(code) = records_runtime::open_settings_window(app) {
                             app.state::<AppState>()
                                 .shortcut_errors
                                 .lock()

@@ -91,6 +91,9 @@ fn file_paths_payload(
     {
         return Err("storage_corrupt".into());
     }
+    if paths.iter().any(|path| !Path::new(path).exists()) {
+        return Err("clipboard_file_missing".into());
+    }
     Ok(platform::ClipboardPayload::Text(paths.join("\n")))
 }
 
@@ -125,7 +128,11 @@ pub(crate) async fn payload(
             return Ok(platform::ClipboardPayload::Text(record.text));
         }
         PayloadMode::FilePaths => {
-            return file_paths_payload(&record, files.as_ref());
+            return tauri::async_runtime::spawn_blocking(move || {
+                file_paths_payload(&record, files.as_ref())
+            })
+            .await
+            .map_err(|_| "storage_worker")?;
         }
         PayloadMode::PlainText => return Err("invalid_argument".into()),
         _ => (),
@@ -1957,10 +1964,17 @@ mod tests {
 
     #[test]
     fn file_paths_payload_supports_files_and_local_image_representations_only() {
-        let root = std::env::temp_dir();
-        let photo = root.join("photo.png").to_string_lossy().into_owned();
-        let first = root.join("a.txt").to_string_lossy().into_owned();
-        let second = root.join("b.txt").to_string_lossy().into_owned();
+        let root = std::env::temp_dir().join(format!("nami-paths-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let photo_path = root.join("photo.png");
+        let first_path = root.join("a.txt");
+        let second_path = root.join("b.txt");
+        std::fs::write(&photo_path, b"png").unwrap();
+        std::fs::write(&first_path, b"a").unwrap();
+        std::fs::write(&second_path, b"b").unwrap();
+        let photo = photo_path.to_string_lossy().into_owned();
+        let first = first_path.to_string_lossy().into_owned();
+        let second = second_path.to_string_lossy().into_owned();
         let local_image = ClipboardRecord {
             id: "local-img".into(),
             kind: "image".into(),
@@ -1997,12 +2011,23 @@ mod tests {
             kind: "files".into(),
             text: serde_json::to_string(&[&first, &second]).unwrap(),
             image_path: None,
-            ..local_image
+            ..local_image.clone()
         };
         assert_eq!(
             file_paths_payload(&files_record, None).unwrap(),
             platform::ClipboardPayload::Text(format!("{first}\n{second}"))
         );
+        std::fs::remove_file(&second_path).unwrap();
+        assert_eq!(
+            file_paths_payload(&files_record, None).unwrap_err(),
+            "clipboard_file_missing"
+        );
+        std::fs::remove_file(&photo_path).unwrap();
+        assert_eq!(
+            file_paths_payload(&local_image, Some(&representation)).unwrap_err(),
+            "clipboard_file_missing"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

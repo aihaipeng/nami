@@ -42,6 +42,10 @@ pub(crate) fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     if defer_navigation(app, "settings")? {
         return Ok(());
     }
+    *app.state::<AppState>()
+        .pending_settings_page
+        .lock()
+        .unwrap() = None;
     windows::show(app, "settings")
 }
 
@@ -76,6 +80,8 @@ pub(crate) fn resolve_navigation(app: &AppHandle, proceed: bool) -> Result<(), S
             state.selection.lock().unwrap().take();
             state.selection_presentation.lock().unwrap().take();
             state.selection_target.lock().unwrap().take();
+        } else if action == Some("settings") {
+            state.pending_settings_page.lock().unwrap().take();
         }
         return Ok(());
     }
@@ -87,6 +93,13 @@ pub(crate) fn resolve_navigation(app: &AppHandle, proceed: bool) -> Result<(), S
     }
     match action {
         Some("close:records") => dismiss_records_window(app, "translation"),
+        Some("settings") => {
+            if state.pending_settings_page.lock().unwrap().as_deref() == Some("storage") {
+                crate::tray_menu::finish_open_storage_settings(app)
+            } else {
+                windows::resume_navigation(app, "settings")
+            }
+        }
         Some(target) => {
             if target == "translation" && paste_target.is_none() {
                 if state.selection.lock().unwrap().is_some() {

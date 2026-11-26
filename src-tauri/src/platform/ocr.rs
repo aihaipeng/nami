@@ -489,6 +489,76 @@ fn validate_dimensions(width: i64, height: i64, depth: i64) -> Result<(), String
     Ok(())
 }
 
+#[cfg(all(
+    any(test, feature = "ui-tests"),
+    target_os = "macos",
+    not(feature = "portable-ui")
+))]
+pub fn synthetic_qr_png(payload: &str) -> Vec<u8> {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::{ns_string, NSData};
+    unsafe {
+        let filter: Retained<AnyObject> =
+            msg_send![class!(CIFilter), filterWithName: ns_string!("CIQRCodeGenerator")];
+        let data = NSData::with_bytes(payload.as_bytes());
+        let _: () = msg_send![&*filter, setValue: &*data, forKey: ns_string!("inputMessage")];
+        let _: () = msg_send![
+            &*filter,
+            setValue: ns_string!("M"),
+            forKey: ns_string!("inputCorrectionLevel")
+        ];
+        let output: Retained<AnyObject> = msg_send![&*filter, outputImage];
+        let scale_filter: Retained<AnyObject> =
+            msg_send![class!(CIFilter), filterWithName: ns_string!("CILanczosScaleTransform")];
+        let _: () = msg_send![&*scale_filter, setValue: &*output, forKey: ns_string!("inputImage")];
+        let scale: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithDouble: 8.0f64];
+        let _: () = msg_send![&*scale_filter, setValue: &*scale, forKey: ns_string!("inputScale")];
+        let scaled: Retained<AnyObject> = msg_send![&*scale_filter, outputImage];
+        let rep: Retained<AnyObject> = msg_send![
+            msg_send![class!(NSCIImageRep), alloc],
+            initWithCIImage: &*scaled
+        ];
+        let width: isize = msg_send![&*rep, pixelsWide];
+        let height: isize = msg_send![&*rep, pixelsHigh];
+        let pad = 32usize;
+        let total_w = (width.max(1) as usize) + pad * 2;
+        let total_h = (height.max(1) as usize) + pad * 2;
+        let pixel_bytes = total_w * total_h * 3;
+        let mut bmp = vec![255u8; 54 + pixel_bytes];
+        bmp[..54].fill(0);
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&((54 + pixel_bytes) as u32).to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&(total_w as i32).to_le_bytes());
+        bmp[22..26].copy_from_slice(&(total_h as i32).to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&24u16.to_le_bytes());
+        bmp[34..38].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+        let bmp_data = NSData::with_bytes(&bmp);
+        let bitmap: Retained<AnyObject> =
+            msg_send![class!(NSBitmapImageRep), imageRepWithData: &*bmp_data];
+        let context: Retained<AnyObject> = msg_send![
+            class!(NSGraphicsContext),
+            graphicsContextWithBitmapImageRep: &*bitmap
+        ];
+        let _: () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
+        let _: () = msg_send![class!(NSGraphicsContext), setCurrentContext: &*context];
+        let _: bool = msg_send![
+            &*rep,
+            drawAtPoint: objc2_foundation::NSPoint::new(pad as f64, pad as f64)
+        ];
+        let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
+        let properties: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+        let png: Retained<NSData> = msg_send![
+            &*bitmap,
+            representationUsingType: 4usize,
+            properties: &*properties
+        ];
+        png.to_vec()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,74 +694,6 @@ mod tests {
         assert_eq!(status, 1);
         assert_eq!(std::str::from_utf8(&body).unwrap(), "ocr_invalid_image");
         assert!(worker::read_frame(&mut out, 1024).unwrap().is_none());
-    }
-
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-    fn synthetic_qr_png(payload: &str) -> Vec<u8> {
-        use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-        use objc2_foundation::{ns_string, NSData};
-        unsafe {
-            let filter: Retained<AnyObject> =
-                msg_send![class!(CIFilter), filterWithName: ns_string!("CIQRCodeGenerator")];
-            let data = NSData::with_bytes(payload.as_bytes());
-            let _: () = msg_send![&*filter, setValue: &*data, forKey: ns_string!("inputMessage")];
-            let _: () = msg_send![
-                &*filter,
-                setValue: ns_string!("M"),
-                forKey: ns_string!("inputCorrectionLevel")
-            ];
-            let output: Retained<AnyObject> = msg_send![&*filter, outputImage];
-            let scale_filter: Retained<AnyObject> =
-                msg_send![class!(CIFilter), filterWithName: ns_string!("CILanczosScaleTransform")];
-            let _: () =
-                msg_send![&*scale_filter, setValue: &*output, forKey: ns_string!("inputImage")];
-            let scale: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithDouble: 8.0f64];
-            let _: () =
-                msg_send![&*scale_filter, setValue: &*scale, forKey: ns_string!("inputScale")];
-            let scaled: Retained<AnyObject> = msg_send![&*scale_filter, outputImage];
-            let rep: Retained<AnyObject> = msg_send![
-                msg_send![class!(NSCIImageRep), alloc],
-                initWithCIImage: &*scaled
-            ];
-            let width: isize = msg_send![&*rep, pixelsWide];
-            let height: isize = msg_send![&*rep, pixelsHigh];
-            let pad = 32usize;
-            let total_w = (width.max(1) as usize) + pad * 2;
-            let total_h = (height.max(1) as usize) + pad * 2;
-            let pixel_bytes = total_w * total_h * 3;
-            let mut bmp = vec![255u8; 54 + pixel_bytes];
-            bmp[..54].fill(0);
-            bmp[..2].copy_from_slice(b"BM");
-            bmp[2..6].copy_from_slice(&((54 + pixel_bytes) as u32).to_le_bytes());
-            bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
-            bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
-            bmp[18..22].copy_from_slice(&(total_w as i32).to_le_bytes());
-            bmp[22..26].copy_from_slice(&(total_h as i32).to_le_bytes());
-            bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
-            bmp[28..30].copy_from_slice(&24u16.to_le_bytes());
-            bmp[34..38].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
-            let bmp_data = NSData::with_bytes(&bmp);
-            let bitmap: Retained<AnyObject> =
-                msg_send![class!(NSBitmapImageRep), imageRepWithData: &*bmp_data];
-            let context: Retained<AnyObject> = msg_send![
-                class!(NSGraphicsContext),
-                graphicsContextWithBitmapImageRep: &*bitmap
-            ];
-            let _: () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
-            let _: () = msg_send![class!(NSGraphicsContext), setCurrentContext: &*context];
-            let _: bool = msg_send![
-                &*rep,
-                drawAtPoint: objc2_foundation::NSPoint::new(pad as f64, pad as f64)
-            ];
-            let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
-            let properties: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
-            let png: Retained<NSData> = msg_send![
-                &*bitmap,
-                representationUsingType: 4usize,
-                properties: &*properties
-            ];
-            png.to_vec()
-        }
     }
 
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]

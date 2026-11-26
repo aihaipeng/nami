@@ -2589,6 +2589,7 @@ pub(crate) fn pick_backup_open_path(
 
 pub(crate) fn pick_excluded_app(
     window: &tauri::Window,
+    zh: bool,
     complete: impl FnOnce(Result<Option<crate::clipboard_preferences::ExcludedApp>, String>) + 'static,
 ) -> Result<(), String> {
     use std::cell::Cell;
@@ -2611,8 +2612,19 @@ pub(crate) fn pick_excluded_app(
         let _: () = msg_send![&*panel, setAllowedContentTypes: &*types];
         let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
         let _: () = msg_send![&*panel, setTreatsFilePackagesAsDirectories: false];
-        let _: () = msg_send![&*panel, setMessage: ns_string!("Choose an application to exclude from clipboard recording.")];
-        let _: () = msg_send![&*panel, setPrompt: ns_string!("Exclude")];
+        let (message, prompt) = if zh {
+            (
+                ns_string!("选择要从剪贴板记录中排除的应用。"),
+                ns_string!("排除"),
+            )
+        } else {
+            (
+                ns_string!("Choose an application to exclude from clipboard recording."),
+                ns_string!("Exclude"),
+            )
+        };
+        let _: () = msg_send![&*panel, setMessage: message];
+        let _: () = msg_send![&*panel, setPrompt: prompt];
         let result_panel = panel.clone();
         let complete = Cell::new(Some(complete));
         let finish = RcBlock::new(move |response: isize| {

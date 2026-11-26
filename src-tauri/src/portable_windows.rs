@@ -16,6 +16,21 @@ pub fn prewarm_records(app: &AppHandle) -> Result<(), String> {
     create(app, "translation").map(|_| ())
 }
 
+pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
+    let locale = app.state::<AppState>().locale.lock().unwrap().clone();
+    if crate::tray_menu::is_zh_locale(&locale) {
+        "Nami · 设置"
+    } else {
+        "Nami · Settings"
+    }
+}
+
+pub fn sync_settings_title(app: &AppHandle) {
+    if let Some(window) = app.get_window("settings") {
+        let _ = window.set_title(settings_title(app));
+    }
+}
+
 fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     if label == "clipboard" {
         return create(app, "translation");
@@ -30,7 +45,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     };
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(if label == "settings" {
-            "Nami · Settings"
+            settings_title(app)
         } else {
             "Nami"
         })
@@ -49,26 +64,20 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     window.on_window_event(move |event| {
         let result = match event {
             WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
                 if label != "settings" {
-                    api.prevent_close();
                     hide(&handle, &label)
                 } else {
-                    if handle
-                        .state::<AppState>()
-                        .shortcuts_suspended
-                        .swap(false, Ordering::SeqCst)
-                    {
-                        crate::sync_global_shortcuts(&handle);
-                    }
-                    Ok(())
+                    request_settings_close(&handle)
                 }
             }
             WindowEvent::Destroyed if label == "settings" => {
-                if handle
-                    .state::<AppState>()
-                    .shortcuts_suspended
-                    .swap(false, Ordering::SeqCst)
-                {
+                let state = handle.state::<AppState>();
+                state
+                    .settings_close_generation
+                    .fetch_add(1, Ordering::SeqCst);
+                state.settings_closing.store(false, Ordering::SeqCst);
+                if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                     crate::sync_global_shortcuts(&handle);
                 }
                 Ok(())
@@ -440,11 +449,12 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
             apply_translation(app)
         }
         "settings" => {
-            if app
-                .state::<AppState>()
-                .shortcuts_suspended
-                .swap(false, Ordering::SeqCst)
-            {
+            let state = app.state::<AppState>();
+            state
+                .settings_close_generation
+                .fetch_add(1, Ordering::SeqCst);
+            state.settings_closing.store(false, Ordering::SeqCst);
+            if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(app);
             }
             if let Some(window) = app.get_window("settings") {
@@ -454,6 +464,40 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
         }
         _ => Err("invalid_argument".into()),
     }
+}
+
+pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
+    if app.get_window("settings").is_none() {
+        return Ok(());
+    }
+    let state = app.state::<AppState>();
+    if state.settings_closing.swap(true, Ordering::SeqCst) {
+        return hide(app, "settings");
+    }
+    let generation = state
+        .settings_close_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let Some(view) = app.get_webview("settings") else {
+        return hide(app, "settings");
+    };
+    if view.emit("settings_before_close", ()).is_err() {
+        return hide(app, "settings");
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let state = handle.state::<AppState>();
+        if state.settings_close_generation.load(Ordering::SeqCst) == generation
+            && state.settings_closing.swap(false, Ordering::SeqCst)
+        {
+            let close_app = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let _ = hide(&close_app, "settings");
+            });
+        }
+    });
+    Ok(())
 }
 
 #[cfg(test)]

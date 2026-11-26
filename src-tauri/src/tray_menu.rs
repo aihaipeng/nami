@@ -476,11 +476,29 @@ pub(crate) fn refresh_disk_usage(app: &AppHandle, debounce_ms: u64) {
 }
 
 pub(crate) fn open_storage_settings(app: &AppHandle) -> Result<(), String> {
+    *app.state::<AppState>()
+        .pending_settings_page
+        .lock()
+        .unwrap() = Some("storage".to_owned());
+    if crate::records_runtime::defer_navigation(app, "settings")? {
+        return Ok(());
+    }
+    finish_open_storage_settings(app)
+}
+
+pub(crate) fn finish_open_storage_settings(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    *state.pending_settings_page.lock().unwrap() = Some("storage".to_owned());
-    crate::windows::show(app, "settings")?;
-    if let Some(view) = app.get_webview("settings") {
-        let _ = view.emit("settings_page_requested", "storage");
+    let already_open = app.get_window("settings").is_some();
+    if already_open {
+        *state.pending_settings_page.lock().unwrap() = None;
+    } else {
+        *state.pending_settings_page.lock().unwrap() = Some("storage".to_owned());
+    }
+    crate::windows::resume_navigation(app, "settings")?;
+    if already_open {
+        if let Some(view) = app.get_webview("settings") {
+            let _ = view.emit("settings_page_requested", "storage");
+        }
     }
     let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
     if state.tray_disk_revision.load(Ordering::SeqCst) != current_rev
