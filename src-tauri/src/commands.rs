@@ -391,6 +391,11 @@ pub fn records_editor_set(
     let state = app.state::<AppState>();
     state.records_dirty.store(dirty, Ordering::SeqCst);
     if let Some(open) = open {
+        *state.records_editor_view.lock().unwrap() = if open {
+            Some(window.label().to_owned())
+        } else {
+            None
+        };
         let mut regions = state.windows.lock().unwrap();
         if regions.records_editor_open != open {
             regions.records_editor_open = open;

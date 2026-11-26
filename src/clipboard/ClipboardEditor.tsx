@@ -6,7 +6,7 @@ import { ActivityBeam } from '../shared/ActivityBeam';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 
 interface Detail { title: string; text: string; kind: 'text' | 'image' | 'files' }
-export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, saveTitle }: { recordId: string; saveTitle?: (title: string) => Promise<boolean>; onClose: () => void; onReturnFocus: () => void; onSaved?: (detail: Detail) => void }) {
+export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, saveTitle, portalTarget }: { recordId: string; saveTitle?: (title: string) => Promise<boolean>; onClose: () => void; onReturnFocus: () => void; onSaved?: (detail: Detail) => void; portalTarget?: Element | null }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [title, setTitle] = useState('');
   const [text, setText] = useState('');
@@ -90,7 +90,9 @@ export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, sav
   }
   const nonEditable = detail !== null && detail.kind !== 'text';
   const content = nonEditable ? 'Non-editable content' : text;
-  return createPortal(<div className={`clipboard-editor-layer${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onPointerDown={(event) => { if (event.target === event.currentTarget && !navigation) close(); }}>
+  const target = portalTarget ?? document.body;
+  const scoped = target !== document.body;
+  return createPortal(<div className={`clipboard-editor-layer${scoped ? ' scoped' : ''}${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onPointerDown={(event) => { if (event.target === event.currentTarget && !navigation) close(); }}>
     <form ref={card} className="floating-panel clipboard-editor" role="dialog" aria-modal="true" aria-label="Note" tabIndex={-1}
       onSubmit={(event) => { event.preventDefault(); if (!navigation) void save(); }} onKeyDown={(event) => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -121,5 +123,5 @@ export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, sav
       </div>}
       <ActionTooltipHost />
     </form>
-  </div>, document.body);
+  </div>, target);
 }

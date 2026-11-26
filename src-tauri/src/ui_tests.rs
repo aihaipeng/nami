@@ -8116,13 +8116,21 @@ return {{ready:true,deleteAvailableWith:{action:?}}};
             app,
             r#"document.querySelector('.clipboard-detail [aria-label="Note"]').click();return true;"#,
         )?;
-        wait_records(
+        let detail_editor = wait_dom(
             app,
-            r#"const editor=document.querySelector('.clipboard-editor');return {ready:!!editor&&!editor.querySelector('input').disabled};"#,
+            r#"const slot=document.querySelector('.clipboard-detail-slot'),layer=slot?.querySelector('.clipboard-editor-layer'),editor=layer?.querySelector('.clipboard-editor'),detail=document.querySelector('.clipboard-detail');if(!editor||editor.querySelector('input').disabled)return {ready:false};const slotRect=slot.getBoundingClientRect(),cardRect=editor.getBoundingClientRect();return {ready:true,scoped:layer.classList.contains('scoped'),detailInert:detail?.inert===true,insideSlot:cardRect.left>=slotRect.left&&cardRect.right<=slotRect.right&&cardRect.top>=slotRect.top&&cardRect.bottom<=slotRect.bottom,centerDelta:Math.abs((cardRect.left+cardRect.width/2)-(slotRect.left+slotRect.width/2))};"#,
         )?;
-        samples.push(wait_dom(
+        if detail_editor["scoped"] != true
+            || detail_editor["detailInert"] != true
+            || detail_editor["insideSlot"] != true
+            || detail_editor["centerDelta"].as_f64().unwrap_or(99.0) > 1.5
+        {
+            return Err(format!("detail note editor placement: {detail_editor}"));
+        }
+        samples.push(detail_editor);
+        samples.push(wait_records(
             app,
-            r#"return {ready:document.querySelector('.clipboard-detail')?.inert===true};"#,
+            "return {ready:document.querySelector('.clipboard-panel')?.inert===true};",
         )?);
         if !app
             .state::<AppState>()
@@ -8133,18 +8141,17 @@ return {{ready:true,deleteAvailableWith:{action:?}}};
         {
             return Err("detail note did not mark the shared editor open".into());
         }
-        evaluate_view_dom(
+        evaluate_dom(
             app,
-            "clipboard",
-            r#"document.querySelector('.clipboard-editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true;"#,
+            r#"document.querySelector('.clipboard-detail-slot .clipboard-editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true;"#,
         )?;
-        wait_records(
+        wait_dom(
             app,
-            "return {ready:!document.querySelector('.clipboard-editor')};",
+            "return {ready:!document.querySelector('.clipboard-detail-slot .clipboard-editor')};",
         )?;
         samples.push(wait_dom(
             app,
-            "return {ready:document.querySelector('.clipboard-detail')?.inert===false};",
+            "const detail=document.querySelector('.clipboard-detail'),note=detail?.querySelector('[data-action=\"note\"] button');return {ready:detail?.inert===false&&document.activeElement===note};",
         )?);
         if app
             .state::<AppState>()
@@ -8155,11 +8162,9 @@ return {{ready:true,deleteAvailableWith:{action:?}}};
         {
             return Err("closing detail note left the shared editor open".into());
         }
-        // Closing the editor restores row focus in the list WebView. Its DOM disappearing
-        // (or the right WebView releasing inert) alone does not settle that handoff.
         wait_records(
             app,
-            r#"const panel=document.querySelector('.clipboard-panel'),focus=document.activeElement?.closest('[data-record-id]')?.dataset.recordId,selected=panel?.querySelector('.history-row.selected')?.dataset.recordId;return {ready:focus==='detail-first'&&selected===focus,focus,selected};"#,
+            "return {ready:document.querySelector('.clipboard-panel')?.inert===false};",
         )?;
         let before_entry = app
             .state::<AppState>()
@@ -8266,13 +8271,9 @@ return {{ready:true,deleteAvailableWith:{action:?}}};
             app,
             r#"document.querySelector('.clipboard-detail [aria-label="Note"]').click();return true;"#,
         )?;
-        wait_records(
-            app,
-            r#"const editor=document.querySelector('.clipboard-editor');return {ready:!!editor&&!editor.querySelector('input').disabled};"#,
-        )?;
         samples.push(wait_dom(
             app,
-            "return {ready:document.querySelector('.clipboard-detail')?.inert===true};",
+            r#"const slot=document.querySelector('.clipboard-detail-slot'),editor=slot?.querySelector('.clipboard-editor'),detail=document.querySelector('.clipboard-detail');return {ready:!!editor&&!editor.querySelector('input').disabled&&detail?.inert===true};"#,
         )?);
         {
             let state = app.state::<AppState>();
@@ -8284,18 +8285,13 @@ return {{ready:true,deleteAvailableWith:{action:?}}};
                 return Err("detail Note failed to reveal and protect the shared editor".into());
             }
         }
-        evaluate_view_dom(
+        evaluate_dom(
             app,
-            "clipboard",
-            r#"document.querySelector('.clipboard-editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true;"#,
-        )?;
-        wait_records(
-            app,
-            "return {ready:!document.querySelector('.clipboard-editor')};",
+            r#"document.querySelector('.clipboard-detail-slot .clipboard-editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true;"#,
         )?;
         samples.push(wait_dom(
             app,
-            "return {ready:document.querySelector('.clipboard-detail')?.inert===false};",
+            "return {ready:!document.querySelector('.clipboard-detail-slot .clipboard-editor')&&document.querySelector('.clipboard-detail')?.inert===false};",
         )?);
         let id = app
             .state::<AppState>()
@@ -8514,13 +8510,16 @@ return {ready:rows.length===5&&image.includes('ocr'),text,image,blank,files,icon
             1500,
         )?;
         for (key, expected) in [
-            ("text", vec!["translate", "favorite", "pin", "delete"]),
+            (
+                "text",
+                vec!["translate", "note", "favorite", "pin", "delete"],
+            ),
             (
                 "image",
-                vec!["translate", "ocr", "favorite", "pin", "delete"],
+                vec!["translate", "ocr", "note", "favorite", "pin", "delete"],
             ),
-            ("blank", vec!["favorite", "pin", "delete"]),
-            ("files", vec!["favorite", "pin", "delete"]),
+            ("blank", vec!["note", "favorite", "pin", "delete"]),
+            ("files", vec!["note", "favorite", "pin", "delete"]),
         ] {
             if actions[key] != serde_json::json!(expected) {
                 return Err(format!("clipboard text actions: {actions}"));
@@ -8718,7 +8717,7 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
 const p=document.querySelector('.clipboard-panel');
 const actions=id=>[...p.querySelectorAll(`[data-record-id="${id}"] .history-row-actions button:not([aria-hidden=true])`)].map(button=>button.getAttribute('aria-label'));
 const image=actions('kind-image-file'),multiple=actions('kind-multiple-files');
-return {ready:[image,multiple].every(actions=>actions.includes('Favorite')&&!actions.includes('Note')&&!actions.includes('Copy')&&!actions.includes('Translate')&&!actions.includes('Extract text')),image,multiple};
+return {ready:[image,multiple].every(actions=>actions.includes('Note')&&actions.includes('Favorite')&&!actions.includes('Copy')&&!actions.includes('Translate')&&!actions.includes('Extract text')),image,multiple};
 "#, 1500)?);
         evaluate_view_dom(
             app,

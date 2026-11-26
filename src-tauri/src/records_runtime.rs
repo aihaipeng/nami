@@ -25,13 +25,16 @@ pub(crate) fn defer_navigation_with_target(
         action: target.to_owned(),
         paste_target,
     });
-    let view = app
-        .get_webview("clipboard")
+    let preferred_view = state.records_editor_view.lock().unwrap().clone();
+    let view = preferred_view
+        .as_deref()
+        .and_then(|label| app.get_webview(label))
+        .or_else(|| app.get_webview("clipboard"))
         .or_else(|| app.get_webview("translation"))
         .ok_or("window_unavailable")?;
     view.emit("records_navigation_requested", ())
         .map_err(|_| "event_emit")?;
-    windows::focus_records(app)?;
+    windows::focus_records_view(app, preferred_view.as_deref())?;
     Ok(true)
 }
 

@@ -219,7 +219,7 @@ describe('clipboard details', () => {
     expect(within(pane()).getByText('1,200')).toBeTruthy();
     expect(within(pane()).queryByText('Dimensions')).toBeNull();
     expect(within(pane()).queryByText('Size')).toBeNull();
-    expect([...row('first').querySelectorAll('[data-action]')].map((button) => (button as HTMLElement).dataset.action)).toEqual(['translate', 'favorite', 'pin', 'delete']);
+    expect([...row('first').querySelectorAll('[data-action]')].map((button) => (button as HTMLElement).dataset.action)).toEqual(['translate', 'note', 'favorite', 'pin', 'delete']);
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
     expect(within(pane()).getByRole('button', { name: 'Note' }).querySelector('.history-symbol')).toBeTruthy();
   });
@@ -294,7 +294,7 @@ describe('clipboard details', () => {
     expect(document.querySelector('.clipboard-detail-content')).toBeNull();
   });
 
-  it('refreshes favorite and pin state from events and routes Note to the existing left editor', async () => {
+  it('refreshes favorite and pin state from events and opens Note inside the detail pane', async () => {
     await open();
     const remove = within(pane()).getByRole('button', { name: 'Delete clipboard record' });
     fireEvent.click(within(pane()).getByRole('button', { name: 'Favorite' }));
@@ -305,10 +305,18 @@ describe('clipboard details', () => {
     await waitFor(() => expect(within(pane()).getByText('Pinned text')).toBeTruthy());
     expect(within(pane()).getByRole('button', { name: 'Delete clipboard record' })).toHaveProperty('disabled', false);
     fireEvent.click(within(pane()).getByRole('button', { name: 'Note' }));
-    expect(await screen.findByRole('dialog', { name: 'Note' })).toBeTruthy();
+    const dialog = await screen.findByRole('dialog', { name: 'Note' });
+    const layer = dialog.closest('.clipboard-editor-layer');
+    expect(layer?.classList.contains('scoped')).toBe(true);
+    expect(layer?.parentElement).toBe(pane().closest('.clipboard-detail-slot'));
     await waitFor(() => expect(pane().hasAttribute('inert')).toBe(true));
-    expect(calls('clipboard_note_open').at(-1)?.[1]).toEqual({ recordId: 'pinned' });
+    expect(calls('clipboard_note_open')).toHaveLength(0);
+    expect(calls('records_editor_set').at(-1)?.[1]).toEqual({ dirty: false, open: true });
     expect(screen.getByRole('textbox', { name: 'Content' })).toHaveProperty('value', 'Pinned text');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note' })).toBeNull());
+    await waitFor(() => expect(pane().hasAttribute('inert')).toBe(false));
+    expect(document.activeElement).toBe(within(pane()).getByRole('button', { name: 'Note' }));
   });
 
   it('opens the existing editor when a note request arrives while the list is temporarily hidden', async () => {
@@ -1524,7 +1532,11 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   const actions = [...pane().querySelectorAll('[data-action]')].map((el) => (el as HTMLElement).dataset.action);
   expect(actions.indexOf('copy')).toBeGreaterThanOrEqual(0);
   expect(actions.indexOf('copy')).toBeLessThan(actions.indexOf('translate'));
-  expect(within(pane()).getByText('640 × 480')).toBeTruthy();
+  expect(within(pane()).queryByText('Dimensions')).toBeNull();
+  expect(within(pane()).queryByText('640 × 480')).toBeNull();
+  expect(within(pane()).queryByText('Size')).toBeNull();
+  expect(within(pane()).getByText('Characters')).toBeTruthy();
+  expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('35');
 
   // Click Copy in toolbar: copies text, shows green checkmark, keeps OCR view active.
   const copyBtn = within(pane()).getByRole('button', { name: 'Copy' });
@@ -1538,9 +1550,13 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
   await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' }));
 
-  // Click OCR again: switches back to original image preview and hides Copy.
+  // Click OCR again: switches back to original image preview and restores Dimensions/Size metadata.
   fireEvent.click(within(pane()).getByRole('button', { name: 'Extract text' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
+  expect(within(pane()).getByText('Dimensions')).toBeTruthy();
+  expect(within(pane()).getByText('640 × 480')).toBeTruthy();
+  expect(within(pane()).getByText('Size')).toBeTruthy();
+  expect(within(pane()).queryByText('Characters')).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
   expect(within(pane()).getByRole('button', { name: 'Extract text' }).getAttribute('aria-pressed')).toBe('false');
   expect(row('first').dataset.ocrActive).toBeUndefined();

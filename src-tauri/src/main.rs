@@ -74,6 +74,7 @@ impl TranslationSlot {
 
 pub struct AppState {
     records_dirty: AtomicBool,
+    records_editor_view: Mutex<Option<String>>,
     records_navigation: Mutex<Option<records_runtime::PendingNavigation>>,
     clipboard_enabled: AtomicBool,
     clipboard_options: Mutex<clipboard_preferences::ClipboardOptions>,
@@ -143,6 +144,7 @@ impl Default for AppState {
         }
         Self {
             records_dirty: AtomicBool::new(false),
+            records_editor_view: Mutex::new(None),
             records_navigation: Mutex::new(None),
             clipboard_enabled: AtomicBool::new(false),
             clipboard_options: Mutex::new(clipboard_preferences::ClipboardOptions::default()),

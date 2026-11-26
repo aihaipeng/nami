@@ -365,8 +365,13 @@ pub fn clipboard_has_focus(_app: &AppHandle) -> bool {
 }
 
 pub fn focus_records(app: &AppHandle) -> Result<(), String> {
-    let view = app
-        .get_webview("clipboard")
+    focus_records_view(app, None)
+}
+
+pub fn focus_records_view(app: &AppHandle, preferred: Option<&str>) -> Result<(), String> {
+    let view = preferred
+        .and_then(|label| app.get_webview(label))
+        .or_else(|| app.get_webview("clipboard"))
         .or_else(|| app.get_webview("translation"))
         .ok_or("window_unavailable")?;
     view.window().set_focus().map_err(|_| "window_focus")?;
