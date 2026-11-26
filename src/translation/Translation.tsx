@@ -12,7 +12,6 @@ import { editsText, matchesBinding, type ShortcutAction } from '../shared/shortc
 import { translationShortcutEnabled, type TranslationOutput, type TranslationPreferences } from '../shared/contracts';
 import { cn } from '../lib/utils';
 import { ClipboardDetail } from '../clipboard/ClipboardDetail';
-import { ClipboardTranslatePane } from '../clipboard/ClipboardTranslatePane';
 import { RecordsWorkspace } from '../shared/RecordsWorkspace';
 import { useClipboardRightKeyBridge } from '../shared/clipboardRightKeys';
 import { useRecordsPreviewShortcut } from '../shared/recordPreviewShortcut';
@@ -32,54 +31,6 @@ function sourcePrefixWidth(field: HTMLTextAreaElement, prefix: string) {
   const style = getComputedStyle(field);
   sourceMeasure.font = style.font || `${style.fontSize} ${style.fontFamily}`;
   return sourceMeasure.measureText(prefix).width;
-}
-
-function ClipboardPaneDivider({ t, width, translationWidth, disabled = false, command }: Pick<ViewProps, 't' | 'command'> & { width: number; translationWidth: number; disabled?: boolean }) {
-  const minWidth = 360;
-  const maxWidth = Math.max(minWidth, width + translationWidth - 360);
-  const drag = useRef<{ startX: number; startWidth: number } | null>(null);
-  const frame = useRef(0);
-  useEffect(() => () => cancelAnimationFrame(frame.current), []);
-
-  function dragWidth(x: number) {
-    const current = drag.current!;
-    return Math.min(maxWidth, Math.max(minWidth, current.startWidth + x - current.startX));
-  }
-
-  return <div className="clipboard-pane-divider" role="separator" aria-label={t('resizeClipboardDetails')} aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} tabIndex={disabled ? -1 : 0} inert={disabled}
-    onKeyDown={(event) => {
-      if (disabled) return;
-      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
-        event.preventDefault();
-        const next = event.key === 'Home'
-          ? minWidth
-          : event.key === 'End'
-            ? maxWidth
-            : Math.min(maxWidth, Math.max(minWidth, width + (event.key === 'ArrowRight' ? 24 : -24)));
-        void command('clipboard_detail_width_set', { width: next });
-      }
-    }}
-    onPointerDown={(event) => {
-      if (disabled || event.button !== 0) return;
-      event.preventDefault();
-      drag.current = { startX: event.screenX, startWidth: width };
-      event.currentTarget.setPointerCapture(event.pointerId);
-    }}
-    onPointerMove={(event) => {
-      if (!drag.current) return;
-      const next = dragWidth(event.screenX);
-      cancelAnimationFrame(frame.current);
-      frame.current = requestAnimationFrame(() => { void command('clipboard_detail_width_set', { width: next }); });
-    }}
-    onPointerUp={(event) => {
-      if (!drag.current) return;
-      const next = dragWidth(event.screenX);
-      drag.current = null;
-      cancelAnimationFrame(frame.current);
-      event.currentTarget.releasePointerCapture(event.pointerId);
-      void command('clipboard_detail_width_set', { width: next });
-    }}
-    onLostPointerCapture={() => { drag.current = null; cancelAnimationFrame(frame.current); }} />;
 }
 
 export function Translation({ t, snapshot, command, native, activity }: ViewProps) {
@@ -124,7 +75,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   const state = snapshot.window;
   const standaloneVisible = state.standaloneTranslationVisible;
-  const clipboardRightVisible = state.clipboardVisible && (state.clipboardDetailVisible || state.clipboardTranslationVisible);
+  const clipboardRightVisible = state.clipboardVisible && state.clipboardDetailVisible;
   const rightVisible = standaloneVisible || clipboardRightVisible;
   useRecordsPreviewShortcut({
     active: clipboardRightVisible,
@@ -133,14 +84,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     excludedContainers: '.translation-panel, .preview-bar',
     snapshot,
     native,
-    onPreview: (_, target) => {
-      if (state.clipboardDetailVisible) {
-        const closingFocusedPane = !state.clipboardTranslationVisible
-          || target instanceof Element && !!target.closest('.clipboard-detail-slot, .clipboard-pane-divider');
-        void command('records_details_toggle', closingFocusedPane ? { returnFocus: true } : undefined);
-      } else {
-        void command('records_details_toggle', { recordId: state.clipboardTranslationRecordId ?? null });
-      }
+    onPreview: () => {
+      void command('records_details_toggle', { returnFocus: true });
     },
   });
   useClipboardRightKeyBridge({
@@ -525,7 +470,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     '--history-extent': `${state.clipboardExtent}px`,
     '--translation-extent': `${state.rightExtent}px`,
     '--clipboard-detail-width': `${state.clipboardDetailWidth}px`,
-    '--clipboard-translation-width': `${state.clipboardTranslationWidth}px`,
   } as CSSProperties;
 
   return <div className={cn('translation-shell', state.clipboardVisible && 'with-history', !rightVisible && 'history-only')} style={shellStyle}>
@@ -533,14 +477,10 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       <RecordsWorkspace t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
     </div>}
     <div className="translation-clip" hidden={!capabilities.nativeHistory && !rightVisible && state.rightExtent === 0} aria-hidden={!rightVisible} inert={!rightVisible}>
-      <div hidden={!clipboardRightVisible} className={cn('clipboard-right-panes', state.clipboardDetailVisible && state.clipboardTranslationVisible && 'split')}>
+      <div hidden={!clipboardRightVisible} className="clipboard-right-panes">
         <div hidden={!state.clipboardDetailVisible} className="clipboard-detail-slot">
           <ClipboardDetail t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
         </div>
-        {state.clipboardDetailVisible && state.clipboardTranslationVisible && <ClipboardPaneDivider t={t} width={state.clipboardDetailWidth} translationWidth={state.clipboardTranslationWidth} disabled={Boolean(state.recordsEditorOpen)} command={command} />}
-        {state.clipboardTranslationVisible && <div className="clipboard-translate-slot">
-          <ClipboardTranslatePane t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
-        </div>}
       </div>
       <section hidden={!standaloneVisible} className={cn('translation-panel', nativeChrome && 'native-chrome')} data-native-chrome={nativeChrome} data-tauri-drag-region="deep" aria-label={t('translation')} tabIndex={-1}
         onKeyDown={keydown}

@@ -43,6 +43,7 @@ export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, sav
   useEffect(() => {
     void invoke('records_editor_set', { dirty, open: true }).catch(() => { if (mounted.current) setError(true); });
   }, [dirty]);
+  const handleEscapeRef = useRef<() => void>(() => {});
   useEffect(() => {
     let disposed = false;
     const subscription = listen('records_navigation_requested', () => {
@@ -50,9 +51,13 @@ export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, sav
       if (dirtyRef.current) setNavigation(true);
       else void invoke('records_navigation_resolve', { proceed: true });
     });
+    const escapeSubscription = listen('records_escape_requested', () => {
+      if (!disposed) handleEscapeRef.current();
+    });
     return () => {
       disposed = true;
       void subscription.then((remove) => remove()).catch(() => {});
+      void escapeSubscription.then((remove) => remove()).catch(() => {});
       void invoke('records_editor_set', { dirty: false, open: false }).catch(() => {});
     };
   }, []);
@@ -88,16 +93,17 @@ export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, sav
     } catch { if (mounted.current) setError(true); }
     finally { if (mounted.current) setSaving(false); }
   }
+  handleEscapeRef.current = () => {
+    if (navigation) cancelNavigation();
+    else close();
+  };
   const handleKeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
   handleKeyRef.current = (event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) {
-        if (navigation) cancelNavigation();
-        else close();
-      }
+      if (!event.repeat) handleEscapeRef.current();
       return;
     }
     if (event.key === 'Enter' && !navigation && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
