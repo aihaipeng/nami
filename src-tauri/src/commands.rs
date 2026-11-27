@@ -3205,7 +3205,7 @@ pub async fn clipboard_record_update(
             let _ = on_main(&app, |app| windows::emit_state(&app)).await;
         }
     }
-    crate::clipboard_runtime::changed(&app)?;
+    crate::clipboard_runtime::changed_immediate(&app)?;
     if deleting {
         state.verified_image_cache.clear();
         if deleted_had_files {

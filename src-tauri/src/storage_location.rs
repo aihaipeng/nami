@@ -334,7 +334,7 @@ async fn perform_data_dir_migration(
         .map_err(|_| "storage_worker")??;
 
     let _ = migrated_target;
-    let _ = clipboard_runtime::changed(app);
+    let _ = clipboard_runtime::changed_immediate(app);
     crate::tray_menu::refresh_disk_usage(app, 0);
     build_location_info(app)
 }

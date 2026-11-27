@@ -66,7 +66,7 @@ beforeEach(() => {
       if (action === 'delete') records = records.filter(({ id }) => id !== recordId);
       if (action === 'favorite') record.isFavorite = !record.isFavorite;
       if (action === 'pin') record.isPinned = !record.isPinned;
-      bridge.listeners.get('clipboard_changed')?.forEach((callback) => callback({ payload: ++revision }));
+      bridge.listeners.get('clipboard_changed')?.forEach((callback) => callback({ payload: { revision: ++revision, immediate: true } }));
       return;
     }
     if (name === 'clipboard_record_use') return { status: 'dispatched', copyStatus: 'current', code: null };
@@ -1650,6 +1650,40 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(calls('clipboard_query').length).toBe(before + 1));
     await waitFor(() => expect(row('new')).toBeTruthy());
     expect(list.scrollTop).toBe(0);
+  });
+
+  it('refreshes a deep scrolled list immediately on an immediate clipboard_changed event while preserving loaded pages', async () => {
+    const deep = Array.from({ length: 130 }, (_, index) => ({
+      ...records[0],
+      id: `deep-${index}`,
+      text: `Deep item ${index}`,
+      date: `2026-11-${String(1 + (index % 28)).padStart(2, '0')}T00:00:00Z`,
+      isPinned: false,
+    }));
+    records = deep;
+    queryHandler = async (request) => {
+      const start = (request.cursor as { sequence?: number } | null)?.sequence ?? 0;
+      const ordered = [...records.filter((r) => r.isPinned), ...records.filter((r) => !r.isPinned)];
+      const slice = ordered.slice(start, start + 100);
+      const next = start + slice.length;
+      return {
+        records: slice,
+        cursor: next < ordered.length ? { pinned: false, createdAt: next, sequence: next } : null,
+        hasMore: next < ordered.length,
+        totalRecords: ordered.length,
+      };
+    };
+    const hook = renderHook(() => useClipboard(true, '', false, () => true));
+    await waitFor(() => expect(hook.result.current.page.records).toHaveLength(100));
+    await act(async () => { await hook.result.current.loadMore(); });
+    expect(hook.result.current.page.records).toHaveLength(130);
+
+    // Simulate an external pin from the detail pane while scrolled deep on page 2.
+    deep[105].isPinned = true;
+    await emit('clipboard_changed', { revision: 42, immediate: true });
+    await waitFor(() => expect(hook.result.current.page.records[0]?.id).toBe('deep-105'));
+    expect(hook.result.current.page.records[0]?.isPinned).toBe(true);
+    expect(hook.result.current.page.records).toHaveLength(130);
   });
 
   it('pastes the first five unpinned results using fixed Command digits in each group', async () => {
