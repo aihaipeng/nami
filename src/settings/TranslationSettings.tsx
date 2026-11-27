@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ViewProps } from '../App';
+import { SPEECH_RATES } from '../shared/contracts';
 import { languageName, providerLanguages, supportsLanguage, supportsTranslation } from '../shared/languages';
 import { availableTranslationServices, translationServices } from '../shared/translationServices';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
@@ -11,11 +12,16 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
   const preferences = snapshot.translationPreferences;
   const appleSelected = preferences.engine === 'apple';
   const appleAvailable = snapshot.capabilities.appleTranslation;
+  const speechAvailable = snapshot.capabilities.speech;
   const storageUnavailable = native && Boolean(snapshot.storageError);
   const unavailableLabel = storageUnavailable ? t('storageUnavailable') : undefined;
-  const [open, setOpen] = useState<'engine' | 'source' | 'primary' | 'secondary' | null>(null);
+  const [open, setOpen] = useState<'engine' | 'source' | 'primary' | 'secondary' | 'speechRate' | null>(null);
   const sourceItems = providerLanguages(preferences.engine, 'source');
   const targetItems = providerLanguages(preferences.engine, 'target');
+  const speechRateItems = SPEECH_RATES.map((rate) => ({
+    code: rate,
+    name: rate === '1.0' ? t('speechRateDefault') : `${rate}×`,
+  }));
   const languagesAvailable = supportsTranslation(preferences.engine, preferences.sourceLanguage, [preferences.primaryLanguage, ...(preferences.secondaryLanguage === 'none' ? [] : [preferences.secondaryLanguage])]);
   const selectedLabel = (value: string, side: 'source' | 'target') => value === 'none' || supportsLanguage(preferences.engine, side, value) ? undefined : `${languageName(value, t)} (${t('languageUnavailable')})`;
   useEffect(() => { setOpen(null); }, [snapshot.locale]);
@@ -41,6 +47,23 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
         {!languagesAvailable && <p className="settings-field-note" role="status">{t('languageNotSupported')}</p>}
       </div>
     </section>
+    {speechAvailable && <section aria-labelledby="translation-speech-heading">
+      <div className="settings-section-heading">
+        <h2 id="translation-speech-heading">{t('settingsSpeech')}</h2>
+      </div>
+      <div className="settings-group">
+        <SettingsChoice label={t('settingsSpeechRate')} value={preferences.speechRate} open={open === 'speechRate'} onOpenChange={(value) => setOpen(value ? 'speechRate' : null)}
+          items={speechRateItems} searchable={false} menuWidth={180} unavailableLabel={unavailableLabel}
+          onChange={(speechRate) => void command('translation_preferences_set', { speechRate })} t={t} />
+        <div className="settings-field">
+          <div className="settings-shortcut-name">
+            <span className="settings-field-content">{t('settingsSystemVoices')}</span>
+            <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('settingsSystemVoices'))} text={t('speechVoicesHint')} />
+          </div>
+          <button type="button" className="settings-action" disabled={!native} onClick={() => void command('speech_settings_open')}>{t('openSpeechVoices')}</button>
+        </div>
+      </div>
+    </section>}
     <TranslationProxySettings t={t} preferences={preferences} native={native} command={command} storageUnavailable={storageUnavailable} />
   </div>;
 }
