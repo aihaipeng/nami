@@ -6258,26 +6258,33 @@ return {{ready:clamp==='{lines}'&&height>0&&node.scrollHeight>height,action:'Tex
 window.__previewPreferences='pending';
 (async()=>{
   const invoke=window.__TAURI_INTERNALS__.invoke;
-  const before=(await invoke('app_snapshot')).clipboardControls.previewLines;
-  if(before.clipboard!==3)throw Error('incorrect default preview lines');
+  const controls=(await invoke('app_snapshot')).clipboardControls;
+  if(controls.previewLines.clipboard!==3)throw Error('incorrect default preview lines');
+  if(controls.imageHeight!==64)throw Error(`incorrect default image height: ${controls.imageHeight}`);
   for(const lines of [0,4]){
     const error=await invoke('records_preview_lines_set',{lines}).then(()=>null,String);
     if(error!=='invalid_argument')throw Error('out-of-range preview lines were accepted');
   }
+  for(const height of [0,31,201]){
+    const error=await invoke('records_image_height_set',{height}).then(()=>null,String);
+    if(error!=='invalid_argument')throw Error(`out-of-range image height ${height} was accepted`);
+  }
   await invoke('records_preview_lines_set',{lines:1});
+  await invoke('records_image_height_set',{height:120});
 })().then(()=>window.__previewPreferences='saved',error=>window.__previewPreferences=String(error));return true;
 "#,
         )?;
-        samples.push(wait_view_dom(app,"settings",r#"return {ready:window.__previewPreferences==='saved',action:'Save preview preference and reject 0/4',status:window.__previewPreferences};"#)?);
+        samples.push(wait_view_dom(app,"settings",r#"return {ready:window.__previewPreferences==='saved',action:'Save preview preferences and reject out-of-range values',status:window.__previewPreferences};"#)?);
         {
             let state = app.state::<AppState>();
             let database = state.database.lock().unwrap();
             let reloaded = crate::clipboard_preferences::ClipboardOptions::load(
                 database.as_ref().ok_or("isolated database")?,
             )?;
-            if serde_json::to_value(reloaded.controls()).map_err(|error| error.to_string())?
-                ["previewLines"]
-                != serde_json::json!({"clipboard":1})
+            let controls =
+                serde_json::to_value(reloaded.controls()).map_err(|error| error.to_string())?;
+            if controls["previewLines"] != serde_json::json!({"clipboard":1})
+                || controls["imageHeight"] != serde_json::json!(120)
             {
                 return Err("Preview preferences did not survive reload".into());
             }
@@ -6291,6 +6298,11 @@ window.__previewPreferences='pending';
         {
             return Err("Reducing the clipboard line limit did not shrink the preview".into());
         }
+        let image_height_var = wait_records(
+            app,
+            r#"const v=document.querySelector('.clipboard-panel')?.style.getPropertyValue('--clipboard-image-height');return {ready:v==='120px',imageHeightVar:v};"#,
+        )?;
+        samples.push(image_height_var);
         samples.push(compact);
 
         for target in ["clipboard", "translation"] {
@@ -6299,6 +6311,11 @@ window.__previewPreferences='pending';
             if target == "translation" {
                 press("translation", 43, ",")?;
                 wait_visible("settings", true)?;
+                wait_view_dom(
+                    app,
+                    "settings",
+                    "return {ready:!!document.querySelector('.settings-content')};",
+                )?;
                 samples.push(serde_json::json!({"action":"Command-comma from Translation"}));
                 press("settings", 13, "w")?;
                 wait_visible("settings", false)?;

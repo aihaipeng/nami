@@ -54,6 +54,9 @@ impl RecordPreviewLines {
 
 pub(crate) const DEFAULT_HOVER_PREVIEW_DELAY_MS: u32 = 1000;
 pub(crate) const MAX_HOVER_PREVIEW_DELAY_MS: u32 = 5000;
+pub(crate) const MIN_IMAGE_HEIGHT: u16 = 32;
+pub(crate) const DEFAULT_IMAGE_HEIGHT: u16 = 64;
+pub(crate) const MAX_IMAGE_HEIGHT: u16 = 200;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +74,7 @@ pub(crate) struct ClipboardOptions {
     pub search: ClipboardSearchOptions,
     pub(crate) records_open_focus: RecordsOpenFocus,
     preview_lines: RecordPreviewLines,
+    pub image_height: u16,
     pub record_shortcuts: nami::shortcuts::ClipboardRecordShortcuts,
 }
 
@@ -102,6 +106,7 @@ impl Default for ClipboardOptions {
             search: ClipboardSearchOptions::default(),
             records_open_focus: RecordsOpenFocus::default(),
             preview_lines: Default::default(),
+            image_height: DEFAULT_IMAGE_HEIGHT,
             record_shortcuts: Default::default(),
         }
     }
@@ -172,6 +177,11 @@ impl ClipboardOptions {
         options.preview_lines = RecordPreviewLines {
             clipboard: RecordPreviewLines::load(db)?,
         };
+        options.image_height = db
+            .preference("clipboard_image_height")?
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|height| (MIN_IMAGE_HEIGHT..=MAX_IMAGE_HEIGHT).contains(height))
+            .unwrap_or(DEFAULT_IMAGE_HEIGHT);
         options.record_shortcuts = nami::shortcuts::ClipboardRecordShortcuts::from_store(
             db.preference("clipboard_record_shortcuts")?,
         );
@@ -567,6 +577,7 @@ pub(crate) struct ClipboardControls {
     search: ClipboardSearchOptions,
     records_open_focus: RecordsOpenFocus,
     preview_lines: RecordPreviewLines,
+    image_height: u16,
     hover_preview_enabled: bool,
     hover_preview_delay_ms: u32,
     shortcuts: nami::shortcuts::ClipboardRecordShortcuts,
@@ -578,6 +589,7 @@ impl ClipboardOptions {
             search: self.search,
             records_open_focus: self.records_open_focus,
             preview_lines: self.preview_lines.clone(),
+            image_height: self.image_height,
             hover_preview_enabled: self.hover_preview_enabled,
             hover_preview_delay_ms: self.hover_preview_delay_ms,
             shortcuts: self.record_shortcuts.clone(),
@@ -749,6 +761,27 @@ pub async fn records_preview_lines_set(
         .unwrap()
         .preview_lines
         .clipboard = lines;
+    publish_controls(&app, &state);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn records_image_height_set(
+    window: Webview,
+    app: AppHandle,
+    height: u16,
+) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    if !(MIN_IMAGE_HEIGHT..=MAX_IMAGE_HEIGHT).contains(&height) {
+        return Err("invalid_argument".into());
+    }
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    database(&app, move |db| {
+        db.preference_set("clipboard_image_height", &height.to_string())
+    })
+    .await?;
+    state.clipboard_options.lock().unwrap().image_height = height;
     publish_controls(&app, &state);
     Ok(())
 }
@@ -1195,5 +1228,35 @@ mod tests {
         db.preference_set("clipboard_hover_preview_enabled", "yes")
             .unwrap();
         assert!(!ClipboardOptions::load(&db).unwrap().hover_preview_enabled);
+    }
+
+    #[test]
+    fn loads_image_height_preference_with_safe_default_and_bounds() {
+        let mut db =
+            crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        let fresh = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(fresh.image_height, DEFAULT_IMAGE_HEIGHT);
+        assert_eq!(fresh.controls().image_height, 64);
+
+        for (stored, expected) in [
+            ("32", 32),
+            ("40", 40),
+            ("64", 64),
+            ("200", 200),
+            ("31", DEFAULT_IMAGE_HEIGHT),
+            ("201", DEFAULT_IMAGE_HEIGHT),
+            ("0", DEFAULT_IMAGE_HEIGHT),
+            ("-16", DEFAULT_IMAGE_HEIGHT),
+            ("invalid", DEFAULT_IMAGE_HEIGHT),
+        ] {
+            db.preference_set("clipboard_image_height", stored).unwrap();
+            let loaded = ClipboardOptions::load(&db).unwrap();
+            assert_eq!(loaded.image_height, expected, "stored {stored}");
+            assert_eq!(
+                loaded.controls().image_height,
+                expected,
+                "controls {stored}"
+            );
+        }
     }
 }

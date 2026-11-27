@@ -11,10 +11,22 @@ type RecordShortcut = { binding: KeyBinding | null; enabled: boolean };
 export type RecordsOpenFocus = 'search' | 'list';
 export const DEFAULT_HOVER_PREVIEW_DELAY_MS = 1000;
 export const MAX_HOVER_PREVIEW_DELAY_MS = 5000;
+export const MIN_CLIPBOARD_IMAGE_HEIGHT = 32;
+export const DEFAULT_CLIPBOARD_IMAGE_HEIGHT = 64;
+export const MAX_CLIPBOARD_IMAGE_HEIGHT = 200;
+export function normalizeClipboardImageHeight(value?: number) {
+  return typeof value === 'number'
+    && Number.isInteger(value)
+    && value >= MIN_CLIPBOARD_IMAGE_HEIGHT
+    && value <= MAX_CLIPBOARD_IMAGE_HEIGHT
+    ? value
+    : DEFAULT_CLIPBOARD_IMAGE_HEIGHT;
+}
 export type ClipboardControls = {
   search?: ClipboardSearchOptions;
   recordsOpenFocus?: RecordsOpenFocus;
   previewLines?: { clipboard: number };
+  imageHeight?: number;
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
   shortcuts: Record<ClipboardRecordAction, RecordShortcut>;

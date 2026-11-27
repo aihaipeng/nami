@@ -244,4 +244,54 @@ describe('Settings', () => {
     await user.click(screen.getByRole('button', { name: 'Translation' }));
     expect(screen.queryByRole('region', { name: 'Speech' })).toBeNull();
   });
+
+  it('validates, steps with arrow keys, saves, and flushes clipboard image height in General settings', async () => {
+    const view = await mount('settings');
+    const input = screen.getByLabelText('Image Height') as HTMLInputElement;
+    expect(input.value).toBe('64');
+
+    // Out-of-range and non-numeric drafts mark invalid, do not save, and revert on blur.
+    fireEvent.change(input, { target: { value: '31' } });
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(calls('records_image_height_set')).toHaveLength(0);
+    fireEvent.blur(input);
+    expect(input.value).toBe('64');
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+
+    fireEvent.change(input, { target: { value: '201' } });
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input.value).toBe('64');
+
+    // Arrow keys step by 1 and Shift+Arrow steps by 10, clamped to 32..200.
+    fireEvent.keyDown(input, { key: 'ArrowUp', shiftKey: true });
+    expect(input.value).toBe('74');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input.value).toBe('73');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 73 }));
+    expect(input.value).toBe('73');
+
+    // Pending valid draft flushes before closing Settings window.
+    fireEvent.change(input, { target: { value: '140' } });
+    await emit('settings_before_close', null);
+    await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 140 }));
+    await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
+
+    // Clamping at lower and upper bounds works on Shift+Arrow.
+    fireEvent.change(input, { target: { value: '35' } });
+    fireEvent.keyDown(input, { key: 'ArrowDown', shiftKey: true });
+    expect(input.value).toBe('32');
+    fireEvent.change(input, { target: { value: '195' } });
+    fireEvent.keyDown(input, { key: 'ArrowUp', shiftKey: true });
+    expect(input.value).toBe('200');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    view.unmount();
+
+    // Unavailable storage hides the input.
+    bridge.snapshot.storageError = 'storage_unavailable';
+    await mount('settings');
+    expect(screen.queryByLabelText('Image Height')).toBeNull();
+  });
 });
