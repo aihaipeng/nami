@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { Check, ClipboardList, HardDrive, Keyboard, Languages, Settings2, ShieldCheck } from 'lucide-react';
 import type { ViewProps } from '../App';
 import type { RecordsOpenFocus } from '../shared/clipboardShortcuts';
-import type { Locale, WindowPositionMode } from '../shared/contracts';
+import type { AppearanceMode, Locale, WindowPositionMode } from '../shared/contracts';
 import { resolveLanguage } from '../shared/i18n';
 import './settings.css';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
@@ -32,7 +32,7 @@ function resolveSettingsPage(candidate?: string): SettingsPage {
 
 export function Settings({ t, snapshot, command, native, activity }: ViewProps) {
   const [page, setPage] = useState<SettingsPage>(() => resolveSettingsPage(snapshot.initialSettingsPage));
-  const [openDropdown, setOpenDropdown] = useState<'language' | 'windowPosition' | 'recordsFocus' | 'clipboardPreviewLines' | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | 'windowPosition' | 'recordsFocus' | 'clipboardPreviewLines' | null>(null);
   const [savingLaunch, setSavingLaunch] = useState(false);
   const [launchError, setLaunchError] = useState(false);
   const [previewSaveFailed, setPreviewSaveFailed] = useState(false);
@@ -98,7 +98,7 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
       <nav aria-label={t('settings')}>
         {pages.map(({ value, icon: Icon }) => {
           const label = t(value === 'storage' ? 'storagePage' : value);
-          return <button type="button" key={value} aria-label={label} title={label} aria-current={page === value ? 'page' : undefined} onClick={() => void switchPage(value)}><Icon aria-hidden="true" /><span>{label}</span></button>;
+          return <button type="button" key={value} aria-label={label} aria-current={page === value ? 'page' : undefined} onClick={() => void switchPage(value)}><Icon aria-hidden="true" /><span>{label}</span></button>;
         })}
       </nav>
     </aside>
@@ -150,7 +150,18 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
                 onChange={(code) => void savePreviewLines(code)} t={t} searchable={false} side="bottom" settings menuWidth={90} /> : <span className="settings-badge">—</span>}
             </div>
             {previewSaveFailed && <p className="settings-field-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
-            <div className="settings-field"><span className="settings-field-content">{t('appearance')}</span><span className="settings-badge">{t('followSystem')}</span></div>
+            <div className="settings-field">
+              <label className="settings-field-content" htmlFor="interface-appearance">{t('appearance')}</label>
+              {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+                <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
+                  onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
+                  label={t('appearance')} items={[
+                    { code: 'system', name: t('followSystem') },
+                    { code: 'light', name: t('appearanceLight') },
+                    { code: 'dark', name: t('appearanceDark') },
+                  ]}
+                  open={openDropdown === 'appearance'} onOpenChange={(open) => setOpenDropdown(open ? 'appearance' : null)} t={t} side="bottom" searchable={false} settings />}
+            </div>
           </div>
         </section>}
         {page === 'translationPage' && <TranslationSettings t={t} snapshot={snapshot} command={command} native={native} />}

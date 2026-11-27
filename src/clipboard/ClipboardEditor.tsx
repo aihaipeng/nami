@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ActivityBeam } from '../shared/ActivityBeam';
-import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { translator, type Translate } from '../shared/i18n';
 
 const fallbackTranslate = translator('en');
@@ -159,13 +158,12 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
         <label><span className="clipboard-editor-label">{t('editorTitle')}</span><input aria-label={t('editorTitle')} maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} disabled={!detail || saving || closing} /></label>
         <label><span className="clipboard-editor-label">{t('editorContent')}</span><textarea className={nonEditable ? 'non-editable' : undefined} aria-label={t('editorContent')} aria-description={!nonEditable && !saveTitle ? t('editorNewlineHint') : undefined} value={content} readOnly={!!saveTitle || detail?.kind !== 'text'} onChange={(event) => { if (!nonEditable && !saveTitle) setText(event.target.value); }} disabled={nonEditable || !detail || saving || closing} /></label>
       </div>
-      {error && !navigation && <p role="alert" className="clipboard-editor-error">{detail ? t('editorSaveFailed') : t('editorLoadFailed')}{!detail && <button type="button" data-tooltip={t('retry')} onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</p>}
-      <div className="clipboard-editor-actions" inert={navigation}><button type="button" data-tooltip={t('clipboardCancel')} onClick={() => close()} disabled={saving || closing} aria-keyshortcuts="Escape">{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button><button type="submit" data-tooltip={t('editorSave')} disabled={!detail || saving || closing} aria-keyshortcuts="Enter">{t('editorSave')}<span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span></button></div>
+      {error && !navigation && <p role="alert" className="clipboard-editor-error">{detail ? t('editorSaveFailed') : t('editorLoadFailed')}{!detail && <button type="button" onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</p>}
+      <div className="clipboard-editor-actions" inert={navigation}><button type="button" onClick={() => close()} disabled={saving || closing} aria-keyshortcuts="Escape">{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button><button type="submit" disabled={!detail || saving || closing} aria-keyshortcuts="Enter">{t('editorSave')}<span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span></button></div>
       {navigation && <div ref={confirmation} className="clipboard-navigation-confirm" role="alertdialog" aria-modal="true" aria-label={t('editorUnsavedHeading')}>
         <strong>{t('editorUnsavedHeading')}</strong><p>{t('editorUnsavedMessage')}</p>{error && <p role="alert" className="clipboard-editor-error">{t('editorSaveFailed')}</p>}
-        <div className="clipboard-editor-actions"><button type="button" data-tooltip={t('clipboardCancel')} disabled={saving || closing} onClick={cancelNavigation}>{t('clipboardCancel')}</button><button type="button" data-tooltip={t('editorDiscard')} disabled={saving || closing} onClick={() => close(true)}>{t('editorDiscard')}</button><button type="button" data-tooltip={t('editorSave')} disabled={saving || closing} onClick={() => void save(true)}>{t('editorSave')}</button></div>
+        <div className="clipboard-editor-actions"><button type="button" disabled={saving || closing} onClick={cancelNavigation}>{t('clipboardCancel')}</button><button type="button" disabled={saving || closing} onClick={() => close(true)}>{t('editorDiscard')}</button><button type="button" disabled={saving || closing} onClick={() => void save(true)}>{t('editorSave')}</button></div>
       </div>}
-      <ActionTooltipHost />
     </form>
   </div>, target);
 }

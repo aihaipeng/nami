@@ -80,9 +80,9 @@ export function ClipboardJsonBar({ mode, onModeChange, t }: {
 }) {
   return <div className="clipboard-smart-bar" data-tauri-drag-region="false">
     <div className="clipboard-detail-mode" role="group" aria-label="JSON">
-      <button type="button" aria-pressed={mode === 'pretty'} data-tooltip={t('clipboardJsonFormat')} onClick={() => onModeChange('pretty')}>{t('clipboardJsonFormat')}</button>
-      <button type="button" aria-pressed={mode === 'minified'} data-tooltip={t('clipboardJsonMinify')} onClick={() => onModeChange('minified')}>{t('clipboardJsonMinify')}</button>
-      <button type="button" aria-pressed={mode === 'original'} data-tooltip={t('clipboardJsonOriginal')} onClick={() => onModeChange('original')}>{t('clipboardJsonOriginal')}</button>
+      <button type="button" aria-pressed={mode === 'pretty'} onClick={() => onModeChange('pretty')}>{t('clipboardJsonFormat')}</button>
+      <button type="button" aria-pressed={mode === 'minified'} onClick={() => onModeChange('minified')}>{t('clipboardJsonMinify')}</button>
+      <button type="button" aria-pressed={mode === 'original'} onClick={() => onModeChange('original')}>{t('clipboardJsonOriginal')}</button>
     </div>
   </div>;
 }
@@ -348,8 +348,8 @@ export function ClipboardJwtCard({ jwt, locale, t }: {
   return <div className="clipboard-smart-card clipboard-smart-jwt" data-tauri-drag-region="false">
     <div className="clipboard-smart-header">
       <div className="clipboard-detail-mode" role="group" aria-label="JWT">
-        <button type="button" aria-pressed={tab === 'payload'} data-tooltip={t('clipboardJwtPayload')} onClick={() => setTab('payload')}>{t('clipboardJwtPayload')}</button>
-        <button type="button" aria-pressed={tab === 'header'} data-tooltip={t('clipboardJwtHeader')} onClick={() => setTab('header')}>{t('clipboardJwtHeader')}</button>
+        <button type="button" aria-pressed={tab === 'payload'} onClick={() => setTab('payload')}>{t('clipboardJwtPayload')}</button>
+        <button type="button" aria-pressed={tab === 'header'} onClick={() => setTab('header')}>{t('clipboardJwtHeader')}</button>
       </div>
       {status && <span className={`clipboard-smart-badge clipboard-smart-badge-${status}`}>
         {t(status === 'expired' ? 'clipboardJwtExpired' : status === 'pending' ? 'clipboardJwtNotActive' : 'clipboardJwtValid')}
@@ -383,8 +383,8 @@ export function ClipboardDecodedCard({ decoded, t }: {
     <div className="clipboard-smart-header">
       <span className="clipboard-smart-heading">{title}</span>
       {decoded.jsonPretty !== null && <div className="clipboard-detail-mode" role="group" aria-label={title}>
-        <button type="button" aria-pressed={jsonView} data-tooltip={t('clipboardJsonFormat')} onClick={() => setJsonView(true)}>{t('clipboardJsonFormat')}</button>
-        <button type="button" aria-pressed={!jsonView} data-tooltip={t('clipboardJsonOriginal')} onClick={() => setJsonView(false)}>{t('clipboardJsonOriginal')}</button>
+        <button type="button" aria-pressed={jsonView} onClick={() => setJsonView(true)}>{t('clipboardJsonFormat')}</button>
+        <button type="button" aria-pressed={!jsonView} onClick={() => setJsonView(false)}>{t('clipboardJsonOriginal')}</button>
       </div>}
     </div>
     <pre className="clipboard-smart-code">{activeText}</pre>
@@ -411,8 +411,8 @@ export function ClipboardImageDataBar({ imageData, mode, onModeChange, dimension
     : `${imageData.format} · ${formatEstimatedBytes(imageData.estimatedBytes)}`;
   return <div className="clipboard-smart-bar" data-tauri-drag-region="false">
     <div className="clipboard-detail-mode" role="group" aria-label={imageData.format}>
-      <button type="button" aria-pressed={mode === 'preview'} data-tooltip={t('clipboardImagePreview')} onClick={() => onModeChange('preview')}>{t('clipboardImagePreview')}</button>
-      <button type="button" aria-pressed={mode === 'source'} data-tooltip={t('clipboardImageSource')} onClick={() => onModeChange('source')}>{t('clipboardImageSource')}</button>
+      <button type="button" aria-pressed={mode === 'preview'} onClick={() => onModeChange('preview')}>{t('clipboardImagePreview')}</button>
+      <button type="button" aria-pressed={mode === 'source'} onClick={() => onModeChange('source')}>{t('clipboardImageSource')}</button>
     </div>
     <span className="clipboard-smart-meta">{meta}</span>
   </div>;

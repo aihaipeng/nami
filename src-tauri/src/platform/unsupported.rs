@@ -107,6 +107,7 @@ pub fn save_history_width(_: f64) {}
 pub fn accessibility() -> bool {
     false
 }
+pub fn apply_app_appearance(_mode: nami::model::AppearanceMode) {}
 pub fn launch_at_login_enabled() -> bool {
     false
 }

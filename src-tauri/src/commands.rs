@@ -79,6 +79,7 @@ pub(crate) fn authorize(window: &Webview, labels: &[&str]) -> Result<(), String>
 pub struct Snapshot {
     capabilities: platform::Capabilities,
     locale: String,
+    appearance: nami::model::AppearanceMode,
     window_position_mode: nami::model::WindowPositionMode,
     launch_at_login: bool,
     accessibility: bool,
@@ -109,6 +110,7 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
     let snapshot = Snapshot {
         capabilities: platform::capabilities(),
         locale: state.locale.lock().unwrap().clone(),
+        appearance: *state.appearance.lock().unwrap(),
         window_position_mode: *state.window_position_mode.lock().unwrap(),
         launch_at_login: platform::launch_at_login_enabled(),
         accessibility: platform::accessibility(),
@@ -727,6 +729,34 @@ pub async fn locale_set(window: Webview, app: AppHandle, locale: String) -> Resu
         if let Some(window) = app.get_webview(label) {
             window
                 .emit("locale_changed", &locale)
+                .map_err(|_| "event_emit")?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn appearance_set(
+    window: Webview,
+    app: AppHandle,
+    mode: nami::model::AppearanceMode,
+) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    let stored = mode.as_str().to_owned();
+    crate::clipboard_runtime::database(&app, move |database| {
+        database.preference_set("appearance", &stored)
+    })
+    .await?;
+    *state.appearance.lock().unwrap() = mode;
+    on_main(&app, move |_| {
+        platform::apply_app_appearance(mode);
+    })
+    .await?;
+    for label in ["translation", "clipboard", "settings"] {
+        if let Some(view) = app.get_webview(label) {
+            view.emit("appearance_changed", mode)
                 .map_err(|_| "event_emit")?;
         }
     }

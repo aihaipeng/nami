@@ -101,9 +101,7 @@ const ClipboardRow = memo(function ClipboardRow({
     ? t('clipboardImage')
     : record.kind === 'files'
       ? t('clipboardFiles')
-      : record.hasRichText
-        ? t('clipboardRichText')
-        : t('clipboardPlainText');
+      : t('text');
   const description = [
     record.kind !== 'text' && record.text ? kind : null,
     record.title ? t('rowNoteDescription').replace('{title}', record.title) : null,
@@ -987,7 +985,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     <div className="drag-strip" data-tauri-drag-region />
     <RecordToolbar t={t} snapshot={snapshot} command={command} query={query} onQuery={setQuery} search={search} onDetailsToggle={() => { void toggleDetails(); }} searchHint={windowShortcut('focusSearch')} pinHint={windowShortcut('pin')} />
     {clipboard.error && <p role="alert" className="history-error">{t(clipboard.searchError === 'invalidRegex' ? 'clipboardSearchInvalidRegex' : clipboard.searchError === 'tooBroad' ? 'clipboardSearchTooBroad' : 'nativeError')}
-      {!clipboard.searchError && <> <button type="button" data-tooltip={t('retry')} onClick={() => void clipboard.refresh()}>{t('retry')}</button></>}
+      {!clipboard.searchError && <> <button type="button" onClick={() => void clipboard.refresh()}>{t('retry')}</button></>}
     </p>}
     <HistoryList
       onScrollOwnerChange={restoreScroll}
@@ -1011,8 +1009,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     >
       {!clipboard.loading && !clipboard.error && !records.length && <div className="history-empty clipboard-empty" role="status">
         <p>{query ? t('clipboardNoMatches') : favoritesOnly ? t('clipboardFavoritesEmpty') : kindFilter ? t(kindFilter === 'text' ? 'clipboardTextEmpty' : kindFilter === 'image' ? 'clipboardImagesEmpty' : 'clipboardFilesEmpty') : !snapshot.capabilities.clipboardWrite ? t('platformUnavailable') : snapshot.clipboardCaptureEnabled ? t('clipboardEmpty') : t('clipboardRecordingPaused')}</p>
-        {kindFilter && <button type="button" data-tooltip={t('clearClipboardFilter')} onClick={() => { applyCategoryFilter(false, null, { revealActions: false }); }}>{t('clearClipboardFilter')}</button>}
-        {!query && !favoritesOnly && !kindFilter && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite && !snapshot.clipboardCaptureEnabled && <button type="button" data-tooltip={t('clipboardResumeRecording')} disabled={resumingCapture} onClick={() => {
+        {kindFilter && <button type="button" onClick={() => { applyCategoryFilter(false, null, { revealActions: false }); }}>{t('clearClipboardFilter')}</button>}
+        {!query && !favoritesOnly && !kindFilter && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite && !snapshot.clipboardCaptureEnabled && <button type="button" disabled={resumingCapture} onClick={() => {
           if (resumingCapture) return;
           setResumingCapture(true);
           void invoke('clipboard_capture_set', { enabled: true }).catch(() => {}).finally(() => { if (mounted.current) setResumingCapture(false); });

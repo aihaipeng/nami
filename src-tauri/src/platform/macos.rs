@@ -1518,7 +1518,13 @@ unsafe fn apply_enlarged_preview_appearance(
                 match backdrop {
                     super::EnlargedPreviewBackdrop::White => (
                         msg_send![class!(NSColor), whiteColor],
-                        msg_send![class!(NSColor), colorWithWhite: 0.0_f64, alpha: 0.08_f64],
+                        msg_send![
+                            class!(NSColor),
+                            colorWithSRGBRed: 31.0 / 255.0,
+                            green: 30.0 / 255.0,
+                            blue: 28.0 / 255.0,
+                            alpha: 0.08_f64
+                        ],
                     ),
                     super::EnlargedPreviewBackdrop::AdaptiveNeutral
                     | super::EnlargedPreviewBackdrop::Checkerboard => {
@@ -1526,23 +1532,35 @@ unsafe fn apply_enlarged_preview_appearance(
                             (
                                 msg_send![
                                     class!(NSColor),
-                                    colorWithSRGBRed: 0.14_f64,
-                                    green: 0.14_f64,
-                                    blue: 0.16_f64,
+                                    colorWithSRGBRed: 31.0 / 255.0,
+                                    green: 30.0 / 255.0,
+                                    blue: 28.0 / 255.0,
                                     alpha: 0.98_f64
                                 ],
-                                msg_send![class!(NSColor), colorWithWhite: 1.0_f64, alpha: 0.14_f64],
+                                msg_send![
+                                    class!(NSColor),
+                                    colorWithSRGBRed: 248.0 / 255.0,
+                                    green: 247.0 / 255.0,
+                                    blue: 244.0 / 255.0,
+                                    alpha: 0.14_f64
+                                ],
                             )
                         } else {
                             (
                                 msg_send![
                                     class!(NSColor),
-                                    colorWithSRGBRed: 0.97_f64,
-                                    green: 0.97_f64,
-                                    blue: 0.98_f64,
+                                    colorWithSRGBRed: 248.0 / 255.0,
+                                    green: 247.0 / 255.0,
+                                    blue: 244.0 / 255.0,
                                     alpha: 0.98_f64
                                 ],
-                                msg_send![class!(NSColor), colorWithWhite: 0.0_f64, alpha: 0.10_f64],
+                                msg_send![
+                                    class!(NSColor),
+                                    colorWithSRGBRed: 31.0 / 255.0,
+                                    green: 30.0 / 255.0,
+                                    blue: 28.0 / 255.0,
+                                    alpha: 0.10_f64
+                                ],
                             )
                         }
                     }
@@ -1561,9 +1579,21 @@ unsafe fn apply_enlarged_preview_appearance(
                 let _: () = msg_send![stage_layer, setCornerRadius: 10.0_f64];
                 let _: () = msg_send![stage_layer, setMasksToBounds: true];
                 let hairline: Retained<AnyObject> = if dark {
-                    msg_send![class!(NSColor), colorWithWhite: 1.0_f64, alpha: 0.08_f64]
+                    msg_send![
+                        class!(NSColor),
+                        colorWithSRGBRed: 248.0 / 255.0,
+                        green: 247.0 / 255.0,
+                        blue: 244.0 / 255.0,
+                        alpha: 0.08_f64
+                    ]
                 } else {
-                    msg_send![class!(NSColor), colorWithWhite: 0.0_f64, alpha: 0.08_f64]
+                    msg_send![
+                        class!(NSColor),
+                        colorWithSRGBRed: 31.0 / 255.0,
+                        green: 30.0 / 255.0,
+                        blue: 28.0 / 255.0,
+                        alpha: 0.08_f64
+                    ]
                 };
                 let cg_hairline: *const c_void = msg_send![&*hairline, CGColor];
                 let _: () = msg_send![stage_layer, setBorderColor: cg_hairline];
@@ -1636,9 +1666,9 @@ unsafe fn checkerboard_pattern_color(dark: bool) -> Option<Retained<AnyObject>> 
         return None;
     }
     let (a, b): ([u8; 4], [u8; 4]) = if dark {
-        ([0x22, 0x22, 0x26, 0xff], [0x38, 0x38, 0x3e, 0xff])
+        ([0x1f, 0x1e, 0x1c, 0xff], [0x3b, 0x3a, 0x38, 0xff])
     } else {
-        ([0xf2, 0xf2, 0xf5, 0xff], [0xdc, 0xdc, 0xe2, 0xff])
+        ([0xf3, 0xf1, 0xec, 0xff], [0xd9, 0xd7, 0xd2, 0xff])
     };
     let slice = std::slice::from_raw_parts_mut(ptr, tile_px * tile_px * 4);
     for y in 0..tile_px {
@@ -1936,24 +1966,31 @@ pub fn test_resign_enlarged_preview_external() -> bool {
     true
 }
 
-#[cfg(feature = "ui-tests")]
-pub fn test_set_app_appearance(mode: Option<&str>) {
+pub fn apply_app_appearance(mode: nami::model::AppearanceMode) {
     unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        if app.is_null() {
+            return;
+        }
         let appearance: Option<Retained<AnyObject>> = match mode {
-            Some("light") => {
+            nami::model::AppearanceMode::Light => {
                 msg_send![class!(NSAppearance), appearanceNamed: ns_string!("NSAppearanceNameAqua")]
             }
-            Some("dark") => {
+            nami::model::AppearanceMode::Dark => {
                 msg_send![class!(NSAppearance), appearanceNamed: ns_string!("NSAppearanceNameDarkAqua")]
             }
-            _ => None,
+            nami::model::AppearanceMode::System => None,
         };
         let ptr = appearance.as_deref().map_or(std::ptr::null_mut(), |a| {
             a as *const AnyObject as *mut AnyObject
         });
         let _: () = msg_send![app, setAppearance: ptr];
     }
+}
+
+#[cfg(feature = "ui-tests")]
+pub fn test_set_app_appearance(mode: Option<&str>) {
+    apply_app_appearance(nami::model::AppearanceMode::parse(mode));
 }
 
 #[cfg(feature = "ui-tests")]

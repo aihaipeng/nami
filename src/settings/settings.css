@@ -1,7 +1,7 @@
 .settings-shell {
-  --settings-sidebar: 243 243 245;
-  --settings-page: 255 255 255;
-  --settings-card: 247 247 249;
+  --settings-sidebar: 237 235 230;
+  --settings-page: 243 241 236;
+  --settings-card: 248 247 244;
   --settings-group-inset: 12px;
   --settings-stroke: hsl(var(--foreground) / .09);
   --settings-secondary: hsl(var(--foreground) / .72);
@@ -20,7 +20,7 @@
 .settings-sidebar nav button[aria-current=page] svg { color: hsl(var(--primary)); }
 .settings-sidebar nav button:not([aria-current]):hover { background: hsl(var(--foreground) / .055); }
 .settings-sidebar nav svg { width: 16px; height: 16px; }
-.settings-content { flex: 1; min-width: 0; overflow: auto; scrollbar-gutter: stable; padding: 24px 26px; background: rgb(var(--settings-page) / .86); }
+.settings-content { flex: 1; min-width: 0; overflow: auto; scrollbar-gutter: stable; padding: 24px 26px; background: rgb(var(--settings-page) / .92); }
 .settings-page { max-width: 640px; margin-inline: auto; }
 .settings-page-heading { margin-bottom: 16px; }
 .settings-page-heading h1 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 650; letter-spacing: -.2px; }
@@ -148,12 +148,12 @@
 .clipboard-rule-composer { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; }
 .settings-shell .clipboard-rule-input { flex: 1; grid-column: auto; grid-row: auto; min-height: 30px; padding-inline: 10px; border-color: hsl(var(--foreground) / .10); background: hsl(var(--foreground) / .04); text-align: start; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .settings-shell .clipboard-rule-input:focus { border-color: hsl(var(--foreground) / .24); background: hsl(var(--foreground) / .065); }
-.settings-shell .clipboard-rule-input::placeholder { color: hsl(var(--foreground) / .38); }
+.settings-shell .clipboard-rule-input::placeholder { color: var(--placeholder-foreground); }
 .settings-shell .clipboard-composer-submit { flex: none; min-height: 30px; padding-inline: 11px; background: hsl(var(--foreground) / .08); border-color: hsl(var(--foreground) / .08); }
 .settings-shell .clipboard-composer-submit:disabled { background: transparent; border-color: transparent; }
 
-.settings-dialog { box-sizing: border-box; width: min(410px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 20px; border: 1px solid var(--settings-stroke); border-radius: 12px; background: rgb(var(--settings-page)); color: hsl(var(--foreground)); box-shadow: 0 18px 50px rgb(0 0 0 / .25); }
-.settings-dialog::backdrop { background: rgb(0 0 0 / .32); }
+.settings-dialog { box-sizing: border-box; width: min(410px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 20px; border: 1px solid var(--settings-stroke); border-radius: 12px; background: rgb(var(--settings-card)); color: hsl(var(--foreground)); box-shadow: 0 18px 50px rgb(22 21 19 / .28); }
+.settings-dialog::backdrop { background: rgb(22 21 19 / .32); }
 .settings-dialog h3 { margin: 0 0 6px; font-size: 16px; line-height: 22px; font-weight: 650; }
 .settings-dialog p { margin: 0; color: var(--settings-secondary); }
 .settings-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
@@ -167,9 +167,9 @@
   .settings-popover, .settings-dialog[open] { animation: settings-appear 110ms ease-out; }
   @keyframes settings-appear { from { opacity: .68; } }
 }
+:root[data-appearance="dark"] .settings-shell { --settings-sidebar: 31 30 28; --settings-page: 22 21 19; --settings-card: 31 30 28; }
 @media (prefers-color-scheme: dark) {
-  .settings-shell { --settings-sidebar: 30 26 29; --settings-page: 20 18 19; --settings-card: 27 25 27; }
-  .settings-dialog { background: rgb(var(--settings-card)); }
+  :root:not([data-appearance="light"]) .settings-shell { --settings-sidebar: 31 30 28; --settings-page: 22 21 19; --settings-card: 31 30 28; }
 }
 @media (prefers-reduced-transparency: reduce) {
   .settings-sidebar, .settings-content { background: rgb(var(--settings-page)); -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -239,8 +239,8 @@
   height: 18px;
   border-radius: 999px;
 }
-.storage-toast-icon[data-kind=success] { background: hsl(142 71% 45%); color: #09140c; }
-.storage-toast-icon[data-kind=error] { background: hsl(var(--destructive)); color: #fff; }
+.storage-toast-icon[data-kind=success] { background: var(--record-success-color); color: hsl(var(--primary-foreground)); }
+.storage-toast-icon[data-kind=error] { background: hsl(var(--destructive)); color: hsl(var(--destructive-foreground)); }
 .storage-toast-icon svg { width: 12px; height: 12px; }
 @media (prefers-reduced-motion: no-preference) {
   .storage-toast { animation: storage-toast-in 150ms ease-out; }
@@ -258,9 +258,9 @@
 .storage-usage-bar { display: flex; gap: 2px; height: 8px; border-radius: 999px; overflow: hidden; background: hsl(var(--foreground) / .08); }
 .storage-usage-segment { min-width: 3px; height: 100%; }
 .storage-usage-dot { flex: none; width: 8px; height: 8px; border-radius: 999px; }
-.storage-usage-segment[data-kind=text], .storage-usage-dot[data-kind=text] { background: hsl(var(--primary) / .78); }
-.storage-usage-segment[data-kind=image], .storage-usage-dot[data-kind=image] { background: hsl(152 55% 46% / .82); }
-.storage-usage-segment[data-kind=files], .storage-usage-dot[data-kind=files] { background: hsl(36 88% 52% / .82); }
+.storage-usage-segment[data-kind=text], .storage-usage-dot[data-kind=text] { background: hsl(var(--primary) / .85); }
+.storage-usage-segment[data-kind=image], .storage-usage-dot[data-kind=image] { background: color-mix(in srgb, var(--record-success-color) 88%, transparent); }
+.storage-usage-segment[data-kind=files], .storage-usage-dot[data-kind=files] { background: color-mix(in srgb, var(--record-favorite-color) 88%, transparent); }
 .storage-usage-row { gap: 10px; }
 .storage-usage-meta { display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; }
 .storage-usage-count { color: var(--settings-secondary); font-size: 12px; }

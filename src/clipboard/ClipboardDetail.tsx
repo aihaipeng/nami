@@ -570,8 +570,8 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || (ocrActive && !ocrText))} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {hasRichPreview && <div className="clipboard-detail-mode" role="group" aria-label={t('clipboardRichPreviewMode')} data-tauri-drag-region="false">
-          <button type="button" aria-pressed={!showQr && showingRich} data-tooltip={t('clipboardRichView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('rich'); setQrActive(false); }}>{t('clipboardRichView')}</button>
-          <button type="button" aria-pressed={!showQr && !showingRich} data-tooltip={t('clipboardPlainView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('plain'); setQrActive(false); }}>{t('clipboardPlainView')}</button>
+          <button type="button" aria-pressed={!showQr && showingRich} onClick={() => { setTextViewMode('rich'); setQrActive(false); }}>{t('clipboardRichView')}</button>
+          <button type="button" aria-pressed={!showQr && !showingRich} onClick={() => { setTextViewMode('plain'); setQrActive(false); }}>{t('clipboardPlainView')}</button>
         </div>}
         {shown && <RecordActions detailMode recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} deleteLabel={t('deleteClipboard')}
           tooltipSide="bottom" onOpenTarget={openTargetAction}
@@ -666,14 +666,14 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
               : <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
                 onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
                 revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
-        </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" data-tooltip={t('retry')} onClick={() => { if (subFailed.current) setSubAttempt((value) => value + 1); setAttempt((value) => value + 1); }}>{t('retry')}</button>}</div> : null}
+        </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" onClick={() => { if (subFailed.current) setSubAttempt((value) => value + 1); setAttempt((value) => value + 1); }}>{t('retry')}</button>}</div> : null}
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">
         <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
         {!ocrActive && current.width != null && current.height != null && <div><span>{t('clipboardDetailDimensions')}</span><span>{current.width} × {current.height}</span></div>}
         {!ocrActive && current.size != null && <div><span>{t('clipboardDetailSize')}</span><span>{formatSize(current.size)}</span></div>}
         {(current.kind === 'text' || ocrActive) && <div><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : ocrText ? Array.from(ocrText).length : null)?.toLocaleString('en')}</span></div>}
-        {current.kind === 'text' && current.richTextFormat && <div><span>{t('clipboardDetailFormat')}</span><span>{richFormatLabel(current.richTextFormat, t)}</span></div>}
+        {current.kind === 'text' && <div><span>{t('clipboardDetailFormat')}</span><span>{current.richTextFormat ? richFormatLabel(current.richTextFormat, t) : t('clipboardPlainText')}</span></div>}
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /></footer> : null}
     </>}
     {editing && <ClipboardEditor recordId={editing.id} t={t} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => {

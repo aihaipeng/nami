@@ -990,6 +990,7 @@ mod tests {
         src.clipboard_insert(&clip_image("cb-2", &rel_img, &png))
             .unwrap();
         src.preference_set("ui_locale", "zh-CN").unwrap();
+        src.preference_set("appearance", "dark").unwrap();
         src.preference_set("window_position_mode", "cursor")
             .unwrap();
 
@@ -1026,6 +1027,7 @@ mod tests {
         dst.clipboard_insert(&clip_text("cb-local-only", "existing local only"))
             .unwrap();
         dst.preference_set("ui_locale", "en").unwrap();
+        dst.preference_set("appearance", "light").unwrap();
 
         let merge = dst
             .import_backup(&legacy_path, &dst_images, BackupImportMode::Merge)
@@ -1035,6 +1037,10 @@ mod tests {
         assert_eq!(merge.restored_images, 1);
         // Merge preserves local preferences.
         assert_eq!(dst.preference("ui_locale").unwrap().as_deref(), Some("en"));
+        assert_eq!(
+            dst.preference("appearance").unwrap().as_deref(),
+            Some("light")
+        );
         // Restored image is readable on disk with valid hash.
         assert_eq!(clipboard::read_image(&dst_images, &rel_img).unwrap(), png);
 
@@ -1046,6 +1052,10 @@ mod tests {
         assert_eq!(
             dst.preference("ui_locale").unwrap().as_deref(),
             Some("zh-CN")
+        );
+        assert_eq!(
+            dst.preference("appearance").unwrap().as_deref(),
+            Some("dark")
         );
         assert_eq!(
             dst.preference("window_position_mode").unwrap().as_deref(),

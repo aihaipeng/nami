@@ -188,6 +188,8 @@ export const messages = {
   interfaceLanguage: ['界面语言', 'Interface language'],
   followSystem: ['跟随系统', 'Follow system'],
   appearance: ['外观', 'Appearance'],
+  appearanceLight: ['浅色', 'Light'],
+  appearanceDark: ['深色', 'Dark'],
   shortcut: ['打开窗口快捷键', 'Open window shortcut'],
   shortcutFailed: ['快捷键注册失败；仍可从菜单栏打开窗口。', 'Shortcut registration failed. Open the window from the menu bar.'],
   service: ['翻译服务', 'Translation service'],

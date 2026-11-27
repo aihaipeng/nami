@@ -573,7 +573,7 @@ it('renders sanitized rich text, blocks script/external media/link navigation, a
   expect(calls('clipboard_record_use')).toHaveLength(0);
 });
 
-it('displays exact Rich Text subtype labels (HTML, RTF, HTML + RTF) in the detail metadata footer', async () => {
+it('displays Plain Text and Rich Text subtype labels (HTML, RTF, HTML + RTF) in the detail metadata footer', async () => {
   let format: 'html' | 'rtf' | 'html+rtf' | undefined = 'html';
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -602,7 +602,11 @@ it('displays exact Rich Text subtype labels (HTML, RTF, HTML + RTF) in the detai
 
   format = undefined;
   await emit('clipboard_changed', 4);
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).not.toContain('Format'));
+  await waitFor(() => {
+    const metadataText = pane().querySelector('.clipboard-detail-metadata')?.textContent;
+    expect(metadataText).toContain('Format');
+    expect(metadataText).toContain('Plain Text');
+  });
 });
 
 it('renders L2 color, JSON, timestamp, and QR code views in details without modifying the stored record', async () => {
@@ -1326,40 +1330,47 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   await screen.findByRole('region', { name: 'Clipboard details' });
   await within(pane()).findByRole('button', { name: 'Plain' });
 
-  // Rich/Plain toggle + detail toolbar action buttons all provide bubble tooltips.
+  // Detail toolbar icon buttons provide bubble tooltips, while text-labeled segmented buttons do not.
   const detail = pane();
-  const initialButtons = Array.from(detail.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
-  expect(initialButtons.length).toBeGreaterThanOrEqual(6);
-  for (const button of initialButtons) {
+  const toolbarIconButtons = Array.from(detail.querySelectorAll<HTMLButtonElement>('.history-row-actions button:not(:disabled)'));
+  expect(toolbarIconButtons.length).toBeGreaterThanOrEqual(4);
+  for (const button of toolbarIconButtons) {
     expect(button.dataset.tooltip?.trim()).toBeTruthy();
     expect(button.getAttribute('title')).toBeNull();
   }
 
+  const richButton = within(detail).getByRole('button', { name: 'Rich' });
   const plainButton = within(detail).getByRole('button', { name: 'Plain' });
+  expect(richButton.hasAttribute('data-tooltip')).toBe(false);
+  expect(plainButton.hasAttribute('data-tooltip')).toBe(false);
   fireEvent.mouseOver(plainButton);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+
+  const qrButton = within(detail).getByRole('button', { name: 'Show QR Code' });
+  fireEvent.mouseOver(qrButton);
   expect(screen.getAllByRole('tooltip')).toHaveLength(1);
-  expect(screen.getByRole('tooltip').textContent).toBe('Plain');
+  expect(screen.getByRole('tooltip').textContent).toBe('Show QR Code');
   expect(screen.getByRole('tooltip').getAttribute('data-side')).toBe('bottom');
   expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
-  expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Plain');
+  expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Show QR Code');
 
   // Detail tooltips always flatten to a single line even if a button tooltip contains a newline.
-  const originalTooltip = plainButton.dataset.tooltip;
-  plainButton.dataset.tooltip = 'Line one\nLine two';
+  const originalTooltip = qrButton.dataset.tooltip;
+  qrButton.dataset.tooltip = 'Line one\nLine two';
   await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Line one Line two'));
   expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
   expect(screen.getByRole('tooltip').querySelector('.action-tooltip-lines')).toBeNull();
   expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Line one Line two');
-  plainButton.dataset.tooltip = originalTooltip;
-  await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Plain'));
-
-  // Switching to plain JSON view exposes Format/Minify/Original buttons, all with tooltips.
-  fireEvent.click(plainButton);
+  qrButton.dataset.tooltip = originalTooltip;
+  await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Show QR Code'));
+  fireEvent.mouseOut(qrButton, { relatedTarget: document.body });
   expect(screen.queryByRole('tooltip')).toBeNull();
+
+  // Switching to plain JSON view exposes text-labeled Format/Minify/Original buttons without redundant tooltips.
+  fireEvent.click(plainButton);
   const formatButton = await within(detail).findByRole('button', { name: 'Format' });
+  expect(formatButton.hasAttribute('data-tooltip')).toBe(false);
   fireEvent.mouseOver(formatButton);
-  expect(screen.getByRole('tooltip').textContent).toBe('Format');
-  fireEvent.mouseOut(formatButton, { relatedTarget: document.body });
   expect(screen.queryByRole('tooltip')).toBeNull();
 
   // Switch to a single-image record with palette, QR link, and compact path actions.
@@ -2201,7 +2212,7 @@ it('injects contrasting ink for background-only rich text highlights, formats by
   expect(highlightDark).toContain('background-color:#1e1e1e;color:#f5f5f5">Badge');
   expect(highlightDark).toContain('<mark style="color:#111111">Marked</mark>');
 
-  // Light mode strips unreadable dark-app light gray foregrounds (< 3:1 on white) while keeping readable semantic colors.
+  // Light mode strips unreadable dark-app light gray foregrounds (< 2.8:1 on Paper-50) while keeping readable semantic colors.
   const lightAppColors = sanitizeRichHtmlFragment(
     '<span style="color:#d4d4d4">VSCode</span><span style="color:#c9d1d9">GitHub</span>'
     + '<span style="color:#2563eb">Link</span><span style="color:#dc2626">Danger</span><span style="color:#16a34a">Success</span>',
@@ -2298,4 +2309,34 @@ it('serves revisited detail records immediately from session LRU cache without b
   expect(pane().getAttribute('aria-busy')).toBe('false');
   await act(async () => { resolveRevalidate?.(structuredClone(records[0])); });
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('First detail content');
+});
+
+it('re-sanitizes rich text contrast dynamically when explicit appearance changes', async () => {
+  bridge.snapshot.appearance = 'dark';
+  records = [{ ...first(), kind: 'text', text: 'Dark check', isPinned: true }];
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_record_detail') {
+      const record = first();
+      return {
+        ...record,
+        width: null,
+        height: null,
+        size: null,
+        characterCount: record.text.length,
+        richTextFormat: 'html',
+        richTextHtml: '<p style="color:#000000">Dark check</p><p style="color:#ffffff">Light check</p>',
+        files: [],
+      };
+    }
+    return baseInvoke(name, args);
+  });
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).toContain('color:#ffffff'));
+  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('color:#000000');
+  await emit('appearance_changed', 'light');
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).toContain('color:#000000'));
+  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('color:#ffffff');
 });

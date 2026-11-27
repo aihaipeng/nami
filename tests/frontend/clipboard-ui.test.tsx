@@ -3552,7 +3552,7 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
-  it('distinguishes Plain Text and Rich Text row headings while grouping both under the Text filter', async () => {
+  it('displays unified Text row headings for both plain and rich text items under the Text filter', async () => {
     records = [
       { ...records[0], id: 'plain-1', kind: 'text', text: 'Plain item', isPinned: false, isFavorite: false },
       { ...records[0], id: 'rich-1', kind: 'text', text: 'Rich item', hasRichText: true, isPinned: false, isFavorite: false },
@@ -3560,14 +3560,14 @@ describe('clipboard open target', () => {
     ];
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(3));
-    expect(row('plain-1').querySelector('.history-languages')?.textContent).toBe('Plain Text');
-    expect(row('rich-1').querySelector('.history-languages')?.textContent).toBe('Rich Text');
+    expect(row('plain-1').querySelector('.history-languages')?.textContent).toBe('Text');
+    expect(row('rich-1').querySelector('.history-languages')?.textContent).toBe('Text');
     expect(row('img-1').querySelector('.history-languages')?.textContent).toBe('Image');
 
     fireEvent.click(screen.getByRole('button', { name: 'Text clipboard records' }));
     await waitFor(() => expect(listRows()).toHaveLength(2));
-    expect(row('plain-1').querySelector('.history-languages')?.textContent).toBe('Plain Text');
-    expect(row('rich-1').querySelector('.history-languages')?.textContent).toBe('Rich Text');
+    expect(row('plain-1').querySelector('.history-languages')?.textContent).toBe('Text');
+    expect(row('rich-1').querySelector('.history-languages')?.textContent).toBe('Text');
   });
 
   it('auto-opens details after hovering a record for the configured delay and respects cancellation guards', async () => {
@@ -3697,17 +3697,16 @@ describe('clipboard open target', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // Delete confirm dialog buttons also show concise tooltip bubbles inside the modal top layer.
+    // Text-labeled dialog action buttons do not show redundant tooltip bubbles.
     fireEvent.change(searchInput, { target: { value: '' } });
     await waitFor(() => expect(row('pinned')).toBeTruthy());
     fireEvent.click(within(row('pinned')).getByRole('button', { name: 'Delete clipboard record' }));
     const confirmDialog = await screen.findByRole('alertdialog');
+    const confirmCancel = within(confirmDialog).getByRole('button', { name: 'Cancel' });
     const confirmDelete = within(confirmDialog).getByRole('button', { name: 'Delete' });
+    expect(confirmCancel.hasAttribute('data-tooltip')).toBe(false);
+    expect(confirmDelete.hasAttribute('data-tooltip')).toBe(false);
     fireEvent.mouseOver(confirmDelete);
-    const modalTooltip = screen.getByRole('tooltip');
-    expect(modalTooltip.textContent).toBe('Delete');
-    expect(confirmDialog.contains(modalTooltip)).toBe(true);
-    fireEvent.mouseOut(confirmDelete, { relatedTarget: document.body });
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
