@@ -129,6 +129,12 @@ beforeEach(() => {
       deliver('window_position_mode_changed', mode);
       return;
     }
+    if (name === 'records_image_height_set') {
+      const height = Number((args as { height: number }).height);
+      bridge.snapshot.clipboardControls = { ...bridge.snapshot.clipboardControls, imageHeight: height };
+      deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+      return;
+    }
     const applyDetailMode = (state: WindowState) => {
       const activeId = state.clipboardVisible && state.clipboardDetailVisible ? state.clipboardDetailId : null;
       const mode = activeId ? bridge.detailModes.get(activeId) : undefined;

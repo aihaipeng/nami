@@ -3,9 +3,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Check, ClipboardList, HardDrive, Keyboard, Languages, Settings2, ShieldCheck } from 'lucide-react';
 import type { ViewProps } from '../App';
-import type { RecordsOpenFocus } from '../shared/clipboardShortcuts';
+import {
+  MAX_CLIPBOARD_IMAGE_HEIGHT,
+  MIN_CLIPBOARD_IMAGE_HEIGHT,
+  normalizeClipboardImageHeight,
+  type RecordsOpenFocus,
+} from '../shared/clipboardShortcuts';
 import type { AppearanceMode, Locale, WindowPositionMode } from '../shared/contracts';
-import { resolveLanguage } from '../shared/i18n';
+import { resolveLanguage, type Translate } from '../shared/i18n';
 import './settings.css';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { HotKeySettings } from './HotKeySettings';
@@ -13,7 +18,7 @@ import { ClipboardSettings } from './ClipboardSettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { SettingHintTip } from './SettingHintTip';
 import { TranslationSettings } from './TranslationSettings';
-import { flushSettingsBeforeClose } from './autoSave';
+import { flushSettingsBeforeClose, registerSettingsFlush, SETTINGS_AUTO_SAVE_DELAY_MS } from './autoSave';
 
 const pages = [
   { value: 'general', icon: Settings2 },
@@ -28,6 +33,152 @@ type SettingsPage = typeof pages[number]['value'];
 
 function resolveSettingsPage(candidate?: string): SettingsPage {
   return pages.some(({ value }) => value === candidate) ? (candidate as SettingsPage) : 'general';
+}
+
+function ImageHeightField({ t, savedHeight, available, locale }: {
+  t: Translate;
+  savedHeight: number;
+  available: boolean;
+  locale: Locale;
+}) {
+  const [localSaved, setLocalSaved] = useState(savedHeight);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const saving = useRef(false);
+  const pending = useRef<number | null>(null);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const autoSaveTimer = useRef<number | null>(null);
+  const savedRef = useRef(savedHeight);
+  useEffect(() => {
+    setLocalSaved(savedHeight);
+    savedRef.current = savedHeight;
+  }, [savedHeight]);
+
+  const trimmed = draft?.trim() ?? '';
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+  const valid = Number.isInteger(parsed)
+    && parsed >= MIN_CLIPBOARD_IMAGE_HEIGHT
+    && parsed <= MAX_CLIPBOARD_IMAGE_HEIGHT;
+  const invalid = draft !== null && !valid;
+
+  function clearAutoSave() {
+    if (autoSaveTimer.current !== null) {
+      window.clearTimeout(autoSaveTimer.current);
+      autoSaveTimer.current = null;
+    }
+  }
+
+  useEffect(() => () => clearAutoSave(), []);
+  useEffect(() => { setSaveFailed(false); }, [locale]);
+
+  async function flushHeight() {
+    if (saving.current) {
+      if (inFlight.current) await inFlight.current;
+      return;
+    }
+    let task!: Promise<void>;
+    task = (async () => {
+      saving.current = true;
+      try {
+        while (pending.current !== null) {
+          const value = pending.current;
+          pending.current = null;
+          if (value === savedRef.current) continue;
+          await invoke('records_image_height_set', { height: value });
+          savedRef.current = value;
+          setLocalSaved(value);
+        }
+        if (pending.current === null && autoSaveTimer.current === null) {
+          setDraft(null);
+        }
+      } catch {
+        setSaveFailed(true);
+      } finally {
+        saving.current = false;
+        if (inFlight.current === task) inFlight.current = null;
+      }
+    })();
+    inFlight.current = task;
+    await task;
+    if (pending.current !== null) await flushHeight();
+  }
+
+  const flushRef = useRef<() => 'ok' | Promise<'ok'>>(() => 'ok');
+  flushRef.current = () => {
+    if (available && draft !== null && valid && parsed !== savedRef.current) {
+      clearAutoSave();
+      pending.current = parsed;
+      return flushHeight().then(() => 'ok');
+    }
+    if (inFlight.current) {
+      return inFlight.current.then(() => 'ok');
+    }
+    return 'ok';
+  };
+  useEffect(() => registerSettingsFlush(() => flushRef.current()), []);
+
+  function editHeight(raw: string) {
+    setDraft(raw);
+    setSaveFailed(false);
+    clearAutoSave();
+    const nextTrimmed = raw.trim();
+    if (!/^\d+$/.test(nextTrimmed)) return;
+    const value = Number(nextTrimmed);
+    if (!Number.isInteger(value) || value < MIN_CLIPBOARD_IMAGE_HEIGHT || value > MAX_CLIPBOARD_IMAGE_HEIGHT) return;
+    if (value === savedRef.current) return;
+    autoSaveTimer.current = window.setTimeout(() => {
+      autoSaveTimer.current = null;
+      pending.current = value;
+      void flushHeight();
+    }, SETTINGS_AUTO_SAVE_DELAY_MS);
+  }
+
+  return <>
+    <div className="settings-field">
+      <div className="settings-shortcut-name">
+        <label className="settings-field-content" htmlFor="clipboard-image-height">{t('clipboardImageHeight')}</label>
+        <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('clipboardImageHeight'))} text={t('clipboardImageHeightHelp')} />
+      </div>
+      {available ? <div className="settings-history-limit">
+        <input id="clipboard-image-height" type="text" inputMode="numeric" pattern="[0-9]+" maxLength={4} className="settings-text-input"
+          value={draft ?? String(localSaved)} aria-invalid={invalid || undefined} aria-description={t('clipboardImageHeightHelp')}
+          onChange={(event) => editHeight(event.target.value)}
+          onBlur={() => {
+            if (draft === null) return;
+            clearAutoSave();
+            if (!valid || parsed === savedRef.current) {
+              setDraft(null);
+            } else {
+              pending.current = parsed;
+              void flushHeight();
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              clearAutoSave();
+              setDraft(null);
+              setSaveFailed(false);
+            } else if (event.key === 'Enter' && valid && parsed !== savedRef.current) {
+              event.preventDefault();
+              clearAutoSave();
+              pending.current = parsed;
+              void flushHeight();
+            } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+              event.preventDefault();
+              const step = event.shiftKey ? 10 : 1;
+              const base = valid ? parsed : savedRef.current;
+              const next = Math.min(
+                MAX_CLIPBOARD_IMAGE_HEIGHT,
+                Math.max(MIN_CLIPBOARD_IMAGE_HEIGHT, base + (event.key === 'ArrowUp' ? step : -step)),
+              );
+              editHeight(String(next));
+            }
+          }} />
+        <span className="settings-input-unit">px</span>
+      </div> : <span className="settings-badge">—</span>}
+    </div>
+    {saveFailed && <p className="settings-field-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
+  </>;
 }
 
 export function Settings({ t, snapshot, command, native, activity }: ViewProps) {
@@ -150,6 +301,7 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
                 onChange={(code) => void savePreviewLines(code)} t={t} searchable={false} side="bottom" settings menuWidth={90} /> : <span className="settings-badge">—</span>}
             </div>
             {previewSaveFailed && <p className="settings-field-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
+            <ImageHeightField t={t} savedHeight={normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight)} available={canManageRecords} locale={snapshot.locale} />
             <div className="settings-field">
               <label className="settings-field-content" htmlFor="interface-appearance">{t('appearance')}</label>
               {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :

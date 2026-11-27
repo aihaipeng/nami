@@ -22,7 +22,7 @@
 .clipboard-detail .history-empty { flex-direction: column; gap: 10px; }
 .clipboard-image-preview { display: flex; align-items: flex-start; min-width: 0; margin-top: 6px; overflow: hidden; }
 .clipboard-image-preview > .clipboard-files { width: 100%; margin-top: 0; }
-.clipboard-image-preview img { display: block; max-width: 100%; max-height: 64px; width: auto; height: auto; object-fit: contain; pointer-events: none; }
+.clipboard-image-preview img { display: block; max-width: 100%; max-height: var(--clipboard-image-height, 64px); width: auto; height: auto; object-fit: contain; pointer-events: none; }
 .clipboard-media-placeholder { position: relative; display: flex; align-items: center; min-height: 20px; margin-top: 6px; color: hsl(var(--muted-foreground)); }
 .clipboard-media-placeholder > svg { width: 20px; height: 20px; stroke-width: 1.5; }
 .clipboard-files { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin-top: 6px; }

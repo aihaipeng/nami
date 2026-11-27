@@ -18,7 +18,7 @@ import { useClipboard, type ClipboardKind, type ClipboardRecord } from './useCli
 import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
 import { dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
-import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_HOVER_PREVIEW_DELAY_MS, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey } from '../shared/clipboardShortcuts';
+import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey, normalizeClipboardImageHeight } from '../shared/clipboardShortcuts';
 import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
@@ -72,6 +72,7 @@ const ClipboardRow = memo(function ClipboardRow({
   draggable,
   busy,
   deleteBusy,
+  imageHeight,
   t,
   handlersRef,
 }: {
@@ -93,10 +94,11 @@ const ClipboardRow = memo(function ClipboardRow({
   draggable: boolean;
   busy: boolean;
   deleteBusy: boolean;
+  imageHeight: number;
   t: ViewProps['t'];
   handlersRef: RefObject<ClipboardRowHandlers>;
 }) {
-  const media = record.kind !== 'text' && <ClipboardMedia record={record} native={native} active={active} t={t} />;
+  const media = record.kind !== 'text' && <ClipboardMedia record={record} native={native} active={active} maxDisplayHeight={imageHeight} t={t} />;
   const kind = record.kind === 'image'
     ? t('clipboardImage')
     : record.kind === 'files'
@@ -946,6 +948,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     : (selected ?? (query.trim() ? keyboardId : null)));
   const draggableRows = native && snapshot.capabilities.clipboardDrag && !editorBlocked && !menuOpen;
   const showHintsNow = active && showQuickPasteHints && !menuOpen && !editorBlocked && !pendingDelete;
+  const previewLines = snapshot.clipboardControls.previewLines?.clipboard;
+  const imageHeight = normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight);
 
   function row(record: ClipboardRecord, tabbable: boolean) {
     const canTranslate = canTranslateRecord(record);
@@ -976,11 +980,12 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       draggable={draggableRows}
       busy={processing !== null}
       deleteBusy={processing === record.id}
+      imageHeight={record.kind === 'text' ? DEFAULT_CLIPBOARD_IMAGE_HEIGHT : imageHeight}
       t={t}
       handlersRef={rowHandlersRef}
     />;
   }
-  return <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} data-pointer-outside={pointerOutside || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={{ '--history-preview-lines': snapshot.clipboardControls.previewLines?.clipboard } as CSSProperties} aria-label={t('clipboard')}>
+  return <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} data-pointer-outside={pointerOutside || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={{ '--history-preview-lines': previewLines, '--clipboard-image-height': `${imageHeight}px` } as CSSProperties} aria-label={t('clipboard')}>
     <ActivityBeam label={t('working')} active={active && (clipboard.showActivity || pastingOcr || processing !== null)} />
     <div className="drag-strip" data-tauri-drag-region />
     <RecordToolbar t={t} snapshot={snapshot} command={command} query={query} onQuery={setQuery} search={search} onDetailsToggle={() => { void toggleDetails(); }} searchHint={windowShortcut('focusSearch')} pinHint={windowShortcut('pin')} />
@@ -1003,7 +1008,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         itemKey: clipboardRecordKey,
         renderItem: row,
         tabStopId: pinned.some(({ id }) => id === keyboardId) ? undefined : keyboardId,
-        resetKey: snapshot.clipboardControls.previewLines?.clipboard,
+        resetKey: `${previewLines ?? 3}:${imageHeight}`,
       }}
       onNearEnd={loadNearEnd}
     >

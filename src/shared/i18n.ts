@@ -296,6 +296,8 @@ export const messages = {
   clipboardExclusionsFull: ['已达到忽略规则数量上限。', 'Ignore rule limit reached.'],
   openSettings: ['打开偏好设置', 'Open Settings'],
   clipboardPreviewLines: ['剪贴板显示行数', 'Clipboard Preview Lines'],
+  clipboardImageHeight: ['图片高度', 'Image Height'],
+  clipboardImageHeightHelp: ['剪贴板列表中图片缩略图的最大高度\n范围 32–200 px，默认 64 px\n支持方向键微调，Shift + 方向键步进 10', 'Maximum height of image thumbnails in the clipboard list\nRange 32–200 px, default 64 px\nUse arrow keys to adjust, or Shift + arrows by 10'],
   translationPreviewLines: ['翻译历史显示行数', 'Translation Preview Lines'],
   recordPreviewLines: ['显示行数', 'Preview Lines'],
   clipboardHistoryStorage: ['保留与清理', 'Retention & Cleanup'],

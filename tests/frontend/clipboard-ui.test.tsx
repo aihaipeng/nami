@@ -562,6 +562,43 @@ describe('clipboard text processing', () => {
     expect(calls('clipboard_files')).toHaveLength(4);
   });
 
+  it('applies user-configured image height to CSS and thumbnail URLs for images and single image files', async () => {
+    records = [
+      { ...records[0], id: 'img-rec', kind: 'image' },
+      { ...records[0], id: 'file-img', kind: 'files' },
+    ];
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_files') {
+        return [{ path: '/synthetic/photo.png', name: 'photo.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }];
+      }
+      return original(name, args);
+    });
+    await mount('clipboard');
+
+    const panel = document.querySelector<HTMLElement>('.clipboard-panel')!;
+    expect(panel.style.getPropertyValue('--clipboard-image-height')).toBe('64px');
+    await waitFor(() => {
+      const img = row('img-rec').querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      const fileImg = row('file-img').querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(img?.getAttribute('src')).toContain('&h=64');
+      expect(fileImg?.getAttribute('src')).toContain('&h=64');
+    });
+
+    await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, imageHeight: 140 });
+    expect(panel.style.getPropertyValue('--clipboard-image-height')).toBe('140px');
+    await waitFor(() => {
+      const img = row('img-rec').querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      const fileImg = row('file-img').querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(img?.getAttribute('src')).toContain('&h=140');
+      expect(fileImg?.getAttribute('src')).toContain('&h=140');
+    });
+
+    // Out-of-range values fall back safely to default 64px.
+    await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, imageHeight: 999 });
+    expect(panel.style.getPropertyValue('--clipboard-image-height')).toBe('64px');
+  });
+
   it('keeps text translation available without image OCR capability and does not probe images', async () => {
     bridge.snapshot.capabilities.imageOcr = false;
     records = [{ ...records[0], isFavorite: true }, { ...records[0], id: 'picture', kind: 'image', isFavorite: true }];

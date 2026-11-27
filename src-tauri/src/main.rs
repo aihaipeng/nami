@@ -535,6 +535,7 @@ fn main() {
             clipboard_preferences::clipboard_search_set,
             clipboard_preferences::records_open_focus_set,
             clipboard_preferences::records_preview_lines_set,
+            clipboard_preferences::records_image_height_set,
             clipboard_preferences::clipboard_record_shortcut_set,
             clipboard_preferences::records_storage_info,
             clipboard_preferences::records_cleanup_preview,
