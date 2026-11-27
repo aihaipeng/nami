@@ -71,7 +71,7 @@
 .clipboard-editor-layer.closing .clipboard-editor { transition-duration: 140ms; }
 @media (prefers-reduced-motion: reduce) { .clipboard-record-title, .clipboard-record-content { transition-duration: 0ms !important; } .clipboard-editor-layer, .clipboard-editor.floating-panel { transition-duration: 1ms !important; } }
 
-.clipboard-delete-confirm { width: min(320px, calc(100vw - 32px)); padding: 14px 10px 8px 14px; border: 1px solid hsl(var(--foreground) / .14); border-radius: 12px; background: var(--popover-glass); color: hsl(var(--foreground)); box-shadow: 0 8px 30px rgb(0 0 0 / .28); outline: none; }
+.clipboard-delete-confirm { width: min(320px, calc(100vw - 32px)); padding: 14px 10px 8px 14px; border: 1px solid var(--popover-border); border-radius: 12px; background: var(--popover-glass); color: hsl(var(--foreground)); box-shadow: var(--popover-highlight), var(--popover-shadow); -webkit-backdrop-filter: blur(24px) saturate(140%); backdrop-filter: blur(24px) saturate(140%); outline: none; }
 .clipboard-delete-confirm-layer { position: absolute; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; border-radius: inherit; background: rgb(0 0 0 / .32); }
 .clipboard-delete-confirm-layer > .clipboard-delete-confirm { position: relative; width: min(320px, 100%); margin: 0; }
 .clipboard-delete-confirm:focus, .clipboard-delete-confirm:focus-visible { outline: none; }

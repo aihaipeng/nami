@@ -12,7 +12,7 @@ import {
 } from './clipboardShortcuts';
 import { editsText, matchesBinding, recordWindowActions, sameBinding, shortcutActions } from './shortcuts';
 
-const BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel, .clipboard-navigation-confirm, .clipboard-delete-confirm';
+const BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .clipboard-navigation-confirm, .clipboard-delete-confirm';
 const EXCLUDED_CONTAINERS = '.translation-panel, .preview-bar';
 export const CLIPBOARD_DETAIL_ACTION_EVENT = 'nami:clipboard-detail-action';
 
