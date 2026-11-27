@@ -609,7 +609,7 @@ it('displays Plain Text and Rich Text subtype labels (HTML, RTF, HTML + RTF) in 
   });
 });
 
-it('renders L2 color, JSON, timestamp, and QR code views in details without modifying the stored record', async () => {
+it('renders L2 color, JSON, and timestamp views in details without modifying the stored record', async () => {
   // Color card displays HEX, RGB, and HSL.
   first().text = '#0ea5e9';
   direct();
@@ -619,11 +619,15 @@ it('renders L2 color, JSON, timestamp, and QR code views in details without modi
   expect(color.getByText('hsl(199, 89%, 48%)')).toBeTruthy();
   expectNoCopyButtons();
 
-  // JSON original, format, and minify are presentation-only.
+  // JSON original, format, and minify are presentation-only and live in the top-left toolbar.
   const originalJson = '{"b": 2, "a": 1}';
   first().text = originalJson;
   await emit('clipboard_changed', 2);
-  const json = within(await within(pane()).findByRole('group', { name: 'JSON' }));
+  const jsonGroup = await within(pane()).findByRole('group', { name: 'JSON' });
+  expect(jsonGroup.closest('.clipboard-detail-toolbar')).not.toBeNull();
+  expect(pane().querySelector('.clipboard-detail-content .clipboard-detail-mode')).toBeNull();
+  expect(pane().querySelector('.clipboard-smart-bar')).toBeNull();
+  const json = within(jsonGroup);
   const detailText = () => pane().querySelector('.clipboard-detail-text')?.textContent;
   expect(detailText()).toBe(originalJson);
   for (const [mode, text] of [['Format', '{\n  "b": 2,\n  "a": 1\n}'], ['Minify', '{"b":2,"a":1}'], ['Original', originalJson]]) {
@@ -640,101 +644,15 @@ it('renders L2 color, JSON, timestamp, and QR code views in details without modi
   expect(within(pane()).getByText('Relative')).toBeTruthy();
   expectNoCopyButtons();
 
-  // Local QR generator toggle integrated into RecordActions
+  // Ordinary plain text shows no smart cards, no toolbar mode toggle, and no QR code generator toggle.
   first().text = 'https://example.test/docs';
   await emit('clipboard_changed', 4);
-  const qrToggle = await within(pane()).findByRole('button', { name: 'Show QR Code' });
-  expect(qrToggle.closest('.history-row-actions')).toBeTruthy();
-  expect(qrToggle.classList.contains('icon-button')).toBe(true);
-  fireEvent.click(qrToggle);
-  expect(pane().dataset.qrView).toBe('true');
-  expect(within(pane()).getByRole('img', { name: 'QR Code' })).toBeTruthy();
-  const qrActions = within(pane().querySelector<HTMLElement>('.clipboard-qr-actions')!);
-  expect(qrActions.getByRole('button', { name: 'Copy' })).toBeTruthy();
-  expect(qrActions.getByRole('button', { name: 'Download' })).toBeTruthy();
-  expect(qrActions.queryByRole('button', { name: 'Favorite' })).toBeNull();
-  expect(qrActions.queryByRole('button', { name: 'Enlarge' })).toBeNull();
-  const hideQr = within(pane()).getByRole('button', { name: 'Back' });
-  expect(hideQr.dataset.tooltip).toBe('Back');
-  expect(hideQr.classList.contains('record-active')).toBe(false);
-  expect(hideQr.classList.contains('record-copied')).toBe(false);
-  expect(hideQr.getAttribute('aria-pressed')).toBeNull();
-  expect(hideQr.querySelector('.lucide-undo-2')).toBeTruthy();
-  fireEvent.click(hideQr);
-  expect(pane().dataset.qrView).toBeUndefined();
-  expect(within(pane()).queryByRole('img', { name: 'QR Code' })).toBeNull();
-
-  // Ordinary over-limit plain text (> 2,953 UTF-8 bytes) shows no extra smart cards or QR toggle
-  first().text = 'Plain text without structured data. '.repeat(90);
-  await emit('clipboard_changed', 5);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
   expect(pane().querySelector('.clipboard-smart-card')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-bar')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-toolbar .clipboard-detail-mode')).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Show QR Code' })).toBeNull();
-});
-
-it('encodes plain text only in QR view, returns to text on Rich/Plain click, and single-clicks QR to enlarge', async () => {
-  bridge.snapshot.capabilities.nativeChrome = true;
-  let saveResult = false;
-  const original = bridge.invoke.getMockImplementation()!;
-  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-    if (name === 'clipboard_qr_image_copy') return null;
-    if (name === 'clipboard_qr_image_save') return saveResult;
-    if (name === 'clipboard_qr_enlarge') return null;
-    return original(name, args);
-  });
-
-  first().text = 'Read Guide';
-  first().richTextFormat = 'html';
-  first().richTextHtml = '<p><a href="https://example.test/guide">Read Guide</a></p>';
-  direct();
-  const qrToggle = await within(pane()).findByRole('button', { name: 'Show QR Code' });
-  fireEvent.click(qrToggle);
-
-  // Rich/Plain segmented mode toggle remains visible (unpressed) during QR view; clicking either returns to text view.
-  const modeGroup = within(pane().querySelector<HTMLElement>('.clipboard-detail-mode')!);
-  expect(modeGroup.getByRole('button', { name: 'Rich' }).getAttribute('aria-pressed')).toBe('false');
-  expect(modeGroup.getByRole('button', { name: 'Plain' }).getAttribute('aria-pressed')).toBe('false');
-
-  // QR action bar contains strictly Copy and Download (no Favorite, Enlarge, or Clean Link button).
-  const qrBar = within(pane().querySelector<HTMLElement>('.clipboard-qr-actions')!);
-  expect(qrBar.getAllByRole('button')).toHaveLength(2);
-  const copyBtn = qrBar.getByRole('button', { name: 'Copy' });
-  const downloadBtn = qrBar.getByRole('button', { name: 'Download' });
-
-  fireEvent.click(copyBtn);
-  await waitFor(() => expect(calls('clipboard_qr_image_copy')).toHaveLength(1));
-  expect(copyBtn.classList.contains('record-copied')).toBe(true);
-
-  // Cancelled download dialog must not flash green completion state.
-  fireEvent.click(downloadBtn);
-  await waitFor(() => expect(calls('clipboard_qr_image_save')).toHaveLength(1));
-  expect(downloadBtn.classList.contains('record-copied')).toBe(false);
-
-  // Confirmed download dialog shows green completion state.
-  saveResult = true;
-  fireEvent.click(downloadBtn);
-  await waitFor(() => expect(downloadBtn.classList.contains('record-copied')).toBe(true));
-
-  // Single-clicking the QR card invokes clipboard_qr_enlarge directly without showing a tooltip bubble.
-  const qrTrigger = within(pane()).getByRole('button', { name: 'Enlarge' });
-  expect(qrTrigger.hasAttribute('data-tooltip')).toBe(false);
-  fireEvent.click(qrTrigger);
-  await waitFor(() => expect(calls('clipboard_qr_enlarge')).toHaveLength(1));
-
-  // Clicking Plain exits QR view and lands on plain text.
-  fireEvent.click(modeGroup.getByRole('button', { name: 'Plain' }));
-  await waitFor(() => expect(pane().dataset.qrView).toBeUndefined());
-  expect(modeGroup.getByRole('button', { name: 'Plain' }).getAttribute('aria-pressed')).toBe('true');
-  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Read Guide');
-
-  // Re-open QR and click Rich: exits QR view and lands on rich text preview.
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Show QR Code' }));
-  await waitFor(() => expect(pane().dataset.qrView).toBe('true'));
-  fireEvent.click(modeGroup.getByRole('button', { name: 'Rich' }));
-  await waitFor(() => expect(pane().dataset.qrView).toBeUndefined());
-  expect(modeGroup.getByRole('button', { name: 'Rich' }).getAttribute('aria-pressed')).toBe('true');
-  expect(pane().querySelector('a[href="https://example.test/guide"]')).toBeTruthy();
+  expect(pane().querySelector('[data-action="qrcode"]')).toBeNull();
 });
 
 it('shows image previews immediately but scans only a settled detail and ignores late QR results', async () => {
@@ -905,7 +823,7 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   expect(within(pane()).getByText('Relative')).toBeTruthy();
   expectNoCopyButtons();
 
-  // JWT card: status badge and visible Payload/Header JSON.
+  // JWT card: status badge and visible Payload/Header JSON stay inside the card (not the toolbar).
   const b64u = (obj: object) => {
     const bytes = new TextEncoder().encode(JSON.stringify(obj));
     let bin = '';
@@ -916,6 +834,8 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   await emit('clipboard_changed', 3);
   expect(await within(pane()).findByText('Expired')).toBeTruthy();
   expect(within(pane()).getByText('HS256')).toBeTruthy();
+  expect(pane().querySelector('.clipboard-detail-toolbar .clipboard-detail-mode')).toBeNull();
+  expect(within(pane()).getByRole('group', { name: 'JWT' }).closest('.clipboard-smart-jwt')).not.toBeNull();
   const smartCode = () => pane().querySelector('.clipboard-smart-code')?.textContent;
   expect(smartCode()).toBe('{\n  "sub": "u_1",\n  "exp": 1600000000\n}');
   expectNoCopyButtons();
@@ -923,10 +843,12 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   expect(smartCode()).toBe('{\n  "alg": "HS256",\n  "typ": "JWT"\n}');
   expectNoCopyButtons();
 
-  // Base64 JSON decoded card: defaults to formatted JSON and toggles to original
+  // Base64 JSON decoded card: defaults to formatted JSON and keeps its toggle inside the card.
   first().text = 'eyJ1c2VyIjoibmFtaSIsInJvbGUiOiJhZG1pbiJ9';
   await emit('clipboard_changed', 4);
   expect(await within(pane()).findByText('Base64')).toBeTruthy();
+  expect(pane().querySelector('.clipboard-detail-toolbar .clipboard-detail-mode')).toBeNull();
+  expect(within(pane()).getByRole('group', { name: 'Base64' }).closest('.clipboard-smart-decoded')).not.toBeNull();
   expect(smartCode()).toBe('{\n  "user": "nami",\n  "role": "admin"\n}');
   expectNoCopyButtons();
   fireEvent.click(within(pane()).getByRole('button', { name: 'Original' }));
@@ -1068,19 +990,26 @@ it('shows unified file+path cards with path copy buttons and compact single-imag
   expect(calls('clipboard_open_target')).toHaveLength(beforeMultiReveal + 1);
 });
 
-it('renders inline SVG/data-URI preview toggle, Cron schedule, safe math, and radix/chmod cards', async () => {
-  // Inline SVG: defaults to Preview rendered inside <img>, toggles to Source
+it('renders inline SVG/data-URI preview toggle in the top-left toolbar with format metadata in the footer, plus Cron, math, and radix/chmod cards', async () => {
+  const formatMeta = () => pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent;
+
+  // Inline SVG: defaults to Preview rendered inside <img>, toggles to Source from the top-left toolbar
   const svgSource = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>';
   first().text = svgSource;
   direct();
   const svgImg = await within(pane()).findByRole('img', { name: 'SVG Preview' }) as HTMLImageElement;
   expect(svgImg.src.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
-  expect(pane().querySelector('.clipboard-smart-meta')?.textContent).toContain('SVG ·');
+  const svgGroup = within(pane()).getByRole('group', { name: 'SVG' });
+  expect(svgGroup.closest('.clipboard-detail-toolbar')).not.toBeNull();
+  expect(pane().querySelector('.clipboard-detail-content .clipboard-detail-mode')).toBeNull();
+  expect(pane().querySelector('.clipboard-smart-bar')).toBeNull();
+  expect(formatMeta()).toContain('SVG · 24 × 24 ·');
   expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Source' }));
+  fireEvent.click(within(svgGroup).getByRole('button', { name: 'Source' }));
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(svgSource);
   expect(within(pane()).queryByRole('img', { name: 'SVG Preview' })).toBeNull();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  expect(formatMeta()).toContain('SVG · 24 × 24 ·');
+  fireEvent.click(within(svgGroup).getByRole('button', { name: 'Preview' }));
   const reloadedImg = await within(pane()).findByRole('img', { name: 'SVG Preview' });
   fireEvent.error(reloadedImg);
   expect(await within(pane()).findByText('Unable to preview this image data')).toBeTruthy();
@@ -1090,7 +1019,8 @@ it('renders inline SVG/data-URI preview toggle, Cron schedule, safe math, and ra
   await emit('clipboard_changed', 2);
   const pngImg = await within(pane()).findByRole('img', { name: 'PNG Preview' }) as HTMLImageElement;
   expect(pngImg.src).toBe('data:image/png;base64,iVBORw0KGgo=');
-  expect(pane().querySelector('.clipboard-smart-meta')?.textContent).toBe('PNG · 8 B');
+  expect(within(pane()).getByRole('group', { name: 'PNG' }).closest('.clipboard-detail-toolbar')).not.toBeNull();
+  expect(formatMeta()).toBe('PNG · 8 B');
 
   // Cron expression: natural description and three future runs.
   first().text = '*/15 9-18 * * 1-5';
@@ -1121,6 +1051,58 @@ it('renders inline SVG/data-URI preview toggle, Cron schedule, safe math, and ra
   await emit('clipboard_changed', 6);
   expect(await within(pane()).findByText('rwxr-xr-x')).toBeTruthy();
   expectNoCopyButtons();
+});
+
+it('merges Rich Text with JSON and inline SVG modes into a single top-left toolbar control', async () => {
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  let payload: { text: string; richTextFormat?: 'html'; richTextHtml?: string } = {
+    text: '{"a":1}',
+    richTextFormat: 'html',
+    richTextHtml: '<pre><code>{"a":1}</code></pre>',
+  };
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_record_detail') {
+      return { ...first(), ...payload, files: [] };
+    }
+    return baseInvoke(name, args);
+  });
+
+  direct();
+  const jsonGroup = await within(pane()).findByRole('group', { name: 'JSON' });
+  expect(jsonGroup.closest('.clipboard-detail-toolbar')).not.toBeNull();
+  expect(pane().querySelectorAll('.clipboard-detail-mode')).toHaveLength(1);
+  expect(within(jsonGroup).getAllByRole('button').map((button) => button.textContent)).toEqual(['Rich', 'Format', 'Minify', 'Original']);
+  expect(within(jsonGroup).getByRole('button', { name: 'Rich' }).getAttribute('aria-pressed')).toBe('true');
+  expect(pane().querySelector('.clipboard-detail-rich')).not.toBeNull();
+
+  fireEvent.click(within(jsonGroup).getByRole('button', { name: 'Format' }));
+  expect(within(jsonGroup).getByRole('button', { name: 'Format' }).getAttribute('aria-pressed')).toBe('true');
+  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "a": 1\n}');
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toBe('Rich Text (HTML)');
+
+  fireEvent.click(within(jsonGroup).getByRole('button', { name: 'Rich' }));
+  expect(pane().querySelector('.clipboard-detail-rich')).not.toBeNull();
+
+  // Rich Text + inline SVG merges into [Rich, Preview, Source] and updates the footer Format row.
+  payload = {
+    text: '<svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg>',
+    richTextFormat: 'html',
+    richTextHtml: '<pre>&lt;svg viewBox="0 0 24 24"&gt;&lt;/svg&gt;</pre>',
+  };
+  await emit('clipboard_changed', 2);
+  const svgGroup = await within(pane()).findByRole('group', { name: 'SVG' });
+  expect(svgGroup.closest('.clipboard-detail-toolbar')).not.toBeNull();
+  expect(pane().querySelectorAll('.clipboard-detail-mode')).toHaveLength(1);
+  expect(within(svgGroup).getAllByRole('button').map((button) => button.textContent)).toEqual(['Rich', 'Preview', 'Source']);
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toBe('Rich Text (HTML)');
+
+  fireEvent.click(within(svgGroup).getByRole('button', { name: 'Preview' }));
+  expect(await within(pane()).findByRole('img', { name: 'SVG Preview' })).toBeTruthy();
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toContain('SVG · 24 × 24 ·');
+
+  fireEvent.click(within(svgGroup).getByRole('button', { name: 'Source' }));
+  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(payload.text);
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toContain('SVG · 24 × 24 ·');
 });
 
 it('aligns detail key-value rows on a shared grid with centered keys and left-aligned wrapping values for long labels and results', async () => {
@@ -1328,7 +1310,7 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   await waitFor(() => expect(row('first')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
   await screen.findByRole('region', { name: 'Clipboard details' });
-  await within(pane()).findByRole('button', { name: 'Plain' });
+  await within(pane()).findByRole('button', { name: 'Format' });
 
   // Detail toolbar icon buttons provide bubble tooltips, while text-labeled segmented buttons do not.
   const detail = pane();
@@ -1340,36 +1322,37 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   }
 
   const richButton = within(detail).getByRole('button', { name: 'Rich' });
-  const plainButton = within(detail).getByRole('button', { name: 'Plain' });
+  const formatButton = within(detail).getByRole('button', { name: 'Format' });
+  const originalButton = within(detail).getByRole('button', { name: 'Original' });
   expect(richButton.hasAttribute('data-tooltip')).toBe(false);
-  expect(plainButton.hasAttribute('data-tooltip')).toBe(false);
-  fireEvent.mouseOver(plainButton);
+  expect(formatButton.hasAttribute('data-tooltip')).toBe(false);
+  expect(originalButton.hasAttribute('data-tooltip')).toBe(false);
+  fireEvent.mouseOver(originalButton);
   expect(screen.queryByRole('tooltip')).toBeNull();
 
-  const qrButton = within(detail).getByRole('button', { name: 'Show QR Code' });
-  fireEvent.mouseOver(qrButton);
+  const translateButton = within(detail).getByRole('button', { name: 'Translate' });
+  fireEvent.mouseOver(translateButton);
   expect(screen.getAllByRole('tooltip')).toHaveLength(1);
-  expect(screen.getByRole('tooltip').textContent).toBe('Show QR Code');
+  expect(screen.getByRole('tooltip').textContent).toBe('Translate');
   expect(screen.getByRole('tooltip').getAttribute('data-side')).toBe('bottom');
   expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
-  expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Show QR Code');
+  expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Translate');
 
   // Detail tooltips always flatten to a single line even if a button tooltip contains a newline.
-  const originalTooltip = qrButton.dataset.tooltip;
-  qrButton.dataset.tooltip = 'Line one\nLine two';
+  const originalTooltip = translateButton.dataset.tooltip;
+  translateButton.dataset.tooltip = 'Line one\nLine two';
   await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Line one Line two'));
   expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
   expect(screen.getByRole('tooltip').querySelector('.action-tooltip-lines')).toBeNull();
   expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Line one Line two');
-  qrButton.dataset.tooltip = originalTooltip;
-  await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Show QR Code'));
-  fireEvent.mouseOut(qrButton, { relatedTarget: document.body });
+  translateButton.dataset.tooltip = originalTooltip;
+  await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Translate'));
+  fireEvent.mouseOut(translateButton, { relatedTarget: document.body });
   expect(screen.queryByRole('tooltip')).toBeNull();
 
-  // Switching to plain JSON view exposes text-labeled Format/Minify/Original buttons without redundant tooltips.
-  fireEvent.click(plainButton);
-  const formatButton = await within(detail).findByRole('button', { name: 'Format' });
-  expect(formatButton.hasAttribute('data-tooltip')).toBe(false);
+  // Switching directly to Format in the merged top-left toolbar renders formatted JSON without redundant tooltips.
+  fireEvent.click(formatButton);
+  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "hello": "world"\n}');
   fireEvent.mouseOver(formatButton);
   expect(screen.queryByRole('tooltip')).toBeNull();
 
@@ -1435,7 +1418,7 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   }
 });
 
-it('plays transparent green completion animation on translate, favorite, qr code, open link, reveal file, and ocr actions', async () => {
+it('plays transparent green completion animation on translate, favorite, open link, reveal file, and ocr actions', async () => {
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name, args) => {
     if (name === 'clipboard_open_target') {
@@ -1463,18 +1446,6 @@ it('plays transparent green completion animation on translate, favorite, qr code
   fireEvent.click(openTargetBtn);
   await waitFor(() => expect(openTargetBtn.classList.contains('record-copied')).toBe(true));
   expect(openTargetBtn.querySelector('.copy-success')).toBeTruthy();
-
-  // Generate QR code switches directly to clean Back icon (no green checkmark or pressed box).
-  const qrBtn = within(pane()).getByRole('button', { name: 'Show QR Code' });
-  fireEvent.click(qrBtn);
-  const backFromQr = within(pane()).getByRole('button', { name: 'Back' });
-  expect(backFromQr.dataset.tooltip).toBe('Back');
-  expect(backFromQr.classList.contains('record-copied')).toBe(false);
-  expect(backFromQr.classList.contains('record-active')).toBe(false);
-  expect(backFromQr.querySelector('.copy-success')).toBeNull();
-  expect(backFromQr.querySelector('.lucide-undo-2')).toBeTruthy();
-  fireEvent.click(backFromQr);
-  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Show QR Code' }).classList.contains('record-copied')).toBe(false));
 
   // Favorite shows green checkmark completion state when marking favorite.
   const favBtn = within(pane()).getByRole('button', { name: 'Favorite' });
@@ -1545,7 +1516,6 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
         clipboardDetailVisible: true,
         clipboardDetailOcr: true,
         clipboardDetailTranslate: false,
-        clipboardDetailQr: false,
         clipboardDetailId: targetId,
       };
       deliver('window_state', structuredClone(bridge.snapshot.window));
@@ -1643,14 +1613,12 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   expect(within(pane()).getByRole('button', { name: 'Extract text' })).toBeTruthy();
   expect(row('first').dataset.ocrActive).toBeUndefined();
 
-  // Switching to another record shows that record's own view and preserves first record's OCR & second record's QR across round-trip switches.
+  // Switching to another record shows that record's own view and preserves first record's OCR across round-trip switches.
   fireEvent.click(within(pane()).getByRole('button', { name: 'Extract text' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
   fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Second text'));
   expect(bridge.snapshot.window.clipboardDetailOcr).toBe(false);
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Show QR Code' }));
-  await waitFor(() => expect(pane().dataset.qrView).toBe('true'));
 
   // Returning to first record restores its remembered OCR view without re-running OCR!
   const ocrCallsBeforeReturn = calls('clipboard_record_process').length;
@@ -1659,13 +1627,8 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   expect(bridge.snapshot.window.clipboardDetailOcr).toBe(true);
   expect(calls('clipboard_record_process')).toHaveLength(ocrCallsBeforeReturn);
 
-  // Returning to second record restores its remembered QR view!
-  fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
-  await waitFor(() => expect(pane().dataset.qrView).toBe('true'));
-  expect(bridge.snapshot.window.clipboardDetailQr).toBe(true);
-
   // Hiding clipboard clears all remembered sub-views.
-  await windowState({ clipboardVisible: false, clipboardDetailVisible: false, clipboardDetailQr: false, clipboardDetailOcr: false, clipboardDetailId: null, recordsSession: 1 });
+  await windowState({ clipboardVisible: false, clipboardDetailVisible: false, clipboardDetailOcr: false, clipboardDetailId: null, recordsSession: 1 });
   await windowState({ clipboardVisible: true, clipboardDetailVisible: true, clipboardDetailId: 'first', recordsSession: 1 });
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
 });
@@ -1697,7 +1660,6 @@ it('enlarges detail image records and single image files on click without adding
   const imgTrigger = within(pane()).getByRole('button', { name: 'Enlarge' });
   expect(imgTrigger.hasAttribute('data-tooltip')).toBe(false);
   // Normal image records must NOT gain Copy/Download action buttons.
-  expect(pane().querySelector('.clipboard-qr-actions')).toBeNull();
   expectNoCopyButtons();
   expect(within(pane()).queryByRole('button', { name: 'Download' })).toBeNull();
 
@@ -1717,7 +1679,7 @@ it('enlarges detail image records and single image files on click without adding
   records[2].files = [{ path: '/synthetic/photo.png', name: 'photo.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }];
   fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview img')).toBeTruthy());
-  expect(pane().querySelector('.clipboard-qr-actions')).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Download' })).toBeNull();
   fireEvent.click(within(pane()).getByRole('button', { name: 'Enlarge' }));
   await waitFor(() => expect(calls('clipboard_image_enlarge').at(-1)?.[1]).toEqual({ recordId: 'second' }));
 
@@ -1747,7 +1709,6 @@ it('supports click-to-enlarge without Copy or Download actions for SVG and data:
 
   const enlargeBtn = within(pane()).getByRole('button', { name: 'Enlarge' });
   expect(enlargeBtn.hasAttribute('data-tooltip')).toBe(false);
-  expect(pane().querySelector('.clipboard-qr-actions')).toBeNull();
   expectNoCopyButtons();
   expect(within(pane()).queryByRole('button', { name: 'Download' })).toBeNull();
 
@@ -1769,7 +1730,6 @@ it('supports click-to-enlarge without Copy or Download actions for SVG and data:
   await emit('clipboard_changed', 2);
   fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
   const svgImg = await within(pane()).findByRole('img', { name: 'SVG Preview' });
-  expect(pane().querySelector('.clipboard-qr-actions')).toBeNull();
   expectNoCopyButtons();
   expect(within(pane()).queryByRole('button', { name: 'Download' })).toBeNull();
 
@@ -2168,7 +2128,7 @@ it('reports SVG viewBox dimensions accurately, strips low-contrast rich text col
     naturalHeight: { configurable: true, value: 150 },
   });
   fireEvent.load(img);
-  await waitFor(() => expect(pane().querySelector('.clipboard-smart-meta')?.textContent).toContain('24 × 24'));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toContain('24 × 24'));
 
   // 3) Background clipboard_changed refreshes detail without flipping data-switching on or disabling buttons.
   const deleteBtn = within(pane()).getByRole<HTMLButtonElement>('button', { name: 'Delete clipboard record' });

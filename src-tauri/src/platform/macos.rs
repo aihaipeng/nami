@@ -1392,55 +1392,6 @@ pub(crate) fn pick_backup_save_path(
     Ok(())
 }
 
-pub(crate) fn pick_qr_save_path(
-    window: &tauri::Window,
-    complete: impl FnOnce(Result<Option<std::path::PathBuf>, String>) + 'static,
-) -> Result<(), String> {
-    use std::cell::Cell;
-    unsafe {
-        let parent = window.ns_window().map_err(|_| "qr_save_failed")?;
-        let parent = parent.cast::<AnyObject>();
-        let visible: bool = msg_send![parent, isVisible];
-        let sheet: *mut AnyObject = msg_send![parent, attachedSheet];
-        if !visible || !sheet.is_null() {
-            return Err("qr_save_failed".into());
-        }
-        let panel: Retained<AnyObject> = msg_send![class!(NSSavePanel), savePanel];
-        let png_type: Option<Retained<AnyObject>> =
-            msg_send![class!(UTType), typeWithFilenameExtension: ns_string!("png")];
-        if let Some(png_type) = png_type {
-            let types = NSArray::from_retained_slice(&[png_type]);
-            let _: () = msg_send![&*panel, setAllowedContentTypes: &*types];
-        }
-        let _: () = msg_send![&*panel, setAllowsOtherFileTypes: false];
-        let _: () = msg_send![&*panel, setCanCreateDirectories: true];
-        let name = chrono::Local::now()
-            .format("Nami_QRCode_%Y-%m-%d_%H-%M-%S.png")
-            .to_string();
-        let _: () = msg_send![&*panel, setNameFieldStringValue: &*NSString::from_str(&name)];
-        let result_panel = panel.clone();
-        let complete = Cell::new(Some(complete));
-        let finish = RcBlock::new(move |response: isize| {
-            let Some(complete) = complete.take() else {
-                return;
-            };
-            complete(match response {
-                1 => {
-                    let url: Option<Retained<NSURL>> = msg_send![&*result_panel, URL];
-                    url.and_then(|url| url.path())
-                        .map(|path| Some(path.to_string().into()))
-                        .ok_or_else(|| "qr_save_failed".into())
-                }
-                0 => Ok(None),
-                _ => Err("qr_save_failed".into()),
-            });
-        });
-        let _: () =
-            msg_send![&*panel, beginSheetModalForWindow: parent, completionHandler: &*finish];
-    }
-    Ok(())
-}
-
 unsafe fn zoom_out_cursor() -> Option<Retained<AnyObject>> {
     let cls = class!(NSCursor);
     let responds: bool = msg_send![cls, respondsToSelector: objc2::sel!(zoomOutCursor)];
@@ -1514,57 +1465,41 @@ unsafe fn apply_enlarged_preview_appearance(
     if !content.is_null() {
         let content_layer: *mut AnyObject = msg_send![content, layer];
         if !content_layer.is_null() {
-            let (bg_color, border_color): (Retained<AnyObject>, Retained<AnyObject>) =
-                match backdrop {
-                    super::EnlargedPreviewBackdrop::White => (
-                        msg_send![class!(NSColor), whiteColor],
-                        msg_send![
-                            class!(NSColor),
-                            colorWithSRGBRed: 31.0 / 255.0,
-                            green: 30.0 / 255.0,
-                            blue: 28.0 / 255.0,
-                            alpha: 0.08_f64
-                        ],
-                    ),
-                    super::EnlargedPreviewBackdrop::AdaptiveNeutral
-                    | super::EnlargedPreviewBackdrop::Checkerboard => {
-                        if dark {
-                            (
-                                msg_send![
-                                    class!(NSColor),
-                                    colorWithSRGBRed: 31.0 / 255.0,
-                                    green: 30.0 / 255.0,
-                                    blue: 28.0 / 255.0,
-                                    alpha: 0.98_f64
-                                ],
-                                msg_send![
-                                    class!(NSColor),
-                                    colorWithSRGBRed: 248.0 / 255.0,
-                                    green: 247.0 / 255.0,
-                                    blue: 244.0 / 255.0,
-                                    alpha: 0.14_f64
-                                ],
-                            )
-                        } else {
-                            (
-                                msg_send![
-                                    class!(NSColor),
-                                    colorWithSRGBRed: 248.0 / 255.0,
-                                    green: 247.0 / 255.0,
-                                    blue: 244.0 / 255.0,
-                                    alpha: 0.98_f64
-                                ],
-                                msg_send![
-                                    class!(NSColor),
-                                    colorWithSRGBRed: 31.0 / 255.0,
-                                    green: 30.0 / 255.0,
-                                    blue: 28.0 / 255.0,
-                                    alpha: 0.10_f64
-                                ],
-                            )
-                        }
-                    }
-                };
+            let (bg_color, border_color): (Retained<AnyObject>, Retained<AnyObject>) = if dark {
+                (
+                    msg_send![
+                        class!(NSColor),
+                        colorWithSRGBRed: 31.0 / 255.0,
+                        green: 30.0 / 255.0,
+                        blue: 28.0 / 255.0,
+                        alpha: 0.98_f64
+                    ],
+                    msg_send![
+                        class!(NSColor),
+                        colorWithSRGBRed: 248.0 / 255.0,
+                        green: 247.0 / 255.0,
+                        blue: 244.0 / 255.0,
+                        alpha: 0.14_f64
+                    ],
+                )
+            } else {
+                (
+                    msg_send![
+                        class!(NSColor),
+                        colorWithSRGBRed: 248.0 / 255.0,
+                        green: 247.0 / 255.0,
+                        blue: 244.0 / 255.0,
+                        alpha: 0.98_f64
+                    ],
+                    msg_send![
+                        class!(NSColor),
+                        colorWithSRGBRed: 31.0 / 255.0,
+                        green: 30.0 / 255.0,
+                        blue: 28.0 / 255.0,
+                        alpha: 0.10_f64
+                    ],
+                )
+            };
             let cg_bg: *const c_void = msg_send![&*bg_color, CGColor];
             let cg_border: *const c_void = msg_send![&*border_color, CGColor];
             let _: () = msg_send![content_layer, setBackgroundColor: cg_bg];
@@ -1614,9 +1549,8 @@ unsafe fn apply_enlarged_preview_appearance(
 
 fn current_enlarged_backdrop() -> super::EnlargedPreviewBackdrop {
     match ENLARGED_PREVIEW_BACKDROP.load(Ordering::SeqCst) {
-        1 => super::EnlargedPreviewBackdrop::AdaptiveNeutral,
-        2 => super::EnlargedPreviewBackdrop::Checkerboard,
-        _ => super::EnlargedPreviewBackdrop::White,
+        1 => super::EnlargedPreviewBackdrop::Checkerboard,
+        _ => super::EnlargedPreviewBackdrop::AdaptiveNeutral,
     }
 }
 
@@ -2230,7 +2164,6 @@ fn logical_bitmap_dimensions(pixel_w: f64, pixel_h: f64, scale_factor: f64) -> (
 fn show_enlarged_window_inner(
     png_bytes: &[u8],
     backdrop: super::EnlargedPreviewBackdrop,
-    scaling: super::EnlargedPreviewScaling,
     anchor_window: Option<&tauri::Window>,
     layout_for_visible: impl FnOnce(Option<NSRect>, f64) -> (NSSize, NSRect, Option<NSPoint>),
     on_dismiss: impl Fn(bool) + Send + Sync + 'static,
@@ -2243,7 +2176,7 @@ fn show_enlarged_window_inner(
             msg_send![class!(NSData), dataWithBytes: png_bytes.as_ptr(), length: png_bytes.len()];
         let image: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
         let image: Option<Retained<AnyObject>> = msg_send![image, initWithData: &*data];
-        let image = image.ok_or("qr_enlarge_failed")?;
+        let image = image.ok_or("image_enlarge_failed")?;
 
         let anchor_ns = anchor_window.and_then(|win| win.ns_window().ok());
         let anchor_obj = anchor_ns.map(|ns| ns.cast::<AnyObject>());
@@ -2398,9 +2331,8 @@ fn show_enlarged_window_inner(
         let content: *mut AnyObject = msg_send![window, contentView];
         ENLARGED_PREVIEW_BACKDROP.store(
             match backdrop {
-                super::EnlargedPreviewBackdrop::White => 0,
-                super::EnlargedPreviewBackdrop::AdaptiveNeutral => 1,
-                super::EnlargedPreviewBackdrop::Checkerboard => 2,
+                super::EnlargedPreviewBackdrop::AdaptiveNeutral => 0,
+                super::EnlargedPreviewBackdrop::Checkerboard => 1,
             },
             Ordering::SeqCst,
         );
@@ -2411,19 +2343,8 @@ fn show_enlarged_window_inner(
         let _: () = msg_send![image_view, setImage: &*image];
         let image_layer: *mut AnyObject = msg_send![image_view, layer];
         if !image_layer.is_null() {
-            match scaling {
-                super::EnlargedPreviewScaling::Nearest => {
-                    let _: () =
-                        msg_send![image_layer, setMagnificationFilter: ns_string!("nearest")];
-                    let _: () = msg_send![image_layer, setMinificationFilter: ns_string!("linear")];
-                }
-                super::EnlargedPreviewScaling::Smooth => {
-                    let _: () =
-                        msg_send![image_layer, setMagnificationFilter: ns_string!("linear")];
-                    let _: () =
-                        msg_send![image_layer, setMinificationFilter: ns_string!("trilinear")];
-                }
-            }
+            let _: () = msg_send![image_layer, setMagnificationFilter: ns_string!("linear")];
+            let _: () = msg_send![image_layer, setMinificationFilter: ns_string!("trilinear")];
             if backdrop == super::EnlargedPreviewBackdrop::AdaptiveNeutral {
                 let _: () = msg_send![image_layer, setCornerRadius: 6.0_f64];
                 let _: () = msg_send![image_layer, setMasksToBounds: true];
@@ -2454,61 +2375,6 @@ fn show_enlarged_window_inner(
     Ok(())
 }
 
-pub fn show_enlarged_qr(
-    png_bytes: &[u8],
-    qr_modules: u32,
-    anchor_window: Option<&tauri::Window>,
-    on_dismiss: impl Fn(bool) + Send + Sync + 'static,
-) -> Result<(), String> {
-    let desired_side: f64 = if qr_modules >= 125 {
-        580.0
-    } else if qr_modules >= 69 {
-        500.0
-    } else {
-        420.0
-    };
-    let anchor_frame = anchor_window
-        .and_then(|win| win.ns_window().ok())
-        .map(|ns| unsafe {
-            let frame: NSRect = msg_send![ns.cast::<AnyObject>(), frame];
-            frame
-        });
-    show_enlarged_window_inner(
-        png_bytes,
-        super::EnlargedPreviewBackdrop::White,
-        super::EnlargedPreviewScaling::Nearest,
-        anchor_window,
-        move |visible, _scale| {
-            let (side, origin) = if let Some(visible) = visible {
-                let clamped = desired_side
-                    .min((visible.size.width - 80.0).max(300.0))
-                    .min((visible.size.height - 80.0).max(300.0));
-                (
-                    clamped,
-                    Some(compute_enlarged_preview_origin(
-                        anchor_frame,
-                        visible,
-                        NSSize::new(clamped, clamped),
-                    )),
-                )
-            } else {
-                (desired_side, None)
-            };
-            let inset = ENLARGED_PREVIEW_INSET;
-            let image_side = (side - inset * 2.0).max(1.0);
-            (
-                NSSize::new(side, side),
-                NSRect::new(
-                    NSPoint::new(inset, inset),
-                    NSSize::new(image_side, image_side),
-                ),
-                origin,
-            )
-        },
-        on_dismiss,
-    )
-}
-
 pub fn show_enlarged_image(
     png_bytes: &[u8],
     options: super::EnlargedImageOptions,
@@ -2524,7 +2390,6 @@ pub fn show_enlarged_image(
     show_enlarged_window_inner(
         png_bytes,
         options.backdrop,
-        options.scaling,
         anchor_window,
         move |visible, screen_scale| {
             let fallback_visible = NSRect::new(NSPoint::ZERO, NSSize::new(1440.0, 900.0));

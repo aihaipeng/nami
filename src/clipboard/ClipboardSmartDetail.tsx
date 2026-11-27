@@ -1,11 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { CircleCheck, Copy, Download, ExternalLink, FolderOpen, ScanQrCode } from 'lucide-react';
+import { CircleCheck, Copy, ExternalLink, FolderOpen, ScanQrCode } from 'lucide-react';
 import type { Translate } from '../shared/i18n';
 import { useActionDone } from '../shared/useActionDone';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { FileIcon, type FileEntry } from './ClipboardMedia';
 import { decodeUtf8Base64, parseSvgIntrinsicDimensions } from './imageDataExport';
-import { encodeQrCode, type QrMatrix } from './qrEncoder';
 import {
   computeNextCronRuns,
   describeCron,
@@ -72,20 +71,6 @@ export function ClipboardColorCard({ color }: { color: SmartColor }) {
 }
 
 export type JsonViewMode = 'original' | 'pretty' | 'minified';
-
-export function ClipboardJsonBar({ mode, onModeChange, t }: {
-  mode: JsonViewMode;
-  onModeChange: (mode: JsonViewMode) => void;
-  t: Translate;
-}) {
-  return <div className="clipboard-smart-bar" data-tauri-drag-region="false">
-    <div className="clipboard-detail-mode" role="group" aria-label="JSON">
-      <button type="button" aria-pressed={mode === 'pretty'} onClick={() => onModeChange('pretty')}>{t('clipboardJsonFormat')}</button>
-      <button type="button" aria-pressed={mode === 'minified'} onClick={() => onModeChange('minified')}>{t('clipboardJsonMinify')}</button>
-      <button type="button" aria-pressed={mode === 'original'} onClick={() => onModeChange('original')}>{t('clipboardJsonOriginal')}</button>
-    </div>
-  </div>;
-}
 
 export function ClipboardTimestampCard({ timestamp, locale, t }: {
   timestamp: SmartTimestamp;
@@ -399,23 +384,18 @@ function formatEstimatedBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toLocaleString('en', { maximumFractionDigits: 1 })} MB`;
 }
 
-export function ClipboardImageDataBar({ imageData, mode, onModeChange, dimensions, t }: {
-  imageData: SmartImageData;
-  mode: ImageDataViewMode;
-  onModeChange: (mode: ImageDataViewMode) => void;
-  dimensions: { width: number; height: number } | null;
-  t: Translate;
-}) {
-  const meta = dimensions
-    ? `${imageData.format} · ${dimensions.width} × ${dimensions.height} · ${formatEstimatedBytes(imageData.estimatedBytes)}`
+function resolveSvgIntrinsicDimensions(imageData: SmartImageData): { width: number; height: number } | null {
+  if (imageData.extension !== 'svg') return null;
+  const rawSvg = imageData.svgText ?? (imageData.rawBase64 ? decodeUtf8Base64(imageData.rawBase64) : null);
+  const parsed = rawSvg ? parseSvgIntrinsicDimensions(rawSvg) : null;
+  return parsed ? { width: Math.round(parsed.width), height: Math.round(parsed.height) } : null;
+}
+
+export function formatImageDataMeta(imageData: SmartImageData, dimensions: { width: number; height: number } | null): string {
+  const effectiveDims = dimensions ?? resolveSvgIntrinsicDimensions(imageData);
+  return effectiveDims
+    ? `${imageData.format} · ${effectiveDims.width} × ${effectiveDims.height} · ${formatEstimatedBytes(imageData.estimatedBytes)}`
     : `${imageData.format} · ${formatEstimatedBytes(imageData.estimatedBytes)}`;
-  return <div className="clipboard-smart-bar" data-tauri-drag-region="false">
-    <div className="clipboard-detail-mode" role="group" aria-label={imageData.format}>
-      <button type="button" aria-pressed={mode === 'preview'} onClick={() => onModeChange('preview')}>{t('clipboardImagePreview')}</button>
-      <button type="button" aria-pressed={mode === 'source'} onClick={() => onModeChange('source')}>{t('clipboardImageSource')}</button>
-    </div>
-    <span className="clipboard-smart-meta">{meta}</span>
-  </div>;
 }
 
 export function ClipboardImageDataPreview({
@@ -433,12 +413,7 @@ export function ClipboardImageDataPreview({
 }) {
   const [failed, setFailed] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
-  const svgDims = useMemo(() => {
-    if (imageData.extension !== 'svg') return null;
-    const rawSvg = imageData.svgText ?? (imageData.rawBase64 ? decodeUtf8Base64(imageData.rawBase64) : null);
-    const parsed = rawSvg ? parseSvgIntrinsicDimensions(rawSvg) : null;
-    return parsed ? { width: Math.round(parsed.width), height: Math.round(parsed.height) } : null;
-  }, [imageData.extension, imageData.svgText, imageData.rawBase64]);
+  const svgDims = useMemo(() => resolveSvgIntrinsicDimensions(imageData), [imageData]);
   useEffect(() => { setFailed(false); }, [imageData.src]);
   useEffect(() => {
     if (svgDims) onDimensions?.(svgDims);
@@ -552,94 +527,6 @@ export function ClipboardNumberCard({ number, t }: {
         <code className="clipboard-smart-value" title={row.value}>{row.value}</code>
       </div>)}
     </div>
-  </div>;
-}
-
-export function ClipboardQrPreview({
-  text,
-  recordId,
-  canCopy = false,
-  canSave = false,
-  canEnlarge = false,
-  onCopyImage,
-  onSaveImage,
-  onEnlarge,
-  t,
-}: {
-  text: string;
-  recordId?: string;
-  canCopy?: boolean;
-  canSave?: boolean;
-  canEnlarge?: boolean;
-  onCopyImage?: (matrix: QrMatrix) => Promise<boolean>;
-  onSaveImage?: (matrix: QrMatrix) => Promise<boolean>;
-  onEnlarge?: (matrix: QrMatrix) => Promise<boolean>;
-  t: Translate;
-}) {
-  const { doneKey, run } = useActionDone(`${recordId ?? ''}:${text}`);
-  const matrix = useMemo(() => encodeQrCode(text.trim()), [text]);
-  const path = useMemo(() => {
-    if (!matrix) return '';
-    const segments: string[] = [];
-    for (let r = 0; r < matrix.size; r += 1) {
-      let c = 0;
-      while (c < matrix.size) {
-        if (!matrix.modules[r * matrix.size + c]) { c += 1; continue; }
-        const start = c;
-        while (c < matrix.size && matrix.modules[r * matrix.size + c]) c += 1;
-        segments.push(`M${start} ${r}h${c - start}v1h-${c - start}z`);
-      }
-    }
-    return segments.join('');
-  }, [matrix]);
-  if (!matrix) return null;
-  const quiet = 4;
-  const viewSize = matrix.size + quiet * 2;
-  const previewSize = matrix.version >= 25 ? 300 : matrix.version >= 13 ? 260 : 210;
-  const enlargeable = canEnlarge && Boolean(onEnlarge);
-  const actionsVisible = Boolean(onCopyImage || onSaveImage);
-  const qrSvg = <svg
-    className="clipboard-qr-svg"
-    style={{ '--qr-size': `${previewSize}px` } as CSSProperties}
-    data-enlargeable={enlargeable || undefined}
-    data-qr-version={matrix.version}
-    data-qr-ec={matrix.ecLevel}
-    viewBox={`${-quiet} ${-quiet} ${viewSize} ${viewSize}`}
-    shapeRendering="crispEdges"
-    role="img"
-    aria-label="QR Code">
-    <rect x={-quiet} y={-quiet} width={viewSize} height={viewSize} fill="#ffffff" />
-    <path d={path} fill="#111111" />
-  </svg>;
-  return <div className="clipboard-qr-preview" data-tauri-drag-region="false">
-    {enlargeable ? <button
-      type="button"
-      className="clipboard-qr-trigger"
-      style={{ '--qr-size': `${previewSize}px` } as CSSProperties}
-      aria-label={t('clipboardQrEnlarge')}
-      onClick={() => { void onEnlarge!(matrix); }}>
-      {qrSvg}
-    </button> : qrSvg}
-    {actionsVisible && <div className="clipboard-qr-actions" role="toolbar" aria-label={t('clipboardQrDetected')}>
-      {onCopyImage && <button
-        type="button"
-        className={`icon-button clipboard-qr-action${doneKey === 'copy' ? ' record-copied' : ''}`}
-        disabled={!canCopy}
-        aria-label={t('clipboardQrCopyImage')}
-        data-tooltip={t('clipboardQrCopyImage')}
-        onClick={() => { void run('copy', () => onCopyImage(matrix), { lockWhileDone: true }); }}>
-        {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      </button>}
-      {onSaveImage && <button
-        type="button"
-        className={`icon-button clipboard-qr-action${doneKey === 'save' ? ' record-copied' : ''}`}
-        disabled={!canSave}
-        aria-label={t('clipboardQrSaveImage')}
-        data-tooltip={t('clipboardQrSaveImage')}
-        onClick={() => { void run('save', () => onSaveImage(matrix)); }}>
-        {doneKey === 'save' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <Download aria-hidden="true" />}
-      </button>}
-    </div>}
   </div>;
 }
 

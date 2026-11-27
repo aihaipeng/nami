@@ -47,7 +47,6 @@ export interface WindowState {
   clipboardDetailId?: string | null;
   clipboardDetailOcr?: boolean;
   clipboardDetailTranslate?: boolean;
-  clipboardDetailQr?: boolean;
   recordsSession?: number;
   recordsFocus?: number;
   standaloneTranslationVisible: boolean;
@@ -158,7 +157,6 @@ export const initialSnapshot: AppSnapshot = {
     clipboardDetailId: null,
     clipboardDetailOcr: false,
     clipboardDetailTranslate: false,
-    clipboardDetailQr: false,
     recordsSession: 0,
     recordsFocus: 0,
     standaloneTranslationVisible: true,

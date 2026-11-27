@@ -1,4 +1,3 @@
-import { MAX_QR_UTF8_BYTES } from './qrEncoder';
 import {
   computeNextCronRuns,
   describeCron,
@@ -1032,21 +1031,6 @@ export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {
     ?? parseSmartEscape(trimmed)
     ?? parseSmartPercentEncoded(trimmed)
     ?? parseSmartBase64(trimmed);
-}
-
-export function canEncodeQr(raw: string): boolean {
-  const payload = normalizeQrPayload(raw);
-  if (!payload || payload.length > MAX_QR_UTF8_BYTES) return false;
-  return new TextEncoder().encode(payload).length <= MAX_QR_UTF8_BYTES;
-}
-
-export function normalizeQrPayload(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (isOpenableQrLink(trimmed) && /^www\./i.test(trimmed)) {
-    return `https://${trimmed}`;
-  }
-  return trimmed;
 }
 
 export function isOpenableQrLink(raw: string): boolean {

@@ -1325,28 +1325,6 @@ impl HistoryDatabase {
         self.clipboard_insert_text_copy(text).map(|_| ())
     }
 
-    pub fn clipboard_insert_image_copy(
-        &mut self,
-        image_path: String,
-        fingerprint: String,
-    ) -> Result<ClipboardRecord, String> {
-        if image_path.is_empty() || fingerprint.is_empty() {
-            return Err("invalid_argument".into());
-        }
-        let record = ClipboardRecord {
-            id: uuid::Uuid::new_v4().to_string(),
-            kind: "image".into(),
-            text: String::new(),
-            date: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            is_favorite: false,
-            is_pinned: false,
-            source_app: Some(serde_json::json!({"name":"Nami"})),
-            image_path: Some(image_path),
-            fingerprint,
-        };
-        self.insert_clipboard_record(&record, None, None, None, true, true, None)
-    }
-
     pub fn clipboard_duplicate(&mut self, id: &str) -> Result<(), String> {
         self.duplicate_clipboard_record(id, false)
     }
@@ -5792,48 +5770,6 @@ mod tests {
             db.clipboard_directory_paths(&persisted2.id).unwrap(),
             vec![folder]
         );
-    }
-
-    #[test]
-    fn image_copy_insert_deduplicates_promotes_and_preserves_existing_source() {
-        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
-        let fp = fingerprint("image", b"synthetic-qr-png");
-        let first = db
-            .clipboard_insert_image_copy("qr-copy.png".into(), fp.clone())
-            .unwrap();
-        assert_eq!(first.kind, "image");
-        assert!(!first.is_favorite);
-        assert_eq!(first.image_path.as_deref(), Some("qr-copy.png"));
-        assert_eq!(first.source_app.unwrap()["name"], "Nami");
-
-        let other = db.clipboard_insert_text_copy("intervening".into()).unwrap();
-        assert_eq!(
-            db.clipboard_page("", false, None, 10).unwrap().records[0].id,
-            other.id
-        );
-
-        // Copying the same QR PNG again reuses & promotes the existing image record instead of duplicating.
-        let second = db
-            .clipboard_insert_image_copy("qr-copy.png".into(), fp.clone())
-            .unwrap();
-        assert_eq!(second.id, first.id);
-        let page = db.clipboard_page("", false, None, 10).unwrap();
-        assert_eq!(page.total_records, 2);
-        assert_eq!(page.records[0].id, first.id);
-
-        // Matching an external image preserves its external source app instead of overwriting with Nami.
-        let preview_app = serde_json::json!({"bundleId": "com.apple.Preview", "name": "Preview"});
-        let ext_fp = fingerprint("image", b"external-png");
-        let mut ext = image_record("ext-img");
-        ext.image_path = Some("ext.png".into());
-        ext.fingerprint = ext_fp.clone();
-        ext.source_app = Some(preview_app.clone());
-        db.clipboard_insert(&ext).unwrap();
-        let reused = db
-            .clipboard_insert_image_copy("ext.png".into(), ext_fp)
-            .unwrap();
-        assert_eq!(reused.id, "ext-img");
-        assert_eq!(reused.source_app, Some(preview_app));
     }
 
     #[test]

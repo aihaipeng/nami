@@ -40,19 +40,8 @@ pub enum DragItem {
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnlargedPreviewBackdrop {
-    White,
     AdaptiveNeutral,
     Checkerboard,
-}
-
-#[cfg_attr(
-    any(not(target_os = "macos"), feature = "portable-ui"),
-    allow(dead_code)
-)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EnlargedPreviewScaling {
-    Nearest,
-    Smooth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,7 +50,6 @@ pub struct EnlargedImageOptions {
     pub natural_height: f64,
     pub vector: bool,
     pub backdrop: EnlargedPreviewBackdrop,
-    pub scaling: EnlargedPreviewScaling,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

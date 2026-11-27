@@ -797,13 +797,13 @@ describe('clipboard text processing', () => {
     expect(ocrButton.getAttribute('aria-pressed')).toBeNull();
     expect(ocrButton.classList.contains('record-active')).toBe(false);
 
-    // First Escape from clipboard list exits OCR/QR/Translate detail mode without hiding clipboard.
+    // First Escape from clipboard list exits OCR/Translate detail mode without hiding clipboard.
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(calls('clipboard_detail_mode_exit')).toHaveLength(1));
     expect(calls('window_hide')).toHaveLength(0);
 
-    // QR mode active on detail also exits on first Escape from clipboard list, then hides on second Escape.
-    await windowState({ clipboardDetailVisible: true, clipboardDetailQr: true, clipboardDetailId: 'picture' });
+    // Translate mode active on detail also exits on first Escape from clipboard list, then hides on second Escape.
+    await windowState({ clipboardDetailVisible: true, clipboardDetailTranslate: true, clipboardDetailId: 'picture' });
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(calls('clipboard_detail_mode_exit')).toHaveLength(2));
     expect(calls('window_hide')).toHaveLength(0);
