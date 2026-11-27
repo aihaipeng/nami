@@ -9,6 +9,61 @@ pub const MAX_FILE_COUNT: usize = 4096;
 pub const MAX_RICH_TEXT_BYTES: usize = 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+pub const BYTES_PER_MIB: usize = 1024 * 1024;
+pub const DEFAULT_MAX_TEXT_CAPTURE_MB: u32 = 4;
+pub const MAX_TEXT_CAPTURE_MB: u32 = (MAX_TEXT_BYTES / BYTES_PER_MIB) as u32;
+pub const DEFAULT_MAX_IMAGE_CAPTURE_MB: u32 = 32;
+pub const MAX_IMAGE_CAPTURE_MB: u32 = (MAX_IMAGE_BYTES / BYTES_PER_MIB) as u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureSizeLimits {
+    /// User-configured max size for plain text, HTML, and RTF (`None` = 0 / no custom limit).
+    pub max_text_bytes: Option<usize>,
+    /// User-configured max size for raw clipboard images (`None` = 0 / no custom limit).
+    pub max_image_bytes: Option<usize>,
+    /// When true, exceeding built-in hard limits silently skips instead of returning an error.
+    pub skip_over_hard_limit: bool,
+}
+
+impl CaptureSizeLimits {
+    pub const fn unbounded_strict() -> Self {
+        Self {
+            max_text_bytes: None,
+            max_image_bytes: None,
+            skip_over_hard_limit: false,
+        }
+    }
+
+    pub const fn from_mb(max_text_mb: u32, max_image_mb: u32) -> Self {
+        Self {
+            max_text_bytes: if max_text_mb == 0 {
+                None
+            } else {
+                Some((max_text_mb as usize).saturating_mul(BYTES_PER_MIB))
+            },
+            max_image_bytes: if max_image_mb == 0 {
+                None
+            } else {
+                Some((max_image_mb as usize).saturating_mul(BYTES_PER_MIB))
+            },
+            skip_over_hard_limit: true,
+        }
+    }
+
+    pub const fn exceeds_text(self, bytes: usize) -> bool {
+        match self.max_text_bytes {
+            Some(limit) => bytes > limit,
+            None => false,
+        }
+    }
+
+    pub const fn exceeds_image(self, bytes: usize) -> bool {
+        match self.max_image_bytes {
+            Some(limit) => bytes > limit,
+            None => false,
+        }
+    }
+}
 pub const MAX_IGNORED_PASTEBOARD_TYPES: usize = 256;
 pub const MAX_IGNORED_REGEXPS: usize = 128;
 pub const MAX_IGNORED_REGEX_BYTES: usize = 512;
@@ -1054,5 +1109,30 @@ mod file_display_tests {
                 "unexpected match: {benign}"
             );
         }
+    }
+
+    #[test]
+    fn capture_size_limits_handle_zero_unlimited_and_exact_boundaries() {
+        let defaults =
+            CaptureSizeLimits::from_mb(DEFAULT_MAX_TEXT_CAPTURE_MB, DEFAULT_MAX_IMAGE_CAPTURE_MB);
+        assert_eq!(defaults.max_text_bytes, Some(4 * BYTES_PER_MIB));
+        assert_eq!(defaults.max_image_bytes, Some(32 * BYTES_PER_MIB));
+        assert!(defaults.skip_over_hard_limit);
+        assert!(!defaults.exceeds_text(4 * BYTES_PER_MIB));
+        assert!(defaults.exceeds_text(4 * BYTES_PER_MIB + 1));
+        assert!(!defaults.exceeds_image(32 * BYTES_PER_MIB));
+        assert!(defaults.exceeds_image(32 * BYTES_PER_MIB + 1));
+
+        let unlimited = CaptureSizeLimits::from_mb(0, 0);
+        assert_eq!(unlimited.max_text_bytes, None);
+        assert_eq!(unlimited.max_image_bytes, None);
+        assert!(unlimited.skip_over_hard_limit);
+        assert!(!unlimited.exceeds_text(MAX_TEXT_BYTES));
+        assert!(!unlimited.exceeds_image(MAX_IMAGE_BYTES));
+
+        let strict = CaptureSizeLimits::unbounded_strict();
+        assert_eq!(strict.max_text_bytes, None);
+        assert_eq!(strict.max_image_bytes, None);
+        assert!(!strict.skip_over_hard_limit);
     }
 }

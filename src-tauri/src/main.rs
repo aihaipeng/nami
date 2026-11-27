@@ -522,6 +522,7 @@ fn main() {
             commands::clipboard_record_update,
             commands::clipboard_recording_type_set,
             clipboard_preferences::clipboard_capture_set,
+            clipboard_preferences::clipboard_capture_limits_set,
             clipboard_preferences::clipboard_options_get,
             clipboard_preferences::clipboard_excluded_app_pick,
             clipboard_preferences::clipboard_excluded_app_remove,

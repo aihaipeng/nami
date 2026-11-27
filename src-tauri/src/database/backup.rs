@@ -992,6 +992,10 @@ mod tests {
         src.preference_set("ui_locale", "zh-CN").unwrap();
         src.preference_set("appearance", "dark").unwrap();
         src.preference_set("clipboard_image_height", "120").unwrap();
+        src.preference_set("clipboard_max_text_size_mb", "8")
+            .unwrap();
+        src.preference_set("clipboard_max_image_size_mb", "48")
+            .unwrap();
         src.preference_set("window_position_mode", "cursor")
             .unwrap();
 
@@ -1030,6 +1034,10 @@ mod tests {
         dst.preference_set("ui_locale", "en").unwrap();
         dst.preference_set("appearance", "light").unwrap();
         dst.preference_set("clipboard_image_height", "48").unwrap();
+        dst.preference_set("clipboard_max_text_size_mb", "2")
+            .unwrap();
+        dst.preference_set("clipboard_max_image_size_mb", "16")
+            .unwrap();
 
         let merge = dst
             .import_backup(&legacy_path, &dst_images, BackupImportMode::Merge)
@@ -1046,6 +1054,18 @@ mod tests {
         assert_eq!(
             dst.preference("clipboard_image_height").unwrap().as_deref(),
             Some("48")
+        );
+        assert_eq!(
+            dst.preference("clipboard_max_text_size_mb")
+                .unwrap()
+                .as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            dst.preference("clipboard_max_image_size_mb")
+                .unwrap()
+                .as_deref(),
+            Some("16")
         );
         // Restored image is readable on disk with valid hash.
         assert_eq!(clipboard::read_image(&dst_images, &rel_img).unwrap(), png);
@@ -1066,6 +1086,18 @@ mod tests {
         assert_eq!(
             dst.preference("clipboard_image_height").unwrap().as_deref(),
             Some("120")
+        );
+        assert_eq!(
+            dst.preference("clipboard_max_text_size_mb")
+                .unwrap()
+                .as_deref(),
+            Some("8")
+        );
+        assert_eq!(
+            dst.preference("clipboard_max_image_size_mb")
+                .unwrap()
+                .as_deref(),
+            Some("48")
         );
         assert_eq!(
             dst.preference("window_position_mode").unwrap().as_deref(),

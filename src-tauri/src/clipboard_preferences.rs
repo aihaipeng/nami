@@ -71,6 +71,8 @@ pub(crate) struct ClipboardOptions {
     pub paste_as_plain_text: bool,
     pub hover_preview_enabled: bool,
     pub hover_preview_delay_ms: u32,
+    pub max_text_size_mb: u32,
+    pub max_image_size_mb: u32,
     pub search: ClipboardSearchOptions,
     pub(crate) records_open_focus: RecordsOpenFocus,
     preview_lines: RecordPreviewLines,
@@ -103,6 +105,8 @@ impl Default for ClipboardOptions {
             paste_as_plain_text: false,
             hover_preview_enabled: false,
             hover_preview_delay_ms: DEFAULT_HOVER_PREVIEW_DELAY_MS,
+            max_text_size_mb: nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB,
+            max_image_size_mb: nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB,
             search: ClipboardSearchOptions::default(),
             records_open_focus: RecordsOpenFocus::default(),
             preview_lines: Default::default(),
@@ -165,6 +169,16 @@ impl ClipboardOptions {
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|delay| *delay <= MAX_HOVER_PREVIEW_DELAY_MS)
             .unwrap_or(DEFAULT_HOVER_PREVIEW_DELAY_MS);
+        options.max_text_size_mb = db
+            .preference("clipboard_max_text_size_mb")?
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|mb| *mb <= nami::clipboard::MAX_TEXT_CAPTURE_MB)
+            .unwrap_or(nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB);
+        options.max_image_size_mb = db
+            .preference("clipboard_max_image_size_mb")?
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|mb| *mb <= nami::clipboard::MAX_IMAGE_CAPTURE_MB)
+            .unwrap_or(nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB);
         options.search = db
             .preference("clipboard_search_options")?
             .and_then(|value| serde_json::from_str::<ClipboardSearchOptions>(&value).ok())
@@ -206,6 +220,10 @@ impl ClipboardOptions {
                 .compiled_regexps
                 .iter()
                 .any(|regex| regex.is_match(text))
+    }
+
+    pub(crate) fn capture_size_limits(&self) -> nami::clipboard::CaptureSizeLimits {
+        nami::clipboard::CaptureSizeLimits::from_mb(self.max_text_size_mb, self.max_image_size_mb)
     }
 }
 
@@ -347,6 +365,47 @@ pub async fn clipboard_capture_set(
 ) -> Result<(), String> {
     authorize(&window, &["settings", "clipboard", "translation"])?;
     set_recording(&app, Some(enabled)).await
+}
+
+#[tauri::command]
+pub async fn clipboard_capture_limits_set(
+    window: Webview,
+    app: AppHandle,
+    max_text_size_mb: Option<u32>,
+    max_image_size_mb: Option<u32>,
+) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    if !platform::capabilities().clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    if max_text_size_mb.is_none() && max_image_size_mb.is_none() {
+        return Err("invalid_argument".into());
+    }
+    if max_text_size_mb.is_some_and(|mb| mb > nami::clipboard::MAX_TEXT_CAPTURE_MB)
+        || max_image_size_mb.is_some_and(|mb| mb > nami::clipboard::MAX_IMAGE_CAPTURE_MB)
+    {
+        return Err("invalid_argument".into());
+    }
+    let mut entries: Vec<(&'static str, String)> = Vec::with_capacity(2);
+    if let Some(mb) = max_text_size_mb {
+        entries.push(("clipboard_max_text_size_mb", mb.to_string()));
+    }
+    if let Some(mb) = max_image_size_mb {
+        entries.push(("clipboard_max_image_size_mb", mb.to_string()));
+    }
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    database(&app, move |db| db.preferences_set_batch(&entries)).await?;
+    {
+        let mut options = state.clipboard_options.lock().unwrap();
+        if let Some(mb) = max_text_size_mb {
+            options.max_text_size_mb = mb;
+        }
+        if let Some(mb) = max_image_size_mb {
+            options.max_image_size_mb = mb;
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1257,6 +1316,55 @@ mod tests {
                 expected,
                 "controls {stored}"
             );
+        }
+    }
+
+    #[test]
+    fn loads_capture_size_limit_preferences_with_safe_defaults_and_bounds() {
+        let mut db =
+            crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        let fresh = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            fresh.max_text_size_mb,
+            nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB
+        );
+        assert_eq!(
+            fresh.max_image_size_mb,
+            nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB
+        );
+        assert_eq!(
+            fresh.capture_size_limits(),
+            nami::clipboard::CaptureSizeLimits::from_mb(4, 32)
+        );
+
+        for (stored, expected) in [
+            ("0", 0),
+            ("1", 1),
+            ("4", 4),
+            ("16", 16),
+            ("17", nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB),
+            ("-1", nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB),
+            ("invalid", nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB),
+        ] {
+            db.preference_set("clipboard_max_text_size_mb", stored)
+                .unwrap();
+            let loaded = ClipboardOptions::load(&db).unwrap();
+            assert_eq!(loaded.max_text_size_mb, expected, "text stored {stored}");
+        }
+
+        for (stored, expected) in [
+            ("0", 0),
+            ("1", 1),
+            ("32", 32),
+            ("64", 64),
+            ("65", nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB),
+            ("-4", nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB),
+            ("invalid", nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB),
+        ] {
+            db.preference_set("clipboard_max_image_size_mb", stored)
+                .unwrap();
+            let loaded = ClipboardOptions::load(&db).unwrap();
+            assert_eq!(loaded.max_image_size_mb, expected, "image stored {stored}");
         }
     }
 }

@@ -5,7 +5,7 @@ import type { ViewProps } from '../App';
 import { resolveLanguage } from '../shared/i18n';
 import { defaultClipboardSearch } from '../shared/clipboardSearch';
 import { ClipboardSearchSettings } from './ClipboardSearchSettings';
-import { ClipboardIgnoreRules, ClipboardReuseSettings, useClipboardOptions } from './ClipboardOptions';
+import { ClipboardCaptureSizeLimits, ClipboardIgnoreRules, ClipboardReuseSettings, useClipboardOptions } from './ClipboardOptions';
 import { SettingHintTip } from './SettingHintTip';
 
 const rows = [
@@ -67,6 +67,7 @@ export function ClipboardSettings({ t, snapshot, native }: Pick<ViewProps, 't' |
             <input className="settings-checkbox" id={`clipboard-type-${kind}`} type="checkbox" aria-labelledby={`clipboard-type-${kind}-label`} aria-description={'note' in row ? t(row.note) : undefined} checked={types[kind]} aria-disabled={savingKey === kind || undefined} onChange={(event) => { if (!pendingCapture.current) void saveCapture(kind, event.target.checked); }} />
           </div>)}
         </fieldset>
+        <ClipboardCaptureSizeLimits t={t} state={options} available={canCapture} locale={resolveLanguage(snapshot.locale)} />
         {captureStatus && <p className="clipboard-setting-note" role="status">{t(captureStatus)}</p>}
         {saveError === 'capture' && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
       </div>

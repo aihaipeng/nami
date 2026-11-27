@@ -550,6 +550,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                             platform::read_clipboard_filtered(
                                 |bundle_id| options.excludes(bundle_id),
                                 |kind| options.ignores_pasteboard_type(kind),
+                                options.capture_size_limits(),
                             )
                         } else {
                             Ok(None)
@@ -576,9 +577,14 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
             {
                 continue;
             }
-            if payload_ignored_by_text_rules(&capture.payload, |text| {
-                state.clipboard_options.lock().unwrap().ignores_text(text)
-            }) {
+            let capture_ignored = {
+                let options = state.clipboard_options.lock().unwrap();
+                payload_exceeds_capture_limits(&capture.payload, options.capture_size_limits())
+                    || payload_ignored_by_text_rules(&capture.payload, |text| {
+                        options.ignores_text(text)
+                    })
+            };
+            if capture_ignored {
                 acknowledge(&state.clipboard_version, baseline, capture.version);
                 failure = None;
                 continue;
@@ -702,6 +708,30 @@ fn payload_ignored_by_text_rules(
         platform::ClipboardPayload::Text(text)
         | platform::ClipboardPayload::RichText { text, .. } => ignores(text),
         _ => false,
+    }
+}
+
+fn payload_exceeds_capture_limits(
+    payload: &platform::ClipboardPayload,
+    limits: clipboard::CaptureSizeLimits,
+) -> bool {
+    match payload {
+        platform::ClipboardPayload::Text(text) => limits.exceeds_text(text.len()),
+        platform::ClipboardPayload::RichText { text, formatting } => {
+            limits.exceeds_text(text.len())
+                || formatting
+                    .html
+                    .as_deref()
+                    .is_some_and(|bytes| limits.exceeds_text(bytes.len()))
+                || formatting
+                    .rtf
+                    .as_deref()
+                    .is_some_and(|bytes| limits.exceeds_text(bytes.len()))
+        }
+        platform::ClipboardPayload::Image { bytes, .. } => limits.exceeds_image(bytes.len()),
+        platform::ClipboardPayload::Files(_) | platform::ClipboardPayload::FilesImage { .. } => {
+            false
+        }
     }
 }
 
@@ -2199,6 +2229,78 @@ mod tests {
         assert!(!text_matches_ocr_excerpt(
             "Translated summary from right pane",
             ocr
+        ));
+    }
+
+    #[test]
+    fn capture_size_limits_skip_oversized_text_rich_text_and_images_without_touching_files() {
+        let limits = clipboard::CaptureSizeLimits {
+            max_text_bytes: Some(16),
+            max_image_bytes: Some(8),
+            skip_over_hard_limit: true,
+        };
+        assert!(!payload_exceeds_capture_limits(
+            &platform::ClipboardPayload::Text("1234567890123456".into()),
+            limits
+        ));
+        assert!(payload_exceeds_capture_limits(
+            &platform::ClipboardPayload::Text("12345678901234567".into()),
+            limits
+        ));
+        assert!(payload_exceeds_capture_limits(
+            &platform::ClipboardPayload::RichText {
+                text: "short".into(),
+                formatting: ClipboardTextFormatting {
+                    html: Some(vec![b'a'; 17]),
+                    rtf: None,
+                },
+            },
+            limits
+        ));
+        assert!(payload_exceeds_capture_limits(
+            &platform::ClipboardPayload::RichText {
+                text: "short".into(),
+                formatting: ClipboardTextFormatting {
+                    html: None,
+                    rtf: Some(vec![b'b'; 17]),
+                },
+            },
+            limits
+        ));
+        assert!(!payload_exceeds_capture_limits(
+            &platform::ClipboardPayload::RichText {
+                text: "short".into(),
+                formatting: ClipboardTextFormatting {
+                    html: Some(b"<b>short</b>".to_vec()),
+                    rtf: Some(b"{\\rtf1 short}".to_vec()),
+                },
+            },
+            limits
+        ));
+        assert!(!payload_exceeds_capture_limits(
+            &platform::ClipboardPayload::Image {
+                bytes: vec![0; 8],
+                extension: "png".into(),
+            },
+            limits
+        ));
+        assert!(payload_exceeds_capture_limits(
+            &platform::ClipboardPayload::Image {
+                bytes: vec![0; 9],
+                extension: "png".into(),
+            },
+            limits
+        ));
+        assert!(!payload_exceeds_capture_limits(
+            &platform::ClipboardPayload::Files(vec!["/very/long/path/to/large-image.png".into()]),
+            limits
+        ));
+        assert!(!payload_exceeds_capture_limits(
+            &platform::ClipboardPayload::Image {
+                bytes: vec![0; 1024],
+                extension: "png".into(),
+            },
+            clipboard::CaptureSizeLimits::from_mb(0, 0)
         ));
     }
 }
