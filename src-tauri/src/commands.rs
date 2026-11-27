@@ -371,6 +371,7 @@ pub fn clipboard_details_select(
         changed
     };
     if changed {
+        platform::speech_stop();
         state
             .enlarged_preview_operation
             .fetch_add(1, Ordering::SeqCst);
@@ -556,6 +557,7 @@ pub fn clipboard_detail_qr_set(
         )
     };
     if exited_translate {
+        platform::speech_stop();
         state.clipboard_side_translation.clear();
         state.clipboard_translation.lock().unwrap().take();
     }
@@ -591,6 +593,7 @@ pub fn clipboard_detail_mode_exit(window: Webview, app: AppHandle) -> Result<boo
     };
     state.image_text_operation.fetch_add(1, Ordering::SeqCst);
     if exited_translate {
+        platform::speech_stop();
         state.clipboard_side_translation.clear();
         state.clipboard_translation.lock().unwrap().take();
     }
@@ -625,6 +628,7 @@ pub fn clipboard_detail_mode_forget(
         regions.forget_clipboard_detail_translate_modes(&record_ids)
     };
     if exited_translate {
+        platform::speech_stop();
         state.clipboard_side_translation.clear();
     }
     {
@@ -1153,6 +1157,7 @@ pub fn translation_cancel(
     let state = app.state::<AppState>();
     let scope = scope.unwrap_or(nami::model::TranslationScope::Standalone);
     state.translation_slot(scope).bump_revision();
+    platform::speech_stop();
     Ok(())
 }
 
@@ -1221,6 +1226,7 @@ async fn commit_preferences(
         *state.translation_engine.lock().unwrap() = preferences.engine.clone();
         *state.translation_preferences.lock().unwrap() = preferences.clone();
         if engine_changed {
+            platform::speech_stop();
             state.standalone_translation.bump_revision();
             state.clipboard_side_translation.bump_revision();
         }
@@ -1243,6 +1249,7 @@ pub async fn translation_preferences_set(
     proxy_url: Option<String>,
     proxy_enabled: Option<bool>,
     selection_enabled: Option<bool>,
+    speech_rate: Option<String>,
 ) -> Result<(), String> {
     authorize(&window, &["settings", "translation"])?;
     let patch = crate::translation::PreferencePatch {
@@ -1253,6 +1260,7 @@ pub async fn translation_preferences_set(
         proxy_url,
         proxy_enabled,
         selection_enabled,
+        speech_rate,
     };
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
@@ -1624,6 +1632,95 @@ pub fn translation_language_settings_open(window: Webview) -> Result<(), String>
 }
 
 #[tauri::command]
+pub async fn speech_supported_languages(
+    window: Webview,
+    languages: Vec<String>,
+) -> Result<Vec<String>, String> {
+    authorize(&window, &["translation"])?;
+    if languages.len() > 32 || languages.iter().any(|code| code.len() > 32) {
+        return Err("invalid_argument".into());
+    }
+    if !platform::capabilities().speech || languages.is_empty() {
+        return Ok(Vec::new());
+    }
+    tokio::task::spawn_blocking(move || platform::speech_supported_languages(&languages))
+        .await
+        .map_err(|_| "speech_unavailable".to_string())
+}
+
+#[tauri::command]
+pub async fn speech_speak(
+    window: Webview,
+    app: AppHandle,
+    text: String,
+    language: String,
+    scope: Option<nami::model::TranslationScope>,
+    record_id: Option<String>,
+    tab: Option<String>,
+) -> Result<nami::speech::SpeechState, String> {
+    authorize(&window, &["translation"])?;
+    if !platform::capabilities().speech {
+        return Err("platform_unavailable".into());
+    }
+    if text.trim().is_empty() || text.encode_utf16().count() > nami::speech::MAX_SPEECH_UTF16_LEN {
+        return Err("invalid_argument".into());
+    }
+    if language.len() > 32 || !nami::speech::is_speakable_language_code(&language) {
+        return Err("speech_unavailable".into());
+    }
+    if record_id
+        .as_ref()
+        .is_some_and(|id| id.is_empty() || id.len() > 160)
+    {
+        return Err("invalid_argument".into());
+    }
+    if tab
+        .as_deref()
+        .is_some_and(|value| !matches!(value, "source" | "primary" | "secondary"))
+    {
+        return Err("invalid_argument".into());
+    }
+    let speech_rate = app
+        .state::<AppState>()
+        .translation_preferences
+        .lock()
+        .unwrap()
+        .speech_rate
+        .clone();
+    let target = nami::speech::SpeechTarget {
+        scope: scope.unwrap_or(nami::model::TranslationScope::Clipboard),
+        record_id,
+        tab,
+    };
+    let generation = platform::speech_bump_generation();
+    let prepared = tokio::task::spawn_blocking(move || {
+        platform::speech_prepare(&text, &language, speech_rate, target)
+    })
+    .await
+    .map_err(|_| "speech_unavailable".to_string())??;
+    on_main(&app, move |_| {
+        platform::speech_start_on_main(prepared, generation)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub fn speech_stop(window: Webview) -> Result<(), String> {
+    authorize(&window, &["translation", "clipboard"])?;
+    platform::speech_stop();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn speech_settings_open(window: Webview) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    if !platform::capabilities().speech {
+        return Err("platform_unavailable".into());
+    }
+    platform::open_speech_settings()
+}
+
+#[tauri::command]
 pub fn translation_engine_set(
     window: Webview,
     app: AppHandle,
@@ -1637,6 +1734,7 @@ pub fn translation_engine_set(
     state.translation_preferences.lock().unwrap().engine = engine.clone();
     *state.translation_engine.lock().unwrap() = engine.clone();
     let preferences = state.translation_preferences.lock().unwrap().clone();
+    platform::speech_stop();
     state.standalone_translation.bump_revision();
     state.clipboard_side_translation.bump_revision();
     let app_for_store = app.clone();
@@ -1708,6 +1806,7 @@ pub async fn translation_run(
     retry_engine: Option<String>,
 ) -> Result<TranslationRunOutput, String> {
     authorize(&window, &["translation"])?;
+    platform::speech_stop();
     if retry_id.is_some() && reuse_target_index.is_some() {
         return Err("invalid_argument".into());
     }
@@ -2981,6 +3080,7 @@ pub async fn clipboard_record_process(
         .operation
         .fetch_add(1, Ordering::SeqCst);
     if action == "ocr" || action == "translate" {
+        platform::speech_stop();
         app.state::<AppState>()
             .enlarged_preview_operation
             .fetch_add(1, Ordering::SeqCst);
@@ -3051,6 +3151,7 @@ pub async fn clipboard_record_update(
             regions.forget_clipboard_detail_mode(&invalidated_id)
         };
         if exited_translate {
+            platform::speech_stop();
             state.clipboard_side_translation.clear();
             state.clipboard_translation.lock().unwrap().take();
         } else {

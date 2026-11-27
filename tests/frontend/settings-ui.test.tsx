@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { bridge, calls, emit, mount } from './harness';
 
@@ -198,5 +199,30 @@ describe('Settings', () => {
     fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Replace' }));
     expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-enc-1', mode: 'replace', password: 'secret-123' });
     expect((await within(backupSection).findByRole('status')).textContent).toContain('Import complete');
+  });
+
+  it('shows speech speed selector and system voice settings in Translation settings only when speech capability is available', async () => {
+    const user = userEvent.setup();
+    const view = await mount('settings');
+    await user.click(screen.getByRole('button', { name: 'Translation' }));
+
+    const speechSection = screen.getByRole('region', { name: 'Speech' });
+    const rateButton = within(speechSection).getByRole('button', { name: /Speech Speed/ });
+    expect(rateButton.textContent).toContain('1.0× (Default)');
+
+    await user.click(rateButton);
+    await user.click(screen.getByRole('option', { name: '1.3×' }));
+    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ speechRate: '1.3' }));
+    expect(within(speechSection).getByRole('button', { name: /Speech Speed/ }).textContent).toContain('1.3×');
+
+    await user.click(within(speechSection).getByRole('button', { name: 'Open System Voice Settings' }));
+    expect(calls('speech_settings_open')).toHaveLength(1);
+
+    // Non-speech host hides the Speech section completely.
+    view.unmount();
+    bridge.snapshot.capabilities.speech = false;
+    await mount('settings');
+    await user.click(screen.getByRole('button', { name: 'Translation' }));
+    expect(screen.queryByRole('region', { name: 'Speech' })).toBeNull();
   });
 });

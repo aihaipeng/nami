@@ -2,6 +2,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-lib=framework=ServiceManagement");
         if std::env::var_os("CARGO_FEATURE_PORTABLE_UI").is_none() {
+            println!("cargo:rustc-link-lib=framework=AVFAudio");
             build_apple_translation_bridge();
         }
     }
@@ -14,6 +15,10 @@ fn main() {
             "translation_copy",
             "translation_engine_set",
             "translation_language_settings_open",
+            "speech_supported_languages",
+            "speech_speak",
+            "speech_stop",
+            "speech_settings_open",
             "translation_preferences_set",
             "translation_shortcut_set",
             "translation_shortcuts_restore",

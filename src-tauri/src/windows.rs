@@ -919,6 +919,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             {
                 if let Some(window) = handle.get_window("clipboard") {
                     // Losing focus also follows an automatic paste; keep its operation token valid.
+                    platform::speech_stop();
                     let _ = crate::clipboard_runtime::visibility(&handle, false);
                     let _ = window.hide();
                 }
@@ -938,6 +939,7 @@ pub fn emit_state(app: &AppHandle) -> Result<(), String> {
     };
     if ended {
         let app_state = app.state::<AppState>();
+        platform::speech_stop();
         app_state
             .enlarged_preview_operation
             .fetch_add(1, Ordering::SeqCst);
@@ -947,6 +949,9 @@ pub fn emit_state(app: &AppHandle) -> Result<(), String> {
         app_state.records_dirty.store(false, Ordering::SeqCst);
         app_state.records_navigation.lock().unwrap().take();
         crate::clipboard_runtime::visibility(app, false)?;
+    }
+    if !state.any_visible() || !state.right_visible() {
+        platform::speech_stop();
     }
     if let Some(view) = app.get_webview("clipboard") {
         let hidden =
@@ -1667,6 +1672,7 @@ pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Resu
             || before_id != regions.clipboard_detail_id
     };
     if invalidate_preview {
+        platform::speech_stop();
         app.state::<AppState>()
             .enlarged_preview_operation
             .fetch_add(1, Ordering::SeqCst);
@@ -1697,6 +1703,7 @@ pub fn close_clipboard_translation(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn open_clipboard_ocr(app: &AppHandle, record_id: String) -> Result<(), String> {
+    platform::speech_stop();
     app.state::<AppState>()
         .windows
         .lock()
@@ -1852,6 +1859,7 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn hide_after_clipboard_use(app: &AppHandle) -> Result<(), String> {
+    platform::speech_stop();
     app.state::<AppState>().windows.lock().unwrap().dismiss();
     apply_translation(app)
 }
@@ -1877,6 +1885,7 @@ pub fn reveal_without_focus(window: &Window) -> Result<(), String> {
 pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
     match region {
         "translation" | "clipboard" => {
+            platform::speech_stop();
             if region == "clipboard" {
                 app.state::<AppState>()
                     .operation

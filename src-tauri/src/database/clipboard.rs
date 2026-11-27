@@ -2267,6 +2267,7 @@ impl HistoryDatabase {
             "translation_proxy_url",
             "translation_proxy_enabled",
             "translation_selection_enabled",
+            "translation_speech_rate",
             "translation_shortcuts",
             "translation_disabled_shortcuts",
         ];
@@ -2311,6 +2312,7 @@ impl HistoryDatabase {
                 "translation_proxy_url",
                 "translation_proxy_enabled",
                 "translation_selection_enabled",
+                "translation_speech_rate",
                 "translation_shortcuts",
                 "translation_disabled_shortcuts",
             ];
@@ -2341,7 +2343,8 @@ pub(super) fn ensure_translation_preferences(
             ('translation_secondary','zh-CN'),
             ('translation_proxy_url',''),
             ('translation_proxy_enabled','false'),
-            ('translation_selection_enabled','true');",
+            ('translation_selection_enabled','true'),
+            ('translation_speech_rate','1.0');",
         )
         .map_err(storage_error)
 }
@@ -5351,6 +5354,23 @@ mod tests {
         database
             .preference_set("translation_shortcuts", "{\"translate\":null}")
             .unwrap();
+        assert_eq!(
+            database
+                .preference("translation_speech_rate")
+                .unwrap()
+                .as_deref(),
+            Some("1.0")
+        );
+        database
+            .preference_set("translation_speech_rate", "1.15")
+            .unwrap();
+        assert_eq!(
+            database
+                .preference("translation_speech_rate")
+                .unwrap()
+                .as_deref(),
+            Some("1.15")
+        );
         assert_eq!(
             database
                 .preference("translation_primary")
