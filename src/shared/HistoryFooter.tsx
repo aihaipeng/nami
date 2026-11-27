@@ -1,13 +1,19 @@
 import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { ViewProps } from '../App';
-import { clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, sharedRecordActions } from './clipboardShortcuts';
+import { clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
 import { translationShortcutEnabled } from './contracts';
-import { editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, translationWindowActions } from './shortcuts';
+import { editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, translationWindowActions, type ShortcutAction } from './shortcuts';
 import type { ClipboardKind } from '../clipboard/useClipboard';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { ActionTooltipHost } from './ActionTooltip';
 
 const SHORTCUTS_CLOSE_MS = 120;
+const RECORD_SHORTCUT_ORDER: readonly ClipboardRecordAction[] = ['pastePlain', 'translate', 'ocr', 'openTarget', 'pin', 'favorite', 'note', 'delete'];
+
+function orderIndex<T>(order: readonly T[], item: T) {
+  const index = order.indexOf(item);
+  return index === -1 ? order.length : index;
+}
 
 interface ShortcutEntry {
   key: string;
@@ -37,8 +43,8 @@ function prefersReducedMotion() {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-function ShortcutsPopover({ label, headerKeys, closing, groups }: {
-  label: string; headerKeys?: readonly string[] | null; closing: boolean; groups: readonly ShortcutGroup[];
+function ShortcutsPopover({ panelRef, label, headerKeys, closing, groups }: {
+  panelRef: RefObject<HTMLDivElement | null>; label: string; headerKeys?: readonly string[] | null; closing: boolean; groups: readonly ShortcutGroup[];
 }) {
   const scrollId = useId();
   const scrollRef = useRef<HTMLElement>(null);
@@ -96,6 +102,7 @@ function ShortcutsPopover({ label, headerKeys, closing, groups }: {
   }
 
   return <div
+    ref={panelRef}
     className="history-shortcuts-panel floating-panel"
     role={closing ? undefined : 'dialog'}
     aria-label={closing ? undefined : label}
@@ -186,12 +193,51 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [announcement, setAnnouncement] = useState('');
   const footer = useRef<HTMLElement>(null);
+  const popover = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const previousFilter = useRef<{ favoritesOnly: boolean; kind: ClipboardKind | null } | null>(null);
   const filterAnnounce = useRef(false);
+  const swallowCleanup = useRef<(() => void) | undefined>(undefined);
   const recordCountText = total === 1 ? t('recordCountOne') : t('recordCountMany').replace('{count}', String(total));
+  function clearOutsideSwallow() {
+    swallowCleanup.current?.();
+    swallowCleanup.current = undefined;
+  }
+  function swallowOutsideInteraction() {
+    clearOutsideSwallow();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === 'click' || event.type === 'auxclick' || event.type === 'contextmenu') clearOutsideSwallow();
+    };
+    const onPointerUp = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(clearOutsideSwallow, 0);
+    };
+    const onNextPointerDown = () => { clearOutsideSwallow(); };
+    document.addEventListener('mousedown', stop, true);
+    document.addEventListener('click', stop, true);
+    document.addEventListener('auxclick', stop, true);
+    document.addEventListener('contextmenu', stop, true);
+    document.addEventListener('pointerup', onPointerUp, true);
+    document.addEventListener('pointercancel', onPointerUp, true);
+    document.addEventListener('pointerdown', onNextPointerDown, true);
+    timer = window.setTimeout(clearOutsideSwallow, 400);
+    swallowCleanup.current = () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('mousedown', stop, true);
+      document.removeEventListener('click', stop, true);
+      document.removeEventListener('auxclick', stop, true);
+      document.removeEventListener('contextmenu', stop, true);
+      document.removeEventListener('pointerup', onPointerUp, true);
+      document.removeEventListener('pointercancel', onPointerUp, true);
+      document.removeEventListener('pointerdown', onNextPointerDown, true);
+    };
+  }
   function openPopover() {
+    clearOutsideSwallow();
     window.clearTimeout(closeTimer.current);
     closeTimer.current = undefined;
     panelStateRef.current = 'open';
@@ -213,7 +259,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
       setPanelState('closed');
     }, SHORTCUTS_CLOSE_MS);
   }
-  useEffect(() => () => { window.clearTimeout(closeTimer.current); }, []);
+  useEffect(() => () => { window.clearTimeout(closeTimer.current); clearOutsideSwallow(); }, []);
   useEffect(() => {
     if (!active && panelStateRef.current !== 'closed') {
       previousFocus.current = null;
@@ -240,7 +286,15 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   }, [active, favoritesOnly, kind, recordCountText, t]);
   useEffect(() => {
     if (!open) return;
-    const outside = (event: PointerEvent) => { if (!footer.current?.contains(event.target as Node)) { previousFocus.current = null; closePopover(); } };
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (popover.current?.contains(target) || button.current?.contains(target))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      swallowOutsideInteraction();
+      previousFocus.current = null;
+      closePopover();
+    };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
@@ -315,6 +369,16 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     return () => window.removeEventListener('keydown', keydown, true);
   }, [active]);
 
+  const windowEntry = (action: ShortcutAction): ShortcutEntry[] => {
+    const entry = shortcuts.find((item) => item.action === action);
+    return entry ? [{ key: action, label: t(shortcutTitles[action]), chords: [keyLabels(entry.binding)] }] : [];
+  };
+  const contextualEntries: ShortcutEntry[] = contextualShortcuts.map(({ label, binding }) => ({ key: label, label: t(label), chords: [keyLabels(binding)] }));
+  const hideEntry: ShortcutEntry = { key: 'hide', label: t('hideWindow'), chords: clipboard ? [['Esc']] : [['Esc'], [capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl', 'W']] };
+  const windowGroupItems: ShortcutEntry[] = clipboard
+    ? [...contextualEntries, ...windowEntry('focusSearch'), hideEntry, ...windowEntry('pin'), ...windowEntry('openSettings')]
+    : [...windowEntry('focusSearch'), hideEntry, ...windowEntry('pin'), ...contextualEntries, ...windowEntry('openSettings')];
+
   return <footer ref={footer} className="history-footer" onMouseDown={(event) => {
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();
   }} onKeyDown={(event) => {
@@ -336,6 +400,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={open ? undefined : t('hotKey')} aria-expanded={open} aria-keyshortcuts={shortcutsHint ? `Meta+${shortcutsHint}` : undefined} onClick={() => { previousFocus.current = null; if (open) closePopover(); else openPopover(); }}>{shortcutsHint ? <span className="history-command-hint" aria-hidden="true">{shortcutsHint}</span> : <HistoryIcon name="keyboard" />}</button>
     <ActionTooltipHost />
     {mounted && <ShortcutsPopover
+      panelRef={popover}
       label={t('hotKey')}
       headerKeys={(() => {
         const entry = shortcuts.find(({ action }) => action === 'showShortcuts');
@@ -348,13 +413,13 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
           title: t(clipboard ? 'hotkeyGroupBrowsePaste' : 'hotkeyGroupBrowse'),
           items: [
             { key: 'activate', label: t(clipboard ? 'clipboardPasteSelection' : 'clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] },
-            { key: 'navigate', label: t('navigateRecords'), chords: [['↑'], ['↓']] },
-            ...(clipboard ? [{ key: 'switch-category', label: t('switchCategory'), chords: [['←'], ['→']] }] : []),
             ...(clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste
               ? [{ key: 'quick-paste', label: t('clipboardQuickPaste'), chords: [['⌘', '1～5']] }] : []),
+            { key: 'navigate', label: t('navigateRecords'), chords: [['↑'], ['↓']] },
             ...localShortcuts
               .filter(({ action, binding }) => action === 'preview' && Boolean(binding))
               .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
+            ...(clipboard ? [{ key: 'switch-category', label: t('switchCategory'), chords: [['←'], ['→']] }] : []),
           ],
         },
         {
@@ -362,18 +427,13 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
           title: t('hotkeyGroupRecords'),
           items: localShortcuts
             .filter(({ action, binding }) => action !== 'preview' && Boolean(binding))
+            .sort((a, b) => orderIndex(RECORD_SHORTCUT_ORDER, a.action) - orderIndex(RECORD_SHORTCUT_ORDER, b.action))
             .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
         },
         {
           id: 'window',
           title: t('hotkeyGroupWindowGlobal'),
-          items: [
-            ...shortcuts
-              .filter(({ action }) => action !== 'showShortcuts')
-              .map(({ action, binding }) => ({ key: action, label: t(shortcutTitles[action]), chords: [keyLabels(binding)] })),
-            ...contextualShortcuts.map(({ label, binding }) => ({ key: label, label: t(label), chords: [keyLabels(binding)] })),
-            { key: 'hide', label: t('hideWindow'), chords: clipboard ? [['Esc']] : [['Esc'], [capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl', 'W']] },
-          ],
+          items: windowGroupItems,
         },
       ] satisfies ShortcutGroup[]).filter((group) => group.items.length > 0)}
     />}

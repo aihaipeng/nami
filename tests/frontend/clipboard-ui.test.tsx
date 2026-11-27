@@ -185,6 +185,12 @@ describe('clipboard type filters', () => {
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-header .history-shortcut-keycap'), (node) => node.textContent)).toEqual(['⌘', 'K']);
     expect(dialog.querySelectorAll('.history-shortcuts-group-title')).toHaveLength(0);
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Browse & Paste', 'Record Actions', 'Window & Global']);
+    expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
+      Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
+      ['Paste selection', 'Paste one of first 5 items', 'Navigate Records', 'Preview', 'Switch Group'],
+      ['Paste as Plain Text', 'Translate', 'Extract Text', 'Open Link, Email or Locate File', 'Pin/Unpin', 'Favorite/Unfavorite', 'Add/Remove Note', 'Delete'],
+      ['Open Clipboard History', 'Focus Input', 'Hide window', 'Pin / Unpin Window', 'Open Settings'],
+    ]);
     const quickPaste = within(dialog).getByText('Paste one of first 5 items').nextElementSibling!;
     const quickCaps = Array.from(quickPaste.querySelectorAll<HTMLElement>('.history-shortcut-keycap'));
     expect(quickCaps.map((node) => node.textContent)).toEqual(['⌘', '1～5']);
@@ -3997,5 +4003,45 @@ describe('clipboard open target', () => {
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
     }
+  });
+
+  it('dismisses HotKey popover when clicking footer controls or list rows without clicking through, while keeping clicks inside the card open', async () => {
+    const user = userEvent.setup();
+    records = [
+      { id: 'first', kind: 'text', text: 'First row', date: '2026-11-16T10:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'second', kind: 'text', text: 'Second row', date: '2026-11-16T09:00:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+    const helpButton = screen.getByRole('button', { name: 'HotKey' });
+
+    // Clicking inside the popover keeps it open.
+    await user.click(helpButton);
+    const dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    await user.click(within(dialog).getByText('Paste selection'));
+    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+
+    // Clicking a footer filter button outside the card closes the card without toggling the filter.
+    const favButton = screen.getByRole('button', { name: 'Favorite clipboard records' });
+    await user.click(favButton);
+    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(favButton.getAttribute('aria-pressed')).toBe('false');
+
+    // Clicking the footer record count closes the card.
+    await user.click(helpButton);
+    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    await user.click(document.querySelector('.history-record-count')!);
+    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+
+    // Clicking a record row while the card is open closes the card without pasting; the next click pastes normally.
+    await user.click(helpButton);
+    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    const rowButton = row('first').querySelector<HTMLButtonElement>('.history-row-select')!;
+    await user.click(rowButton);
+    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(calls('clipboard_record_use')).toHaveLength(0);
+
+    await user.click(rowButton);
+    await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(1));
   });
 });
