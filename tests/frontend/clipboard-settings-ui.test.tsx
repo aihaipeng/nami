@@ -1585,4 +1585,106 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(await screen.findByRole('textbox', { name: 'Pasteboard Types' })).toBeTruthy();
     bridge.invoke.mockImplementation(clipPrevInvoke);
   });
+
+  it('configures max text and image capture sizes with bounds, keyboard stepping, auto-save, flush, and error handling', async () => {
+    const savedLimits = { maxTextSizeMb: 4, maxImageSizeMb: 32 };
+    let failNextSave = false;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_options_get') {
+        return Promise.resolve({
+          excludedApps: [],
+          ignoredPasteboardTypes: [],
+          ignoredRegexps: [],
+          ignoreSecrets: false,
+          pasteAsPlainText: false,
+          maxTextSizeMb: savedLimits.maxTextSizeMb,
+          maxImageSizeMb: savedLimits.maxImageSizeMb,
+        });
+      }
+      if (name === 'clipboard_capture_limits_set') {
+        if (failNextSave) {
+          failNextSave = false;
+          return Promise.reject('storage_unavailable');
+        }
+        const patch = args as { maxTextSizeMb?: number; maxImageSizeMb?: number };
+        if (patch.maxTextSizeMb !== undefined) savedLimits.maxTextSizeMb = patch.maxTextSizeMb;
+        if (patch.maxImageSizeMb !== undefined) savedLimits.maxImageSizeMb = patch.maxImageSizeMb;
+        return Promise.resolve();
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const textInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
+    const imageInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' });
+    expect(textInput.value).toBe('4');
+    expect(imageInput.value).toBe('32');
+
+    // Out-of-range values mark aria-invalid and revert on blur without saving.
+    fireEvent.change(textInput, { target: { value: '17' } });
+    expect(textInput.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.blur(textInput);
+    expect(textInput.value).toBe('4');
+    expect(calls('clipboard_capture_limits_set')).toHaveLength(0);
+
+    fireEvent.change(imageInput, { target: { value: '65' } });
+    expect(imageInput.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.keyDown(imageInput, { key: 'Escape' });
+    expect(imageInput.value).toBe('32');
+    expect(imageInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Enter saves valid text limit immediately, including 0 (unlimited).
+    fireEvent.change(textInput, { target: { value: '0' } });
+    fireEvent.keyDown(textInput, { key: 'Enter' });
+    await waitFor(() => expect(calls('clipboard_capture_limits_set').at(-1)?.[1]).toEqual({ maxTextSizeMb: 0 }));
+    expect(textInput.value).toBe('0');
+
+    // Arrow keys step by 1 and Shift + Arrow keys step by 10, clamped to [0, max], and auto-save after 2s.
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(textInput, { key: 'ArrowUp', shiftKey: true });
+      expect(textInput.value).toBe('10');
+      fireEvent.keyDown(textInput, { key: 'ArrowUp', shiftKey: true });
+      expect(textInput.value).toBe('16');
+      fireEvent.keyDown(imageInput, { key: 'ArrowDown', shiftKey: true });
+      expect(imageInput.value).toBe('22');
+      fireEvent.keyDown(imageInput, { key: 'ArrowUp' });
+      expect(imageInput.value).toBe('23');
+      await act(async () => { vi.advanceTimersByTime(2000); });
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(savedLimits).toEqual({ maxTextSizeMb: 16, maxImageSizeMb: 23 }));
+
+    // Switching pages flushes pending valid edits via registerSettingsFlush.
+    fireEvent.change(imageInput, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    await waitFor(() => expect(savedLimits.maxImageSizeMb).toBe(0));
+    expect(await screen.findByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
+
+    // Switching back to Clipboard shows the saved 0 MB value and surfaces save errors cleanly.
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const reloadedImage = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' });
+    expect(reloadedImage.value).toBe('0');
+    failNextSave = true;
+    fireEvent.change(reloadedImage, { target: { value: '12' } });
+    fireEvent.blur(reloadedImage);
+    expect((await screen.findByRole('alert')).textContent).toContain('Couldn’t save the change');
+    expect(reloadedImage.value).toBe('12');
+    fireEvent.keyDown(reloadedImage, { key: 'Escape' });
+    expect(reloadedImage.value).toBe('0');
+  });
+
+  it('localizes capture size labels in zh-CN and disables inputs when clipboard capture is unavailable', async () => {
+    bridge.snapshot.locale = 'zh-CN';
+    bridge.snapshot.capabilities.clipboardWrite = false;
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: '剪贴板' }));
+    expect(screen.getByText('文本最大收录大小')).toBeTruthy();
+    expect(screen.getByText('图片最大收录大小')).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: '文本最大收录大小' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: '图片最大收录大小' })).toBeNull();
+  });
 });

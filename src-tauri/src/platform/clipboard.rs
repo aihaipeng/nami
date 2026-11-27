@@ -1,5 +1,8 @@
 use super::{ClipboardCapture, ClipboardPayload};
-use nami::clipboard::{ClipboardTextFormatting, MAX_FILE_COUNT, MAX_RICH_TEXT_BYTES};
+use nami::clipboard::{
+    CaptureSizeLimits, ClipboardTextFormatting, MAX_FILE_COUNT, MAX_IMAGE_BYTES,
+    MAX_RICH_TEXT_BYTES, MAX_TEXT_BYTES,
+};
 use objc2::{
     class, msg_send,
     rc::{Allocated, Retained},
@@ -8,7 +11,7 @@ use objc2::{
 use objc2_foundation::{ns_string, NSString};
 use std::borrow::Cow;
 
-const LIMIT: usize = 64 * 1024 * 1024;
+const LIMIT: usize = MAX_IMAGE_BYTES;
 pub(super) const PRIVATE_TYPES: [&str; 3] = [
     "org.nspasteboard.ConcealedType",
     "org.nspasteboard.TransientType",
@@ -34,24 +37,46 @@ unsafe fn private(board: *mut AnyObject, ignored_type: &impl Fn(&str) -> bool) -
     false
 }
 
-unsafe fn bytes(object: *mut AnyObject, kind: &str) -> Result<Option<Vec<u8>>, &'static str> {
-    bounded_bytes(object, kind, LIMIT)
+enum PasteboardData {
+    Missing,
+    Skipped,
+    Bytes(Vec<u8>),
 }
 
-unsafe fn bounded_bytes(
+impl PasteboardData {
+    fn into_bytes(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Bytes(bytes) if !bytes.is_empty() => Some(bytes),
+            _ => None,
+        }
+    }
+}
+
+unsafe fn read_pasteboard_data(
     object: *mut AnyObject,
     kind: &str,
-    max: usize,
-) -> Result<Option<Vec<u8>>, &'static str> {
+    user_limit: Option<usize>,
+    hard_limit: usize,
+    skip_over_hard_limit: bool,
+) -> Result<PasteboardData, &'static str> {
     let kind = NSString::from_str(kind);
     let data: Option<Retained<AnyObject>> = msg_send![object, dataForType: &*kind];
-    let Some(data) = data else { return Ok(None) };
+    let Some(data) = data else {
+        return Ok(PasteboardData::Missing);
+    };
     let length: usize = msg_send![&*data, length];
-    if length > max {
-        return Err("clipboard_capture_limit");
+    if user_limit.is_some_and(|limit| length > limit) {
+        return Ok(PasteboardData::Skipped);
+    }
+    if length > hard_limit {
+        return if skip_over_hard_limit {
+            Ok(PasteboardData::Skipped)
+        } else {
+            Err("clipboard_capture_limit")
+        };
     }
     let pointer: *const u8 = msg_send![&*data, bytes];
-    Ok(Some(if length == 0 {
+    Ok(PasteboardData::Bytes(if length == 0 {
         Vec::new()
     } else if pointer.is_null() {
         return Err("clipboard_read");
@@ -60,15 +85,47 @@ unsafe fn bounded_bytes(
     }))
 }
 
+unsafe fn read_optional_rich_text(
+    item: *mut AnyObject,
+    kind: &str,
+    limits: CaptureSizeLimits,
+) -> Result<PasteboardData, &'static str> {
+    let kind = NSString::from_str(kind);
+    let data: Option<Retained<AnyObject>> = msg_send![item, dataForType: &*kind];
+    let Some(data) = data else {
+        return Ok(PasteboardData::Missing);
+    };
+    let length: usize = msg_send![&*data, length];
+    if limits.exceeds_text(length) {
+        return Ok(PasteboardData::Skipped);
+    }
+    if length == 0 || length > MAX_RICH_TEXT_BYTES {
+        return Ok(PasteboardData::Missing);
+    }
+    let pointer: *const u8 = msg_send![&*data, bytes];
+    if pointer.is_null() {
+        return Err("clipboard_read");
+    }
+    Ok(PasteboardData::Bytes(
+        std::slice::from_raw_parts(pointer, length).to_vec(),
+    ))
+}
+
 #[cfg(any(test, feature = "ui-tests"))]
 unsafe fn read(board: *mut AnyObject) -> Result<Option<(i64, ClipboardPayload)>, &'static str> {
-    read_version(board, version(board), &|_| false)
+    read_version(
+        board,
+        version(board),
+        &|_| false,
+        CaptureSizeLimits::unbounded_strict(),
+    )
 }
 
 unsafe fn read_version(
     board: *mut AnyObject,
     initial: i64,
     ignored_type: &impl Fn(&str) -> bool,
+    limits: CaptureSizeLimits,
 ) -> Result<Option<(i64, ClipboardPayload)>, &'static str> {
     if version(board) != initial {
         return Err("clipboard_changed");
@@ -119,37 +176,67 @@ unsafe fn read_version(
         Some(ClipboardPayload::Files(files))
     } else {
         let mut image = None;
+        let mut skipped_oversized_image = false;
         for (kind, extension) in [("public.png", "png"), ("public.tiff", "tiff")] {
-            if let Some(bytes) = bytes(board, kind)?.filter(|bytes| !bytes.is_empty()) {
-                image = Some((bytes, extension.to_owned()));
-                break;
+            match read_pasteboard_data(
+                board,
+                kind,
+                limits.max_image_bytes,
+                MAX_IMAGE_BYTES,
+                limits.skip_over_hard_limit,
+            )? {
+                PasteboardData::Missing => continue,
+                PasteboardData::Skipped => {
+                    skipped_oversized_image = true;
+                    break;
+                }
+                PasteboardData::Bytes(bytes) if bytes.is_empty() => continue,
+                PasteboardData::Bytes(bytes) => {
+                    image = Some((bytes, extension.to_owned()));
+                    break;
+                }
             }
         }
-        if let Some((bytes, extension)) = image {
-            Some(ClipboardPayload::Image { bytes, extension })
-        } else if let Some(bytes) = bytes(board, "public.utf8-plain-text")? {
-            let text = String::from_utf8(bytes).map_err(|_| "clipboard_text_encoding")?;
-            if text.trim().is_empty() {
-                None
-            } else if let Some(item) = single_item {
-                let optional = |kind| match bounded_bytes(item, kind, MAX_RICH_TEXT_BYTES) {
-                    Err("clipboard_capture_limit") => Ok(None),
-                    other => other.map(|data| data.filter(|bytes| !bytes.is_empty())),
-                };
-                let formatting = ClipboardTextFormatting {
-                    html: optional("public.html")?,
-                    rtf: optional("public.rtf")?,
-                };
-                Some(if formatting.valid() {
-                    ClipboardPayload::RichText { text, formatting }
-                } else {
-                    ClipboardPayload::Text(text)
-                })
-            } else {
-                Some(ClipboardPayload::Text(text))
-            }
-        } else {
+        if skipped_oversized_image {
             None
+        } else if let Some((bytes, extension)) = image {
+            Some(ClipboardPayload::Image { bytes, extension })
+        } else {
+            match read_pasteboard_data(
+                board,
+                "public.utf8-plain-text",
+                limits.max_text_bytes,
+                MAX_TEXT_BYTES,
+                limits.skip_over_hard_limit,
+            )? {
+                PasteboardData::Missing | PasteboardData::Skipped => None,
+                PasteboardData::Bytes(bytes) => {
+                    let text = String::from_utf8(bytes).map_err(|_| "clipboard_text_encoding")?;
+                    if text.trim().is_empty() {
+                        None
+                    } else if let Some(item) = single_item {
+                        match read_optional_rich_text(item, "public.html", limits)? {
+                            PasteboardData::Skipped => None,
+                            html => match read_optional_rich_text(item, "public.rtf", limits)? {
+                                PasteboardData::Skipped => None,
+                                rtf => {
+                                    let formatting = ClipboardTextFormatting {
+                                        html: html.into_bytes(),
+                                        rtf: rtf.into_bytes(),
+                                    };
+                                    Some(if formatting.valid() {
+                                        ClipboardPayload::RichText { text, formatting }
+                                    } else {
+                                        ClipboardPayload::Text(text)
+                                    })
+                                }
+                            },
+                        }
+                    } else {
+                        Some(ClipboardPayload::Text(text))
+                    }
+                }
+            }
         }
     };
     if version(board) != initial {
@@ -213,12 +300,13 @@ unsafe fn pasteboard_source_bundle(board: *mut AnyObject) -> Option<String> {
 pub fn read_clipboard(
     excluded: impl Fn(&str) -> bool,
 ) -> Result<Option<ClipboardCapture>, &'static str> {
-    read_clipboard_filtered(excluded, |_| false)
+    read_clipboard_filtered(excluded, |_| false, CaptureSizeLimits::unbounded_strict())
 }
 
 pub fn read_clipboard_filtered(
     excluded: impl Fn(&str) -> bool,
     ignored_type: impl Fn(&str) -> bool,
+    limits: CaptureSizeLimits,
 ) -> Result<Option<ClipboardCapture>, &'static str> {
     if super::secure_input() {
         return Ok(None);
@@ -238,7 +326,7 @@ pub fn read_clipboard_filtered(
         ) else {
             return Ok(None);
         };
-        let captured = read_version(board, initial, &ignored_type)?;
+        let captured = read_version(board, initial, &ignored_type, limits)?;
         Ok(captured.map(|(version, payload)| ClipboardCapture {
             version,
             payload,
@@ -1255,13 +1343,24 @@ mod tests {
             let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
             let _: bool = msg_send![board, writeObjects: &*items];
             let initial = version(board);
-            assert!(
-                read_version(board, initial, &|kind| kind == "com.example.custom-secret")
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(read_version(
+                board,
+                initial,
+                &|kind| kind == "com.example.custom-secret",
+                CaptureSizeLimits::unbounded_strict(),
+            )
+            .unwrap()
+            .is_none());
             assert_eq!(
-                read_version(board, initial, &|_| false).unwrap().unwrap().1,
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap()
+                .unwrap()
+                .1,
                 ClipboardPayload::Text("secret payload".into())
             );
             let _: isize = msg_send![board, clearContents];
@@ -1272,7 +1371,14 @@ mod tests {
                 msg_send![class!(NSArray), arrayWithObject: &*concealed];
             let _: bool = msg_send![board, writeObjects: &*items];
             let initial = version(board);
-            assert!(read_version(board, initial, &|_| false).unwrap().is_none());
+            assert!(read_version(
+                board,
+                initial,
+                &|_| false,
+                CaptureSizeLimits::unbounded_strict(),
+            )
+            .unwrap()
+            .is_none());
             let _: () = msg_send![board, releaseGlobally];
         }
     }
@@ -1359,5 +1465,110 @@ mod tests {
 
         assert!(clipboard_image_enlarge_from_bytes(b"not an image", 2560).is_err());
         assert!(clipboard_image_enlarge_from_bytes(b"", 2560).is_err());
+    }
+
+    #[test]
+    fn capture_size_limits_skip_oversized_pasteboard_items_cleanly() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.capture-size-limit.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let small_limits = CaptureSizeLimits {
+                max_text_bytes: Some(32),
+                max_image_bytes: Some(16),
+                skip_over_hard_limit: true,
+            };
+
+            // 1. Oversized plain text is silently skipped (Ok(None)).
+            let _: isize = msg_send![board, clearContents];
+            let big_text = NSString::from_str(&"x".repeat(33));
+            let _: bool = msg_send![board, setString: &*big_text, forType: ns_string!("public.utf8-plain-text")];
+            let initial = version(board);
+            assert_eq!(
+                read_version(board, initial, &|_| false, small_limits),
+                Ok(None)
+            );
+
+            // 2. Small plain text paired with oversized HTML skips the entire entry.
+            let _: isize = msg_send![board, clearContents];
+            let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool = msg_send![&*item, setString: ns_string!("hello"), forType: ns_string!("public.utf8-plain-text")];
+            let big_html = objc2_foundation::NSData::with_bytes(&[b'h'; 33]);
+            let _: bool =
+                msg_send![&*item, setData: &*big_html, forType: ns_string!("public.html")];
+            let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: bool = msg_send![board, writeObjects: &*items];
+            let initial = version(board);
+            assert_eq!(
+                read_version(board, initial, &|_| false, small_limits),
+                Ok(None)
+            );
+
+            // 3. Small plain text paired with oversized RTF skips the entire entry.
+            let _: isize = msg_send![board, clearContents];
+            let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool = msg_send![&*item, setString: ns_string!("hello"), forType: ns_string!("public.utf8-plain-text")];
+            let big_rtf = objc2_foundation::NSData::with_bytes(&[b'r'; 33]);
+            let _: bool = msg_send![&*item, setData: &*big_rtf, forType: ns_string!("public.rtf")];
+            let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: bool = msg_send![board, writeObjects: &*items];
+            let initial = version(board);
+            assert_eq!(
+                read_version(board, initial, &|_| false, small_limits),
+                Ok(None)
+            );
+
+            // 4. HTML above MAX_RICH_TEXT_BYTES but within user text limit still falls back to plain text.
+            let _: isize = msg_send![board, clearContents];
+            let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool = msg_send![&*item, setString: ns_string!("fallback"), forType: ns_string!("public.utf8-plain-text")];
+            let over_rich_under_user =
+                objc2_foundation::NSData::with_bytes(&vec![b'a'; MAX_RICH_TEXT_BYTES + 1]);
+            let _: bool = msg_send![&*item, setData: &*over_rich_under_user, forType: ns_string!("public.html")];
+            let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: bool = msg_send![board, writeObjects: &*items];
+            let initial = version(board);
+            assert_eq!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::from_mb(4, 32)
+                )
+                .unwrap()
+                .map(|(_, payload)| payload),
+                Some(ClipboardPayload::Text("fallback".into()))
+            );
+
+            // 5. Oversized image skips cleanly without falling through to accompanying plain text.
+            let _: isize = msg_send![board, clearContents];
+            let png = objc2_foundation::NSData::with_bytes(&[1u8; 17]);
+            let _: bool = msg_send![board, setData: &*png, forType: ns_string!("public.png")];
+            let _: bool = msg_send![board, setString: ns_string!("https://example.com/a.png"), forType: ns_string!("public.utf8-plain-text")];
+            let initial = version(board);
+            assert_eq!(
+                read_version(board, initial, &|_| false, small_limits),
+                Ok(None)
+            );
+
+            // 6. Local file copies (public.file-url) are unaffected by image capture size limits.
+            let paths = vec![std::env::temp_dir()
+                .to_string_lossy()
+                .trim_end_matches('/')
+                .to_owned()];
+            write(board, &ClipboardPayload::Files(paths.clone())).unwrap();
+            let _: bool = msg_send![board, setData: &*png, forType: ns_string!("public.png")];
+            let initial = version(board);
+            assert_eq!(
+                read_version(board, initial, &|_| false, small_limits)
+                    .unwrap()
+                    .map(|(_, payload)| payload),
+                Some(ClipboardPayload::Files(paths))
+            );
+
+            let _: () = msg_send![board, releaseGlobally];
+        }
     }
 }

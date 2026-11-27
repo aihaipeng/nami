@@ -248,6 +248,16 @@ export const messages = {
   speechVoicesHint: ['自动优先使用本机已下载的增强或高级语音\n可在系统语音管理中下载更多语种与高质量语音', 'Automatically prefers downloaded Enhanced or Premium voices on this Mac\nDownload additional languages and higher-quality voices in System Settings'],
   clipboardImageDescription: ['包含受支持的单张图片文件', 'Includes supported single image files.'],
   clipboardFilesDescription: ['仅保存路径\n不复制原文件', 'Stored as paths only\nOriginal files aren’t copied'],
+  clipboardMaxTextSize: ['文本最大收录大小', 'Max Text Capture Size'],
+  clipboardMaxTextSizeHelp: [
+    '纯文本、HTML 或 RTF 超过此大小时不会进入历史\n0 表示不设自定义限制，仍受内置 16 MB 上限约束（范围 0–16 MB）\n支持方向键微调，Shift + 方向键步进 10',
+    'Plain text, HTML, or RTF above this size won’t be recorded\n0 removes the custom cap; built-in 16 MB safety limit still applies (0–16 MB)\nUse arrow keys to adjust, or Shift + arrows by 10',
+  ],
+  clipboardMaxImageSize: ['图片最大收录大小', 'Max Image Capture Size'],
+  clipboardMaxImageSizeHelp: [
+    '剪贴板图片超过此大小时不会进入历史，本地文件路径不受影响\n0 表示不设自定义限制，仍受内置 64 MB 上限约束（范围 0–64 MB）\n支持方向键微调，Shift + 方向键步进 10',
+    'Clipboard images above this size won’t be recorded; local file paths aren’t affected\n0 removes the custom cap; built-in 64 MB safety limit still applies (0–64 MB)\nUse arrow keys to adjust, or Shift + arrows by 10',
+  ],
   clipboardRecordingPaused: ['记录已暂停，可从菜单栏恢复。', 'Recording paused. Resume from the menu bar.'],
   clipboardNoTypes: ['未选择内容类型，暂不会新增自动记录。', 'No content types selected. New copies won’t be recorded.'],
   clipboardQuickPaste: ['粘贴前5项', 'Paste one of first 5 items'],

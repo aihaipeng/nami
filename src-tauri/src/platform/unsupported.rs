@@ -155,11 +155,16 @@ pub fn paste_keys_up() -> Result<(), &'static str> {
 pub fn read_clipboard(
     excluded: impl Fn(&str) -> bool,
 ) -> Result<Option<super::ClipboardCapture>, &'static str> {
-    read_clipboard_filtered(excluded, |_| false)
+    read_clipboard_filtered(
+        excluded,
+        |_| false,
+        nami::clipboard::CaptureSizeLimits::unbounded_strict(),
+    )
 }
 pub fn read_clipboard_filtered(
     _: impl Fn(&str) -> bool,
     _: impl Fn(&str) -> bool,
+    _: nami::clipboard::CaptureSizeLimits,
 ) -> Result<Option<super::ClipboardCapture>, &'static str> {
     Err(UNAVAILABLE)
 }

@@ -2757,7 +2757,19 @@ window.clipboardSettingsProbe={done:false,stage:"shortcut"};
   }
   window.clipboardSettingsProbe.stage='options';
   const defaults=await invoke('clipboard_options_get');
-  if('activation' in defaults||defaults.pasteAsPlainText!==false||defaults.historyPolicy.limit!==500||!defaults.excludedApps.some(app=>app.bundleId==='com.apple.Passwords'))throw Error('unexpected default options');
+  if('activation' in defaults||defaults.pasteAsPlainText!==false||defaults.historyPolicy.limit!==500||defaults.maxTextSizeMb!==4||defaults.maxImageSizeMb!==32||!defaults.excludedApps.some(app=>app.bundleId==='com.apple.Passwords'))throw Error('unexpected default options');
+  for (const invalid of [{},{maxTextSizeMb:17},{maxImageSizeMb:65}]) {
+    let rejected=false;
+    try {await invoke('clipboard_capture_limits_set',invalid);} catch (_) {rejected=true;}
+    if(!rejected)throw Error('invalid capture size limit was accepted: '+JSON.stringify(invalid));
+  }
+  await invoke('clipboard_capture_limits_set',{maxTextSizeMb:8,maxImageSizeMb:48});
+  const updatedLimits=await invoke('clipboard_options_get');
+  if(updatedLimits.maxTextSizeMb!==8||updatedLimits.maxImageSizeMb!==48)throw Error('capture size limits did not persist');
+  await invoke('clipboard_capture_limits_set',{maxTextSizeMb:0,maxImageSizeMb:0});
+  const unlimitedLimits=await invoke('clipboard_options_get');
+  if(unlimitedLimits.maxTextSizeMb!==0||unlimitedLimits.maxImageSizeMb!==0)throw Error('unlimited capture size limits did not persist');
+  await invoke('clipboard_capture_limits_set',{maxTextSizeMb:4,maxImageSizeMb:32});
   if('autoImageIndex' in defaults)throw Error('retired image index option is still exposed');
   let retiredImageIndex=false;
   try {await invoke('clipboard_auto_image_index_set',{enabled:false});} catch (_) {retiredImageIndex=true;}
