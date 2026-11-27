@@ -545,7 +545,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     label: t('clipboardQrGenerate'),
     onClick: () => { setQrActive(!showQr); return true; },
   } : undefined;
-  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete} className="history-panel clipboard-detail" data-qr-view={(!translateActive && showQr && canShowQr) || undefined} data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label="Clipboard details" aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
+  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete} className="history-panel clipboard-detail" data-qr-view={(!translateActive && showQr && canShowQr) || undefined} data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
     const target = event.target;
     if (target instanceof Element
       && target.closest('button:not([aria-haspopup=dialog])')
@@ -583,7 +583,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
           onTranslate={canTranslate ? () => action('translate') : undefined} onOcr={canOcr ? () => (ocrActive ? exitDetailMode() : action('ocr')) : undefined}
           onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } return action(type); }} busy={busy} retainDelete />}
       </header>
-      <HistoryList scrollOnly active={active} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
+      <HistoryList scrollOnly active={active} scrollLabel={t('scrollRecordsAria')} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
         {current ? <div className="clipboard-detail-content" key={current.id}>
           {current.kind === 'text'
             ? (showQr && canShowQr
@@ -631,6 +631,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
                   recordId={current.id}
                   native={native}
                   active={active}
+                  t={t}
                   enlargeLabel={t('clipboardImageEnlarge')}
                   onEnlarge={qrInteractive && snapshot.capabilities.nativeChrome ? () => enlargeRecordImage(current.id) : undefined}
                   onImageLoad={(img) => {

@@ -34,7 +34,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
   const ocrBackFirst = Boolean(onOcr && detailMode && ocrActive);
   const ocrAction = onOcr ? {
     id: 'ocr',
-    label: detailMode && ocrActive ? t('back') : 'Extract text',
+    label: detailMode && ocrActive ? t('back') : t('extractTextAria'),
     tooltip: detailMode && ocrActive ? t('back') : t('extractText'),
     description: detailMode && ocrActive ? undefined : t('clipboardOcrPrivacy'),
     ...(detailMode && ocrActive ? { customIcon: <Undo2 aria-hidden="true" /> } : { icon: 'ocr' as const }),
@@ -58,7 +58,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     }] : []),
     ...(onTranslate ? [{
       id: 'translate',
-      label: detailMode && translateActive ? t('back') : 'Translate',
+      label: detailMode && translateActive ? t('back') : t('translateActionAria'),
       tooltip: detailMode && translateActive ? t('back') : t('translation'),
       description: detailMode && translateActive ? undefined : t('clipboardTranslatePrivacy'),
       ...(detailMode && translateActive ? { customIcon: <Undo2 aria-hidden="true" /> } : { icon: 'languages' as const }),
@@ -69,7 +69,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
       },
     }] : []),
     ...(!ocrBackFirst && ocrAction ? [ocrAction] : []),
-    ...(onNote ? [{ id: 'note', label: 'Note', tooltip: t('recordNote'), icon: 'note' as const, onClick: onNote }] : []),
+    ...(onNote ? [{ id: 'note', label: t('noteActionAria'), tooltip: t('recordNote'), icon: 'note' as const, onClick: onNote }] : []),
     { id: 'favorite', label: favorite ? t('unfavorite') : t('favorite'), tooltip: favorite ? t('unfavorite') : t('favorite'), icon: 'star' as const, pressed: favorite, onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite }); } },
     { id: 'pin', label: pinned ? t('unpinRecord') : t('pinRecord'), tooltip: pinned ? t('unpinRecord') : t('pinRecord'), icon: pinned ? 'pin.fill' as const : 'pin' as const, pressed: pinned, onClick: () => { void run('pin', () => onUpdate('pin'), { animate: !pinned }); } },
     ...(!animatedDelete && (!protectedRecord || retainDelete) ? [{ id: 'delete', label: deleteLabel, tooltip: t('clipboardDeleteConfirm'), icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } }] : []),

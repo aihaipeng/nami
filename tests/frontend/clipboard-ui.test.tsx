@@ -3816,7 +3816,7 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(listRows()).toHaveLength(2));
 
     // 1) Localized ClipboardEditor labels and newline hint in zh-CN.
-    fireEvent.click(within(row('first')).getByRole('button', { name: 'Note' }));
+    fireEvent.click(within(row('first')).getByRole('button', { name: '备注' }));
     const dialog = await screen.findByRole('dialog', { name: '备注' });
     expect(await within(dialog).findByRole('textbox', { name: '标题' })).toBeTruthy();
     const contentBox = within(dialog).getByRole('textbox', { name: '内容' });
@@ -3828,13 +3828,15 @@ describe('clipboard open target', () => {
 
     // 2) Expanding details via toolbar sends one atomic records_details_toggle IPC without redundant clipboard_details_select.
     const selectsBefore = calls('clipboard_details_select').length;
-    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    fireEvent.click(screen.getByRole('button', { name: '展开详情' }));
     await waitFor(() => expect(calls('records_details_toggle')).toHaveLength(1));
     expect(calls('records_details_toggle')[0][1]).toEqual({ recordId: 'first' });
     expect(calls('clipboard_details_select')).toHaveLength(selectsBefore);
+    expect(screen.getByRole('group', { name: '筛选记录' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '固定记录窗口' })).toBeTruthy();
 
     // 3) While first is translating, first cannot be deleted, but unrelated second can still be deleted.
-    fireEvent.click(within(row('first')).getByRole('button', { name: 'Translate' }));
+    fireEvent.click(within(row('first')).getByRole('button', { name: '翻译' }));
     const firstDelete = within(row('first')).getByRole('button', { name: '删除这条剪贴板记录' }) as HTMLButtonElement;
     const secondDelete = within(row('second')).getByRole('button', { name: '删除这条剪贴板记录' }) as HTMLButtonElement;
     expect(firstDelete.disabled).toBe(true);
