@@ -359,9 +359,32 @@ export function parseSmartJson(trimmed: string): SmartJson | null {
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (typeof parsed !== 'object' || parsed === null) return null;
-    const pretty = JSON.stringify(parsed, null, 2);
-    const minified = JSON.stringify(parsed);
-    return { kind: 'json', pretty, minified, alreadyPretty: trimmed === pretty };
+    let prettyCache: string | null = null;
+    let minifiedCache: string | null = null;
+    const result = { kind: 'json' } as SmartJson;
+    Object.defineProperties(result, {
+      pretty: {
+        enumerable: true,
+        get() {
+          if (prettyCache === null) prettyCache = JSON.stringify(parsed, null, 2);
+          return prettyCache;
+        },
+      },
+      minified: {
+        enumerable: true,
+        get() {
+          if (minifiedCache === null) minifiedCache = JSON.stringify(parsed);
+          return minifiedCache;
+        },
+      },
+      alreadyPretty: {
+        enumerable: true,
+        get() {
+          return trimmed === result.pretty;
+        },
+      },
+    });
+    return result;
   } catch {
     return null;
   }
@@ -656,20 +679,24 @@ function unescapeTextSequences(input: string): {
   unknownCount: number;
   hasUnescapedDoubleQuote: boolean;
 } {
-  let out = '';
+  const parts: string[] = [];
+  let plainStart = 0;
   let unicodeCount = 0;
   let strongCount = 0;
   let nonIsolatedStrongCount = 0;
   let standardCount = 0;
   let unknownCount = 0;
   let hasUnescapedDoubleQuote = false;
+  const flushPlain = (end: number) => {
+    if (end > plainStart) parts.push(input.slice(plainStart, end));
+  };
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i];
     if (ch !== '\\' || i + 1 >= input.length) {
       if (ch === '"') hasUnescapedDoubleQuote = true;
-      out += ch;
       continue;
     }
+    flushPlain(i);
     const next = input[i + 1];
     if (next === 'u') {
       if (input[i + 2] === '{') {
@@ -678,64 +705,68 @@ function unescapeTextSequences(input: string): {
         if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
           const cp = parseInt(hex, 16);
           if (cp <= 0x10ffff) {
-            out += String.fromCodePoint(cp);
+            parts.push(String.fromCodePoint(cp));
             unicodeCount += 1;
             i = end;
+            plainStart = i + 1;
             continue;
           }
         }
       } else {
         const hex = input.slice(i + 2, i + 6);
         if (/^[0-9a-fA-F]{4}$/.test(hex)) {
-          out += String.fromCharCode(parseInt(hex, 16));
+          parts.push(String.fromCharCode(parseInt(hex, 16)));
           unicodeCount += 1;
           i += 5;
+          plainStart = i + 1;
           continue;
         }
       }
       unknownCount += 1;
-      out += '\\u';
+      parts.push('\\u');
       i += 1;
     } else if (next === 'r' && input[i + 2] === '\\' && input[i + 3] === 'n') {
-      out += '\r\n';
+      parts.push('\r\n');
       strongCount += 2;
       standardCount += 2;
       if (!isProseIsolatedEscape(input, i, i + 4)) nonIsolatedStrongCount += 2;
       i += 3;
     } else if (next === 'n') {
-      out += '\n';
+      parts.push('\n');
       strongCount += 1;
       standardCount += 1;
       if (!isProseIsolatedEscape(input, i, i + 2)) nonIsolatedStrongCount += 1;
       i += 1;
     } else if (next === 'r') {
-      out += '\r';
+      parts.push('\r');
       strongCount += 1;
       standardCount += 1;
       if (!isProseIsolatedEscape(input, i, i + 2)) nonIsolatedStrongCount += 1;
       i += 1;
     } else if (next === 't') {
-      out += '\t';
+      parts.push('\t');
       strongCount += 1;
       standardCount += 1;
       if (!isProseIsolatedEscape(input, i, i + 2)) nonIsolatedStrongCount += 1;
       i += 1;
     } else if (next === 'b') {
-      out += '\b'; standardCount += 1; i += 1;
+      parts.push('\b'); standardCount += 1; i += 1;
     } else if (next === 'f') {
-      out += '\f'; standardCount += 1; i += 1;
+      parts.push('\f'); standardCount += 1; i += 1;
     } else if (next === '"') {
-      out += '"'; strongCount += 1; nonIsolatedStrongCount += 1; standardCount += 1; i += 1;
+      parts.push('"'); strongCount += 1; nonIsolatedStrongCount += 1; standardCount += 1; i += 1;
     } else if (next === '\'' || next === '\\' || next === '/') {
-      out += next; standardCount += 1; i += 1;
+      parts.push(next); standardCount += 1; i += 1;
     } else {
       unknownCount += 1;
-      out += `\\${next}`;
+      parts.push(`\\${next}`);
       i += 1;
     }
+    plainStart = i + 1;
   }
+  flushPlain(input.length);
   return {
-    text: out,
+    text: parts.length === 1 ? parts[0] : parts.join(''),
     unicodeCount,
     strongCount,
     nonIsolatedStrongCount,

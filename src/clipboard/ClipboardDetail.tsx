@@ -675,7 +675,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
         {current.kind === 'text' && current.richTextFormat && <div><span>{t('clipboardDetailFormat')}</span><span>{richFormatLabel(current.richTextFormat, t)}</span></div>}
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /></footer> : null}
     </>}
-    {editing && <ClipboardEditor recordId={editing.id} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => {
+    {editing && <ClipboardEditor recordId={editing.id} t={t} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => {
       if (saved.kind === 'text') translationSession.invalidateIfTextChanged(editing.id, saved.text);
       setDetail((value) => {
         if (!value || value.id !== editing.id) return value;
