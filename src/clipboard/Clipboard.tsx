@@ -1014,7 +1014,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     >
       {!clipboard.loading && !clipboard.error && !records.length && <div className="history-empty clipboard-empty" role="status">
         <p>{query ? t('clipboardNoMatches') : favoritesOnly ? t('clipboardFavoritesEmpty') : kindFilter ? t(kindFilter === 'text' ? 'clipboardTextEmpty' : kindFilter === 'image' ? 'clipboardImagesEmpty' : 'clipboardFilesEmpty') : !snapshot.capabilities.clipboardWrite ? t('platformUnavailable') : snapshot.clipboardCaptureEnabled ? t('clipboardEmpty') : t('clipboardRecordingPaused')}</p>
-        {kindFilter && <button type="button" onClick={() => { applyCategoryFilter(false, null, { revealActions: false }); }}>{t('clearClipboardFilter')}</button>}
         {!query && !favoritesOnly && !kindFilter && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite && !snapshot.clipboardCaptureEnabled && <button type="button" disabled={resumingCapture} onClick={() => {
           if (resumingCapture) return;
           setResumingCapture(true);

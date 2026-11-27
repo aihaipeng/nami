@@ -3146,17 +3146,20 @@ describe('database clipboard history', () => {
     ['Image', 'image', 'No image clipboard records yet', false],
     ['File', 'files', 'No file clipboard records yet', false],
     ['Image', 'image', 'No image clipboard records yet', true],
-  ] as const)('explains an empty %s filter (%s, %s, capture=%s) and clears it', async (label, kind, message, capture) => {
+  ] as const)('explains an empty %s filter (%s, %s, capture=%s) without showing a clear-filter button', async (label, kind, message, capture) => {
     records = [{ ...records[0], kind: kind === 'text' ? 'files' : 'text' }];
     bridge.snapshot.clipboardCaptureEnabled = capture;
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(1));
-    fireEvent.click(screen.getByRole('button', { name: `${label} clipboard records` }));
+    const filterButton = screen.getByRole('button', { name: `${label} clipboard records` });
+    fireEvent.click(filterButton);
     await screen.findByText(message);
     expect(screen.queryByRole('button', { name: 'Open settings' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }));
+    expect(screen.queryByRole('button', { name: 'Clear filter' })).toBeNull();
+    expect(document.querySelector('.clipboard-empty button')).toBeNull();
+    fireEvent.click(filterButton);
     await waitFor(() => expect(listRows()).toHaveLength(1));
-    expect(screen.getByRole('button', { name: `${label} clipboard records` }).getAttribute('aria-pressed')).toBe('false');
+    expect(filterButton.getAttribute('aria-pressed')).toBe('false');
     expect(screen.queryByText(message)).toBeNull();
   });
 
@@ -3165,20 +3168,24 @@ describe('database clipboard history', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search clipboard' }), { target: { value: 'Missing OCR phrase' } });
     expect(await screen.findByText('No matching clipboard records')).toBeTruthy();
     expect(screen.queryByText(/Automatic image indexing is off/)).toBeNull();
+    expect(document.querySelector('.clipboard-empty button')).toBeNull();
   });
 
-  it('preserves a search when clearing an empty kind filter', async () => {
+  it('omits the clear-filter button when a kind filter has no search matches and preserves the search on footer toggle', async () => {
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     const search = screen.getByRole('searchbox', { name: 'Search clipboard' });
     fireEvent.change(search, { target: { value: 'Saved' } });
     await waitFor(() => expect(listRows()).toHaveLength(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
+    const imageFilter = screen.getByRole('button', { name: 'Image clipboard records' });
+    fireEvent.click(imageFilter);
     await screen.findByText('No matching clipboard records');
-    fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }));
+    expect(screen.queryByRole('button', { name: 'Clear filter' })).toBeNull();
+    expect(document.querySelector('.clipboard-empty button')).toBeNull();
+    fireEvent.click(imageFilter);
     await waitFor(() => expect(row('first')).toBeTruthy());
     expect(search).toHaveProperty('value', 'Saved');
-    expect(screen.getByRole('button', { name: 'Image clipboard records' }).getAttribute('aria-pressed')).toBe('false');
+    expect(imageFilter.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('directs an empty paused history to the menu bar instead of settings', async () => {
