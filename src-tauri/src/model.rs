@@ -41,6 +41,33 @@ pub enum TranslationScope {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum AppearanceMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl AppearanceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("light") => Self::Light,
+            Some("dark") => Self::Dark,
+            _ => Self::System,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum WindowPositionMode {
     #[default]
     LastPosition,
@@ -1018,5 +1045,24 @@ mod tests {
         state.show_clipboard();
         state.preview_clipboard_record("rec-1".into());
         assert!(!state.has_clipboard_detail_mode());
+    }
+
+    #[test]
+    fn appearance_mode_parses_known_values_and_defaults_to_system() {
+        assert_eq!(AppearanceMode::default(), AppearanceMode::System);
+        assert_eq!(AppearanceMode::parse(None), AppearanceMode::System);
+        assert_eq!(
+            AppearanceMode::parse(Some("system")),
+            AppearanceMode::System
+        );
+        assert_eq!(AppearanceMode::parse(Some("light")), AppearanceMode::Light);
+        assert_eq!(AppearanceMode::parse(Some("dark")), AppearanceMode::Dark);
+        assert_eq!(
+            AppearanceMode::parse(Some("invalid")),
+            AppearanceMode::System
+        );
+        assert_eq!(AppearanceMode::System.as_str(), "system");
+        assert_eq!(AppearanceMode::Light.as_str(), "light");
+        assert_eq!(AppearanceMode::Dark.as_str(), "dark");
     }
 }

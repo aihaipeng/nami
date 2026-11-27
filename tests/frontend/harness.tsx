@@ -69,6 +69,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   cleanup();
+  delete document.documentElement.dataset.appearance;
   bridge.label = 'translation';
   bridge.snapshot = structuredClone(initialSnapshot);
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
@@ -115,6 +116,12 @@ beforeEach(() => {
       bridge.snapshot.launchAtLogin = Boolean((args as { enabled: boolean }).enabled);
       deliver('launch_at_login_changed', bridge.snapshot.launchAtLogin);
       return bridge.snapshot.launchAtLogin;
+    }
+    if (name === 'appearance_set') {
+      const mode = (args as { mode: typeof bridge.snapshot.appearance }).mode;
+      bridge.snapshot.appearance = mode;
+      deliver('appearance_changed', mode);
+      return;
     }
     if (name === 'window_position_mode_set') {
       const mode = (args as { mode: typeof bridge.snapshot.windowPositionMode }).mode;

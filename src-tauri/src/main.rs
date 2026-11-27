@@ -109,6 +109,7 @@ pub struct AppState {
     window_position_mode: Mutex<model::WindowPositionMode>,
     pending_window_anchor: Mutex<Option<model::PlacementAnchor>>,
     locale: Mutex<String>,
+    appearance: Mutex<model::AppearanceMode>,
     shortcut_errors: Mutex<Vec<String>>,
     target: Mutex<Option<platform::Target>>,
     operation: AtomicU64,
@@ -187,6 +188,7 @@ impl Default for AppState {
             window_position_mode: Mutex::new(model::WindowPositionMode::default()),
             pending_window_anchor: Mutex::new(None),
             locale: Mutex::new("en".into()),
+            appearance: Mutex::new(model::AppearanceMode::default()),
             shortcut_errors: Mutex::new(Vec::new()),
             target: Mutex::new(None),
             operation: AtomicU64::new(0),
@@ -546,6 +548,7 @@ fn main() {
             commands::clipboard_image,
             commands::clipboard_files,
             commands::locale_set,
+            commands::appearance_set,
             commands::window_position_mode_set,
             commands::launch_at_login_set,
             backup_runtime::backup_export,
@@ -608,6 +611,8 @@ fn main() {
                 let mut database =
                     database::HistoryDatabase::open(&directory.join("nami.sqlite3"))?;
                 let ui_locale = parse_ui_locale(database.preference("ui_locale")?.as_deref());
+                let appearance =
+                    model::AppearanceMode::parse(database.preference("appearance")?.as_deref());
                 let window_position_mode = model::WindowPositionMode::parse(
                     database.preference("window_position_mode")?.as_deref(),
                 );
@@ -656,6 +661,7 @@ fn main() {
                 Ok((
                     database,
                     ui_locale,
+                    appearance,
                     window_position_mode,
                     capture,
                     preferences,
@@ -671,6 +677,7 @@ fn main() {
                 Ok((
                     database,
                     ui_locale,
+                    appearance,
                     window_position_mode,
                     capture,
                     preferences,
@@ -679,6 +686,8 @@ fn main() {
                     clipboard_options,
                 )) => {
                     *app.state::<AppState>().locale.lock().unwrap() = ui_locale;
+                    *app.state::<AppState>().appearance.lock().unwrap() = appearance;
+                    platform::apply_app_appearance(appearance);
                     *app.state::<AppState>().window_position_mode.lock().unwrap() =
                         window_position_mode;
                     *app.state::<AppState>().clipboard_options.lock().unwrap() = clipboard_options;
@@ -990,6 +999,32 @@ mod shortcut_tests {
                     .as_deref()
             ),
             model::WindowPositionMode::Cursor
+        );
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn appearance_persists_across_reopen() {
+        let directory =
+            std::env::temp_dir().join(format!("nami-appearance-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("test.sqlite3");
+
+        let mut database = database::HistoryDatabase::open(&path).unwrap();
+        assert_eq!(
+            model::AppearanceMode::parse(database.preference("appearance").unwrap().as_deref()),
+            model::AppearanceMode::System
+        );
+        database
+            .preference_set("appearance", model::AppearanceMode::Dark.as_str())
+            .unwrap();
+        drop(database);
+
+        let database = database::HistoryDatabase::open(&path).unwrap();
+        assert_eq!(
+            model::AppearanceMode::parse(database.preference("appearance").unwrap().as_deref()),
+            model::AppearanceMode::Dark
         );
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();

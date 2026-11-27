@@ -4,7 +4,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { initialSnapshot, translationShortcutEnabled, type AppSnapshot, type Locale, type TranslationPreferences, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
+import { initialSnapshot, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type TranslationPreferences, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
 import { resolveLanguage, translator } from './shared/i18n';
 import { Translation } from './translation/Translation';
 import { RecordsWorkspace } from './shared/RecordsWorkspace';
@@ -41,6 +41,7 @@ export default function App() {
     const removers: (() => void)[] = [];
     let latestWindow: WindowState | undefined;
     let latestLocale: Locale | undefined;
+    let latestAppearance: AppearanceMode | undefined;
     let latestWindowPositionMode: WindowPositionMode | undefined;
     let latestEngine: AppSnapshot['translationEngine'] | undefined;
     let latestPreferences: TranslationPreferences | undefined;
@@ -87,6 +88,10 @@ export default function App() {
           latestLocale = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, locale: payload }));
         }),
+        () => listen<AppearanceMode>('appearance_changed', ({ payload }) => {
+          latestAppearance = payload;
+          if (!disposed) setSnapshot((current) => ({ ...current, appearance: payload }));
+        }),
         () => listen<WindowPositionMode>('window_position_mode_changed', ({ payload }) => {
           latestWindowPositionMode = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, windowPositionMode: payload }));
@@ -100,7 +105,7 @@ export default function App() {
       if (!disposed) {
         document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
         document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
-        setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+        setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, appearance: latestAppearance ?? data.appearance, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
         setConnected(true);
       }
     }
@@ -119,6 +124,10 @@ export default function App() {
     document.documentElement.lang = resolveLanguage(snapshot.locale);
     document.title = `Nami · ${t(target)}`;
   }, [snapshot.locale, target, t]);
+
+  useEffect(() => {
+    document.documentElement.dataset.appearance = snapshot.appearance ?? 'system';
+  }, [snapshot.appearance]);
 
   async function command(name: string, args?: Record<string, unknown>) {
     setError(false);
@@ -175,6 +184,7 @@ export default function App() {
       if (name === 'window_pin') setSnapshot((value) => ({ ...value, window: { ...value.window, [args?.region === 'clipboard' ? 'clipboardPinned' : 'translationPinned']: Boolean(args?.pinned) } }));
       if (name === 'records_open_focus_set') setSnapshot((value) => ({ ...value, clipboardControls: { ...value.clipboardControls, recordsOpenFocus: args?.focus as 'search' | 'list' } }));
       if (name === 'locale_set') setSnapshot((value) => ({ ...value, locale: args?.locale as Locale }));
+      if (name === 'appearance_set') setSnapshot((value) => ({ ...value, appearance: args?.mode as AppearanceMode }));
       if (name === 'window_position_mode_set') setSnapshot((value) => ({ ...value, windowPositionMode: args?.mode as WindowPositionMode }));
       if (name === 'translation_preferences_set') setSnapshot((value) => {
         const next = { ...value.translationPreferences, ...args, engine: (args?.engine as TranslationPreferences['engine']) ?? value.translationPreferences.engine };
@@ -200,13 +210,13 @@ export default function App() {
       });
       return;
     }
-    const showsActivity = !['records_details_toggle', 'clipboard_details_select', 'clipboard_detail_qr_set', 'clipboard_detail_mode_exit', 'clipboard_detail_mode_forget', 'records_editor_escape', 'clipboard_note_open', 'clipboard_width_set', 'translation_columns_set', 'window_pin', 'window_hide', 'window_show', 'locale_set', 'window_position_mode_set', 'records_open_focus_set', 'launch_at_login_set', 'clipboard_capture_set'].includes(name);
+    const showsActivity = !['records_details_toggle', 'clipboard_details_select', 'clipboard_detail_qr_set', 'clipboard_detail_mode_exit', 'clipboard_detail_mode_forget', 'records_editor_escape', 'clipboard_note_open', 'clipboard_width_set', 'translation_columns_set', 'window_pin', 'window_hide', 'window_show', 'locale_set', 'appearance_set', 'window_position_mode_set', 'records_open_focus_set', 'launch_at_login_set', 'clipboard_capture_set'].includes(name);
     if (showsActivity) setPending((count) => count + 1);
     try {
       await invoke(name, args);
       if (showsActivity) {
         const refreshed = await invoke<AppSnapshot>('app_snapshot');
-        setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
+        setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, appearance: refreshed.appearance, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
       }
     } catch {
       setError(true);

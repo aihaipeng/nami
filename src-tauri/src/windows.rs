@@ -44,6 +44,30 @@ mod ui_tests;
 #[cfg(feature = "ui-tests")]
 pub use ui_tests::start as start_ui_regression;
 
+unsafe fn view_is_dark(view: *const AnyObject) -> bool {
+    let appearance: *mut AnyObject = objc2::msg_send![view, effectiveAppearance];
+    let names = objc2_foundation::NSArray::from_slice(&[
+        objc2_foundation::ns_string!("NSAppearanceNameAqua"),
+        objc2_foundation::ns_string!("NSAppearanceNameDarkAqua"),
+    ]);
+    let name: Option<Retained<objc2_foundation::NSString>> =
+        objc2::msg_send![appearance, bestMatchFromAppearancesWithNames: &*names];
+    name.is_some_and(|name| name.to_string().contains("Dark"))
+}
+
+unsafe fn palette_ink_color(dark: bool, alpha: f64) -> *mut AnyObject {
+    let (r, g, b) = if dark {
+        (1.0_f64, 1.0_f64, 1.0_f64)
+    } else {
+        (0.0_f64, 0.0_f64, 0.0_f64)
+    };
+    objc2::msg_send![objc2::class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: alpha]
+}
+
+unsafe fn palette_muted_color(dark: bool, alpha: f64) -> *mut AnyObject {
+    palette_ink_color(dark, alpha * if dark { 0.78 } else { 0.75 })
+}
+
 objc2::define_class!(
     #[unsafe(super = objc2_app_kit::NSView)]
     #[thread_kind = objc2::MainThreadOnly]
@@ -56,17 +80,17 @@ objc2::define_class!(
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
             unsafe {
-                let appearance: *mut objc2::runtime::AnyObject = objc2::msg_send![self, effectiveAppearance];
-                let names = objc2_foundation::NSArray::from_slice(&[
-                    objc2_foundation::ns_string!("NSAppearanceNameAqua"),
-                    objc2_foundation::ns_string!("NSAppearanceNameDarkAqua"),
-                ]);
-                let name: Option<objc2::rc::Retained<objc2_foundation::NSString>> = objc2::msg_send![appearance, bestMatchFromAppearancesWithNames: &*names];
-                let dark = name.is_some_and(|name| name.to_string().contains("Dark"));
+                let dark = view_is_dark((self as *const Self).cast());
                 let workspace: *mut objc2::runtime::AnyObject = objc2::msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
                 let reduced: bool = objc2::msg_send![workspace, accessibilityDisplayShouldReduceTransparency];
-                let (r, g, b) = if dark { (0.07875_f64, 0.07125_f64, 0.075_f64) } else { (1.0, 1.0, 1.0) };
-                let color: *mut objc2::runtime::AnyObject = objc2::msg_send![objc2::class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: if reduced { 1.0_f64 } else { 0.88_f64 }];
+                let (r, g, b) = if dark {
+                    (22.0 / 255.0, 21.0 / 255.0, 19.0 / 255.0)
+                } else {
+                    (243.0 / 255.0, 241.0 / 255.0, 236.0 / 255.0)
+                };
+                // Pure macOS native glass (matches Maccy); fall back to opaque Paper/Graphite when Reduce Transparency is enabled.
+                let alpha = if reduced { 1.0_f64 } else { 0.0_f64 };
+                let color: *mut objc2::runtime::AnyObject = objc2::msg_send![objc2::class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: alpha];
                 let cg_color: *mut std::ffi::c_void = objc2::msg_send![color, CGColor];
                 let layer: *mut objc2::runtime::AnyObject = objc2::msg_send![self, layer];
                 let _: () = objc2::msg_send![layer, setBackgroundColor: cg_color];
@@ -217,10 +241,10 @@ objc2::define_class!(
         fn draw(&self, _: NSRect) {
             unsafe {
                 let bounds: NSRect = objc2::msg_send![self, bounds];
-                let base: *mut AnyObject = objc2::msg_send![objc2::class!(NSColor), labelColor];
+                let dark = view_is_dark((self as *const Self).cast());
                 let colors: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSMutableArray), new];
                 for alpha in [0.0_f64, 0.28, 0.28, 0.28, 0.0] {
-                    let color: *mut AnyObject = objc2::msg_send![base, colorWithAlphaComponent: alpha];
+                    let color = palette_ink_color(dark, alpha);
                     let _: () = objc2::msg_send![&*colors, addObject: color];
                 }
                 let positions = [0.0_f64, 0.25, 0.5, 0.75, 1.0];

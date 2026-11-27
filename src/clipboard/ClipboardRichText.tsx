@@ -134,13 +134,17 @@ function contrastRatio(l1: number, l2: number): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+const LIGHT_SURFACE: [number, number, number] = [243, 241, 236]; // Paper-50 #F3F1EC
+const DARK_SURFACE: [number, number, number] = [22, 21, 19]; // Graphite-950 #161513
+const LIGHT_SURFACE_LUM = relativeLuminance([...LIGHT_SURFACE, 1]);
+
 function isLowContrastForeground(value: string, dark: boolean): boolean {
   const rgba = parseColorRgba(value);
   if (!rgba) return false;
   if (rgba[3] < 0.25) return true;
-  const surface: [number, number, number] = dark ? [28, 28, 30] : [255, 255, 255];
+  const surface = dark ? DARK_SURFACE : LIGHT_SURFACE;
   const lum = relativeLuminance(compositeOverSurface(rgba, surface));
-  return dark ? lum < 0.22 : contrastRatio(lum, 1) < 3.0;
+  return dark ? lum < 0.22 : contrastRatio(lum, LIGHT_SURFACE_LUM) < 2.8;
 }
 
 function contrastingInkForBg(bg: [number, number, number, number]): '#111111' | '#f5f5f5' {
@@ -157,7 +161,7 @@ function sanitizeInlineStyle(
   bg: [number, number, number, number] | null;
   fg: [number, number, number, number];
 } {
-  const surface: [number, number, number] = dark ? [28, 28, 30] : [255, 255, 255];
+  const surface = dark ? DARK_SURFACE : LIGHT_SURFACE;
   const decls: Array<{ prop: string; val: string }> = [];
   let ownBg: [number, number, number, number] | null = null;
   for (const decl of raw.split(';')) {
@@ -301,19 +305,34 @@ export function sanitizeRichHtmlFragment(html: string, dark = false): string {
   return container.innerHTML;
 }
 
+function resolveDarkAppearance(): boolean {
+  if (typeof document !== 'undefined') {
+    const mode = document.documentElement.dataset.appearance;
+    if (mode === 'dark') return true;
+    if (mode === 'light') return false;
+  }
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: dark)').matches
+    : false;
+}
+
 function usePrefersDark() {
-  const [dark, setDark] = useState(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(prefers-color-scheme: dark)').matches
-      : false,
-  );
+  const [dark, setDark] = useState(resolveDarkAppearance);
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const query = window.matchMedia('(prefers-color-scheme: dark)');
-    setDark(query.matches);
-    const update = (event: MediaQueryListEvent) => setDark(event.matches);
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
+    const sync = () => setDark(resolveDarkAppearance());
+    sync();
+    const query = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : null;
+    query?.addEventListener('change', sync);
+    const observer = typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
+      ? new MutationObserver(sync)
+      : null;
+    observer?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-appearance'] });
+    return () => {
+      query?.removeEventListener('change', sync);
+      observer?.disconnect();
+    };
   }, []);
   return dark;
 }

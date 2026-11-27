@@ -3353,7 +3353,7 @@ return {copyShortcutUnhandled:true};
             evaluate_view_dom(app,"clipboard","window.__footerStar=document.querySelector('.clipboard-panel .history-favorites .history-symbol');document.querySelector('.clipboard-panel .history-favorites').click();return true;")?;
             let footer = wait_records(
                 app,
-                r#"const b=document.querySelector('.clipboard-panel .history-favorites'),i=b.querySelector('.history-symbol'),color=getComputedStyle(i).color,warning=matchMedia('(prefers-color-scheme: dark)').matches?'rgb(216, 150, 20)':'rgb(250, 173, 20)';return {ready:b.getAttribute('aria-pressed')==='true'&&color===warning,same:i===window.__footerStar,symbol:i.dataset.symbol,color};"#,
+                r#"const b=document.querySelector('.clipboard-panel .history-favorites'),i=b.querySelector('.history-symbol'),color=getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(224, 162, 58)':'rgb(144, 97, 2)';return {ready:b.getAttribute('aria-pressed')==='true'&&color===warning,same:i===window.__footerStar,symbol:i.dataset.symbol,color};"#,
             )?;
             if footer["same"] != true || footer["symbol"] != "star" {
                 return Err(format!("footer favorite: {footer}"));
@@ -3366,7 +3366,7 @@ return {copyShortcutUnhandled:true};
             evaluate_view_dom(app,"clipboard","document.querySelector('[data-record-id=action-feedback]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:40,clientY:100}));return true;")?;
             let menu = wait_records(
                 app,
-                r#"const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.querySelector('.record-menu-label')?.textContent==='Unfavorite'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,warning=matchMedia('(prefers-color-scheme: dark)').matches?'rgb(216, 150, 20)':'rgb(250, 173, 20)';return {ready:!!i&&color===warning,symbol:i?.dataset.symbol,color};"#,
+                r#"const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.querySelector('.record-menu-label')?.textContent==='Unfavorite'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(224, 162, 58)':'rgb(144, 97, 2)';return {ready:!!i&&color===warning,symbol:i?.dataset.symbol,color};"#,
             )?;
             if menu["symbol"] != "star" {
                 return Err(format!("menu favorite: {menu}"));
@@ -8126,21 +8126,23 @@ fn run_clipboard_details(app: &AppHandle) -> DomCase {
 const p=document.querySelector('.clipboard-detail'),text=p?.querySelector('.clipboard-detail-text')?.textContent;
 const metadata=p?.querySelector('.clipboard-detail-metadata'),actions=[...p?.querySelectorAll('.history-action:not([aria-hidden=true])')??[]].map(e=>e.dataset.action);
 const chars=metadata&&[...metadata.children].find(e=>e.firstElementChild?.textContent==='Characters')?.lastElementChild?.textContent;
+const format=metadata&&[...metadata.children].find(e=>e.firstElementChild?.textContent==='Format')?.lastElementChild?.textContent;
 const app=p?.querySelector('.clipboard-detail-metadata .history-languages')?.textContent;
 const scroller=p?.querySelector('.history-list'),scrollbar=p?.querySelector('[role=scrollbar]');
 const footerBounds=metadata?.getBoundingClientRect(),viewportBounds=p?.querySelector('.history-viewport')?.getBoundingClientRect();
 window.__detailInput??=document.querySelector('.source-input');window.__detailPane??=p;
-return {{ready:text==={expected}&&!!scrollbar&&actions.includes('note'),length:text?.length,application:app,characters:Number(chars?.replaceAll(',','')),formattedCharacters:chars,actions,translationHidden:document.querySelector('.translation-panel')?.hidden,scrollbarHidden:!!scrollbar&&!scrollbar.classList.contains('visible'),overflow:scroller?.scrollHeight>scroller?.clientHeight,metadata:[...metadata?.children??[]].map(e=>e.firstElementChild?.textContent),icons:[...p?.querySelectorAll('.history-row-actions .history-symbol')??[]].map(e=>{{const r=e.getBoundingClientRect();return {{width:r.width,height:r.height}};}}),completeApplication:app==={application_json},footerBounds:footerBounds&&{{top:footerBounds.top,bottom:footerBounds.bottom}},viewportBottom:viewportBounds?.bottom,footerAligned:footerBounds?.bottom>innerHeight-80&&footerBounds.bottom<=innerHeight&&viewportBounds?.bottom<=footerBounds.top}};
+return {{ready:text==={expected}&&!!scrollbar&&actions.includes('note'),length:text?.length,application:app,characters:Number(chars?.replaceAll(',','')),formattedCharacters:chars,format,actions,translationHidden:document.querySelector('.translation-panel')?.hidden,scrollbarHidden:!!scrollbar&&!scrollbar.classList.contains('visible'),overflow:scroller?.scrollHeight>scroller?.clientHeight,metadata:[...metadata?.children??[]].map(e=>e.firstElementChild?.textContent),icons:[...p?.querySelectorAll('.history-row-actions .history-symbol')??[]].map(e=>{{const r=e.getBoundingClientRect();return {{width:r.width,height:r.height}};}}),completeApplication:app==={application_json},footerBounds:footerBounds&&{{top:footerBounds.top,bottom:footerBounds.bottom}},viewportBottom:viewportBounds?.bottom,footerAligned:footerBounds?.bottom>innerHeight-80&&footerBounds.bottom<=innerHeight&&viewportBounds?.bottom<=footerBounds.top}};
 "#
             ),
         )?;
         if first["characters"] != full_text.chars().count()
+            || first["format"] != "Plain Text"
             || first["translationHidden"] != true
             || first["scrollbarHidden"] != true
             || first["overflow"] != true
             || first["footerAligned"] != true
             || first["completeApplication"] != true
-            || first["metadata"] != serde_json::json!(["Application", "Characters"])
+            || first["metadata"] != serde_json::json!(["Application", "Characters", "Format"])
             || first["actions"]
                 != serde_json::json!(["translate", "note", "favorite", "pin", "delete"])
             || first["icons"].as_array().is_none_or(|icons| {

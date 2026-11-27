@@ -357,12 +357,12 @@ describe('clipboard detail translate view', () => {
     const primaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
     expect(sourceTab().textContent).toBe('Original');
-    expect(sourceTab().dataset.tooltip).toBe('Original · Auto-Detect · English');
+    expect(sourceTab().dataset.tooltip).toBe('Auto-Detect · English');
     expect(primaryTab().textContent).toBe('Primary');
-    expect(primaryTab().dataset.tooltip).toBe('Primary · English');
+    expect(primaryTab().dataset.tooltip).toBe('English');
     expect(primaryTab().getAttribute('aria-pressed')).toBe('true');
     expect(secondaryTab().textContent).toBe('Secondary');
-    expect(secondaryTab().dataset.tooltip).toBe('Secondary · Chinese (Simplified)');
+    expect(secondaryTab().dataset.tooltip).toBe('Chinese (Simplified)');
 
     // Single-row replacement toolbar has 6 icons once translation finishes: Translate, Copy, Paste, Speak, Language, Engine (no Note/Favorite/Pin/Delete)
     const actionItems = Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action'));
@@ -375,7 +375,7 @@ describe('clipboard detail translate view', () => {
     expect(screen.getByRole('dialog', { name: 'Primary language' })).toBeTruthy();
     await user.click(screen.getByRole('option', { name: 'Japanese' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
-    expect(primaryTab().dataset.tooltip).toBe('Primary · Japanese');
+    expect(primaryTab().dataset.tooltip).toBe('Japanese');
     expect(within(metadata).getByText('Japanese')).toBeTruthy();
     expect(calls('translation_run')[1][1]).toEqual({
       text: 'Hello world',
@@ -392,7 +392,7 @@ describe('clipboard detail translate view', () => {
     await user.click(within(translateView()).getByRole('button', { name: 'Secondary language: Chinese (Simplified)' }));
     await user.click(screen.getByRole('option', { name: 'French' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
-    expect(secondaryTab().dataset.tooltip).toBe('Secondary · French');
+    expect(secondaryTab().dataset.tooltip).toBe('French');
     expect(calls('translation_run')[2][1]).toEqual({
       text: 'Hello world',
       source: 'auto',
@@ -416,7 +416,7 @@ describe('clipboard detail translate view', () => {
     await user.click(within(translateView()).getByRole('button', { name: 'Source language: English' }));
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(4));
-    expect(sourceTab().dataset.tooltip).toBe('Original · German');
+    expect(sourceTab().dataset.tooltip).toBe('German');
     expect(within(metadata).getByText('German')).toBeTruthy();
     expect(calls('translation_run')[3][1]).toEqual({
       text: 'Hello world',
@@ -431,7 +431,7 @@ describe('clipboard detail translate view', () => {
     await user.click(screen.getByRole('option', { name: 'None' }));
     await waitFor(() => expect(tabs.querySelector('[data-tab="secondary"]')).toBeNull());
     expect(primaryTab().getAttribute('aria-pressed')).toBe('true');
-    expect(primaryTab().dataset.tooltip).toBe('Primary · Japanese');
+    expect(primaryTab().dataset.tooltip).toBe('Japanese');
   });
 
   it('supports Copy and Paste buttons in translate view with disabled loading state, silent failure, tab reset, and keeps Return/⌘C/⌘1–2 behavior', async () => {
@@ -678,7 +678,7 @@ describe('clipboard detail translate view', () => {
     expect(appleServiceIcon?.classList.contains('history-symbol')).toBe(true);
     expect(appleServiceIcon?.getAttribute('style')).toContain('url(');
     const appleSecondaryTab = within(translateView()).getByRole('button', { name: 'Secondary' });
-    expect(appleSecondaryTab.dataset.tooltip).toBe('Secondary · Esperanto (unavailable)');
+    expect(appleSecondaryTab.dataset.tooltip).toBe('Esperanto (unavailable)');
     await user.click(appleSecondaryTab);
     expect(within(translateView()).getByText(/not supported/)).toBeTruthy();
     expect(calls('translation_preferences_set')).toHaveLength(0);
@@ -711,7 +711,7 @@ describe('clipboard detail translate view', () => {
     expect(within(translateView()).queryByText(/not supported/)).toBeNull();
 
     const edgeSecondaryTab = within(translateView()).getByRole('button', { name: 'Secondary' });
-    expect(edgeSecondaryTab.dataset.tooltip).toBe('Secondary · Esperanto (unavailable)');
+    expect(edgeSecondaryTab.dataset.tooltip).toBe('Esperanto (unavailable)');
     await user.click(edgeSecondaryTab);
     expect(within(translateView()).getByText(/not supported/)).toBeTruthy();
     await user.click(within(translateView()).getByRole('button', { name: /Secondary language:/ }));
@@ -751,7 +751,7 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(translateView()).toBeTruthy());
     const sourceTab = translateView().querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     expect(sourceTab.textContent).toBe('Original');
-    expect(sourceTab.dataset.tooltip).toBe('Original · Auto-Detect');
+    expect(sourceTab.dataset.tooltip).toBe('Auto-Detect');
     const before = calls('translation_cancel').length;
     await windowState({ clipboardDetailVisible: false, clipboardDetailTranslate: false, recordsSession: 1 });
     expect(calls('translation_cancel').length).toBeGreaterThan(before);
@@ -777,13 +777,13 @@ describe('clipboard detail translate view', () => {
     const primaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
     fireEvent.mouseOver(sourceTab);
-    expect(screen.getByRole('tooltip').textContent).toBe('Original · Auto-Detect · English');
+    expect(screen.getByRole('tooltip').textContent).toBe('Auto-Detect · English');
     expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
-    expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Original · Auto-Detect · English');
+    expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Auto-Detect · English');
     fireEvent.mouseOver(primaryTab);
-    expect(screen.getByRole('tooltip').textContent).toBe('Primary · English');
+    expect(screen.getByRole('tooltip').textContent).toBe('English');
     fireEvent.mouseOver(secondaryTab);
-    expect(screen.getByRole('tooltip').textContent).toBe('Secondary · Chinese (Simplified)');
+    expect(screen.getByRole('tooltip').textContent).toBe('Chinese (Simplified)');
 
     const backBtn = within(pane).getByRole('button', { name: 'Back' });
     expect(backBtn.dataset.tooltip).toBe('Back');
@@ -823,11 +823,11 @@ describe('clipboard detail translate view', () => {
     expect(within(pane).getByRole('button', { name: '返回' }).dataset.tooltip).toBe('返回');
     expect(within(pane).getByRole('button', { name: '朗读次选译文' }).dataset.tooltip).toBe('朗读次选译文');
     expect(sourceTab.textContent).toBe('原文');
-    expect(sourceTab.dataset.tooltip).toBe('原文 · 自动检测 · English');
+    expect(sourceTab.dataset.tooltip).toBe('自动检测 · English');
     expect(primaryTab.textContent).toBe('首选译文');
-    expect(primaryTab.dataset.tooltip).toBe('首选译文 · English');
+    expect(primaryTab.dataset.tooltip).toBe('English');
     expect(secondaryTab.textContent).toBe('次选译文');
-    expect(secondaryTab.dataset.tooltip).toBe('次选译文 · Chinese (Simplified)');
+    expect(secondaryTab.dataset.tooltip).toBe('Chinese (Simplified)');
     expect(within(pane).getByRole('button', { name: '拷贝次选译文' }).dataset.tooltip).toBe('拷贝次选译文');
     expect(within(pane).getByRole('button', { name: '粘贴次选译文' }).dataset.tooltip).toBe('粘贴次选译文');
     expect(within(pane).getByRole('button', { name: /次选语言:/ }).dataset.tooltip).toBe('切换次选语言');

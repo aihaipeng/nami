@@ -75,14 +75,13 @@ objc2::define_class!(
     }
 );
 
-unsafe fn attributes(alpha: f64, size: f64) -> Retained<AnyObject> {
+unsafe fn attributes(dark: bool, alpha: f64, size: f64) -> Retained<AnyObject> {
     let inter = objc2_foundation::ns_string!("Inter");
     let named: Option<Retained<AnyObject>> =
         objc2::msg_send![objc2::class!(NSFont), fontWithName: inter, size: size];
     let font =
         named.unwrap_or_else(|| objc2::msg_send![objc2::class!(NSFont), systemFontOfSize: size]);
-    let label: *mut AnyObject = objc2::msg_send![objc2::class!(NSColor), labelColor];
-    let color: *mut AnyObject = objc2::msg_send![label, colorWithAlphaComponent: alpha];
+    let color = palette_ink_color(dark, alpha);
     let attrs: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSMutableDictionary), new];
     let _: () = objc2::msg_send![&*attrs, setObject: &*font, forKey: objc2_foundation::ns_string!("NSFont")];
     let _: () = objc2::msg_send![&*attrs, setObject: color, forKey: objc2_foundation::ns_string!("NSColor")];
@@ -91,31 +90,31 @@ unsafe fn attributes(alpha: f64, size: f64) -> Retained<AnyObject> {
 
 unsafe fn text_size(text: &str, size: f64) -> objc2_foundation::NSSize {
     let text = objc2_foundation::NSString::from_str(text);
-    let attrs = attributes(1.0, size);
+    let attrs = attributes(false, 1.0, size);
     objc2::msg_send![&*text, sizeWithAttributes: &*attrs]
 }
 
-unsafe fn fill_round(rect: objc2_foundation::NSRect, radius: f64, alpha: f64) {
-    let color: *mut AnyObject = objc2::msg_send![objc2::class!(NSColor), labelColor];
-    let color: *mut AnyObject = objc2::msg_send![color, colorWithAlphaComponent: alpha];
+unsafe fn fill_round(rect: objc2_foundation::NSRect, radius: f64, dark: bool, alpha: f64) {
+    let color = palette_ink_color(dark, alpha);
     let _: () = objc2::msg_send![color, set];
     let path: *mut AnyObject = objc2::msg_send![objc2::class!(NSBezierPath), bezierPathWithRoundedRect: rect, xRadius: radius, yRadius: radius];
     let _: () = objc2::msg_send![path, fill];
 }
 
-unsafe fn draw_text(text: &str, x: f64, y: f64, size: f64, alpha: f64) {
+unsafe fn draw_text(text: &str, x: f64, y: f64, size: f64, dark: bool, alpha: f64) {
     let text = objc2_foundation::NSString::from_str(text);
-    let attrs = attributes(alpha, size);
+    let attrs = attributes(dark, alpha, size);
     let _: () = objc2::msg_send![&*text, drawAtPoint: objc2_foundation::NSPoint::new(x, y), withAttributes: &*attrs];
 }
 
 unsafe fn draw_button(button: &ChromeButton) {
     let bounds: objc2_foundation::NSRect = objc2::msg_send![button, bounds];
+    let dark = view_is_dark((button as *const ChromeButton).cast());
     let enabled: bool = objc2::msg_send![button, isEnabled];
     let highlighted: bool = objc2::msg_send![button, isHighlighted];
     let alpha = if enabled { 1.0 } else { 0.45 };
     if enabled && (highlighted || button.ivars().hovered.get()) {
-        fill_round(bounds, 14.0, if highlighted { 0.1 } else { 0.06 });
+        fill_round(bounds, 14.0, dark, if highlighted { 0.1 } else { 0.06 });
     }
     let label = button.ivars().label.borrow();
     let text_height = text_size(&label, 13.0).height;
@@ -127,14 +126,14 @@ unsafe fn draw_button(button: &ChromeButton) {
     let path: *mut AnyObject =
         objc2::msg_send![objc2::class!(NSBezierPath), bezierPathWithRect: clip];
     let _: () = objc2::msg_send![path, addClip];
-    draw_text(&label, 12.0, (32.0 - text_height) / 2.0, 13.0, alpha);
+    draw_text(&label, 12.0, (32.0 - text_height) / 2.0, 13.0, dark, alpha);
     let _: () = objc2::msg_send![objc2::class!(NSGraphicsContext), restoreGraphicsState];
     let path: *mut AnyObject = objc2::msg_send![objc2::class!(NSBezierPath), bezierPath];
     let x = bounds.size.width - 17.0;
     let _: () = objc2::msg_send![path, moveToPoint: objc2_foundation::NSPoint::new(x - 3.0, 14.5)];
     let _: () = objc2::msg_send![path, lineToPoint: objc2_foundation::NSPoint::new(x, 17.5)];
     let _: () = objc2::msg_send![path, lineToPoint: objc2_foundation::NSPoint::new(x + 3.0, 14.5)];
-    let color: *mut AnyObject = objc2::msg_send![objc2::class!(NSColor), secondaryLabelColor];
+    let color = palette_muted_color(dark, alpha);
     let _: () = objc2::msg_send![color, setStroke];
     let _: () = objc2::msg_send![path, setLineWidth: 1.0_f64];
     let _: () = objc2::msg_send![path, stroke];
