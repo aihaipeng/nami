@@ -1031,7 +1031,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       else if (action === 'note') setEditing({ id: menuRecord.id });
       else updateRecord(menuRecord, action, rowRefs.current.get(menuRecord.id));
     }} />}
-    {editing && <ClipboardEditor recordId={editing.id} t={t} onClose={() => setEditing(null)} onSaved={(detail) => clipboard.applyEdit(editing.id, detail)} onReturnFocus={() => { editorReturn.current = { kind: 'row', id: editing.id }; }} />}
+    {editing && <ClipboardEditor recordId={editing.id} t={t} saveRecord={(payload) => clipboard.saveEdit(editing.id, payload)} onClose={() => setEditing(null)} onSaved={(detail) => clipboard.applyEdit(editing.id, detail)} onReturnFocus={() => { editorReturn.current = { kind: 'row', id: editing.id }; }} />}
     {pendingDelete && <ClipboardDeleteConfirm t={t} native={native} description={markedDeleteDescription(t, pendingDelete.record)} onCancel={() => { const pending = pendingDelete; setPendingDelete(null); editorReturn.current = pending.returnToSearch ? { kind: 'search' } : { kind: 'row', id: pending.record.id }; }} onConfirm={() => { const pending = pendingDelete; setPendingDelete(null); if (pending.returnToSearch) editorReturn.current = { kind: 'search' }; commitDelete(pending.record, pending.source); }} />}
     <ActionTooltipHost />
   </section>;

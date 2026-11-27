@@ -8205,8 +8205,20 @@ if(mark?.getAttribute('aria-label')!=='{pressed}')return {{ready:false}};
 if(!button||button.disabled)throw Error('marked records must allow explicit deletion');
 return {{ready:true,deleteAvailableWith:{action:?}}};
 "#))?);
+            if action == "pin" {
+                wait_records(
+                    app,
+                    r#"return {ready:!!document.querySelector('.clipboard-panel .history-pinned [data-record-id="detail-first"]')};"#,
+                )?;
+            }
             evaluate_dom(app, &format!("document.querySelector('.clipboard-detail [data-action={action}] button').click();return true;"))?;
             wait_dom(app, &format!("return {{ready:document.querySelector('.clipboard-detail [data-action={action}] button')?.getAttribute('aria-pressed')==='false'}};"))?;
+            if action == "pin" {
+                wait_records(
+                    app,
+                    r#"return {ready:!document.querySelector('.clipboard-panel .history-pinned [data-record-id="detail-first"]')};"#,
+                )?;
+            }
         }
         let native = on_main(app, native_chrome_sample)?;
         if native["buttons"].as_array().is_none_or(|buttons| {

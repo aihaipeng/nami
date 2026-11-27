@@ -1,5 +1,5 @@
 use crate::{
-    clipboard_runtime::{changed, database, image_root},
+    clipboard_runtime::{changed_immediate, database, image_root},
     commands::{authorize, on_main},
     platform, AppState,
 };
@@ -698,7 +698,7 @@ pub async fn clipboard_record_shortcut_set(
     state.clipboard_options.lock().unwrap().record_shortcuts = shortcuts;
     publish_controls(&app, &state);
     if letters_changed {
-        changed(&app)?;
+        changed_immediate(&app)?;
     }
     Ok(())
 }
@@ -1038,7 +1038,7 @@ async fn cleanup_locked(
         crate::media::remove_file_thumbs(app);
     }
     if notify && removed > 0 {
-        let _ = changed(app);
+        let _ = changed_immediate(app);
     }
     let media_cleanup_failed = if notify || !images.is_empty() {
         retry_image_deletions_locked(app, root)

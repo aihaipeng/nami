@@ -8,7 +8,7 @@ import { translator, type Translate } from '../shared/i18n';
 const fallbackTranslate = translator('en');
 
 interface Detail { title: string; text: string; kind: 'text' | 'image' | 'files' }
-export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onReturnFocus, onSaved, saveTitle, portalTarget }: { recordId: string; t?: Translate; saveTitle?: (title: string) => Promise<boolean>; onClose: () => void; onReturnFocus: () => void; onSaved?: (detail: Detail) => void; portalTarget?: Element | null }) {
+export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onReturnFocus, onSaved, saveTitle, saveRecord, portalTarget }: { recordId: string; t?: Translate; saveTitle?: (title: string) => Promise<boolean>; saveRecord?: (payload: { title: string; text?: string }) => Promise<void>; onClose: () => void; onReturnFocus: () => void; onSaved?: (detail: Detail) => void; portalTarget?: Element | null }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [title, setTitle] = useState('');
   const [text, setText] = useState('');
@@ -87,6 +87,7 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
     setSaving(true); setError(false);
     try {
       if (saveTitle) { if (!await saveTitle(title)) throw new Error('note_save'); }
+      else if (saveRecord) await saveRecord({ title, ...(detail.kind === 'text' ? { text } : {}) });
       else await invoke('clipboard_record_update', { recordId, action: 'edit', title, ...(detail.kind === 'text' ? { text } : {}) });
       if (!mounted.current) return;
       dirtyRef.current = false;
