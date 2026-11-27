@@ -96,7 +96,7 @@ const ClipboardRow = memo(function ClipboardRow({
   t: ViewProps['t'];
   handlersRef: RefObject<ClipboardRowHandlers>;
 }) {
-  const media = record.kind !== 'text' && <ClipboardMedia record={record} native={native} active={active} />;
+  const media = record.kind !== 'text' && <ClipboardMedia record={record} native={native} active={active} t={t} />;
   const kind = record.kind === 'image'
     ? t('clipboardImage')
     : record.kind === 'files'
@@ -106,9 +106,9 @@ const ClipboardRow = memo(function ClipboardRow({
         : t('clipboardPlainText');
   const description = [
     record.kind !== 'text' && record.text ? kind : null,
-    record.title ? `Note: ${record.title}` : null,
-    record.isPinned ? 'Pinned' : null,
-    record.isFavorite ? 'Favorite' : null,
+    record.title ? t('rowNoteDescription').replace('{title}', record.title) : null,
+    record.isPinned ? t('rowPinnedDescription') : null,
+    record.isFavorite ? t('rowFavoriteDescription') : null,
   ].filter(Boolean).join(', ') || undefined;
   return <article
     data-record-target={isTarget || undefined}
@@ -992,6 +992,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     <HistoryList
       onScrollOwnerChange={restoreScroll}
       active={active}
+      scrollLabel={t('scrollRecordsAria')}
       onScroll={() => { cancelHoverPreview(); remember(); clipboard.refreshDeferred(); }}
       list={list}
       pinnedList={pinnedList}

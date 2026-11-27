@@ -37,6 +37,7 @@ export function HistoryList<T = never>({
   onScrollOwnerChange,
   active = true,
   scrollOnly = false,
+  scrollLabel = 'Scroll records',
 }: {
   list: RefObject<HTMLDivElement | null>;
   pinnedList: RefObject<HTMLDivElement | null>;
@@ -50,6 +51,7 @@ export function HistoryList<T = never>({
   onScrollOwnerChange?: () => void;
   active?: boolean;
   scrollOnly?: boolean;
+  scrollLabel?: string;
 }) {
   const listId = useId();
   const [scrollbarVisible, setScrollbarVisible] = useState(false);
@@ -397,7 +399,7 @@ export function HistoryList<T = never>({
         </div>
       </div>
     </div>
-    {layout.hasScrollbar && <div ref={scrollbarRef} className={`history-scrollbar${scrollbarVisible ? ' visible' : ''}`} onPointerMove={() => { if (!scrollOnly || scrollbarVisible) showScrollbar(); }} onFocus={() => { focused.current = true; showScrollbar(); }} onBlur={() => { focused.current = false; if (!scrollOnly || scrollbarVisible) showScrollbar(); }} role="scrollbar" aria-label="Scroll records" aria-controls={listId} aria-orientation="vertical" aria-valuemin={0} aria-valuemax={Math.round(maximum)} aria-valuenow={Math.round(metrics.top)} tabIndex={virtualItems ? -1 : 0}
+    {layout.hasScrollbar && <div ref={scrollbarRef} className={`history-scrollbar${scrollbarVisible ? ' visible' : ''}`} onPointerMove={() => { if (!scrollOnly || scrollbarVisible) showScrollbar(); }} onFocus={() => { focused.current = true; showScrollbar(); }} onBlur={() => { focused.current = false; if (!scrollOnly || scrollbarVisible) showScrollbar(); }} role="scrollbar" aria-label={scrollLabel} aria-controls={listId} aria-orientation="vertical" aria-valuemin={0} aria-valuemax={Math.round(maximum)} aria-valuenow={Math.round(metrics.top)} tabIndex={virtualItems ? -1 : 0}
       onKeyDown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
         const live = scrollRef.current;
