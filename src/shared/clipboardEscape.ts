@@ -2,13 +2,11 @@ import { useEffect, useEffectEvent } from 'react';
 import type { WindowState } from './contracts';
 import { matchesBinding } from './shortcuts';
 
-export function hasClipboardDetailMode(windowState: WindowState, localQr = false) {
+export function hasClipboardDetailMode(windowState: WindowState) {
   return Boolean(
     windowState.clipboardDetailVisible
     && (windowState.clipboardDetailTranslate
-      || windowState.clipboardDetailOcr
-      || windowState.clipboardDetailQr
-      || localQr),
+      || windowState.clipboardDetailOcr),
   );
 }
 
@@ -18,9 +16,7 @@ export function useClipboardEscape({
   command,
   composing,
   localModalOpen = false,
-  localQr = false,
   onLocalOverlayEscape,
-  onLocalDetailModeExit,
   onBeforeHide,
 }: {
   active: boolean;
@@ -28,9 +24,7 @@ export function useClipboardEscape({
   command: (name: string, args?: Record<string, unknown>) => Promise<void>;
   composing?: () => boolean;
   localModalOpen?: boolean;
-  localQr?: boolean;
   onLocalOverlayEscape?: () => boolean;
-  onLocalDetailModeExit?: () => void;
   onBeforeHide?: () => void;
 }) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -47,9 +41,8 @@ export function useClipboardEscape({
     }
     // Local transient overlay fallback (e.g. context menu when focus slipped to document.body).
     if (onLocalOverlayEscape?.()) return;
-    // Active detail sub-modes (Translate / OCR / QR) exit back to normal detail preview first.
-    if (hasClipboardDetailMode(windowState, localQr)) {
-      onLocalDetailModeExit?.();
+    // Active detail sub-modes (Translate / OCR) exit back to normal detail preview first.
+    if (hasClipboardDetailMode(windowState)) {
       void command('clipboard_detail_mode_exit');
       return;
     }

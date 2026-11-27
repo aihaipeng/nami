@@ -1,19 +1,18 @@
 // Adapted from EcoPaste ClipboardQuickActions; modified for Nami. See licenses/EcoPaste.txt.
 import type { ViewProps } from '../App';
 import { useEffect, useRef, type ComponentProps } from 'react';
-import { CircleCheck, ClipboardPaste, ExternalLink, FolderOpen, ScanQrCode, Undo2 } from 'lucide-react';
+import { CircleCheck, ClipboardPaste, ExternalLink, FolderOpen, Undo2 } from 'lucide-react';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { useActionDone } from './useActionDone';
 
 type ActionOutcome = boolean | void | Promise<boolean | void>;
 
-export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onCopy, onPaste, onQrCode, onUpdate, onTranslate, translateActive = false, onOcr, ocrActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, tooltipSide, recordId }: Pick<ViewProps, 't' | 'native'> & {
+export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onOcr, ocrActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, tooltipSide, recordId }: Pick<ViewProps, 't' | 'native'> & {
   favorite: boolean; pinned: boolean; deleteLabel: string;
   onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; tooltip?: string; onClick: () => ActionOutcome };
   onCopy?: () => ActionOutcome;
   onPaste?: () => ActionOutcome;
-  onQrCode?: { active: boolean; label: string; onClick: () => ActionOutcome };
   onUpdate: (action: 'favorite' | 'pin' | 'delete') => ActionOutcome;
   onTranslate?: () => ActionOutcome; translateActive?: boolean; onOcr?: () => ActionOutcome; ocrActive?: boolean; onNote?: () => void; busy?: boolean; deleteBusy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; detailMode?: boolean; tabIndex?: number; tooltipSide?: 'top' | 'bottom'; recordId?: string;
 }) {
@@ -49,13 +48,6 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     ...(onOpenTarget ? [{ id: 'openTarget', label: onOpenTarget.label, tooltip: onOpenTarget.tooltip ?? onOpenTarget.label, customIcon: onOpenTarget.kind === 'file' ? <FolderOpen aria-hidden="true" /> : <ExternalLink aria-hidden="true" />, onClick: () => { void run('openTarget', onOpenTarget.onClick); } }] : []),
     ...(onCopy ? [{ id: 'copy', label: t('copy'), tooltip: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true }); } }] : []),
     ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), tooltip: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true }); } }] : []),
-    ...(onQrCode ? [{
-      id: 'qrcode',
-      label: onQrCode.active ? t('back') : onQrCode.label,
-      tooltip: onQrCode.active ? t('back') : onQrCode.label,
-      customIcon: onQrCode.active ? <Undo2 aria-hidden="true" /> : <ScanQrCode aria-hidden="true" />,
-      onClick: () => { void onQrCode.onClick(); },
-    }] : []),
     ...(onTranslate ? [{
       id: 'translate',
       label: detailMode && translateActive ? t('back') : t('translateActionAria'),

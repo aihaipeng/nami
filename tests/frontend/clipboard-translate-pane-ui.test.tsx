@@ -65,7 +65,6 @@ beforeEach(() => {
         state.clipboardDetailId = recordId;
         state.clipboardDetailTranslate = true;
         state.clipboardDetailOcr = false;
-        state.clipboardDetailQr = false;
         state.recordsBrowsing = true;
         state.rightExtent = state.clipboardDetailWidth;
         deliver('window_state', structuredClone(state));
@@ -77,7 +76,6 @@ beforeEach(() => {
         state.clipboardDetailId = recordId;
         state.clipboardDetailOcr = true;
         state.clipboardDetailTranslate = false;
-        state.clipboardDetailQr = false;
         state.recordsBrowsing = true;
         state.rightExtent = state.clipboardDetailWidth;
         deliver('window_state', structuredClone(state));
@@ -947,7 +945,7 @@ describe('clipboard detail translate view', () => {
     expect(await within(translateView()).findByText('Edge:sv')).toBeTruthy();
   });
 
-  it('converges list stateless buttons, detail Back icon, and unified multi-layer Escape across Translate, OCR, and QR', async () => {
+  it('converges list stateless buttons, detail Back icon, and unified multi-layer Escape across Translate and OCR', async () => {
     records[0] = {
       ...records[0],
       kind: 'image',
@@ -1019,27 +1017,23 @@ describe('clipboard detail translate view', () => {
     expect(bridge.snapshot.window.clipboardDetailOcr).toBe(false);
     expect(calls('window_hide')).toHaveLength(0);
 
-    // 4. Text record QR view: Back icon + 1st Esc exits QR, 2nd Esc hides clipboard.
+    // 4. Text record Note editor while in Translate view: 1st Esc closes Note -> 2nd Esc exits Translate -> 3rd Esc hides clipboard.
     fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
     await waitFor(() => expect(within(detailPane()).getByText('Good morning')).toBeTruthy());
-    fireEvent.click(within(detailPane()).getByRole('button', { name: 'Show QR Code' }));
-    await waitFor(() => expect(detailPane().dataset.qrView).toBe('true'));
-    expect(bridge.snapshot.window.clipboardDetailQr).toBe(true);
-    const detailBackInQr = within(detailPane()).getByRole('button', { name: 'Back' });
-    expect(detailBackInQr.dataset.tooltip).toBe('Back');
-    expect(detailBackInQr.querySelector('.lucide-undo-2')).toBeTruthy();
+    fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
+    await waitFor(() => expect(translateView()).toBeTruthy());
+    expect(bridge.snapshot.window.clipboardDetailTranslate).toBe(true);
 
-    // Note editor opened while in QR view: 1st Esc closes Note -> 2nd Esc exits QR -> 3rd Esc hides clipboard.
-    fireEvent.click(within(detailPane()).getByRole('button', { name: 'Note' }));
+    fireEvent.click(within(listRow('second')).getByRole('button', { name: 'Note' }));
     expect(await screen.findByRole('dialog', { name: 'Note' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note' })).toBeNull());
-    expect(detailPane().dataset.qrView).toBe('true');
+    expect(detailPane().dataset.translateView).toBe('true');
     expect(calls('window_hide')).toHaveLength(0);
 
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-    await waitFor(() => expect(detailPane().dataset.qrView).toBeUndefined());
-    expect(bridge.snapshot.window.clipboardDetailQr).toBe(false);
+    await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
+    expect(bridge.snapshot.window.clipboardDetailTranslate).toBe(false);
     expect(calls('window_hide')).toHaveLength(0);
 
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });

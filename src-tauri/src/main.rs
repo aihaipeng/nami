@@ -7,7 +7,6 @@ mod commands;
 mod media;
 #[cfg(all(feature = "ui-tests", feature = "portable-ui"))]
 mod portable_ui_tests;
-mod qr_image;
 #[cfg(target_os = "macos")]
 mod shortcut_capture;
 use nami::{
@@ -496,7 +495,6 @@ fn main() {
             commands::records_editor_set,
             commands::records_editor_escape,
             commands::records_navigation_resolve,
-            commands::clipboard_detail_qr_set,
             commands::clipboard_detail_mode_exit,
             commands::clipboard_detail_mode_forget,
             commands::clipboard_width_set,
@@ -506,9 +504,6 @@ fn main() {
             commands::clipboard_query,
             commands::clipboard_record_detail,
             commands::clipboard_image_qr_codes,
-            commands::clipboard_qr_image_copy,
-            commands::clipboard_qr_image_save,
-            commands::clipboard_qr_enlarge,
             commands::clipboard_image_enlarge,
             commands::clipboard_data_image_enlarge,
             commands::clipboard_text_copy,

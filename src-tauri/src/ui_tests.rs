@@ -9414,8 +9414,10 @@ return {ready:!!preview&&!!trigger&&!copy&&!paste&&btn?.getAttribute('aria-label
             r#"
 const trigger=document.querySelector('.clipboard-detail .clipboard-smart-image-trigger');
 const img=trigger?.querySelector('img');
-const meta=document.querySelector('.clipboard-detail .clipboard-smart-meta')?.textContent??'';
-return {ready:!!trigger&&!!img&&img.complete&&img.naturalWidth>0&&meta.includes('24 × 24'),meta};
+const toolbarMode=document.querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode');
+const bodyMode=document.querySelector('.clipboard-detail-content .clipboard-detail-mode');
+const meta=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent??'';
+return {ready:!!trigger&&!!img&&img.complete&&img.naturalWidth>0&&!!toolbarMode&&!bodyMode&&meta.includes('24 × 24'),meta};
 "#,
         )?;
         samples.push(serde_json::json!({"svgDetailMeta": svg_meta["meta"]}));
@@ -9493,7 +9495,7 @@ return {ready:!!trigger&&!!img&&img.complete&&img.naturalWidth>0&&meta.includes(
         let svg_has_extra_actions = evaluate_view_dom(
             app,
             "translation",
-            r#"return !!document.querySelector('.clipboard-detail .clipboard-qr-actions');"#,
+            r#"return !!document.querySelector('.clipboard-detail .clipboard-detail-content [aria-label="Copy"], .clipboard-detail .clipboard-detail-content [aria-label="Download"]');"#,
         )?;
         if svg_has_extra_actions != serde_json::json!(false) {
             return Err("SVG preview must not render Copy or Download buttons".into());
@@ -10687,7 +10689,7 @@ return true;
         )?);
         // 5. Reopen Translate from detail toolbar (verifying direct clean Back icon without green checkmark),
         //    open engine dropdown, verify Cmd+W preserved, 1st Esc closes dropdown, 2nd Esc exits Translate to preview,
-        //    then verify QR Back icon + cross-webview Esc from list exits QR -> next Esc hides clipboard.
+        //    then verify Translate persists across hover round-trip and cross-webview Esc from list exits Translate -> next Esc hides clipboard.
         evaluate_dom(
             app,
             r#"document.querySelector('.clipboard-detail [data-action="translate"] button').click();return true;"#,
@@ -10726,15 +10728,15 @@ return true;
             app,
             r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.translateView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate first',escapeExitedTranslate:true};"#,
         )?);
-        // Open QR code in detail -> verify Back icon + QR persists across hover round-trip + cross-webview Esc from list webview exits QR
+        // Reopen Translate -> verify persistence across hover round-trip + cross-webview Esc from list webview exits Translate
         evaluate_dom(
             app,
-            r#"document.querySelector('.clipboard-detail [data-action="qrcode"] button').click();return true;"#,
+            r#"document.querySelector('.clipboard-detail [data-action="translate"] button').click();return true;"#,
         )?;
-        samples.push(wait_dom(
+        wait_dom(
             app,
-            r#"const detail=document.querySelector('.clipboard-detail[data-qr-view="true"]'),btn=detail?.querySelector('[data-action="qrcode"] button');return {ready:!!detail&&!!btn&&btn.getAttribute('aria-label')==='Back'&&btn.dataset.tooltip==='Back'&&!btn.classList.contains('record-copied')&&!btn.classList.contains('record-active')&&!!btn.querySelector('.lucide-undo-2'),detailQrBackIcon:true};"#,
-        )?);
+            r#"const detail=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!detail};"#,
+        )?;
         evaluate_view_dom(
             app,
             "clipboard",
@@ -10742,7 +10744,7 @@ return true;
         )?;
         wait_dom(
             app,
-            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.qrView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate second'};"#,
+            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.translateView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate second'};"#,
         )?;
         evaluate_view_dom(
             app,
@@ -10751,7 +10753,7 @@ return true;
         )?;
         samples.push(wait_dom(
             app,
-            r#"const detail=document.querySelector('.clipboard-detail[data-qr-view="true"]');return {ready:!!detail&&!!detail.querySelector('.clipboard-qr-canvas, .clipboard-qr-preview'),qrPersistedAcrossHover:true};"#,
+            r#"const detail=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!detail,translatePersistedAcrossHover:true};"#,
         )?);
         on_main(app, |app| {
             app.get_webview("clipboard")
@@ -10762,7 +10764,7 @@ return true;
         post_records_key(app, 53, 0, "\u{1b}", "\u{1b}", false)?;
         samples.push(wait_dom(
             app,
-            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.qrView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate first',escapeFromListExitedQr:true};"#,
+            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.translateView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate first',escapeFromListExitedTranslate:true};"#,
         )?);
         // Final Esc hides clipboard window
         post_records_key(app, 53, 0, "\u{1b}", "\u{1b}", false)?;
