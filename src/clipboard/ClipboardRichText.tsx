@@ -244,11 +244,61 @@ export function sanitizeRichHtmlFragment(html: string, dark = false): string {
   const out = document.implementation.createHTMLDocument('');
   const rootFg: [number, number, number, number] = dark ? [245, 245, 245, 1] : [17, 17, 17, 1];
 
+  function appendNormalizedChildren(
+    parent: Element,
+    inListContainer: boolean,
+    children: NodeListOf<ChildNode> | ChildNode[],
+    depth: number,
+    inheritedBg: [number, number, number, number] | null,
+    inheritedFg: [number, number, number, number],
+  ) {
+    let syntheticList: Element | null = null;
+    let pendingWhitespace: Node[] = [];
+
+    const flushSyntheticList = () => {
+      syntheticList = null;
+      for (const ws of pendingWhitespace) parent.appendChild(ws);
+      pendingWhitespace = [];
+    };
+
+    const appendItem = (item: Node) => {
+      if (item.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
+        for (const child of Array.from(item.childNodes)) {
+          appendItem(child);
+        }
+        return;
+      }
+      if (!inListContainer && item.nodeType === Node.ELEMENT_NODE && (item as Element).tagName.toLowerCase() === 'li') {
+        if (!syntheticList) {
+          syntheticList = out.createElement('ul');
+          parent.appendChild(syntheticList);
+        }
+        for (const ws of pendingWhitespace) syntheticList.appendChild(ws);
+        pendingWhitespace = [];
+        syntheticList.appendChild(item);
+        return;
+      }
+      if (syntheticList && item.nodeType === Node.TEXT_NODE && !/\S/.test(item.textContent ?? '')) {
+        pendingWhitespace.push(item);
+        return;
+      }
+      flushSyntheticList();
+      parent.appendChild(item);
+    };
+
+    for (const child of Array.from(children)) {
+      const cloned = cloneNode(child, depth, inheritedBg, inheritedFg, inListContainer);
+      if (cloned) appendItem(cloned);
+    }
+    flushSyntheticList();
+  }
+
   function cloneNode(
     node: Node,
     depth: number,
     inheritedBg: [number, number, number, number] | null,
     inheritedFg: [number, number, number, number],
+    inListContainer: boolean,
   ): Node | null {
     if (depth > 64) return null;
     if (node.nodeType === Node.TEXT_NODE) {
@@ -261,7 +311,7 @@ export function sanitizeRichHtmlFragment(html: string, dark = false): string {
     if (!ALLOWED_TAGS.has(tag)) {
       const fragment = out.createDocumentFragment();
       for (const child of Array.from(el.childNodes)) {
-        const cloned = cloneNode(child, depth + 1, inheritedBg, inheritedFg);
+        const cloned = cloneNode(child, depth + 1, inheritedBg, inheritedFg, inListContainer);
         if (cloned) fragment.appendChild(cloned);
       }
       return fragment;
@@ -290,18 +340,17 @@ export function sanitizeRichHtmlFragment(html: string, dark = false): string {
       nextFg = sanitized.fg;
       if (sanitized.style) clean.setAttribute('style', sanitized.style);
     }
-    for (const child of Array.from(el.childNodes)) {
-      const cloned = cloneNode(child, depth + 1, nextBg, nextFg);
-      if (cloned) clean.appendChild(cloned);
-    }
+    const childInListContainer = tag === 'ul' || tag === 'ol'
+      ? true
+      : (tag === 'li' || tag === 'blockquote' || tag === 'td' || tag === 'th' || tag === 'table' || tag === 'caption')
+        ? false
+        : inListContainer;
+    appendNormalizedChildren(clean, childInListContainer, el.childNodes, depth + 1, nextBg, nextFg);
     return clean;
   }
 
   const container = out.createElement('div');
-  for (const child of Array.from(doc.body.childNodes)) {
-    const cloned = cloneNode(child, 0, null, rootFg);
-    if (cloned) container.appendChild(cloned);
-  }
+  appendNormalizedChildren(container, false, doc.body.childNodes, 0, null, rootFg);
   return container.innerHTML;
 }
 

@@ -84,7 +84,7 @@ pub fn sanitize_html(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut index = 0;
     let mut output = String::with_capacity(raw.len().min(4096));
-    let mut open_tags: Vec<&'static str> = Vec::new();
+    let mut open_tags: Vec<(&'static str, bool)> = Vec::new();
     let mut drop_stack: Vec<String> = Vec::new();
     let mut has_visible_text = false;
 
@@ -98,6 +98,7 @@ pub fn sanitize_html(raw: &str) -> Option<String> {
                 let decoded = html_escape::decode_html_entities(&raw[start..index]);
                 if decoded.chars().any(|ch| !ch.is_whitespace()) {
                     has_visible_text = true;
+                    close_synthetic_list(&mut open_tags, &mut output);
                 }
                 push_bounded(
                     &mut output,
@@ -168,13 +169,8 @@ pub fn sanitize_html(raw: &str) -> Option<String> {
             if !drop_stack.is_empty() {
                 continue;
             }
-            if let Some(pos) = open_tags.iter().rposition(|name| *name == tag_name) {
-                while open_tags.len() > pos {
-                    let popped = open_tags.pop().unwrap();
-                    push_bounded(&mut output, "</", MAX_SANITIZED_HTML_BYTES);
-                    push_bounded(&mut output, popped, MAX_SANITIZED_HTML_BYTES);
-                    push_bounded(&mut output, ">", MAX_SANITIZED_HTML_BYTES);
-                }
+            if let Some(pos) = open_tags.iter().rposition(|(name, _)| *name == tag_name) {
+                close_tags_to(&mut open_tags, pos, &mut output);
             }
             continue;
         }
@@ -193,6 +189,7 @@ pub fn sanitize_html(raw: &str) -> Option<String> {
         }
 
         if let Some(&void_tag) = VOID_ALLOWED_TAGS.iter().find(|&&t| t == tag_name) {
+            close_synthetic_list(&mut open_tags, &mut output);
             push_bounded(&mut output, "<", MAX_SANITIZED_HTML_BYTES);
             push_bounded(&mut output, void_tag, MAX_SANITIZED_HTML_BYTES);
             push_bounded(&mut output, ">", MAX_SANITIZED_HTML_BYTES);
@@ -204,8 +201,24 @@ pub fn sanitize_html(raw: &str) -> Option<String> {
         };
 
         let attrs = sanitize_attributes(allowed_tag, attr_str);
-        if !self_closing && open_tags.len() >= MAX_NESTING_DEPTH {
-            continue;
+        if allowed_tag == "li" {
+            if let Some(pos) = open_li_in_current_scope(&open_tags) {
+                close_tags_to(&mut open_tags, pos, &mut output);
+            }
+            let needs_synthetic_ul = !in_list_container(&open_tags);
+            let required_slots = usize::from(needs_synthetic_ul) + usize::from(!self_closing);
+            if open_tags.len() + required_slots > MAX_NESTING_DEPTH {
+                continue;
+            }
+            if needs_synthetic_ul {
+                push_bounded(&mut output, "<ul>", MAX_SANITIZED_HTML_BYTES);
+                open_tags.push(("ul", true));
+            }
+        } else {
+            close_synthetic_list(&mut open_tags, &mut output);
+            if !self_closing && open_tags.len() >= MAX_NESTING_DEPTH {
+                continue;
+            }
         }
 
         push_bounded(&mut output, "<", MAX_SANITIZED_HTML_BYTES);
@@ -227,11 +240,11 @@ pub fn sanitize_html(raw: &str) -> Option<String> {
             push_bounded(&mut output, allowed_tag, MAX_SANITIZED_HTML_BYTES);
             push_bounded(&mut output, ">", MAX_SANITIZED_HTML_BYTES);
         } else {
-            open_tags.push(allowed_tag);
+            open_tags.push((allowed_tag, false));
         }
     }
 
-    while let Some(popped) = open_tags.pop() {
+    while let Some((popped, _)) = open_tags.pop() {
         output.push_str("</");
         output.push_str(popped);
         output.push('>');
@@ -241,6 +254,44 @@ pub fn sanitize_html(raw: &str) -> Option<String> {
         Some(output)
     } else {
         None
+    }
+}
+
+fn in_list_container(open_tags: &[(&'static str, bool)]) -> bool {
+    for &(tag, _) in open_tags.iter().rev() {
+        match tag {
+            "ul" | "ol" => return true,
+            "li" | "blockquote" | "td" | "th" | "table" | "caption" => return false,
+            _ => continue,
+        }
+    }
+    false
+}
+
+fn open_li_in_current_scope(open_tags: &[(&'static str, bool)]) -> Option<usize> {
+    for (idx, &(tag, _)) in open_tags.iter().enumerate().rev() {
+        match tag {
+            "li" => return Some(idx),
+            "ul" | "ol" | "blockquote" | "td" | "th" | "table" | "caption" => return None,
+            _ => continue,
+        }
+    }
+    None
+}
+
+fn close_synthetic_list(open_tags: &mut Vec<(&'static str, bool)>, output: &mut String) {
+    if open_tags.last() == Some(&("ul", true)) {
+        open_tags.pop();
+        push_bounded(output, "</ul>", MAX_SANITIZED_HTML_BYTES);
+    }
+}
+
+fn close_tags_to(open_tags: &mut Vec<(&'static str, bool)>, pos: usize, output: &mut String) {
+    while open_tags.len() > pos {
+        let (popped, _) = open_tags.pop().unwrap();
+        push_bounded(output, "</", MAX_SANITIZED_HTML_BYTES);
+        push_bounded(output, popped, MAX_SANITIZED_HTML_BYTES);
+        push_bounded(output, ">", MAX_SANITIZED_HTML_BYTES);
     }
 }
 
@@ -1268,6 +1319,43 @@ mod tests {
             Some("<div><p><strong>Text</strong></p></div>")
         );
         assert_eq!(sanitize_html("<script>alert(1)</script><img src=x>"), None);
+    }
+
+    #[test]
+    fn sanitize_html_wraps_orphan_list_items_and_preserves_valid_lists() {
+        assert_eq!(
+            sanitize_html("<li>First</li>\n<li>Second</li>").as_deref(),
+            Some("<ul><li>First</li>\n<li>Second</li></ul>")
+        );
+        assert_eq!(
+            sanitize_html("<li>First</li><li>Second</li></ul>").as_deref(),
+            Some("<ul><li>First</li><li>Second</li></ul>")
+        );
+        assert_eq!(
+            sanitize_html("<li>First<li>Second").as_deref(),
+            Some("<ul><li>First</li><li>Second</li></ul>")
+        );
+        assert_eq!(
+            sanitize_html("<li>First</li><p>After</p><li>Third</li>").as_deref(),
+            Some("<ul><li>First</li></ul><p>After</p><ul><li>Third</li></ul>")
+        );
+        assert_eq!(
+            sanitize_html("<li>First</li>Plain<br><li>Second</li>").as_deref(),
+            Some("<ul><li>First</li></ul>Plain<br><ul><li>Second</li></ul>")
+        );
+        assert_eq!(
+            sanitize_html("<div><li>A</li><li>B</li></div><blockquote><li>Q</li></blockquote>")
+                .as_deref(),
+            Some("<div><ul><li>A</li><li>B</li></ul></div><blockquote><ul><li>Q</li></ul></blockquote>")
+        );
+        assert_eq!(
+            sanitize_html("<span><ul><li>A</li></span><li>B</li>").as_deref(),
+            Some("<span><ul><li>A</li></ul></span><ul><li>B</li></ul>")
+        );
+        assert_eq!(
+            sanitize_html("<ul><li>Parent<ul><li>Child</li></ul></li></ul><ol><li>1</li><li>2</li></ol><ul><div><li>Wrapped</li></div></ul>").as_deref(),
+            Some("<ul><li>Parent<ul><li>Child</li></ul></li></ul><ol><li>1</li><li>2</li></ol><ul><div><li>Wrapped</li></div></ul>")
+        );
     }
 
     #[test]
