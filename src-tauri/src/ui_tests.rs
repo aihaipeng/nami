@@ -4204,23 +4204,18 @@ fn run_unified_records(app: &AppHandle) -> DomCase {
                 app,
                 &format!(
                     r#"
-const keys=[...document.querySelectorAll({selector:?})];
-const chords=keys.flatMap(key=>{{
-  const walker=document.createTreeWalker(key,NodeFilter.SHOW_TEXT), range=document.createRange();
-  let command;
-  for(let node=walker.nextNode();node;node=walker.nextNode()){{
-    for(let i=0;i<node.length;i++){{
-      const glyph=node.data[i];
-      if((!command&&glyph!=='⌘')||/\s/.test(glyph))continue;
-      range.setStart(node,i);range.setEnd(node,i+1);
-      const box=range.getBoundingClientRect();
-      if(command)return [{{command:command.left,key:box.left,gap:box.left-command.right}}];
-      command=box;
-    }}
-  }}
-  return [];
+const groups=[...document.querySelectorAll({selector:?})];
+const rights=groups.map(group=>group.getBoundingClientRect().right);
+const chords=groups.flatMap(group=>{{
+  if(group.querySelector('.history-shortcut-sep'))return [];
+  const caps=[...group.querySelectorAll('.history-shortcut-keycap')];
+  if(caps.length<2)return [];
+  const prev=caps[caps.length-2], last=caps[caps.length-1];
+  if(prev.dataset.single!=='true'||last.dataset.single!=='true')return [];
+  const a=prev.getBoundingClientRect(), b=last.getBoundingClientRect();
+  return [{{command:a.left,key:b.left,gap:b.left-a.right}}];
 }});
-return {{ready:chords.length>=3,chords}};
+return {{ready:chords.length>=3&&rights.every(Number.isFinite),chords,rights}};
 "#
                 ),
             )
@@ -4320,13 +4315,28 @@ return {ready:true};
             evaluate_view_dom(app, "clipboard", "document.querySelector('.clipboard-panel .history-shortcuts').click();return true;")
         };
         toggle_help()?;
-        let help_columns = shortcut_columns(".history-shortcuts-scroll > div > :last-child")?;
+        let help_columns = shortcut_columns(".history-shortcuts-panel .history-shortcut-keys")?;
         wait_records(
             app,
-            r#"const row=[...document.querySelectorAll('.history-shortcuts-scroll > div')].find(row=>row.firstElementChild.textContent==='Hide window');return {ready:row?.lastElementChild.textContent==='Esc'};"#,
+            r#"
+const panel=document.querySelector('.history-shortcuts-panel');
+const rows=[...panel?.querySelectorAll('.history-shortcuts-row')??[]];
+const headerCaps=[...panel?.querySelectorAll('.history-shortcuts-header .history-shortcut-keycap')??[]].map(el=>el.textContent);
+const hide=rows.find(row=>row.firstElementChild?.textContent==='Hide window');
+const dupShow=rows.some(row=>row.firstElementChild?.textContent==='Show Shortcuts');
+return {ready:headerCaps.join(' ')==='⌘ K'&&hide?.lastElementChild?.textContent==='Esc'&&!dupShow&&!panel?.querySelector('.history-shortcuts-group-title')};
+"#,
         )?;
         toggle_help()?;
         for (surface, layout) in [("menu", menu_columns), ("help", help_columns)] {
+            let rights = layout["rights"].as_array().unwrap();
+            let right_anchor = rights[0].as_f64().unwrap();
+            if rights
+                .iter()
+                .any(|right| (right.as_f64().unwrap() - right_anchor).abs() > 0.5)
+            {
+                return Err(format!("{surface}: misaligned right edge: {layout}"));
+            }
             let chords = layout["chords"].as_array().unwrap();
             for column in ["command", "key"] {
                 let anchor = chords[0][column].as_f64().unwrap();
@@ -4339,7 +4349,7 @@ return {ready:true};
             }
             if chords
                 .iter()
-                .any(|chord| (chord["gap"].as_f64().unwrap() - 4.0).abs() > 0.5)
+                .any(|chord| (chord["gap"].as_f64().unwrap() - 3.0).abs() > 0.5)
             {
                 return Err(format!(
                     "{surface}: inconsistent shortcut spacing: {layout}"

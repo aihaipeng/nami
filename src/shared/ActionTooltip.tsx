@@ -33,7 +33,7 @@ function resolveTooltipButton(node: EventTarget | null): HTMLElement | null {
   if (button instanceof HTMLButtonElement && button.disabled) return null;
   if (button.getAttribute('aria-disabled') === 'true' || button.hidden) return null;
   if (button.closest('[inert], [hidden]')) return null;
-  const popover = document.querySelector('.record-context-menu, .history-shortcuts-panel, .language-popover');
+  const popover = document.querySelector('.record-context-menu, .history-shortcuts-panel:not([data-closing=true]), .language-popover');
   if (popover && !popover.contains(button)) return null;
   const text = button.dataset.tooltip?.trim();
   return text ? button : null;

@@ -694,7 +694,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
 
   const handleClipboardKeyDown = useEffectEvent((key: KeyboardEvent) => {
     if (!active || menuOpen || editorBlocked || pendingDelete || key.defaultPrevented || composing.current || key.isComposing || key.keyCode === 229 || key.key === 'Dead') return;
-    if (document.querySelector('.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel, .clipboard-navigation-confirm, .clipboard-delete-confirm')) return;
+    if (document.querySelector('.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .clipboard-navigation-confirm, .clipboard-delete-confirm')) return;
     const target = key.target;
     const fromPage = target === document.body || target === document.documentElement || target === document || target === window;
     if (!fromPage && !(target instanceof Node && panel.current?.contains(target))) return;

@@ -179,11 +179,22 @@ describe('clipboard type filters', () => {
     const entries = (name = 'HotKey') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
     expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Navigate Records': '↑ / ↓', 'Switch Group': '← / →', 'Paste one of first 5 items': '⌘ 1～5', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', 'Extract Text': '⇧ ⌘ O', Translate: '⌘ T', 'Hide window': 'Esc' });
-    const quickPaste = within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('Paste one of first 5 items').nextElementSibling!;
-    expect(quickPaste.querySelector('.record-shortcut-modifiers')?.textContent?.trim()).toBe('⌘');
-    expect(quickPaste.querySelector('.record-shortcut-key')?.textContent).toBe('1～5');
+    expect(entries()).not.toHaveProperty('Show Shortcuts');
+    const dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    expect(dialog.querySelector('.history-shortcuts-header strong')?.textContent).toBe('HotKey');
+    expect(Array.from(dialog.querySelectorAll('.history-shortcuts-header .history-shortcut-keycap'), (node) => node.textContent)).toEqual(['⌘', 'K']);
+    expect(dialog.querySelectorAll('.history-shortcuts-group-title')).toHaveLength(0);
+    expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Browse & Paste', 'Record Actions', 'Window & Global']);
+    const quickPaste = within(dialog).getByText('Paste one of first 5 items').nextElementSibling!;
+    const quickCaps = Array.from(quickPaste.querySelectorAll<HTMLElement>('.history-shortcut-keycap'));
+    expect(quickCaps.map((node) => node.textContent)).toEqual(['⌘', '1～5']);
+    expect(quickCaps.map((node) => node.dataset.single)).toEqual(['true', undefined]);
+    const navKeys = within(dialog).getByText('Navigate Records').nextElementSibling!;
+    expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
     expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '切换分组': '← / →', '粘贴前5项': '⌘ 1～5', '隐藏窗口': 'Esc' });
+    expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
+    expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['浏览与粘贴', '记录操作', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
     expect(entries()).not.toHaveProperty('Save Image');
     expect(entries()).not.toHaveProperty('Open Translation');
@@ -257,6 +268,86 @@ describe('clipboard type filters', () => {
         expect(vi.getTimerCount()).toBe(0);
       }
     } finally { vi.useRealTimers(); }
+  });
+
+  it('animates HotKey popover dismissal symmetrically, cancels on reopen, and unmounts immediately on window dismiss or reduced motion', () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    let reduced = false;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)' ? reduced : false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const searchInput = document.createElement('input');
+      document.body.appendChild(searchInput);
+      const props = { t: translator('en'), snapshot: bridge.snapshot, command: vi.fn(), native: true, active: true, search: { current: searchInput }, total: 1 };
+      const view = render(<HistoryFooter {...props} clipboard />);
+      const button = screen.getByRole('button', { name: 'HotKey' });
+
+      // Active dismiss enters closing state (hidden from ARIA dialog role) for 120ms, then unmounts.
+      fireEvent.click(button);
+      const opened = view.container.querySelector<HTMLElement>('.history-shortcuts-panel')!;
+      expect(opened).toBeTruthy();
+      expect(opened.dataset.closing).toBeUndefined();
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+
+      fireEvent.click(button);
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+      const closing = view.container.querySelector<HTMLElement>('.history-shortcuts-panel')!;
+      expect(closing.dataset.closing).toBe('true');
+      expect(closing.getAttribute('aria-hidden')).toBe('true');
+
+      // Reopening mid-close cancels the unmount timer and restores the dialog role.
+      act(() => vi.advanceTimersByTime(60));
+      fireEvent.click(button);
+      expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+      expect(view.container.querySelector<HTMLElement>('.history-shortcuts-panel')?.dataset.closing).toBeUndefined();
+      act(() => vi.advanceTimersByTime(200));
+      expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+
+      // Complete animated close on Escape.
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(view.container.querySelector<HTMLElement>('.history-shortcuts-panel')?.dataset.closing).toBe('true');
+      act(() => vi.advanceTimersByTime(120));
+      expect(view.container.querySelector('.history-shortcuts-panel')).toBeNull();
+
+      // Window blur, focusSearch (⌘F), and inactive view unmount immediately without a closing ghost.
+      fireEvent.click(button);
+      fireEvent(window, new Event('blur'));
+      expect(view.container.querySelector('.history-shortcuts-panel')).toBeNull();
+
+      fireEvent.click(button);
+      fireEvent.keyDown(button, { key: 'f', code: 'KeyF', metaKey: true });
+      expect(view.container.querySelector('.history-shortcuts-panel')).toBeNull();
+
+      fireEvent.click(button);
+      view.rerender(<HistoryFooter {...props} active={false} clipboard />);
+      expect(view.container.querySelector('.history-shortcuts-panel')).toBeNull();
+      view.rerender(<HistoryFooter {...props} active clipboard />);
+
+      // Reduced motion skips the close timer and unmounts immediately.
+      reduced = true;
+      const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(view.container.querySelector('.history-shortcuts-panel')).toBeNull();
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+      setTimeoutSpy.mockRestore();
+
+      view.unmount();
+      searchInput.remove();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      vi.useRealTimers();
+    }
   });
 
   it('places mutually exclusive, cancellable type buttons after Favorites without changing translation controls', () => {
@@ -839,8 +930,11 @@ describe('database clipboard history', () => {
       ['Translate', '⌘T'], ['Extract Text', '⇧⌘O'], '/', ['Delete', '⌘⌫'],
     ]);
     const ocr = within(menu).getByRole('menuitem', { name: 'Extract Text' });
-    expect([...ocr.querySelectorAll('.record-shortcut-modifiers > span')].map((key) => key.textContent)).toEqual(['⇧', '⌘']);
-    expect(ocr.querySelector('.record-shortcut-key')?.textContent).toBe('O');
+    expect([...ocr.querySelectorAll<HTMLElement>('.record-shortcut-modifiers > span')].map((key) => [key.textContent, key.dataset.single])).toEqual([['⇧', 'true'], ['⌘', 'true']]);
+    const ocrKey = ocr.querySelector<HTMLElement>('.record-shortcut-key')!;
+    expect(ocrKey.textContent).toBe('O');
+    expect(ocrKey.classList.contains('history-shortcut-keycap')).toBe(true);
+    expect(ocrKey.dataset.single).toBe('true');
     fireEvent.scroll(menu);
     expect(screen.getByRole('menu')).toBe(menu);
     fireEvent.keyDown(document.activeElement!, { key: 'End', code: 'End' });
@@ -3844,5 +3938,64 @@ describe('clipboard open target', () => {
     await act(async () => fireEvent.click(secondDelete));
     await waitFor(() => expect(listRows()).toHaveLength(1));
     await act(async () => finishProcess());
+  });
+
+  it('does not block keyboard navigation or tooltips while HotKey popover is closing and exposes FloatingPanel anchor side and origin', async () => {
+    records = [
+      { id: 'first', kind: 'text', text: 'First row', date: '2026-11-16T10:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'second', kind: 'text', text: 'Second row', date: '2026-11-16T09:00:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+
+    // Open and close HotKey popover; during its 120ms fade-out, list navigation and tooltips work immediately.
+    const firstRowBtn = row('first').querySelector<HTMLButtonElement>('.history-row-select')!;
+    act(() => firstRowBtn.focus());
+    fireEvent.keyDown(firstRowBtn, { key: 'k', code: 'KeyK', metaKey: true });
+    expect(document.querySelector('.history-shortcuts-panel:not([data-closing=true])')).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.querySelector<HTMLElement>('.history-shortcuts-panel')?.dataset.closing).toBe('true');
+    expect(document.activeElement).toBe(firstRowBtn);
+
+    fireEvent.keyDown(firstRowBtn, { key: 'ArrowDown', code: 'ArrowDown' });
+    expect(document.activeElement).toBe(row('second').querySelector('.history-row-select'));
+
+    const pinButton = screen.getByRole('button', { name: 'Pin records' });
+    fireEvent.mouseOver(pinButton);
+    expect(screen.getByRole('tooltip').textContent).toBe('Pin window');
+
+    // Context menu exposes data-side and --panel-origin-x based on available vertical space and right-edge clamping.
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('record-menu-anchor')) {
+        const left = Number.parseFloat(this.style.left || '0');
+        const top = Number.parseFloat(this.style.top || '0');
+        return { x: left, y: top, left, top, right: left, bottom: top, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.classList.contains('record-context-menu')) {
+        return { x: 0, y: 0, left: 0, top: 0, right: 220, bottom: 260, width: 220, height: 260, toJSON: () => ({}) } as DOMRect;
+      }
+      return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
+    });
+    const originalHeight = window.innerHeight;
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 500 });
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 320 });
+    try {
+      fireEvent.contextMenu(row('first'), { clientX: 40, clientY: 80 });
+      const bottomMenu = screen.getByRole('menu', { name: 'Actions' });
+      expect(bottomMenu.getAttribute('data-side')).toBe('bottom');
+      expect(bottomMenu.style.getPropertyValue('--panel-origin-x')).toBe('0px');
+
+      fireEvent.keyDown(bottomMenu, { key: 'Escape' });
+      fireEvent.contextMenu(row('second'), { clientX: 280, clientY: 440 });
+      const topMenu = screen.getByRole('menu', { name: 'Actions' });
+      expect(topMenu.getAttribute('data-side')).toBe('top');
+      expect(topMenu.style.getPropertyValue('--panel-origin-x')).toBe('188px');
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+    }
   });
 });
