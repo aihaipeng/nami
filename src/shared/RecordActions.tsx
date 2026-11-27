@@ -8,14 +8,14 @@ import { useActionDone } from './useActionDone';
 
 type ActionOutcome = boolean | void | Promise<boolean | void>;
 
-export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onCopy, onPaste, onQrCode, onUpdate, onTranslate, translateActive = false, onOcr, ocrActive = false, onNote, busy = false, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, tooltipSide, recordId }: Pick<ViewProps, 't' | 'native'> & {
+export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onCopy, onPaste, onQrCode, onUpdate, onTranslate, translateActive = false, onOcr, ocrActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, tooltipSide, recordId }: Pick<ViewProps, 't' | 'native'> & {
   favorite: boolean; pinned: boolean; deleteLabel: string;
   onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; tooltip?: string; onClick: () => ActionOutcome };
   onCopy?: () => ActionOutcome;
   onPaste?: () => ActionOutcome;
   onQrCode?: { active: boolean; label: string; onClick: () => ActionOutcome };
   onUpdate: (action: 'favorite' | 'pin' | 'delete') => ActionOutcome;
-  onTranslate?: () => ActionOutcome; translateActive?: boolean; onOcr?: () => ActionOutcome; ocrActive?: boolean; onNote?: () => void; busy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; detailMode?: boolean; tabIndex?: number; tooltipSide?: 'top' | 'bottom'; recordId?: string;
+  onTranslate?: () => ActionOutcome; translateActive?: boolean; onOcr?: () => ActionOutcome; ocrActive?: boolean; onNote?: () => void; busy?: boolean; deleteBusy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; detailMode?: boolean; tabIndex?: number; tooltipSide?: 'top' | 'bottom'; recordId?: string;
 }) {
   const { doneKey, run, clear } = useActionDone(recordId);
   const wasTranslateActive = useRef(translateActive);
@@ -72,7 +72,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     ...(onNote ? [{ id: 'note', label: 'Note', tooltip: t('recordNote'), icon: 'note' as const, onClick: onNote }] : []),
     { id: 'favorite', label: favorite ? t('unfavorite') : t('favorite'), tooltip: favorite ? t('unfavorite') : t('favorite'), icon: 'star' as const, pressed: favorite, onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite }); } },
     { id: 'pin', label: pinned ? t('unpinRecord') : t('pinRecord'), tooltip: pinned ? t('unpinRecord') : t('pinRecord'), icon: pinned ? 'pin.fill' as const : 'pin' as const, pressed: pinned, onClick: () => { void run('pin', () => onUpdate('pin'), { animate: !pinned }); } },
-    ...(!animatedDelete && (!protectedRecord || retainDelete) ? [{ id: 'delete', label: deleteLabel, tooltip: t('clipboardDeleteConfirm'), icon: 'trash' as const, disabled: protectedRecord || busy, onClick: () => { void onUpdate('delete'); } }] : []),
+    ...(!animatedDelete && (!protectedRecord || retainDelete) ? [{ id: 'delete', label: deleteLabel, tooltip: t('clipboardDeleteConfirm'), icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } }] : []),
   ];
   const renderButton = (action: typeof staticActions[number]) => {
     const description = 'description' in action ? action.description : undefined;
@@ -97,7 +97,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
         initial={reduceMotion ? false : { opacity: 0, scale: .9, width: 0, x: 4 }}
         animate={{ opacity: 1, scale: 1, width: 24, x: 0 }}
         exit={reduceMotion ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: .9, width: 0, x: 4 }}
-        transition={{ duration: reduceMotion ? 0 : .16, ease: 'easeOut' }}>{renderButton({ id: 'delete', label: deleteLabel, tooltip: t('clipboardDeleteConfirm'), icon: 'trash', disabled: protectedRecord || busy, onClick: () => { void onUpdate('delete'); } })}</motion.span>}
+        transition={{ duration: reduceMotion ? 0 : .16, ease: 'easeOut' }}>{renderButton({ id: 'delete', label: deleteLabel, tooltip: t('clipboardDeleteConfirm'), icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } })}</motion.span>}
     </AnimatePresence>}
   </div>;
 }

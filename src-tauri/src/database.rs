@@ -13,15 +13,25 @@ pub use clipboard::{
 };
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
-use std::{path::Path, time::Duration};
+use std::{cell::Cell, path::Path, time::Duration};
 
 const APPLICATION_ID: i64 = 0x4E414D49;
 const VERSION: i64 = 13;
 pub const PAGE_SIZE: usize = 100;
 
+#[derive(Clone, Copy)]
+pub(crate) struct SchemaFlags {
+    pub(crate) version: i64,
+    pub(crate) has_file_representations: bool,
+    pub(crate) has_text_formatting: bool,
+    pub(crate) has_ocr_original: bool,
+    pub(crate) has_directory_paths: bool,
+}
+
 pub struct HistoryDatabase {
     connection: Connection,
     clipboard_total_records: usize,
+    schema_flags: Cell<Option<SchemaFlags>>,
 }
 
 fn storage_error(error: rusqlite::Error) -> String {
@@ -206,10 +216,53 @@ impl HistoryDatabase {
         connection
             .pragma_update(None, "foreign_keys", true)
             .map_err(storage_error)?;
+        connection
+            .pragma_update(None, "temp_store", "MEMORY")
+            .map_err(storage_error)?;
+        connection
+            .pragma_update(None, "cache_size", -16_000)
+            .map_err(storage_error)?;
+        let _ = connection.pragma_update(None, "mmap_size", 268_435_456i64);
         Ok(Self {
             connection,
             clipboard_total_records,
+            schema_flags: Cell::new(None),
         })
+    }
+
+    pub(crate) fn schema_flags(&self) -> Result<SchemaFlags, String> {
+        let version: i64 = self
+            .connection
+            .pragma_query_value(None, "schema_version", |row| row.get(0))
+            .map_err(storage_error)?;
+        if let Some(cached) = self.schema_flags.get() {
+            if cached.version == version {
+                return Ok(cached);
+            }
+        }
+        let flags = SchemaFlags {
+            version,
+            has_file_representations: clipboard::has_table(
+                &self.connection,
+                "clipboard_file_representations",
+            )?,
+            has_text_formatting: clipboard::has_table(
+                &self.connection,
+                "clipboard_text_formatting",
+            )?,
+            has_ocr_original: clipboard::has_column(
+                &self.connection,
+                "clipboard_ocr",
+                "original_text",
+            )?,
+            has_directory_paths: clipboard::has_column(
+                &self.connection,
+                "clipboard_contents",
+                "directory_paths",
+            )?,
+        };
+        self.schema_flags.set(Some(flags));
+        Ok(flags)
     }
 
     pub fn vacuum_into(&self, target: &Path) -> Result<(), String> {

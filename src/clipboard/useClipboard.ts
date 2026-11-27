@@ -287,11 +287,11 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     }
     if (!queryChanged && (favoritesChanged || kindChanged)) {
       // Show known matches immediately; the database still supplies the complete first page.
-      const sourceRecords = !query && defaultPage.current?.revision === defaultRevision.current
-        ? defaultPage.current.page.records
-        : latest.current.records;
-      const filtered = sourceRecords.filter((record) => (!favoritesOnly || record.isFavorite) && (!kind || record.kind === kind));
-      const preview = { ...latest.current, records: filtered, totalRecords: filtered.length, cursor: null, hasMore: false };
+      const sourcePage = !query && defaultPage.current?.revision === defaultRevision.current
+        ? defaultPage.current.page
+        : latest.current;
+      const filtered = sourcePage.records.filter((record) => (!favoritesOnly || record.isFavorite) && (!kind || record.kind === kind));
+      const preview = { ...latest.current, records: filtered, totalRecords: sourcePage.hasMore ? latest.current.totalRecords : filtered.length, cursor: null, hasMore: false };
       latest.current = preview;
       setPage(preview);
       void fetchPage(false, false);

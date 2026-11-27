@@ -4,9 +4,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
+import { translator, type Translate } from '../shared/i18n';
+
+const fallbackTranslate = translator('en');
 
 interface Detail { title: string; text: string; kind: 'text' | 'image' | 'files' }
-export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, saveTitle, portalTarget }: { recordId: string; saveTitle?: (title: string) => Promise<boolean>; onClose: () => void; onReturnFocus: () => void; onSaved?: (detail: Detail) => void; portalTarget?: Element | null }) {
+export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onReturnFocus, onSaved, saveTitle, portalTarget }: { recordId: string; t?: Translate; saveTitle?: (title: string) => Promise<boolean>; onClose: () => void; onReturnFocus: () => void; onSaved?: (detail: Detail) => void; portalTarget?: Element | null }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [title, setTitle] = useState('');
   const [text, setText] = useState('');
@@ -93,7 +96,11 @@ export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, sav
       if (!mounted.current) return;
       onSaved?.({ title, text, kind: detail.kind });
       setClosing(true);
-      timer.current = window.setTimeout(() => { if (navigate) finishNavigation(); else { onClose(); onReturnFocus(); } }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140);
+      timer.current = window.setTimeout(() => {
+        void invoke('records_editor_set', { dirty: false, open: false }).catch(() => {});
+        if (navigate) finishNavigation();
+        else { onClose(); onReturnFocus(); }
+      }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140);
     } catch { if (mounted.current) setError(true); }
     finally { if (mounted.current) setSaving(false); }
   }
@@ -141,22 +148,22 @@ export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, sav
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
   const nonEditable = detail !== null && detail.kind !== 'text';
-  const content = nonEditable ? 'Non-editable content' : text;
+  const content = nonEditable ? t('editorNonEditable') : text;
   const target = portalTarget ?? document.body;
   const scoped = target !== document.body;
   return createPortal(<div className={`clipboard-editor-layer${scoped ? ' scoped' : ''}${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && navigation) event.preventDefault(); }} onPointerDown={(event) => { if (event.target === event.currentTarget && !navigation) close(); }}>
-    <form ref={card} className="floating-panel clipboard-editor" role="dialog" aria-modal="true" aria-label="Note" tabIndex={-1}
+    <form ref={card} className="floating-panel clipboard-editor" role="dialog" aria-modal="true" aria-label={t('recordNote')} tabIndex={-1}
       onSubmit={(event) => { event.preventDefault(); if (!navigation) void save(); }}>
-      <ActivityBeam label="Working" active={!detail && !error || saving} />
+      <ActivityBeam label={t('working')} active={!detail && !error || saving} />
       <div aria-hidden={!detail || undefined} inert={!detail || navigation}>
-        <label><span className="clipboard-editor-label">Title</span><input aria-label="Title" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} disabled={!detail || saving || closing} /></label>
-        <label><span className="clipboard-editor-label">Content</span><textarea className={nonEditable ? 'non-editable' : undefined} aria-label="Content" value={content} readOnly={!!saveTitle || detail?.kind !== 'text'} onChange={(event) => { if (!nonEditable && !saveTitle) setText(event.target.value); }} disabled={nonEditable || !detail || saving || closing} /></label>
+        <label><span className="clipboard-editor-label">{t('editorTitle')}</span><input aria-label={t('editorTitle')} maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} disabled={!detail || saving || closing} /></label>
+        <label><span className="clipboard-editor-label">{t('editorContent')}</span><textarea className={nonEditable ? 'non-editable' : undefined} aria-label={t('editorContent')} aria-description={!nonEditable && !saveTitle ? t('editorNewlineHint') : undefined} value={content} readOnly={!!saveTitle || detail?.kind !== 'text'} onChange={(event) => { if (!nonEditable && !saveTitle) setText(event.target.value); }} disabled={nonEditable || !detail || saving || closing} /></label>
       </div>
-      {error && !navigation && <p role="alert" className="clipboard-editor-error">{detail ? 'Could not save changes. Your edits are preserved.' : 'Could not load this record.'}{!detail && <button type="button" data-tooltip="Retry" onClick={() => setAttempt((value) => value + 1)}>Retry</button>}</p>}
-      <div className="clipboard-editor-actions" inert={navigation}><button type="button" data-tooltip="Cancel" onClick={() => close()} disabled={saving || closing} aria-keyshortcuts="Escape">Cancel<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button><button type="submit" data-tooltip="Save" disabled={!detail || saving || closing} aria-keyshortcuts="Enter">Save<span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span></button></div>
-      {navigation && <div ref={confirmation} className="clipboard-navigation-confirm" role="alertdialog" aria-modal="true" aria-label="Save changes?">
-        <strong>Save changes?</strong><p>Your note has unsaved changes.</p>{error && <p role="alert" className="clipboard-editor-error">Could not save changes. Your edits are preserved.</p>}
-        <div className="clipboard-editor-actions"><button type="button" data-tooltip="Cancel" disabled={saving || closing} onClick={cancelNavigation}>Cancel</button><button type="button" data-tooltip="Discard" disabled={saving || closing} onClick={() => close(true)}>Discard</button><button type="button" data-tooltip="Save" disabled={saving || closing} onClick={() => void save(true)}>Save</button></div>
+      {error && !navigation && <p role="alert" className="clipboard-editor-error">{detail ? t('editorSaveFailed') : t('editorLoadFailed')}{!detail && <button type="button" data-tooltip={t('retry')} onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</p>}
+      <div className="clipboard-editor-actions" inert={navigation}><button type="button" data-tooltip={t('clipboardCancel')} onClick={() => close()} disabled={saving || closing} aria-keyshortcuts="Escape">{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button><button type="submit" data-tooltip={t('editorSave')} disabled={!detail || saving || closing} aria-keyshortcuts="Enter">{t('editorSave')}<span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span></button></div>
+      {navigation && <div ref={confirmation} className="clipboard-navigation-confirm" role="alertdialog" aria-modal="true" aria-label={t('editorUnsavedHeading')}>
+        <strong>{t('editorUnsavedHeading')}</strong><p>{t('editorUnsavedMessage')}</p>{error && <p role="alert" className="clipboard-editor-error">{t('editorSaveFailed')}</p>}
+        <div className="clipboard-editor-actions"><button type="button" data-tooltip={t('clipboardCancel')} disabled={saving || closing} onClick={cancelNavigation}>{t('clipboardCancel')}</button><button type="button" data-tooltip={t('editorDiscard')} disabled={saving || closing} onClick={() => close(true)}>{t('editorDiscard')}</button><button type="button" data-tooltip={t('editorSave')} disabled={saving || closing} onClick={() => void save(true)}>{t('editorSave')}</button></div>
       </div>}
       <ActionTooltipHost />
     </form>

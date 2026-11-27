@@ -10,8 +10,8 @@ import type { ClipboardRecord } from './useClipboard';
 type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'translate' | 'ocr' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
 type Item = RecordMenuItem & { action: Action };
 
-export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, canOcr, canOpenTarget, t, busy, onClose, onReturnFocus, onAction }: {
-  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; canPaste: boolean; canTranslate: boolean; canOcr: boolean; canOpenTarget: boolean; t: Translate; busy: boolean;
+export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, canOcr, canOpenTarget, t, busy, deleteBusy = busy, onClose, onReturnFocus, onAction }: {
+  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; canPaste: boolean; canTranslate: boolean; canOcr: boolean; canOpenTarget: boolean; t: Translate; busy: boolean; deleteBusy?: boolean;
   onReturnFocus: () => void; onClose: () => void; onAction: (action: Action) => void;
 }) {
   const mac = snapshot.capabilities.platform === 'macos';
@@ -25,7 +25,7 @@ export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, 
     { action: 'pin', label: record.isPinned ? t('clipboardMenuUnpin') : t('clipboardMenuPin'), icon: <HistoryIcon name={record.isPinned ? 'pin.fill' : 'pin'} /> },
     { action: 'note', label: t('recordNote'), icon: <HistoryIcon name="note" /> },
   ];
-  const remove: Item[] = [{ action: 'delete', label: t('clipboardMenuDelete'), destructive: true, icon: <HistoryIcon name="trash" />, disabled: busy }];
+  const remove: Item[] = [{ action: 'delete', label: t('clipboardMenuDelete'), destructive: true, icon: <HistoryIcon name="trash" />, disabled: deleteBusy }];
   const groups: Item[][] = record.kind === 'image' ? [
     [
       paste,
