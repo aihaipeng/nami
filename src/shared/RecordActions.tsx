@@ -33,6 +33,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
   const ocrBackFirst = Boolean(onOcr && detailMode && ocrActive);
   const ocrAction = onOcr ? {
     id: 'ocr',
+    key: detailMode && ocrActive ? 'ocr-back' : 'ocr',
     label: detailMode && ocrActive ? t('back') : t('extractTextAria'),
     tooltip: detailMode && ocrActive ? t('back') : t('extractText'),
     description: detailMode && ocrActive ? undefined : t('clipboardOcrPrivacy'),
@@ -50,6 +51,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), tooltip: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true }); } }] : []),
     ...(onTranslate ? [{
       id: 'translate',
+      key: detailMode && translateActive ? 'translate-back' : 'translate',
       label: detailMode && translateActive ? t('back') : t('translateActionAria'),
       tooltip: detailMode && translateActive ? t('back') : t('translation'),
       description: detailMode && translateActive ? undefined : t('clipboardTranslatePrivacy'),
@@ -78,7 +80,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     return <ActionButton className={className} data-tooltip={action.tooltip} data-tooltip-side={tooltipSide} aria-label={action.label} aria-description={description}
       tabIndex={tabIndex} aria-pressed={'pressed' in action ? action.pressed : undefined} disabled={!native || ('disabled' in action && action.disabled)} onClick={action.onClick}>{done ? <CircleCheck className="copy-success" aria-hidden="true" /> : 'customIcon' in action ? action.customIcon : <HistoryIcon name={action.icon} />}</ActionButton>;
   };
-  const buttons = staticActions.map((action) => <span key={action.id} className="history-action" data-action={action.id}>{renderButton(action)}</span>);
+  const buttons = staticActions.map((action) => <span key={'key' in action ? action.key : action.id} className="history-action" data-action={action.id}>{renderButton(action)}</span>);
   return <div className="history-row-actions" role="group" aria-label={t('actions')} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => {
     event.stopPropagation();
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();

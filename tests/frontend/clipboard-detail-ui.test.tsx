@@ -612,15 +612,16 @@ it('displays Plain Text and Rich Text subtype labels (HTML, RTF, HTML + RTF) in 
 it('renders L2 color, JSON, and timestamp views in details without modifying the stored record', async () => {
   // Color card displays HEX, RGB, and HSL.
   first().text = '#0ea5e9';
-  direct();
+  const rendered = direct();
   expect(await within(pane()).findByText('rgb(14, 165, 233)')).toBeTruthy();
   const color = within(pane().querySelector<HTMLElement>('.clipboard-smart-color')!);
   expect(color.getByText('#0EA5E9')).toBeTruthy();
   expect(color.getByText('hsl(199, 89%, 48%)')).toBeTruthy();
   expectNoCopyButtons();
 
-  // JSON original, format, and minify are presentation-only and live in the top-left toolbar.
+  // JSON format, minify, and original are presentation-only, live in the top-left toolbar, and default to Format.
   const originalJson = '{"b": 2, "a": 1}';
+  const formattedJson = '{\n  "b": 2,\n  "a": 1\n}';
   first().text = originalJson;
   await emit('clipboard_changed', 2);
   const jsonGroup = await within(pane()).findByRole('group', { name: 'JSON' });
@@ -628,13 +629,38 @@ it('renders L2 color, JSON, and timestamp views in details without modifying the
   expect(pane().querySelector('.clipboard-detail-content .clipboard-detail-mode')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-bar')).toBeNull();
   const json = within(jsonGroup);
+  expect(json.getAllByRole('button').map((button) => button.textContent)).toEqual(['Format', 'Minify', 'Original']);
+  expect(json.getByRole('button', { name: 'Format' }).getAttribute('aria-pressed')).toBe('true');
   const detailText = () => pane().querySelector('.clipboard-detail-text')?.textContent;
-  expect(detailText()).toBe(originalJson);
-  for (const [mode, text] of [['Format', '{\n  "b": 2,\n  "a": 1\n}'], ['Minify', '{"b":2,"a":1}'], ['Original', originalJson]]) {
+  expect(detailText()).toBe(formattedJson);
+  for (const [mode, text] of [['Minify', '{"b":2,"a":1}'], ['Original', originalJson], ['Format', formattedJson]]) {
     fireEvent.click(json.getByRole('button', { name: mode }));
+    expect(json.getByRole('button', { name: mode }).getAttribute('aria-pressed')).toBe('true');
     expect(detailText()).toBe(text);
     expectNoCopyButtons();
   }
+  // Switching to another JSON record resets the view back to Format and mounts a fresh mode toggle.
+  const firstJsonFormatBtn = json.getByRole('button', { name: 'Format' });
+  fireEvent.click(json.getByRole('button', { name: 'Original' }));
+  expect(detailText()).toBe(originalJson);
+  records[2] = { ...records[2], kind: 'text', text: '{"x":10,"y":20}' };
+  const rerenderDetail = (clipboardDetailId: string) => rendered.rerender(
+    <ClipboardDetail
+      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId } }}
+      native
+      t={translator('en')}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={vi.fn()}
+    />,
+  );
+  rerenderDetail('second');
+  await waitFor(() => expect(detailText()).toBe('{\n  "x": 10,\n  "y": 20\n}'));
+  const secondJsonFormatBtn = within(within(pane()).getByRole('group', { name: 'JSON' })).getByRole('button', { name: 'Format' });
+  expect(secondJsonFormatBtn.getAttribute('aria-pressed')).toBe('true');
+  expect(secondJsonFormatBtn).not.toBe(firstJsonFormatBtn);
+  expect(firstJsonFormatBtn.isConnected).toBe(false);
+  rerenderDetail('first');
+  await waitFor(() => expect(detailText()).toBe(formattedJson));
   expect(first().text).toBe(originalJson);
 
   // Timestamp ISO and relative time remain visible.
@@ -1062,12 +1088,22 @@ it('merges Rich Text with JSON and inline SVG modes into a single top-left toolb
   };
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'clipboard_record_detail') {
+      const targetId = (args as { recordId?: string })?.recordId;
+      if (targetId === 'second') {
+        return {
+          ...records[2],
+          text: 'Rich paragraph',
+          richTextFormat: 'html',
+          richTextHtml: '<p><strong>Rich paragraph</strong></p>',
+          files: [],
+        };
+      }
       return { ...first(), ...payload, files: [] };
     }
     return baseInvoke(name, args);
   });
 
-  direct();
+  const rendered = direct();
   const jsonGroup = await within(pane()).findByRole('group', { name: 'JSON' });
   expect(jsonGroup.closest('.clipboard-detail-toolbar')).not.toBeNull();
   expect(pane().querySelectorAll('.clipboard-detail-mode')).toHaveLength(1);
@@ -1103,6 +1139,30 @@ it('merges Rich Text with JSON and inline SVG modes into a single top-left toolb
   fireEvent.click(within(svgGroup).getByRole('button', { name: 'Source' }));
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(payload.text);
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toContain('SVG · 24 × 24 ·');
+
+  // Switching from plain JSON (Format pressed at slot 1) to a Rich Text record (Plain unpressed at slot 1)
+  // mounts a fresh mode toggle instead of reusing the pressed Format button as Plain.
+  payload = { text: '{"plain":true}' };
+  await emit('clipboard_changed', 3);
+  const plainJsonGroup = await within(pane()).findByRole('group', { name: 'JSON' });
+  const plainJsonFormatBtn = within(plainJsonGroup).getByRole('button', { name: 'Format' });
+  expect(plainJsonFormatBtn.getAttribute('aria-pressed')).toBe('true');
+
+  rendered.rerender(
+    <ClipboardDetail
+      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'second' } }}
+      native
+      t={translator('en')}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={vi.fn()}
+    />,
+  );
+  const richGroup = await within(pane()).findByRole('group', { name: 'Preview Format' });
+  const plainViewBtn = within(richGroup).getByRole('button', { name: 'Plain' });
+  expect(plainViewBtn.getAttribute('aria-pressed')).toBe('false');
+  expect(richGroup).not.toBe(plainJsonGroup);
+  expect(plainViewBtn).not.toBe(plainJsonFormatBtn);
+  expect(plainJsonFormatBtn.isConnected).toBe(false);
 });
 
 it('aligns detail key-value rows on a shared grid with centered keys and left-aligned wrapping values for long labels and results', async () => {
@@ -1535,11 +1595,13 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
 
-  // Click OCR: enter detail OCR view with clean Back icon (no pressed box or green checkmark) and Copy + Paste before Translate.
+  // Click OCR: enter detail OCR view with clean freshly-mounted Back icon (never reusing the clicked OCR button DOM node) and Copy + Paste before Translate.
   fireEvent.click(ocrBtn);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
   expect(pane().querySelector('.clipboard-image-preview')).toBeNull();
   const activeOcrBtn = within(pane()).getByRole('button', { name: 'Back' });
+  expect(activeOcrBtn).not.toBe(ocrBtn);
+  expect(ocrBtn.isConnected).toBe(false);
   expect(activeOcrBtn.dataset.tooltip).toBe('Back');
   expect(activeOcrBtn.getAttribute('aria-pressed')).toBeNull();
   expect(activeOcrBtn.classList.contains('record-active')).toBe(false);
@@ -1607,10 +1669,13 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   expect(bridge.snapshot.window.clipboardDetailOcr).toBe(true);
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2');
   const exitsBeforeBack = calls('clipboard_detail_mode_exit').length;
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Back' }));
+  const backBtnBeforeExit = within(pane()).getByRole('button', { name: 'Back' });
+  fireEvent.click(backBtnBeforeExit);
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
   expect(calls('clipboard_detail_mode_exit')).toHaveLength(exitsBeforeBack + 1);
-  expect(within(pane()).getByRole('button', { name: 'Extract text' })).toBeTruthy();
+  const restoredOcrBtn = within(pane()).getByRole('button', { name: 'Extract text' });
+  expect(restoredOcrBtn).not.toBe(backBtnBeforeExit);
+  expect(backBtnBeforeExit.isConnected).toBe(false);
   expect(row('first').dataset.ocrActive).toBeUndefined();
 
   // Switching to another record shows that record's own view and preserves first record's OCR across round-trip switches.
