@@ -599,4 +599,22 @@ describe('clipboard attached translate pane', () => {
     expect(screen.getByRole('dialog', { name: 'Translation Service' })).toBeTruthy();
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
+
+  it('does not render empty result placeholder copy when idle without translation output', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_translation_take') {
+        pendingContext = null;
+        return Promise.resolve({ recordId: 'first', text: '', error: null });
+      }
+      return baseInvoke(name, args);
+    });
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+    fireEvent.click(within(listRow('first')).getByRole('button', { name: 'Translate' }));
+    const pane = await screen.findByRole('region', { name: 'Translation pane' });
+    await act(async () => {});
+    expect(within(pane).queryByText('Your translation will appear here')).toBeNull();
+    expect(pane.querySelector('.clipboard-translate-empty')).toBeNull();
+  });
 });

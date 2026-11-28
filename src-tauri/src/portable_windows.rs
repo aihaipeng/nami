@@ -282,6 +282,24 @@ pub fn close_clipboard_translation(app: &AppHandle) -> Result<(), String> {
     apply_translation(app)
 }
 
+pub fn open_clipboard_ocr(app: &AppHandle, record_id: String) -> Result<(), String> {
+    app.state::<AppState>()
+        .windows
+        .lock()
+        .unwrap()
+        .open_clipboard_ocr(record_id);
+    apply_translation(app)
+}
+
+pub fn close_clipboard_ocr(app: &AppHandle) -> Result<(), String> {
+    app.state::<AppState>()
+        .windows
+        .lock()
+        .unwrap()
+        .close_clipboard_ocr();
+    emit_state(app)
+}
+
 pub fn show(app: &AppHandle, target: &str) -> Result<(), String> {
     show_entry(app, target, true)
 }

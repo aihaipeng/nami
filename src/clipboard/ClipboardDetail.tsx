@@ -51,6 +51,7 @@ export interface ClipboardDetailData extends ClipboardRecord {
   richTextHtml?: string;
   files: FileEntry[];
   imageIndexStatus?: 'unindexed' | 'pending' | 'failed' | 'empty' | 'indexed';
+  ocrText?: string;
 }
 
 const QR_PREVIEW_DWELL_MS = 150;
@@ -269,6 +270,15 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     return () => window.removeEventListener('keydown', dismiss);
   }, [active, confirmDelete, snapshot.window.recordsEditorOpen, snapshot.window.clipboardTranslationVisible, command]);
   const canCopyDerived = native && current !== null && snapshot.capabilities.clipboardWrite;
+  const ocrActive = Boolean(
+    active
+    && snapshot.window.clipboardDetailVisible
+    && snapshot.window.clipboardDetailOcr
+    && current?.kind === 'image'
+    && snapshot.window.clipboardDetailId === current.id,
+  );
+  const ocrText = current?.kind === 'image' ? (current.ocrText ?? '') : '';
+  useEffect(() => { list.current?.scrollTo(0, 0); }, [ocrActive]);
   const qrInteractive = native && current !== null && !loading;
   const language = resolveLanguage(snapshot.locale);
   const mac = snapshot.capabilities.platform === 'macos';
@@ -284,16 +294,17 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     label: t(showQr ? 'clipboardQrHide' : 'clipboardQrGenerate'),
     onClick: () => { setShowQr((value) => !value); return true; },
   } : undefined;
-  return <section inert={snapshot.window.recordsEditorOpen} className="history-panel clipboard-detail" data-qr-view={(showQr && canShowQr) || undefined} aria-label="Clipboard details" aria-busy={loading}>
-    <ActivityBeam label={t('working')} active={active && loading} />
+  return <section inert={snapshot.window.recordsEditorOpen} className="history-panel clipboard-detail" data-qr-view={(showQr && canShowQr) || undefined} data-switching={!current || loading || undefined} aria-label="Clipboard details" aria-busy={loading}>
+    <ActivityBeam label={t('working')} active={active && (loading || (ocrActive && !ocrText))} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       {hasRichPreview && <div className="clipboard-detail-mode" role="group" aria-label={t('clipboardRichPreviewMode')} data-tauri-drag-region="false">
         <button type="button" aria-pressed={!showQr && showingRich} data-tooltip={t('clipboardRichView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('rich'); setShowQr(false); }}>{t('clipboardRichView')}</button>
         <button type="button" aria-pressed={!showQr && !showingRich} data-tooltip={t('clipboardPlainView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('plain'); setShowQr(false); }}>{t('clipboardPlainView')}</button>
       </div>}
       {shown && <RecordActions recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} deleteLabel={t('deleteClipboard')}
-        tooltipSide="bottom" onOpenTarget={openTargetAction} onQrCode={qrAction}
+        tooltipSide="bottom" onOpenTarget={openTargetAction} onCopy={ocrActive && ocrText && canCopyDerived ? () => copyDerivedText(ocrText) : undefined} onQrCode={qrAction}
         translateActive={snapshot.window.clipboardTranslationVisible && snapshot.window.clipboardTranslationRecordId === shown.id}
+        ocrActive={ocrActive}
         onTranslate={canTranslate ? () => action('translate') : undefined} onOcr={canOcr ? () => action('ocr') : undefined}
         onNote={() => { if (current) void command('clipboard_note_open', { recordId: current.id }); }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } return action(type); }} busy={busy} retainDelete />}
     </header>
@@ -330,7 +341,9 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
                 {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
                 {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
               </>)
-          : singleImage
+          : current.kind === 'image' && ocrActive
+            ? (ocrText ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div> : null)
+            : singleImage
             ? <>
               <ImagePreview key={current.id} recordId={current.id} native={native} active={active} onImageLoad={(img) => {
                 if (paletteRecord.current === current.id) return;
@@ -346,7 +359,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
             : <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
               onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
               revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
-      </div> : <div className="history-empty" role={failed ? 'alert' : 'status'}>{failed ? t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError') : !id ? 'No record selected' : ''}{failed === 'retry' && <button type="button" data-tooltip={t('retry')} onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</div>}
+      </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" data-tooltip={t('retry')} onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</div> : null}
     </HistoryList>
     {current && <footer className="clipboard-detail-metadata">
       <div><span>Application</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>

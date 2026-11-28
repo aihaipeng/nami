@@ -1686,6 +1686,7 @@ impl HistoryDatabase {
             rich_text_format,
             rich_text_html,
             image_index_status: None,
+            ocr_text: None,
             id: record.id,
             date: record.date,
             is_favorite: record.is_favorite,
