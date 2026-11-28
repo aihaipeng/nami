@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
+import { isWindowHoverSuppressed, subscribeWindowMove } from './windowMoveGuard';
 
 type TooltipTarget = {
   element: HTMLElement;
@@ -125,6 +126,7 @@ function ActionTooltipPortal() {
 
     function handleOver(event: Event) {
       if (typeof PointerEvent !== 'undefined' && event instanceof PointerEvent && event.pointerType === 'touch') return;
+      if (isWindowHoverSuppressed(event)) return;
       const button = resolveTooltipButton(event.target);
       if (!button) return;
       show(button);
@@ -135,6 +137,10 @@ function ActionTooltipPortal() {
       if (!current) return;
       const related = event.relatedTarget;
       if (related instanceof Node && current.contains(related)) return;
+      if (isWindowHoverSuppressed(event)) {
+        clear();
+        return;
+      }
       const next = resolveTooltipButton(related);
       if (next) show(next);
       else clear();
@@ -152,6 +158,15 @@ function ActionTooltipPortal() {
       if (document.hidden) clear();
     }
 
+    const unsubscribeMove = subscribeWindowMove((moving, eventTarget) => {
+      if (moving) {
+        clear();
+        return;
+      }
+      const button = resolveTooltipButton(eventTarget);
+      if (button && button.isConnected) show(button);
+    });
+
     document.addEventListener('pointerover', handleOver, true);
     document.addEventListener('mouseover', handleOver, true);
     document.addEventListener('pointerout', handleOut, true);
@@ -166,9 +181,12 @@ function ActionTooltipPortal() {
     window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('blur', clear);
     window.addEventListener('resize', clear);
+    window.addEventListener('nami:window-moving', clear);
     window.addEventListener('nami:window-moved', clear);
+    window.addEventListener('nami:window-resized', clear);
 
     return () => {
+      unsubscribeMove();
       document.removeEventListener('pointerover', handleOver, true);
       document.removeEventListener('mouseover', handleOver, true);
       document.removeEventListener('pointerout', handleOut, true);
@@ -183,7 +201,9 @@ function ActionTooltipPortal() {
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('blur', clear);
       window.removeEventListener('resize', clear);
+      window.removeEventListener('nami:window-moving', clear);
       window.removeEventListener('nami:window-moved', clear);
+      window.removeEventListener('nami:window-resized', clear);
     };
   }, []);
 

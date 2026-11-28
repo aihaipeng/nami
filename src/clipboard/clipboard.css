@@ -10,10 +10,10 @@
 .clipboard-load-more:not(:disabled),
 .clipboard-detail .history-empty button:not(:disabled),
 .clipboard-panel .history-error button:not(:disabled) { cursor: pointer; }
-.clipboard-empty button:hover:not(:disabled),
-.clipboard-load-more:hover:not(:disabled),
-.clipboard-detail .history-empty button:hover:not(:disabled),
-.clipboard-panel .history-error button:hover:not(:disabled) { background: hsl(var(--foreground) / .14); color: var(--history-label); }
+:where(:root:not([data-window-moving=true])) .clipboard-empty button:hover:not(:disabled),
+:where(:root:not([data-window-moving=true])) .clipboard-load-more:hover:not(:disabled),
+:where(:root:not([data-window-moving=true])) .clipboard-detail .history-empty button:hover:not(:disabled),
+:where(:root:not([data-window-moving=true])) .clipboard-panel .history-error button:hover:not(:disabled) { background: hsl(var(--foreground) / .14); color: var(--history-label); }
 .clipboard-empty button:active:not(:disabled),
 .clipboard-load-more:active:not(:disabled),
 .clipboard-detail .history-empty button:active:not(:disabled),
@@ -57,12 +57,12 @@
 .clipboard-editor-error { font-size: 12px; color: hsl(var(--destructive)); }
 .clipboard-editor-error button { margin-left: 8px; padding: 2px 8px; border-radius: 6px; background: hsl(var(--foreground) / .08); color: hsl(var(--foreground)); transition: background-color 120ms ease-out; }
 .clipboard-editor-error button:not(:disabled) { cursor: pointer; }
-.clipboard-editor-error button:hover:not(:disabled) { background: hsl(var(--foreground) / .14); }
+:where(:root:not([data-window-moving=true])) .clipboard-editor-error button:hover:not(:disabled) { background: hsl(var(--foreground) / .14); }
 .clipboard-editor-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
 .clipboard-editor-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; background: hsl(var(--foreground) / .07); transition: background-color 120ms ease-out; }
 .clipboard-editor-actions button:not(:disabled) { cursor: pointer; }
 .clipboard-editor-actions kbd { min-width: 16px; height: 16px; padding-inline: 3px; font-size: 10px; color: hsl(var(--muted-foreground)); }
-.clipboard-editor-actions button:hover:not(:disabled) { background: hsl(var(--foreground) / .14); }
+:where(:root:not([data-window-moving=true])) .clipboard-editor-actions button:hover:not(:disabled) { background: hsl(var(--foreground) / .14); }
 .clipboard-editor-actions button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
 .clipboard-editor-actions button:disabled { opacity: .4; }
 .clipboard-editor-layer.open { opacity: 1; }
@@ -81,12 +81,12 @@
 .clipboard-delete-confirm-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 12px; }
 .clipboard-delete-confirm-actions button { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 6px; font-size: 11px; line-height: 1; background: hsl(var(--foreground) / .07); transition: background-color 120ms ease-out; }
 .clipboard-delete-confirm-actions button:not(:disabled) { cursor: pointer; }
-.clipboard-delete-confirm-actions button:hover:not(:disabled) { background: hsl(var(--foreground) / .14); }
+:where(:root:not([data-window-moving=true])) .clipboard-delete-confirm-actions button:hover:not(:disabled) { background: hsl(var(--foreground) / .14); }
 .clipboard-delete-confirm-actions button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
 .clipboard-delete-confirm-actions .keycaps { gap: 2px; }
 .clipboard-delete-confirm-actions kbd { min-width: 14px; height: 14px; padding: 0 3px; border-radius: 3px; font-size: 10px; }
 .clipboard-delete-confirm .clipboard-delete-confirm-action { color: var(--history-red, hsl(var(--destructive))); }
-.clipboard-delete-confirm .clipboard-delete-confirm-action:hover:not(:disabled) { background: hsl(var(--destructive) / .15); }
+:where(:root:not([data-window-moving=true])) .clipboard-delete-confirm .clipboard-delete-confirm-action:hover:not(:disabled) { background: hsl(var(--destructive) / .15); }
 .clipboard-delete-confirm .clipboard-delete-confirm-action:active:not(:disabled) { background: hsl(var(--destructive) / .23); }
 .clipboard-navigation-confirm { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 16px; border-radius: inherit; background: hsl(var(--background) / .96); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); font-size: 12px; }
 .clipboard-navigation-confirm strong { font-size: 13px; }
@@ -101,9 +101,9 @@
 .clipboard-detail-mode button { height: 22px; padding: 0 8px; border-radius: 5px; font-size: 11px; color: var(--history-secondary); transition: background-color 120ms ease-out, color 120ms ease-out; }
 .clipboard-detail-toolbar > .clipboard-detail-mode button { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clipboard-detail-mode button:not(:disabled) { cursor: pointer; }
-.clipboard-detail-mode button:hover:not(:disabled):not([aria-pressed=true]) { background: hsl(var(--foreground) / .08); color: var(--history-label); }
+:where(:root:not([data-window-moving=true])) .clipboard-detail-mode button:hover:not(:disabled):not([aria-pressed=true]) { background: hsl(var(--foreground) / .08); color: var(--history-label); }
 .clipboard-detail-mode button[aria-pressed=true] { background: hsl(var(--foreground) / .13); color: var(--history-label); font-weight: 500; }
-.clipboard-detail-mode button[aria-pressed=true]:hover:not(:disabled) { background: hsl(var(--foreground) / .18); }
+:where(:root:not([data-window-moving=true])) .clipboard-detail-mode button[aria-pressed=true]:hover:not(:disabled) { background: hsl(var(--foreground) / .18); }
 .clipboard-detail-mode button:active:not(:disabled) { background: hsl(var(--foreground) / .22); }
 .clipboard-detail-toolbar .history-row-actions { position: relative; inset: auto; opacity: 1; visibility: visible; transform: none; }
 .clipboard-detail-toolbar .history-row-actions .icon-button.speech-active,
@@ -139,7 +139,7 @@
 .clipboard-detail .clipboard-image-preview img { max-height: none; max-width: 100%; border-radius: 6px; }
 .clipboard-image-trigger { display: inline-flex; align-items: center; justify-content: center; max-width: 100%; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: zoom-in; overflow: hidden; clip-path: inset(0 round 6px); }
 .clipboard-image-trigger img { transition: transform 140ms ease-out; }
-.clipboard-image-trigger:hover img { transform: scale(1.01); }
+:where(:root:not([data-window-moving=true])) .clipboard-image-trigger:hover img { transform: scale(1.01); }
 .clipboard-image-trigger:active img { transform: scale(.99); }
 .clipboard-image-trigger:focus-visible { outline: 2px solid var(--history-accent, hsl(var(--ring))); outline-offset: -2px; }
 .clipboard-detail .clipboard-files { margin: 0; gap: 10px; }
@@ -156,7 +156,8 @@
 .clipboard-detail-metadata time { display: none; }
 .clipboard-detail button.clipboard-file { padding: 4px 6px; border-radius: 6px; transition: background-color 120ms ease-out; }
 .clipboard-detail button.clipboard-file:not(:disabled) { cursor: pointer; }
-.clipboard-detail button.clipboard-file:is(:hover, :focus-visible):not(:disabled) { background: hsl(var(--foreground) / .11); }
+:where(:root:not([data-window-moving=true])) .clipboard-detail button.clipboard-file:hover:not(:disabled),
+.clipboard-detail button.clipboard-file:focus-visible:not(:disabled) { background: hsl(var(--foreground) / .11); }
 .clipboard-detail button.clipboard-file:active:not(:disabled) { background: hsl(var(--foreground) / .17); }
 
 .clipboard-quick-paste-hint { display: inline-grid; place-items: center; background: hsl(var(--foreground)); color: hsl(var(--background)); border-radius: 3px; font-size: 10px; line-height: 1; font-weight: 700; }
@@ -179,7 +180,7 @@
 .clipboard-smart-image-trigger { cursor: zoom-in; }
 .clipboard-smart-image-trigger:focus-visible { outline: 2px solid var(--history-accent, hsl(var(--ring))); outline-offset: 2px; }
 .clipboard-smart-image-img { display: block; max-width: 100%; max-height: 220px; width: auto; height: auto; object-fit: contain; pointer-events: none; transition: transform 140ms ease-out; }
-.clipboard-smart-image-trigger:hover .clipboard-smart-image-img { transform: scale(1.02); }
+:where(:root:not([data-window-moving=true])) .clipboard-smart-image-trigger:hover .clipboard-smart-image-img { transform: scale(1.02); }
 .clipboard-smart-image-trigger:active .clipboard-smart-image-img { transform: scale(.99); }
 .clipboard-smart-image-error { padding: 16px 8px; text-align: center; font-size: 12px; color: var(--history-secondary); }
 @media (prefers-reduced-motion: reduce) { .clipboard-image-trigger img, .clipboard-smart-image-img { transition: none; transform: none !important; } }
@@ -187,13 +188,15 @@
 .clipboard-palette-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(52px, 1fr)); gap: 6px; min-width: 0; }
 .clipboard-palette-swatch { display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; padding: 3px; border-radius: 8px; background: transparent; color: var(--history-secondary); transition: background-color 120ms ease-out, color 120ms ease-out; }
 .clipboard-palette-swatch:not(:disabled) { cursor: pointer; }
-.clipboard-palette-swatch:is(:hover, :focus-visible):not(:disabled) { background: hsl(var(--foreground) / .11); color: var(--history-label); }
+:where(:root:not([data-window-moving=true])) .clipboard-palette-swatch:hover:not(:disabled),
+.clipboard-palette-swatch:focus-visible:not(:disabled) { background: hsl(var(--foreground) / .11); color: var(--history-label); }
 .clipboard-palette-swatch:active:not(:disabled) { background: hsl(var(--foreground) / .17); }
 .clipboard-palette-swatch:disabled { opacity: .45; }
 .clipboard-palette-swatch.record-copied,
 .clipboard-palette-swatch.record-copied:is(:hover, :focus-visible):not(:disabled) { background: transparent; color: var(--record-success-color); }
 .clipboard-palette-chip { position: relative; display: flex; align-items: center; justify-content: center; height: 24px; border-radius: 6px; background: var(--swatch-color); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .16); transition: transform 120ms ease-out, box-shadow 120ms ease-out; }
-.clipboard-palette-swatch:is(:hover, :focus-visible):not(:disabled) .clipboard-palette-chip { transform: translateY(-1px); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .32), 0 2px 6px rgb(0 0 0 / .16); }
+:where(:root:not([data-window-moving=true])) .clipboard-palette-swatch:hover:not(:disabled) .clipboard-palette-chip,
+.clipboard-palette-swatch:focus-visible:not(:disabled) .clipboard-palette-chip { transform: translateY(-1px); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .32), 0 2px 6px rgb(0 0 0 / .16); }
 .clipboard-palette-swatch.record-copied .clipboard-palette-chip { box-shadow: inset 0 0 0 1.5px var(--record-success-color); }
 .clipboard-palette-check { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 999px; background: transparent; color: var(--record-success-color); }
 .clipboard-palette-check > svg { width: 14px; height: 14px; stroke-width: 2; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .45)); }
@@ -238,7 +241,7 @@
 .clipboard-smart-code { margin: 0; padding: 8px 10px; border-radius: 7px; background: hsl(var(--foreground) / .05); font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--history-label); user-select: text; -webkit-user-select: text; }
 .clipboard-smart-icon-button, .clipboard-smart-icon-button[aria-pressed=true] { background: transparent; color: var(--history-label); }
 .clipboard-smart-icon-button:not(:disabled) { cursor: pointer; }
-.clipboard-smart-icon-button:hover:not(:disabled) { background: hsl(var(--foreground) / .11); color: var(--history-label); }
+:where(:root:not([data-window-moving=true])) .clipboard-smart-icon-button:hover:not(:disabled) { background: hsl(var(--foreground) / .11); color: var(--history-label); }
 .clipboard-smart-icon-button:active:not(:disabled) { background: hsl(var(--foreground) / .17); color: var(--history-label); }
 .clipboard-smart-icon-button:disabled { opacity: .4; }
 
@@ -251,5 +254,5 @@
 .clipboard-translate-result .translation-status.with-results { padding: 10px 0 0; justify-content: flex-start; text-align: left; }
 .clipboard-detail[data-translate-view=true] :is(.result-error, .translation-status) button { transition: background-color 120ms ease-out; }
 .clipboard-detail[data-translate-view=true] :is(.result-error, .translation-status) button:not(:disabled) { cursor: pointer; }
-.clipboard-detail[data-translate-view=true] :is(.result-error, .translation-status) button:hover:not(:disabled) { background: hsl(var(--foreground) / .13); }
+:where(:root:not([data-window-moving=true])) .clipboard-detail[data-translate-view=true] :is(.result-error, .translation-status) button:hover:not(:disabled) { background: hsl(var(--foreground) / .13); }
 .clipboard-detail[data-translate-view=true] :is(.result-error, .translation-status) button:active:not(:disabled) { background: hsl(var(--foreground) / .19); }

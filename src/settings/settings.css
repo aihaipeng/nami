@@ -18,7 +18,7 @@
 .settings-sidebar nav button { display: flex; align-items: center; gap: 9px; min-height: 35px; padding: 5px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: start; font: inherit; }
 .settings-sidebar nav button[aria-current=page] { background: hsl(var(--primary) / .14); font-weight: 600; }
 .settings-sidebar nav button[aria-current=page] svg { color: hsl(var(--primary)); }
-.settings-sidebar nav button:not([aria-current]):hover { background: hsl(var(--foreground) / .055); }
+:where(:root:not([data-window-moving=true])) .settings-sidebar nav button:not([aria-current]):hover { background: hsl(var(--foreground) / .055); }
 .settings-sidebar nav svg { width: 16px; height: 16px; }
 .settings-content { flex: 1; min-width: 0; overflow: auto; scrollbar-gutter: stable; padding: 24px 26px; background: rgb(var(--settings-page) / .92); }
 .settings-page { max-width: 640px; margin-inline: auto; }
@@ -43,7 +43,7 @@
 
 .settings-shell :is(.settings-action, .settings-dropdown, .settings-text-input, .settings-recorder, .settings-clear) { min-height: 28px; border: 1px solid transparent; border-radius: 8px; color: inherit; font: inherit; }
 .settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder, .settings-clear) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 3px 9px; background: transparent; }
-.settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder):not(:disabled, [aria-disabled=true]):hover { background: hsl(var(--foreground) / .075); border-color: var(--settings-stroke); }
+:where(:root:not([data-window-moving=true])) .settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder):not(:disabled, [aria-disabled=true]):hover { background: hsl(var(--foreground) / .075); border-color: var(--settings-stroke); }
 .settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder):not(:disabled, [aria-disabled=true]):active { background: hsl(var(--foreground) / .12); border-color: hsl(var(--foreground) / .18); }
 .settings-shell :is(.settings-dropdown[aria-expanded=true], .settings-recorder[aria-pressed=true]) { background: hsl(var(--primary) / .10); }
 .settings-shell input:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
@@ -79,7 +79,7 @@
 .settings-shortcut-name > .settings-field-content { flex: 0 1 auto; }
 .settings-shell .settings-shortcut-tip { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: hsl(var(--foreground) / .35); cursor: pointer; }
 .settings-shell .settings-shortcut-tip:focus-visible { background: hsl(var(--primary) / .17); color: hsl(var(--foreground)); }
-.settings-shell .settings-shortcut-tip:hover, .settings-shell .settings-shortcut-tip:active, .settings-shell .settings-shortcut-tip[aria-expanded=true] { background: transparent; border-color: transparent; color: hsl(var(--foreground)); }
+:where(:root:not([data-window-moving=true])) .settings-shell .settings-shortcut-tip:hover, .settings-shell .settings-shortcut-tip:active, .settings-shell .settings-shortcut-tip[aria-expanded=true] { background: transparent; border-color: transparent; color: hsl(var(--foreground)); }
 .settings-shell .settings-shortcut-tip[data-conflict=true], .settings-shell .settings-shortcut-tip[data-conflict=true]:hover { color: hsl(var(--destructive)); }
 .settings-shortcut-tip svg { width: 13.5px; height: 13.5px; }
 .settings-shortcut-row .settings-badge { grid-column: 2 / -1; justify-self: end; max-width: none; }
@@ -92,7 +92,7 @@
 .settings-shell .hotkey-group .settings-recorder-wrap:has(.settings-clear) .settings-recorder { padding-inline: 5px 26px; }
 .settings-shell :is(.settings-clear, .clipboard-icon-button) { color: var(--settings-muted-icon); }
 .settings-shell .settings-clear { position: absolute; inset-inline-end: 3px; top: 50%; translate: 0 -50%; width: 22px; min-height: 22px; padding: 0; opacity: 0; pointer-events: none; }
-.settings-recorder-wrap:is(:hover, [data-recording]) .settings-clear, .settings-clear:focus-visible { opacity: 1; pointer-events: auto; }
+:where(:root:not([data-window-moving=true])) .settings-recorder-wrap:hover .settings-clear, .settings-recorder-wrap[data-recording] .settings-clear, .settings-clear:focus-visible { opacity: 1; pointer-events: auto; }
 .settings-shell .settings-clear:focus-visible { outline: 2px solid hsl(var(--ring)); }
 .settings-clear svg { width: 11px; height: 11px; }
 
@@ -132,9 +132,9 @@
 .clipboard-ignore-add[aria-expanded=true] svg { transform: rotate(45deg); }
 .clipboard-ignore-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; }
 .clipboard-ignore-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; padding: 2px 3px 2px 8px; border: 1px solid hsl(var(--foreground) / .08); border-radius: 8px; background: hsl(var(--foreground) / .05); }
-.clipboard-ignore-chip:hover { background: hsl(var(--foreground) / .075); border-color: hsl(var(--foreground) / .12); }
+:where(:root:not([data-window-moving=true])) .clipboard-ignore-chip:hover { background: hsl(var(--foreground) / .075); border-color: hsl(var(--foreground) / .12); }
 .settings-shell .clipboard-chip-remove { flex: none; width: 20px; min-width: 20px; height: 20px; min-height: 20px; padding: 0; border: 0; border-radius: 5px; }
-.settings-shell .clipboard-chip-remove:not(:disabled, [aria-disabled=true]):hover { background: hsl(var(--foreground) / .11); color: hsl(var(--foreground)); border-color: transparent; }
+:where(:root:not([data-window-moving=true])) .settings-shell .clipboard-chip-remove:not(:disabled, [aria-disabled=true]):hover { background: hsl(var(--foreground) / .11); color: hsl(var(--foreground)); border-color: transparent; }
 .clipboard-chip-remove svg { width: 11px; height: 11px; }
 .settings-shell .clipboard-ignore-chip .clipboard-tip-trigger { width: 20px; height: 20px; min-height: 20px; }
 .clipboard-ignore-chip .clipboard-tip-trigger svg { width: 12px; height: 12px; }

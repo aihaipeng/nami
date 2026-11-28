@@ -7,6 +7,7 @@ import type { ViewProps } from '../App';
 import type { ClipboardResult } from '../shared/contracts';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
+import { isWindowHoverSuppressed, subscribeWindowMove } from '../shared/windowMoveGuard';
 import { RecordToolbar } from '../shared/RecordToolbar';
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
 import { useRecordBrowser } from '../shared/useRecordBrowser';
@@ -38,7 +39,7 @@ function isQuickPasteModifier(event: KeyboardEvent) {
 
 interface ClipboardRowHandlers {
   onFocusRow: (id: string) => void;
-  onMouseEnterRow: (record: ClipboardRecord) => void;
+  onMouseEnterRow: (event: ReactMouseEvent<HTMLElement>, record: ClipboardRecord) => void;
   onPointerEnterRow: (event: ReactPointerEvent<HTMLElement>) => void;
   onMouseDownRow: (id: string) => void;
   onMouseMoveRow: (event: ReactMouseEvent<HTMLElement>, record: ClipboardRecord) => void;
@@ -115,7 +116,7 @@ const ClipboardRow = memo(function ClipboardRow({
     data-keyboard-current={keyboardCurrent || undefined}
     onFocus={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) handlersRef.current.onFocusRow(record.id); }}
     data-note-revealed={record.title ? revealed : undefined}
-    onMouseEnter={() => handlersRef.current.onMouseEnterRow(record)}
+    onMouseEnter={(event) => handlersRef.current.onMouseEnterRow(event, record)}
     onPointerEnter={(event) => handlersRef.current.onPointerEnterRow(event)}
     onMouseDown={() => handlersRef.current.onMouseDownRow(record.id)}
     onMouseMove={(event) => handlersRef.current.onMouseMoveRow(event, record)}
@@ -332,8 +333,20 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       suppressedHoverRow.current = null;
       setPointerOutside(true);
     };
+    const unsubscribeMove = subscribeWindowMove((moving) => {
+      if (moving) markOutside();
+    });
     window.addEventListener('blur', markOutside);
-    return () => window.removeEventListener('blur', markOutside);
+    window.addEventListener('nami:window-moving', markOutside);
+    window.addEventListener('nami:window-moved', markOutside);
+    window.addEventListener('nami:window-resized', markOutside);
+    return () => {
+      unsubscribeMove();
+      window.removeEventListener('blur', markOutside);
+      window.removeEventListener('nami:window-moving', markOutside);
+      window.removeEventListener('nami:window-moved', markOutside);
+      window.removeEventListener('nami:window-resized', markOutside);
+    };
   }, [active, cancelHoverPreview]);
   useEffect(() => { cancelHoverPreview(); }, [hoverPreviewEnabled, hoverPreviewDelayMs, snapshot.window.recordsSession, cancelHoverPreview]);
   useEffect(() => {
@@ -863,6 +876,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, [native, active]);
 
   function pointerEnteredRow(event: ReactPointerEvent<HTMLElement>) {
+    if (isWindowHoverSuppressed(event.nativeEvent) || event.buttons !== 0) return;
     const focused = document.activeElement?.closest('.clipboard-panel .history-row');
     if (!focused || focused === event.currentTarget) setPointerOutside(false);
   }
@@ -881,15 +895,15 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const rowHandlersRef = useRef<ClipboardRowHandlers>(null!);
   rowHandlersRef.current = {
     onFocusRow: (id) => { setSelected(id); previewRecord(id); },
-    onMouseEnterRow: (record) => {
-      if (record.title && active && !editorBlocked && !menuOpen && !pendingDelete && clipboard.displayReady && visibleIds.has(record.id)) {
+    onMouseEnterRow: (event, record) => {
+      if (!isWindowHoverSuppressed(event.nativeEvent) && event.buttons === 0 && record.title && active && !editorBlocked && !menuOpen && !pendingDelete && clipboard.displayReady && visibleIds.has(record.id)) {
         setRevealed(record.id);
       }
     },
     onPointerEnterRow: pointerEnteredRow,
     onMouseDownRow: (id) => { cancelHoverPreview(); suppressedHoverRow.current = id; },
     onMouseMoveRow: (event, record) => {
-      if (!active || editorBlocked || menuOpen || !clipboard.displayReady || !visibleIds.has(record.id)) return;
+      if (isWindowHoverSuppressed(event.nativeEvent) || !active || editorBlocked || menuOpen || !clipboard.displayReady || !visibleIds.has(record.id)) return;
       const overActions = event.target instanceof Element && Boolean(event.target.closest('.history-row-actions'));
       if (targetOnMouseMove(event, () => {
         if (detailLocked) return;

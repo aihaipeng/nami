@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { CircleAlert } from 'lucide-react';
 import { FloatingPanel } from '../shared/FloatingPanel';
+import { isWindowHoverSuppressed } from '../shared/windowMoveGuard';
 
 export function SettingHintTip({ label, text, conflict, className = '', width = 420 }: {
   label: string; text: string; conflict?: boolean; className?: string; width?: number;
@@ -19,7 +20,7 @@ export function SettingHintTip({ label, text, conflict, className = '', width = 
   return <>
     <button ref={trigger} type="button" className={className ? `settings-shortcut-tip ${className}` : 'settings-shortcut-tip'}
       data-conflict={conflict || undefined} aria-label={label} aria-describedby={open ? id : undefined} aria-expanded={open}
-      onMouseEnter={() => setHoverOpen(true)}
+      onMouseEnter={(event) => { if (!isWindowHoverSuppressed(event.nativeEvent) && event.buttons === 0) setHoverOpen(true); }}
       onMouseLeave={close}
       onClick={(event) => {
         event.currentTarget.focus({ preventScroll: true });
