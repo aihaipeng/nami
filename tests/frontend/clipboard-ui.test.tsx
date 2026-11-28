@@ -4121,4 +4121,91 @@ describe('clipboard open target', () => {
     await user.click(rowButton);
     await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(1));
   });
+
+  it('suppresses hover state, tooltips, and row action reveal while dragging or moving the clipboard window and recovers on real pointer motion', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      records = [
+        { id: 'first', kind: 'text', text: 'First row', title: 'Noted row', date: '2026-11-16T10:00:00Z', isFavorite: false, isPinned: false },
+        { id: 'second', kind: 'text', text: 'Second row', date: '2026-11-16T09:00:00Z', isFavorite: false, isPinned: false },
+      ];
+      await mount('clipboard');
+      await waitFor(() => expect(listRows()).toHaveLength(2));
+
+      const panel = document.querySelector<HTMLElement>('.clipboard-panel')!;
+      const dragStrip = panel.querySelector<HTMLElement>('.drag-strip')!;
+      const wordmark = panel.querySelector<HTMLElement>('.history-wordmark')!;
+      const pinButton = screen.getByRole('button', { name: 'Pin records' });
+      const favButton = screen.getByRole('button', { name: 'Favorite clipboard records' });
+      const firstRow = row('first');
+      const rowTranslateButton = within(firstRow).getByRole('button', { name: 'Translate' });
+
+      // Normal hover opens tooltip cleanly before dragging.
+      fireEvent.mouseOver(pinButton);
+      expect(screen.getByRole('tooltip').textContent).toBe('Pin window');
+
+      // 1) Pressing a drag region activates windowMoving synchronously (closing the drag.js async IPC gap).
+      fireEvent.pointerDown(dragStrip, { button: 0, detail: 1 });
+      fireEvent.mouseDown(dragStrip, { button: 0, detail: 1 });
+      expect(document.documentElement.dataset.windowMoving).toBe('true');
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      expect(panel.hasAttribute('data-pointer-outside')).toBe(true);
+
+      // Mouse-dragged hover events (buttons=1) sweeping across toolbar / row / footer buttons must not show tooltips or reveal row actions.
+      fireEvent.pointerOver(pinButton, { buttons: 1 });
+      fireEvent.mouseOver(pinButton, { buttons: 1 });
+      expect(screen.queryByRole('tooltip')).toBeNull();
+
+      fireEvent.pointerEnter(firstRow, { buttons: 1 });
+      fireEvent.mouseEnter(firstRow, { buttons: 1 });
+      fireEvent.pointerOver(rowTranslateButton, { buttons: 1 });
+      fireEvent.mouseOver(rowTranslateButton, { buttons: 1 });
+      expect(panel.hasAttribute('data-pointer-outside')).toBe(true);
+      expect(firstRow.getAttribute('data-note-revealed')).toBe('false');
+      expect(screen.queryByRole('tooltip')).toBeNull();
+
+      // 2) Window moves via performWindowDragWithEvent: followed immediately by WebKit's synthetic pointerover/mouseover (buttons=0, no pointermove).
+      fireEvent(window, new Event('nami:window-moving'));
+      fireEvent(window, new Event('nami:window-moved'));
+      fireEvent.pointerOver(favButton, { buttons: 0 });
+      fireEvent.mouseOver(favButton, { buttons: 0 });
+      expect(document.documentElement.dataset.windowMoving).toBe('true');
+      expect(screen.queryByRole('tooltip')).toBeNull();
+
+      // Even after the settle window passes without pointermove, CSS data-window-moving stays set to mask WebKit's stuck :hover.
+      await act(async () => { vi.advanceTimersByTime(150); });
+      expect(document.documentElement.dataset.windowMoving).toBe('true');
+
+      // 3) Real unpressed pointermove immediately unlocks CSS :hover and restores tooltips cleanly.
+      fireEvent.pointerMove(pinButton, { buttons: 0, clientX: 180, clientY: 20 });
+      expect(document.documentElement.dataset.windowMoving).toBeUndefined();
+      expect(screen.getByRole('tooltip').textContent).toBe('Pin window');
+
+      // 3b) Unpressed mousemove arriving shortly after programmatic resize (e.g. opening detail pane) must unlock immediately instead of being swallowed.
+      fireEvent(window, new Event('nami:window-resized'));
+      expect(document.documentElement.dataset.windowMoving).toBe('true');
+      expect(panel.hasAttribute('data-pointer-outside')).toBe(true);
+      await act(async () => { vi.advanceTimersByTime(20); });
+      fireEvent.mouseMove(firstRow, { buttons: 0, clientX: 140, clientY: 120 });
+      expect(document.documentElement.dataset.windowMoving).toBeUndefined();
+      expect(panel.hasAttribute('data-pointer-outside')).toBe(false);
+
+      // 4) Clicking a drag region without moving the window clears windowMoving on release.
+      fireEvent.pointerDown(wordmark, { button: 0, detail: 1 });
+      fireEvent.mouseDown(wordmark, { button: 0, detail: 1 });
+      expect(document.documentElement.dataset.windowMoving).toBe('true');
+      fireEvent.pointerUp(wordmark, { button: 0 });
+      fireEvent.mouseUp(wordmark, { button: 0 });
+      expect(document.documentElement.dataset.windowMoving).toBeUndefined();
+
+      // 5) Clicking a button immediately after window motion still works at 0ms latency and exits windowMoving.
+      fireEvent(window, new Event('nami:window-moved'));
+      expect(document.documentElement.dataset.windowMoving).toBe('true');
+      fireEvent.pointerDown(pinButton, { button: 0 });
+      fireEvent.mouseDown(pinButton, { button: 0 });
+      expect(document.documentElement.dataset.windowMoving).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

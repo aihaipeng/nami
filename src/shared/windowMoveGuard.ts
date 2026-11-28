@@ -1,0 +1,195 @@
+const DRAG_REGION_ATTR = 'data-tauri-drag-region';
+export const WINDOW_MOVE_SETTLE_MS = 90;
+
+const CLICKABLE_TAGS = new Set([
+  'A',
+  'BUTTON',
+  'INPUT',
+  'SELECT',
+  'TEXTAREA',
+  'LABEL',
+  'SUMMARY',
+]);
+
+const INTERACTIVE_ROLES = new Set([
+  'button',
+  'link',
+  'menuitem',
+  'tab',
+  'checkbox',
+  'radio',
+  'switch',
+  'option',
+]);
+
+type WindowMoveListener = (moving: boolean, target: EventTarget | null) => void;
+
+const listeners = new Set<WindowMoveListener>();
+let active = false;
+let dragPress = false;
+let lastMoveAt = 0;
+let installedCount = 0;
+let teardownListeners: (() => void) | null = null;
+
+function isClickableElement(element: HTMLElement): boolean {
+  const role = element.getAttribute('role');
+  return CLICKABLE_TAGS.has(element.tagName)
+    || (element.hasAttribute('contenteditable') && element.getAttribute('contenteditable') !== 'false')
+    || (element.hasAttribute('tabindex') && element.getAttribute('tabindex') !== '-1')
+    || (role !== null && INTERACTIVE_ROLES.has(role));
+}
+
+export function isDragRegionEvent(event: Event): boolean {
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  const chain: EventTarget[] = path.length > 0
+    ? path
+    : (() => {
+      const nodes: EventTarget[] = [];
+      let current = event.target as Node | null;
+      while (current) {
+        nodes.push(current);
+        current = current.parentNode;
+      }
+      return nodes;
+    })();
+  const firstElement = chain.find((node): node is HTMLElement => node instanceof HTMLElement) ?? null;
+  for (const node of chain) {
+    if (!(node instanceof HTMLElement)) continue;
+    const attr = node.getAttribute(DRAG_REGION_ATTR);
+    if (isClickableElement(node) && attr === null) return false;
+    if (attr === null) continue;
+    if (attr === 'false') return false;
+    if (attr === 'deep') return true;
+    if (attr === '' || attr === 'true') return node === firstElement;
+  }
+  return false;
+}
+
+function syncAttribute() {
+  if (typeof document === 'undefined') return;
+  if (active) document.documentElement.dataset.windowMoving = 'true';
+  else delete document.documentElement.dataset.windowMoving;
+}
+
+function enterMoving(moved: boolean) {
+  lastMoveAt = performance.now();
+  const changed = !active;
+  dragPress = !moved;
+  active = true;
+  syncAttribute();
+  if (changed || moved) {
+    listeners.forEach((listener) => listener(true, null));
+  }
+}
+
+function leaveMoving(target: EventTarget | null) {
+  dragPress = false;
+  if (!active) return;
+  active = false;
+  syncAttribute();
+  listeners.forEach((listener) => listener(false, target));
+}
+
+export function isWindowMoving(): boolean {
+  return active;
+}
+
+export function isWindowHoverSuppressed(event?: Event): boolean {
+  if (event instanceof MouseEvent && event.buttons !== 0) return true;
+  if (dragPress) return true;
+  return active && (performance.now() - lastMoveAt) < WINDOW_MOVE_SETTLE_MS;
+}
+
+export function subscribeWindowMove(listener: WindowMoveListener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function resetWindowMoveGuard() {
+  active = false;
+  dragPress = false;
+  lastMoveAt = 0;
+  syncAttribute();
+}
+
+export function installWindowMoveGuard(): () => void {
+  installedCount += 1;
+  if (installedCount === 1) {
+    const onWindowMotion = () => {
+      enterMoving(true);
+    };
+
+    const onDown = (event: MouseEvent) => {
+      if (event.button === 0 && event.detail <= 2 && isDragRegionEvent(event)) {
+        enterMoving(false);
+      } else {
+        leaveMoving(null);
+      }
+    };
+
+    const onClick = (event: MouseEvent) => {
+      if (!isDragRegionEvent(event)) {
+        leaveMoving(null);
+      }
+    };
+
+    const onUp = () => {
+      if (dragPress) {
+        leaveMoving(null);
+      }
+    };
+
+    const onMove = (event: MouseEvent) => {
+      if (!active && !dragPress) return;
+      if (typeof PointerEvent !== 'undefined' && event instanceof PointerEvent && event.pointerType === 'touch') return;
+      if (event.buttons !== 0) {
+        lastMoveAt = performance.now();
+        return;
+      }
+      leaveMoving(event.target);
+    };
+
+    const onBlur = () => {
+      dragPress = false;
+    };
+
+    window.addEventListener('nami:window-moving', onWindowMotion);
+    window.addEventListener('nami:window-moved', onWindowMotion);
+    window.addEventListener('nami:window-resized', onWindowMotion);
+    window.addEventListener('resize', onWindowMotion);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('pointerup', onUp, true);
+    document.addEventListener('mouseup', onUp, true);
+    document.addEventListener('pointermove', onMove, true);
+    document.addEventListener('mousemove', onMove, true);
+
+    teardownListeners = () => {
+      window.removeEventListener('nami:window-moving', onWindowMotion);
+      window.removeEventListener('nami:window-moved', onWindowMotion);
+      window.removeEventListener('nami:window-resized', onWindowMotion);
+      window.removeEventListener('resize', onWindowMotion);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('pointerup', onUp, true);
+      document.removeEventListener('mouseup', onUp, true);
+      document.removeEventListener('pointermove', onMove, true);
+      document.removeEventListener('mousemove', onMove, true);
+    };
+  }
+
+  return () => {
+    installedCount = Math.max(0, installedCount - 1);
+    if (installedCount === 0) {
+      teardownListeners?.();
+      teardownListeners = null;
+      resetWindowMoveGuard();
+    }
+  };
+}

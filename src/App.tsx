@@ -1,4 +1,5 @@
 import { editsText, listenForModifierTaps, matchesBinding } from './shared/shortcuts';
+import { installWindowMoveGuard } from './shared/windowMoveGuard';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -34,6 +35,7 @@ export default function App() {
   const t = translator(snapshot.locale);
 
   useEffect(listenForModifierTaps, []);
+  useEffect(installWindowMoveGuard, []);
 
   useEffect(() => {
     if (!native) return;
@@ -53,6 +55,7 @@ export default function App() {
     async function connect() {
       for (const subscribe of [
         () => getCurrentWindow().onMoved(() => window.dispatchEvent(new Event('nami:window-moved'))),
+        () => getCurrentWindow().onResized(() => window.dispatchEvent(new Event('nami:window-resized'))),
         () => listen<AppSnapshot['translationEngine']>('translation_engine_changed', ({ payload }) => {
           latestEngine = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, translationEngine: payload, translationPreferences: { ...current.translationPreferences, engine: payload } }));

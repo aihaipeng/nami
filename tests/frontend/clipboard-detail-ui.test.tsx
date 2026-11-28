@@ -2430,3 +2430,60 @@ it('refreshes a scrolled left clipboard list immediately when pinning or unpinni
   expect(calls('clipboard_query')).toHaveLength(queriesBeforeCapture);
   expect(row('bg-copy')).toBeNull();
 });
+
+it('suppresses detail toolbar and smart-card hover tooltips during window drag, cross-webview move, and divider resize until real pointer motion', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    first().text = 'https://example.com/path?utm_source=test&q=1';
+    await open();
+    const detailPane = pane();
+    const toolbar = detailPane.querySelector<HTMLElement>('.clipboard-detail-toolbar')!;
+    const pinButton = await within(detailPane).findByRole('button', { name: 'Pin record' });
+    const urlCopyButton = await within(detailPane).findByRole('button', { name: 'Copy Clean URL' });
+
+    // Hovering normally shows detail tooltips.
+    fireEvent.mouseOver(pinButton);
+    expect(screen.getByRole('tooltip').textContent).toBe('Pin record');
+
+    // Pressing the detail toolbar drag region clears and suppresses tooltips immediately.
+    fireEvent.pointerDown(toolbar, { button: 0, detail: 1 });
+    fireEvent.mouseDown(toolbar, { button: 0, detail: 1 });
+    expect(document.documentElement.dataset.windowMoving).toBe('true');
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // Dragging across detail toolbar or smart-card copy buttons must not pop bubbles.
+    fireEvent.pointerOver(pinButton, { buttons: 1 });
+    fireEvent.mouseOver(pinButton, { buttons: 1 });
+    fireEvent.pointerOver(urlCopyButton, { buttons: 1 });
+    fireEvent.mouseOver(urlCopyButton, { buttons: 1 });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // Cross-webview drag (left pane dragged -> detail webview only receives nami:window-moving / nami:window-moved / nami:window-resized)
+    // followed by WebKit's synthetic pointerover/mouseover (buttons=0, no pointermove) stays suppressed.
+    fireEvent(window, new Event('nami:window-moving'));
+    fireEvent(window, new Event('nami:window-moved'));
+    fireEvent(window, new Event('nami:window-resized'));
+    fireEvent.pointerOver(urlCopyButton, { buttons: 0 });
+    fireEvent.mouseOver(urlCopyButton, { buttons: 0 });
+    expect(document.documentElement.dataset.windowMoving).toBe('true');
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // Pressed pointermove (dragging) keeps windowMoving active and tooltips suppressed.
+    fireEvent.pointerMove(urlCopyButton, { buttons: 1, clientX: 240, clientY: 160 });
+    fireEvent.pointerOver(urlCopyButton, { buttons: 1 });
+    expect(document.documentElement.dataset.windowMoving).toBe('true');
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // Without real unpressed pointermove, CSS data-window-moving remains set even after the synthetic-over settle window.
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(document.documentElement.dataset.windowMoving).toBe('true');
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // A real unpressed pointermove unlocks CSS :hover immediately and restores tooltips cleanly.
+    fireEvent.pointerMove(urlCopyButton, { buttons: 0, clientX: 242, clientY: 160 });
+    expect(document.documentElement.dataset.windowMoving).toBeUndefined();
+    expect(screen.getByRole('tooltip').textContent).toBe('Copy');
+  } finally {
+    vi.useRealTimers();
+  }
+});

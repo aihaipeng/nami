@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { initialSnapshot, type AppSnapshot, type TranslationOutput, type TranslationPreferences, type TranslationScope, type WindowState } from '../../src/shared/contracts';
 import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, sameClipboardBinding, sharedRecordActions, type ClipboardRecordAction } from '../../src/shared/clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, translationWindowActions, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
+import { resetWindowMoveGuard } from '../../src/shared/windowMoveGuard';
 
 const bridge = vi.hoisted(() => ({
   label: 'translation',
@@ -13,6 +14,7 @@ const bridge = vi.hoisted(() => ({
   invoke: vi.fn(),
   listen: vi.fn(),
   moved: vi.fn(),
+  resized: vi.fn(),
 }));
 
 export { bridge };
@@ -20,7 +22,7 @@ export { bridge };
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: bridge.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: bridge.listen }));
 vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ label: bridge.label }) }));
-vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'translation', onMoved: bridge.moved }) }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'translation', onMoved: bridge.moved, onResized: bridge.resized }) }));
 
 import App from '../../src/App';
 
@@ -69,6 +71,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   cleanup();
+  resetWindowMoveGuard();
   delete document.documentElement.dataset.appearance;
   bridge.label = 'translation';
   bridge.snapshot = structuredClone(initialSnapshot);
@@ -370,10 +373,11 @@ beforeEach(() => {
     return () => listeners.delete(callback);
   });
   bridge.moved.mockReset().mockResolvedValue(() => {});
+  bridge.resized.mockReset().mockResolvedValue(() => {});
   scrollTo.mockClear(); scrollIntoView.mockClear(); setPointerCapture.mockClear(); releasePointerCapture.mockClear();
 });
 
-afterEach(() => { cleanup(); frames.clear(); });
+afterEach(() => { cleanup(); resetWindowMoveGuard(); frames.clear(); });
 
 function deliver(name: string, payload: unknown) {
   bridge.listeners.get(name)?.forEach((callback) => callback({ payload }));

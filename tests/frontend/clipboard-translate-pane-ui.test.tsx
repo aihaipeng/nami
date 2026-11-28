@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount, windowState } from './harness';
 import type { ClipboardDetailData } from '../../src/clipboard/ClipboardDetail';
 
@@ -1167,5 +1167,49 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
     expect(translateView().querySelector('[data-action="speak"]')).toBeNull();
     expect(calls('speech_supported_languages')).toHaveLength(0);
+  });
+
+  it('suppresses translate toolbar tab and action tooltips during window drag/move until real pointer motion', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await mount('translation');
+      await waitFor(() => expect(listRow('first')).toBeTruthy());
+      fireEvent.click(within(listRow('first')).getByRole('button', { name: 'Translate' }));
+      await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+
+      const pane = translateView();
+      const toolbar = pane.querySelector<HTMLElement>('.clipboard-detail-toolbar')!;
+      const sourceTab = pane.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
+      const copyBtn = within(pane).getByRole('button', { name: 'Copy primary translation' });
+
+      fireEvent.mouseOver(sourceTab);
+      expect(screen.getByRole('tooltip').textContent).toBe('Auto-Detect · English');
+
+      fireEvent.pointerDown(toolbar, { button: 0, detail: 1 });
+      fireEvent.mouseDown(toolbar, { button: 0, detail: 1 });
+      fireEvent(window, new Event('nami:window-moved'));
+      expect(document.documentElement.dataset.windowMoving).toBe('true');
+      expect(screen.queryByRole('tooltip')).toBeNull();
+
+      // Synthetic hover immediately after nami:window-moved on tabs or action icons must not re-open tooltips.
+      fireEvent.pointerOver(sourceTab, { buttons: 0 });
+      fireEvent.mouseOver(sourceTab, { buttons: 0 });
+      fireEvent.pointerOver(copyBtn, { buttons: 0 });
+      fireEvent.mouseOver(copyBtn, { buttons: 0 });
+      expect(screen.queryByRole('tooltip')).toBeNull();
+
+      // After the settle window, CSS data-window-moving stays set until real pointermove while post-settle hover recovers.
+      await act(async () => { vi.advanceTimersByTime(100); });
+      expect(document.documentElement.dataset.windowMoving).toBe('true');
+      fireEvent.mouseOver(sourceTab, { buttons: 0 });
+      expect(screen.getByRole('tooltip').textContent).toBe('Auto-Detect · English');
+
+      // Real unpressed pointermove clears data-window-moving and tracks the hovered button.
+      fireEvent.pointerMove(copyBtn, { buttons: 0, clientX: 300, clientY: 20 });
+      expect(document.documentElement.dataset.windowMoving).toBeUndefined();
+      expect(screen.getByRole('tooltip').textContent).toBe('Copy primary translation');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
