@@ -2,7 +2,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { bridge, calls, emit, mount } from './harness';
+import { bridge, calls, emit, mount, windowState } from './harness';
 import type { TranslationOutput } from '../../src/shared/contracts';
 
 const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
@@ -305,5 +305,62 @@ describe('translation reliability', () => {
     await mount(); submit('Synthetic failure');
     await waitFor(() => expect(screen.getAllByRole('alert')[0].textContent).toContain('timed out'));
     expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+
+  it('skips idle translation_cancel on typing, cancels in-flight translation on hide without leaking ActivityBeam, ignores hidden preference broadcasts, and guards rapid target switches', async () => {
+    const pending = deferred();
+    const invoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run' ? pending.promise : invoke(name, args));
+    await mount();
+
+    // T5: Typing while idle does not spam translation_cancel IPC.
+    const cancelsIdle = calls('translation_cancel').length;
+    fireEvent.change(source(), { target: { value: 'Typing idle text' } });
+    fireEvent.change(source(), { target: { value: 'Typing idle text 2' } });
+    expect(calls('translation_cancel')).toHaveLength(cancelsIdle);
+
+    // T3: Leaving standalone visible cancels in-flight translation and keeps ClipboardDetail ActivityBeam clear.
+    submit('Slow standalone request');
+    await waitFor(() => expect(screen.getByRole('progressbar')).toBeTruthy());
+    const cancelsBeforeHide = calls('translation_cancel').length;
+    await windowState({ standaloneTranslationVisible: false, clipboardVisible: true, clipboardDetailVisible: true, clipboardExtent: 360, rightExtent: 480 });
+    await waitFor(() => expect(calls('translation_cancel').length).toBeGreaterThan(cancelsBeforeHide));
+    expect(screen.queryByRole('progressbar')).toBeNull();
+
+    // T2: Preference broadcast while hidden updates state without translating or calling translation_columns_set.
+    const runsWhileHidden = calls('translation_run').length;
+    const colsWhileHidden = calls('translation_columns_set').length;
+    await emit('translation_preferences_changed', { ...bridge.snapshot.translationPreferences, primaryLanguage: 'ja', secondaryLanguage: 'none' });
+    expect(calls('translation_run')).toHaveLength(runsWhileHidden);
+    expect(calls('translation_columns_set')).toHaveLength(colsWhileHidden);
+    await act(async () => pending.resolve(result('Slow standalone request')));
+
+    // Reopen standalone translation and verify T9: delayed broadcast for earlier local change does not revert newer selection.
+    await windowState({ standaloneTranslationVisible: true, clipboardVisible: false, clipboardDetailVisible: false, clipboardExtent: 0, rightExtent: 920 });
+    let finishFirstPref!: () => void;
+    let prefCalls = 0;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_preferences_set') {
+        prefCalls += 1;
+        if (prefCalls === 1) {
+          return new Promise<void>((resolve) => {
+            finishFirstPref = () => {
+              void invoke(name, args);
+              resolve();
+            };
+          });
+        }
+      }
+      return invoke(name, args);
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Primary language: Japanese' }));
+    await user.click(screen.getByRole('option', { name: 'German' }));
+    await user.click(screen.getByRole('button', { name: 'Primary language: German' }));
+    await user.click(screen.getByRole('option', { name: 'French' }));
+    const runsAfterFrench = calls('translation_run').length;
+    await act(async () => { finishFirstPref(); });
+    expect(screen.getByRole('button', { name: 'Primary language: French' })).toBeTruthy();
+    expect(calls('translation_run')).toHaveLength(runsAfterFrench);
   });
 });

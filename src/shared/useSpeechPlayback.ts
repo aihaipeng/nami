@@ -13,6 +13,8 @@ export function isSpeakableLanguage(code: string | null | undefined): code is st
   return lower !== 'auto' && lower !== 'mul' && lower !== 'und' && lower !== 'none';
 }
 
+const VOICE_FOCUS_REFRESH_MS = 30_000;
+
 export function useSpeechPlayback({
   native,
   enabled,
@@ -27,6 +29,7 @@ export function useSpeechPlayback({
   const speechGeneration = useRef(0);
   const speechPending = useRef(false);
   const speakingRef = useRef(false);
+  const blurredAt = useRef<number | null>(null);
 
   speakingRef.current = speechState.speaking || speechPending.current;
 
@@ -57,14 +60,27 @@ export function useSpeechPlayback({
     let disposed = false;
     const remove = listen<SpeechState>('speech_state_changed', ({ payload }) => {
       if (disposed) return;
-      if (!payload.speaking) speechPending.current = false;
+      if (!payload.speaking) {
+        ++speechGeneration.current;
+        speechPending.current = false;
+        speakingRef.current = false;
+      }
       setSpeechState(payload);
     });
-    const refreshVoices = () => setVoiceRefreshSeq((seq) => seq + 1);
-    window.addEventListener('focus', refreshVoices);
+    const onBlur = () => { blurredAt.current = Date.now(); };
+    const onFocus = () => {
+      const awaySince = blurredAt.current;
+      blurredAt.current = null;
+      if (awaySince !== null && Date.now() - awaySince >= VOICE_FOCUS_REFRESH_MS) {
+        setVoiceRefreshSeq((seq) => seq + 1);
+      }
+    };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
     return () => {
       disposed = true;
-      window.removeEventListener('focus', refreshVoices);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       void remove.then((unlisten) => unlisten()).catch(() => {});
     };
   }, [native, enabled, active]);
@@ -98,11 +114,14 @@ export function useSpeechPlayback({
         speechPending.current = false;
         setSpeechState(next);
       }
-    } catch {
+    } catch (error) {
       if (speechGeneration.current === generation) {
         speechPending.current = false;
         speakingRef.current = false;
         setSpeechState(IDLE_SPEECH);
+      }
+      if (String(error).includes('speech_unavailable')) {
+        setVoiceRefreshSeq((seq) => seq + 1);
       }
     }
   }, [native, enabled]);

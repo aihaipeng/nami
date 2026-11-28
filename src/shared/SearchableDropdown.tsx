@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { FloatingPanel, restorePanelFocus } from './FloatingPanel';
-import { matchesLanguage } from './languages';
+import { normalizeSearchText } from './languages';
 import type { Translate } from './i18n';
 
 export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, description, valueLabel, iconTrigger, triggerTitle }: {
@@ -15,8 +15,16 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
   const list = useRef<HTMLDivElement>(null);
   const id = useId();
   const options = items;
-  const visible = options.filter((option) => matchesLanguage(option.code, option.name, query));
-  const current = visible.findIndex((option) => option.code === active);
+  const indexed = useMemo(() => open
+    ? options.map((option) => ({ option, name: normalizeSearchText(option.name), code: normalizeSearchText(option.code) }))
+    : [], [open, options]);
+  const visible = useMemo(() => {
+    if (!open) return [];
+    const term = normalizeSearchText(query.trim());
+    if (!term) return options;
+    return indexed.filter((entry) => entry.name.includes(term) || entry.code.includes(term)).map((entry) => entry.option);
+  }, [open, query, options, indexed]);
+  const current = open ? visible.findIndex((option) => option.code === active) : -1;
   const selected = valueLabel ?? options.find((option) => option.code === value)?.name ?? value;
 
   useEffect(() => {
@@ -45,9 +53,12 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
       {searchable && <label className="language-search"><Search aria-hidden="true" /><input role="combobox" aria-label={t('searchLanguage')}
         aria-expanded="true" aria-controls={id} aria-activedescendant={current >= 0 ? `${id}-${current}` : undefined}
         placeholder={t('searchPlaceholder')} value={query} onChange={(event) => {
-          const query = event.target.value;
-          setQuery(query);
-          const matches = options.filter((option) => matchesLanguage(option.code, option.name, query));
+          const nextQuery = event.target.value;
+          setQuery(nextQuery);
+          const term = normalizeSearchText(nextQuery.trim());
+          const matches = term
+            ? indexed.filter((entry) => entry.name.includes(term) || entry.code.includes(term)).map((entry) => entry.option)
+            : options;
           setActive(matches.find((option) => option.code === value)?.code ?? matches[0]?.code ?? '');
         }} onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey) return;
@@ -61,7 +72,7 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
           }
         }} /></label>}
       <div ref={list} id={id} role="listbox" aria-label={label} className="language-options" onKeyDown={(event) => {
-        if (searchable || event.nativeEvent.isComposing) return;
+        if (searchable || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
           const index = Math.max(0, Math.min(visible.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));

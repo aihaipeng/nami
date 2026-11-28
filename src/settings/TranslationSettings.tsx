@@ -69,7 +69,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
 }
 
 function SettingsChoice({ label, hint, value, items, open, onOpenChange, onChange, t, searchable = true, menuWidth = 200, valueLabel, unavailableLabel }: {
-  label: string; hint?: string; value: string; items: { code: string; name: string }[]; open: boolean; onOpenChange: (open: boolean) => void; onChange: (value: string) => void; t: Translate; searchable?: boolean; menuWidth?: number; valueLabel?: string; unavailableLabel?: string;
+  label: string; hint?: string; value: string; items: readonly { code: string; name: string }[]; open: boolean; onOpenChange: (open: boolean) => void; onChange: (value: string) => void; t: Translate; searchable?: boolean; menuWidth?: number; valueLabel?: string; unavailableLabel?: string;
 }) {
   return <div className="settings-field">
     {hint ? <div className="settings-shortcut-name">

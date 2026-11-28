@@ -584,33 +584,41 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       return;
     }
     if (pending.revealActions) setPointerOutside(false);
+    let targetRecord = first;
     if (pending.scrollToFirst && list.current) {
       list.current.scrollTo({ top: 0 });
+    } else if (!pending.scrollToFirst && list.current && list.current.scrollTop > 0) {
+      const scrollTop = list.current.scrollTop;
+      const mountedRows = [...list.current.querySelectorAll<HTMLElement>('.history-row:not([hidden])')];
+      const visibleRow = mountedRows.find((el) => el.offsetTop + el.offsetHeight > scrollTop) ?? mountedRows[0];
+      const visibleId = visibleRow?.dataset.recordId;
+      const visibleMatch = visibleId ? records.find((record) => record.id === visibleId) : undefined;
+      if (visibleMatch) targetRecord = visibleMatch;
     }
-    setSelected(first.id);
-    const container = first.isPinned ? pinnedList.current : list.current;
-    const button = rowRefs.current.get(first.id)
+    setSelected(targetRecord.id);
+    const container = targetRecord.isPinned ? pinnedList.current : list.current;
+    const button = rowRefs.current.get(targetRecord.id)
       ?? [...(container?.querySelectorAll<HTMLElement>('.history-row:not([hidden])') ?? [])]
-        .find((row) => row.dataset.recordId === first.id)
+        .find((row) => row.dataset.recordId === targetRecord.id)
         ?.querySelector<HTMLButtonElement>('.history-row-select');
     if (button) {
       const alreadyFocused = document.activeElement === button;
       pendingFocus.current = null;
       button.focus({ preventScroll: !pending.scrollToFirst });
-      if (pending.syncDetail && snapshot.window.clipboardDetailVisible && snapshot.window.clipboardDetailId !== first.id
+      if (pending.syncDetail && snapshot.window.clipboardDetailVisible && snapshot.window.clipboardDetailId !== targetRecord.id
         && (alreadyFocused || snapshot.window.recordsBrowsing === false)) {
-        previewRecord(first.id, true);
+        previewRecord(targetRecord.id, true);
       }
       return;
     }
-    if (pending.syncDetail && snapshot.window.clipboardDetailVisible && snapshot.window.clipboardDetailId !== first.id) {
-      previewRecord(first.id, true);
+    if (pending.syncDetail && snapshot.window.clipboardDetailVisible && snapshot.window.clipboardDetailId !== targetRecord.id) {
+      previewRecord(targetRecord.id, true);
     }
-    if (listHandle.current?.scrollToId(first.id, 'instant')) {
-      pendingFocus.current = first.id;
+    if (pending.scrollToFirst && listHandle.current?.scrollToId(targetRecord.id, 'instant')) {
+      pendingFocus.current = targetRecord.id;
       return;
     }
-    pendingFocus.current = first.id;
+    pendingFocus.current = pending.scrollToFirst ? targetRecord.id : null;
   });
   useLayoutEffect(() => {
     const pending = refocus.current;

@@ -18,8 +18,18 @@ const names = new Map<string, string>([...catalog.apple.map(({ code, name }) => 
 export type TranslationEngine = keyof typeof catalog;
 export type LanguageSide = 'source' | 'target';
 
+const providerLanguageCache = new Map<string, readonly { code: string; name: string }[]>();
+
 export function providerLanguages(engine: TranslationEngine, side: LanguageSide) {
-  return catalog[engine].filter((language) => language[side]).map(({ code, name }) => ({ code, name: engine === 'apple' ? name : languageName(code) }));
+  const key = `${engine}:${side}`;
+  let cached = providerLanguageCache.get(key);
+  if (!cached) {
+    cached = catalog[engine]
+      .filter((language) => language[side])
+      .map(({ code, name }) => ({ code, name: engine === 'apple' ? name : languageName(code) }));
+    providerLanguageCache.set(key, cached);
+  }
+  return cached;
 }
 
 export function languageName(code: string, t?: Translate) {
@@ -37,8 +47,20 @@ export function supportsTranslation(engine: TranslationEngine, source: string, t
   return supportsLanguage(engine, 'source', source) && targets.every((target) => supportsLanguage(engine, 'target', target));
 }
 
+const normalizedCache = new Map<string, string>();
+
+export function normalizeSearchText(value: string) {
+  let normalized = normalizedCache.get(value);
+  if (normalized === undefined) {
+    normalized = value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    if (normalizedCache.size < 2048) normalizedCache.set(value, normalized);
+  }
+  return normalized;
+}
+
 export function matchesLanguage(code: string, name: string, query: string) {
-  const normalize = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const term = normalize(query.trim());
-  return normalize(name).includes(term) || normalize(code).includes(term);
+  const trimmed = query.trim();
+  if (!trimmed) return true;
+  const term = normalizeSearchText(trimmed);
+  return normalizeSearchText(name).includes(term) || normalizeSearchText(code).includes(term);
 }
