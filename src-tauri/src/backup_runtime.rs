@@ -112,46 +112,46 @@ pub async fn backup_export(
         return Ok(None);
     };
 
+    let _task_guard = crate::StorageTaskGuard::new(&app);
     let resolved_dest = validate_export_destination(&app_data, &destination)?;
     let staging = database::TempFileGuard(std::env::temp_dir().join(format!(
         "nami-backup-staging-{}.namibak",
         uuid::Uuid::new_v4().simple()
     )));
 
-    let state = app.state::<AppState>();
-    let _clipboard_lock = state.clipboard_writes.lock().await;
-
+    // Hold clipboard_writes and the database lock ONLY for the SQLite VACUUM INTO snapshot.
+    // Image streaming, PBKDF2/AES encryption, and disk publish all run lock-free afterwards.
     let staging_for_db = staging.0.clone();
-    let mut summary = clipboard_runtime::database(&app, move |db| {
-        db.export_backup(&image_root, &staging_for_db)
-    })
-    .await?;
+    {
+        let state = app.state::<AppState>();
+        let _clipboard_lock = state.clipboard_writes.lock().await;
+        clipboard_runtime::database(&app, move |db| db.snapshot_for_backup(&staging_for_db))
+            .await?;
+    }
 
     let staging_for_publish = staging.0.clone();
-    let encrypted_size =
-        tauri::async_runtime::spawn_blocking(move || -> Result<Option<u64>, String> {
-            if let Some(password) = password {
-                let encrypted_staging = database::TempFileGuard(std::env::temp_dir().join(
-                    format!("nami-backup-enc-{}.namibak", uuid::Uuid::new_v4().simple()),
-                ));
-                let size = database::encrypt_backup_file(
-                    &staging_for_publish,
-                    &encrypted_staging.0,
-                    &password,
-                )?;
-                atomic_publish_file(&encrypted_staging.0, &resolved_dest)?;
-                Ok(Some(size))
-            } else {
-                atomic_publish_file(&staging_for_publish, &resolved_dest)?;
-                Ok(None)
-            }
-        })
-        .await
-        .map_err(|_| "storage_worker")??;
+    let summary = tauri::async_runtime::spawn_blocking(move || -> Result<BackupSummary, String> {
+        let mut summary = database::finalize_backup_snapshot(&staging_for_publish, &image_root)?;
+        if let Some(password) = password {
+            let encrypted_staging = database::TempFileGuard(std::env::temp_dir().join(format!(
+                "nami-backup-enc-{}.namibak",
+                uuid::Uuid::new_v4().simple()
+            )));
+            let size = database::encrypt_backup_file(
+                &staging_for_publish,
+                &encrypted_staging.0,
+                &password,
+            )?;
+            atomic_publish_file(&encrypted_staging.0, &resolved_dest)?;
+            summary.file_size = size;
+        } else {
+            atomic_publish_file(&staging_for_publish, &resolved_dest)?;
+        }
+        Ok(summary)
+    })
+    .await
+    .map_err(|_| "storage_worker")??;
 
-    if let Some(size) = encrypted_size {
-        summary.file_size = size;
-    }
     Ok(Some(summary))
 }
 
@@ -323,22 +323,31 @@ pub async fn backup_import_apply(
         return Err("backup_changed".into());
     }
 
+    let _task_guard = crate::StorageTaskGuard::new(&app);
     let image_root = clipboard_runtime::image_root(&app)?;
+    let import_path = pending.path.clone();
+    let image_root_for_prepare = image_root.clone();
+
+    // Run PBKDF2/AES decryption, PRAGMA quick_check, and image restoration completely outside
+    // clipboard_writes, shortcut_writes, and the live SQLite mutex.
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        database::prepare_backup_import(
+            &import_path,
+            &image_root_for_prepare,
+            password.as_deref().map(String::as_str),
+        )
+    })
+    .await
+    .map_err(|_| "storage_worker")??;
+
     let state = app.state::<AppState>();
     let _clipboard_lock = state.clipboard_writes.lock().await;
     let _shortcut_lock = state.shortcut_writes.lock().await;
 
-    let import_path = pending.path.clone();
-    let image_root_for_import = image_root.clone();
     let primary_modifier = platform::capabilities().primary_modifier;
 
     let (report, reloaded_prefs) = clipboard_runtime::database(&app, move |db| {
-        let report = db.import_backup_with_password(
-            &import_path,
-            &image_root_for_import,
-            mode,
-            password.as_deref().map(String::as_str),
-        )?;
+        let report = db.commit_prepared_backup_import(prepared, mode)?;
         let reloaded = if mode == BackupImportMode::Replace {
             let ui_locale = parse_ui_locale(db.preference("ui_locale")?.as_deref());
             let appearance = AppearanceMode::parse(db.preference("appearance")?.as_deref());
@@ -405,11 +414,8 @@ pub async fn backup_import_apply(
     {
         let capture_active = capture && platform::capabilities().clipboard_write;
         let controls = clipboard_options.controls();
-        let binding_payload = serde_json::json!({
-            "binding": clipboard_shortcut.binding,
-            "enabled": clipboard_shortcut.enabled,
-            "shortcutErrors": Vec::<String>::new(),
-        });
+        let restored_binding = clipboard_shortcut.binding.clone();
+        let restored_enabled = clipboard_shortcut.enabled;
         *state.locale.lock().unwrap() = ui_locale.clone();
         *state.appearance.lock().unwrap() = appearance;
         *state.window_position_mode.lock().unwrap() = window_position_mode;
@@ -421,6 +427,9 @@ pub async fn backup_import_apply(
         state
             .clipboard_enabled
             .store(capture_active, Ordering::SeqCst);
+        state.verified_image_cache.clear();
+        crate::media::remove_file_thumbs(&app);
+        state.cleanup_schedule_notify.notify_one();
 
         let sync_app = app.clone();
         let _ = on_main(&app, move |_| {
@@ -430,6 +439,12 @@ pub async fn backup_import_apply(
             crate::windows::sync_settings_title(&sync_app);
         })
         .await;
+
+        let binding_payload = serde_json::json!({
+            "binding": restored_binding,
+            "enabled": restored_enabled,
+            "shortcutErrors": state.shortcut_errors.lock().unwrap().clone(),
+        });
 
         for label in ["translation", "clipboard", "settings"] {
             if let Some(view) = app.get_webview(label) {

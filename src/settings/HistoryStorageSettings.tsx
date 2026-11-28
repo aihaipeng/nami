@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
@@ -17,6 +17,11 @@ import { BackupSettings } from './BackupSettings';
 import { SettingsDialog } from './SettingsDialog';
 import { SettingHintTip } from './SettingHintTip';
 import { errorCode } from './ShortcutCapture';
+import {
+  type CleanupBusyKind,
+  useStorageTaskSnapshot,
+  useStorageTaskStore,
+} from './storageTaskState';
 
 type Policy = {
   limit: number;
@@ -90,11 +95,14 @@ export function HistoryStorageSettings({
   activity?: (delta: 1 | -1) => void;
 }) {
   const id = useId();
+  const storageTasks = useStorageTaskStore();
+  const taskState = useStorageTaskSnapshot(storageTasks);
+  const locationBusy = taskState.locationBusy;
+  const locationFeedback = taskState.locationFeedback;
+  const busy = taskState.cleanupBusy !== null;
   const [storage, setStorage] = useState<Storage>();
   const [storageError, setStorageError] = useState(false);
   const [location, setLocation] = useState<StorageLocationInfo>();
-  const [locationBusy, setLocationBusy] = useState<'openData' | 'changeData' | 'resetData' | 'openLog' | null>(null);
-  const [locationFeedback, setLocationFeedback] = useState<{ key: MessageKey; error?: boolean }>();
   const [toast, setToast] = useState<{ id: number; text: string; error?: boolean }>();
   const [storageVersion, setStorageVersion] = useState(0);
   const [limitDraft, setLimitDraft] = useState<string | null>(null);
@@ -104,11 +112,13 @@ export function HistoryStorageSettings({
   const [draftRevision, setDraftRevision] = useState(0);
   const [cleanup, setCleanup] = useState<(Preview & { policy: Policy | null })>();
   const [mask, setMask] = useState(0);
-  const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ message: MessageKey; error?: boolean }>();
   const pending = useRef(false);
   const mounted = useRef(false);
   const toastSequence = useRef(0);
+  const storageRequestSeq = useRef(0);
+  const latestStorageEventSeq = useRef(0);
+  const latestStorageEvent = useRef<{ bytes: number; breakdown?: StorageBreakdown } | null>(null);
   const policyAutoSaveTimer = useRef<number | null>(null);
   const manualCleanupButton = useRef<HTMLButtonElement>(null);
   const clickingManualCleanup = useRef(false);
@@ -119,23 +129,27 @@ export function HistoryStorageSettings({
   const currentStorageMb = storage?.maxStorageMb ?? 0;
   const currentInterval = storage?.autoCleanupIntervalHours ?? 1;
 
-  const parsedLimit = Number(limitDraft);
-  const limitValid = limitDraft !== null && /^\d+$/.test(limitDraft) && parsedLimit >= 0 && parsedLimit <= 1_000_000;
+  const trimmedLimit = limitDraft?.trim() ?? null;
+  const parsedLimit = Number(trimmedLimit);
+  const limitValid = trimmedLimit !== null && /^\d+$/.test(trimmedLimit) && parsedLimit >= 0 && parsedLimit <= 1_000_000;
   const limitInvalid = limitDraft !== null && !limitValid;
   const canSaveLimit = limitValid && parsedLimit !== currentLimit;
 
-  const parsedAge = Number(ageDraft);
-  const ageValid = ageDraft !== null && /^\d+$/.test(ageDraft) && parsedAge >= 0 && parsedAge <= 3650;
+  const trimmedAge = ageDraft?.trim() ?? null;
+  const parsedAge = Number(trimmedAge);
+  const ageValid = trimmedAge !== null && /^\d+$/.test(trimmedAge) && parsedAge >= 0 && parsedAge <= 3650;
   const ageInvalid = ageDraft !== null && !ageValid;
   const canSaveAge = ageValid && parsedAge !== currentAge;
 
-  const parsedStorageMb = Number(storageLimitDraft);
-  const storageMbValid = storageLimitDraft !== null && /^\d+$/.test(storageLimitDraft) && parsedStorageMb >= 0 && parsedStorageMb <= MAX_STORAGE_MB;
+  const trimmedStorageMb = storageLimitDraft?.trim() ?? null;
+  const parsedStorageMb = Number(trimmedStorageMb);
+  const storageMbValid = trimmedStorageMb !== null && /^\d+$/.test(trimmedStorageMb) && parsedStorageMb >= 0 && parsedStorageMb <= MAX_STORAGE_MB;
   const storageMbInvalid = storageLimitDraft !== null && !storageMbValid;
   const canSaveStorageMb = storageMbValid && parsedStorageMb !== currentStorageMb;
 
-  const parsedInterval = Number(intervalDraft);
-  const intervalValid = intervalDraft !== null && /^\d+$/.test(intervalDraft) && parsedInterval >= 0 && parsedInterval <= 720;
+  const trimmedInterval = intervalDraft?.trim() ?? null;
+  const parsedInterval = Number(trimmedInterval);
+  const intervalValid = trimmedInterval !== null && /^\d+$/.test(trimmedInterval) && parsedInterval >= 0 && parsedInterval <= 720;
   const intervalInvalid = intervalDraft !== null && !intervalValid;
   const canSaveInterval = intervalValid && parsedInterval !== currentInterval;
 
@@ -175,17 +189,20 @@ export function HistoryStorageSettings({
   useEffect(() => {
     if (!available) return;
     let current = true;
+    const requestSeq = ++storageRequestSeq.current;
+    const eventSeqAtStart = latestStorageEventSeq.current;
     void invoke<Storage>('records_storage_info').then(
       (value) => {
-        if (current && value) {
-          setStorage({
-            ...value,
-            autoCleanupIntervalHours: value.autoCleanupIntervalHours ?? 1,
-          });
-          setStorageError(false);
-        }
+        if (!current || !value || requestSeq !== storageRequestSeq.current) return;
+        const newerEvent = latestStorageEventSeq.current > eventSeqAtStart ? latestStorageEvent.current : null;
+        setStorage({
+          ...value,
+          ...(newerEvent ? { bytes: newerEvent.bytes, ...(newerEvent.breakdown ? { breakdown: newerEvent.breakdown } : {}) } : {}),
+          autoCleanupIntervalHours: value.autoCleanupIntervalHours ?? 1,
+        });
+        setStorageError(false);
       },
-      () => { if (current) setStorageError(true); },
+      () => { if (current && requestSeq === storageRequestSeq.current) setStorageError(true); },
     );
     return () => { current = false; };
   }, [available, storageVersion]);
@@ -206,15 +223,16 @@ export function HistoryStorageSettings({
     let remove: (() => void) | undefined;
     void listen<StorageUpdatePayload>('records_storage_changed', ({ payload }) => {
       if (disposed) return;
-      if (typeof payload === 'number') {
-        setStorage((previous) => previous && { ...previous, bytes: payload });
-      } else {
-        setStorage((previous) => previous && {
-          ...previous,
-          bytes: payload.bytes,
-          ...(payload.breakdown ? { breakdown: payload.breakdown } : {}),
-        });
-      }
+      const update = typeof payload === 'number'
+        ? { bytes: payload }
+        : { bytes: payload.bytes, ...(payload.breakdown ? { breakdown: payload.breakdown } : {}) };
+      latestStorageEventSeq.current += 1;
+      latestStorageEvent.current = update;
+      setStorage((previous) => previous && {
+        ...previous,
+        bytes: update.bytes,
+        ...(update.breakdown ? { breakdown: update.breakdown } : {}),
+      });
     }).then((unlisten) => { if (disposed) unlisten(); else remove = unlisten; }).catch(() => {});
     return () => { disposed = true; remove?.(); };
   }, [available]);
@@ -232,17 +250,22 @@ export function HistoryStorageSettings({
     };
   }
 
-  async function perform(action: () => Promise<void>) {
-    if (pending.current) return;
+  async function perform(kind: CleanupBusyKind, action: () => Promise<void>) {
+    if (pending.current || storageTasks.getSnapshot().cleanupBusy !== null) return;
     pending.current = true;
-    setBusy(true);
-    setFeedback(undefined);
+    storageTasks.setCleanupBusy(kind);
+    if (mounted.current) setFeedback(undefined);
     try { await action(); }
     catch (error) {
       const stale = errorCode(error) === 'clipboard_cleanup_changed';
-      setFeedback({ message: stale ? 'clipboardCleanupChanged' : 'clipboardCleanupFailed', error: true });
-      if (stale) reload();
-    } finally { pending.current = false; setBusy(false); }
+      if (mounted.current) {
+        setFeedback({ message: stale ? 'clipboardCleanupChanged' : 'clipboardCleanupFailed', error: true });
+        if (stale) reload();
+      }
+    } finally {
+      pending.current = false;
+      storageTasks.setCleanupBusy(null);
+    }
   }
 
   async function apply({ policy, token }: Preview & { policy: Policy | null }, selected?: number) {
@@ -283,12 +306,13 @@ export function HistoryStorageSettings({
   function preview(policy: Policy | null): Promise<'ok' | 'blocked'> {
     clearPolicyAutoSave();
     if (!available || cleanup) return Promise.resolve('ok');
-    if (pending.current) return inFlightPolicy.current ?? Promise.resolve('ok');
+    if (pending.current || storageTasks.getSnapshot().cleanupBusy !== null) return inFlightPolicy.current ?? Promise.resolve('ok');
     let outcome: 'ok' | 'blocked' = 'ok';
-    const task = perform(async () => {
+    const task = perform('preview', async () => {
       const result = await invoke<Preview>('records_cleanup_preview', { policy });
       const candidate = { ...result, policy };
       if (policy && !candidate.count) {
+        storageTasks.setCleanupBusy('apply');
         await apply(candidate);
       } else if (mounted.current) {
         setMask(0);
@@ -364,80 +388,108 @@ export function HistoryStorageSettings({
   function confirm() {
     if (!cleanup || (!cleanup.policy && !mask)) return;
     const hadPolicy = Boolean(cleanup.policy);
-    void perform(async () => {
+    void perform('apply', async () => {
       try { await apply(cleanup, cleanup.policy ? undefined : mask); }
       finally {
-        setCleanup(undefined);
-        if (!hadPolicy && hasValidPolicyChange && !hasInvalidDraft) {
-          setDraftRevision((v) => v + 1);
+        if (mounted.current) {
+          setCleanup(undefined);
+          if (!hadPolicy && hasValidPolicyChange && !hasInvalidDraft) {
+            setDraftRevision((v) => v + 1);
+          }
         }
       }
     });
   }
 
   async function handleOpenDataDir() {
-    if (!locationsAvailable || locationBusy) return;
-    setLocationBusy('openData');
-    setLocationFeedback(undefined);
+    if (!locationsAvailable || storageTasks.getSnapshot().locationBusy !== null) return;
+    storageTasks.setLocationBusy('openData');
+    storageTasks.setLocationFeedback(undefined);
     try {
       await invoke('storage_open_data_dir');
     } catch {
-      if (mounted.current) setLocationFeedback({ key: 'storageOpenDirFailed', error: true });
+      storageTasks.setLocationFeedback({ key: 'storageOpenDirFailed', error: true });
     } finally {
-      if (mounted.current) setLocationBusy(null);
+      storageTasks.setLocationBusy(null);
     }
   }
 
   async function handleChangeDataDir() {
-    if (!locationsWritable || locationBusy) return;
-    setLocationBusy('changeData');
-    setLocationFeedback(undefined);
+    if (!locationsWritable || storageTasks.getSnapshot().locationBusy !== null) return;
+    storageTasks.setLocationBusy('changeData');
+    storageTasks.setLocationFeedback(undefined);
     activity?.(1);
     try {
       const updated = await invoke<StorageLocationInfo | null>('storage_data_dir_pick');
-      if (mounted.current && updated) {
-        setLocation(updated);
-        setLocationFeedback({ key: 'storageDirMigrated' });
-        reload();
+      if (updated) {
+        storageTasks.setLocationFeedback({ key: 'storageDirMigrated' });
+        if (mounted.current) {
+          setLocation(updated);
+          reload();
+        }
       }
     } catch (error) {
-      if (mounted.current) setLocationFeedback({ key: migrationErrorKey(error), error: true });
+      storageTasks.setLocationFeedback({ key: migrationErrorKey(error), error: true });
     } finally {
       activity?.(-1);
-      if (mounted.current) setLocationBusy(null);
+      storageTasks.setLocationBusy(null);
     }
   }
 
   async function handleResetDataDir() {
-    if (!locationsWritable || !location?.isCustomDataDir || locationBusy) return;
-    setLocationBusy('resetData');
-    setLocationFeedback(undefined);
+    if (!locationsWritable || !location?.isCustomDataDir || storageTasks.getSnapshot().locationBusy !== null) return;
+    storageTasks.setLocationBusy('resetData');
+    storageTasks.setLocationFeedback(undefined);
     activity?.(1);
     try {
       const updated = await invoke<StorageLocationInfo>('storage_data_dir_reset');
+      storageTasks.setLocationFeedback({ key: 'storageDirResetDone' });
       if (mounted.current) {
         setLocation(updated);
-        setLocationFeedback({ key: 'storageDirResetDone' });
         reload();
       }
     } catch (error) {
-      if (mounted.current) setLocationFeedback({ key: migrationErrorKey(error), error: true });
+      storageTasks.setLocationFeedback({ key: migrationErrorKey(error), error: true });
     } finally {
       activity?.(-1);
-      if (mounted.current) setLocationBusy(null);
+      storageTasks.setLocationBusy(null);
     }
   }
 
   async function handleOpenLogDir() {
-    if (!locationsAvailable || locationBusy) return;
-    setLocationBusy('openLog');
-    setLocationFeedback(undefined);
+    if (!locationsAvailable || storageTasks.getSnapshot().locationBusy !== null) return;
+    storageTasks.setLocationBusy('openLog');
+    storageTasks.setLocationFeedback(undefined);
     try {
       await invoke('storage_open_log_dir');
     } catch {
-      if (mounted.current) setLocationFeedback({ key: 'storageOpenDirFailed', error: true });
+      storageTasks.setLocationFeedback({ key: 'storageOpenDirFailed', error: true });
     } finally {
-      if (mounted.current) setLocationBusy(null);
+      storageTasks.setLocationBusy(null);
+    }
+  }
+
+  function stepPolicyInput(
+    event: KeyboardEvent<HTMLInputElement>,
+    valid: boolean,
+    parsed: number,
+    current: number,
+    max: number,
+    setDraft: (value: string | null) => void,
+  ) {
+    if (event.key === 'Escape' && !busy) {
+      clearPolicyAutoSave();
+      setDraft(null);
+      setDraftRevision((v) => v + 1);
+      return;
+    }
+    if (!busy && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault();
+      const step = event.shiftKey ? 10 : 1;
+      const base = valid ? parsed : current;
+      const next = Math.min(max, Math.max(0, base + (event.key === 'ArrowUp' ? step : -step)));
+      setDraft(String(next));
+      setDraftRevision((v) => v + 1);
     }
   }
 
@@ -561,7 +613,7 @@ export function HistoryStorageSettings({
               value={ageDraft ?? String(currentAge)} readOnly={busy} aria-invalid={ageInvalid || undefined} aria-description={t('clipboardHistoryAgeHelp')}
               onChange={(event) => { setAgeDraft(event.target.value); setDraftRevision((v) => v + 1); }}
               onBlur={() => { if (ageDraft !== null && (!ageValid || parsedAge === currentAge)) { setAgeDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setAgeDraft(null); setDraftRevision((v) => v + 1); } }} />
+              onKeyDown={(event) => stepPolicyInput(event, ageValid, parsedAge, currentAge, 3650, setAgeDraft)} />
             <span className="settings-input-unit">{t('storageUnitDays')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
@@ -580,7 +632,7 @@ export function HistoryStorageSettings({
               value={limitDraft ?? String(currentLimit)} readOnly={busy} aria-invalid={limitInvalid || undefined} aria-description={t('clipboardHistoryLimitHelp')}
               onChange={(event) => { setLimitDraft(event.target.value); setDraftRevision((v) => v + 1); }}
               onBlur={() => { if (limitDraft !== null && (!limitValid || parsedLimit === currentLimit)) { setLimitDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setLimitDraft(null); setDraftRevision((v) => v + 1); } }} />
+              onKeyDown={(event) => stepPolicyInput(event, limitValid, parsedLimit, currentLimit, 1_000_000, setLimitDraft)} />
             <span className="settings-input-unit">{t('storageUnitItems')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
@@ -599,7 +651,7 @@ export function HistoryStorageSettings({
               value={storageLimitDraft ?? String(currentStorageMb)} readOnly={busy} aria-invalid={storageMbInvalid || undefined} aria-description={t('clipboardStorageLimitHelp')}
               onChange={(event) => { setStorageLimitDraft(event.target.value); setDraftRevision((v) => v + 1); }}
               onBlur={() => { if (storageLimitDraft !== null && (!storageMbValid || parsedStorageMb === currentStorageMb)) { setStorageLimitDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setStorageLimitDraft(null); setDraftRevision((v) => v + 1); } }} />
+              onKeyDown={(event) => stepPolicyInput(event, storageMbValid, parsedStorageMb, currentStorageMb, MAX_STORAGE_MB, setStorageLimitDraft)} />
             <span className="settings-input-unit">{t('storageUnitMb')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
@@ -618,7 +670,7 @@ export function HistoryStorageSettings({
               value={intervalDraft ?? String(currentInterval)} readOnly={busy} aria-invalid={intervalInvalid || undefined} aria-description={t('storageAutoCleanupIntervalHelp')}
               onChange={(event) => { setIntervalDraft(event.target.value); setDraftRevision((v) => v + 1); }}
               onBlur={() => { if (intervalDraft !== null && (!intervalValid || parsedInterval === currentInterval)) { setIntervalDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { clearPolicyAutoSave(); setIntervalDraft(null); setDraftRevision((v) => v + 1); } }} />
+              onKeyDown={(event) => stepPolicyInput(event, intervalValid, parsedInterval, currentInterval, 720, setIntervalDraft)} />
             <span className="settings-input-unit">{t('storageUnitHours')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>

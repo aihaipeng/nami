@@ -298,6 +298,7 @@ async fn perform_data_dir_migration(
     app: &AppHandle,
     target_dir: PathBuf,
 ) -> Result<StorageLocationInfo, String> {
+    let _task_guard = crate::StorageTaskGuard::new(app);
     let default_dir = default_data_dir(app)?;
     let source_dir = active_data_dir(app)?;
     let mut forbidden = Vec::new();

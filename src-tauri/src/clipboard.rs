@@ -228,7 +228,8 @@ impl HistoryPolicy {
     }
 
     pub fn max_storage_bytes(self) -> Option<u64> {
-        self.max_storage_mb.map(|mb| u64::from(mb) * 1024 * 1024)
+        // Decimal MB (10^6) matches HistoryStorageSettings and tray_menu::format_storage_size.
+        self.max_storage_mb.map(|mb| u64::from(mb) * 1_000_000)
     }
 
     pub fn from_store(value: Option<String>) -> Self {

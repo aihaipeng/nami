@@ -516,12 +516,144 @@ fn validate_and_restore_images(backup: &Connection, image_root: &Path) -> Result
     Ok(restored)
 }
 
+pub struct PreparedBackupImport {
+    _temp_file: Option<TempFileGuard>,
+    backup: Connection,
+    restored_images: usize,
+    source_map: HashMap<i64, String>,
+}
+
+pub fn finalize_backup_snapshot(
+    staging_path: &Path,
+    image_root: &Path,
+) -> Result<BackupSummary, String> {
+    let result = (|| -> Result<BackupSummary, String> {
+        let mut backup = Connection::open(staging_path).map_err(storage_error)?;
+        backup
+            .pragma_update(None, "journal_mode", "DELETE")
+            .map_err(storage_error)?;
+        backup
+            .pragma_update(None, "synchronous", "FULL")
+            .map_err(storage_error)?;
+        backup
+            .pragma_update(None, "foreign_keys", "ON")
+            .map_err(storage_error)?;
+
+        let referenced = collect_referenced_images(&backup)?;
+        let exported_at = chrono::Utc::now().to_rfc3339();
+        let clipboard_count: i64 = backup
+            .query_row("SELECT count(*) FROM clipboard_records", [], |row| {
+                row.get(0)
+            })
+            .map_err(storage_error)?;
+
+        let tx = backup
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        tx.execute_batch(
+            "DELETE FROM clipboard_pending_image_deletions;
+            CREATE TABLE _nami_backup_meta (
+                key TEXT PRIMARY KEY NOT NULL,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE _nami_backup_images (
+                image_path TEXT PRIMARY KEY NOT NULL,
+                sha256 TEXT NOT NULL,
+                data BLOB NOT NULL
+            );",
+        )
+        .map_err(storage_error)?;
+        let mut image_count = 0usize;
+        {
+            let mut insert_image = tx
+                .prepare(
+                    "INSERT INTO _nami_backup_images(image_path, sha256, data) VALUES(?1, ?2, ?3)",
+                )
+                .map_err(storage_error)?;
+            // Stream each image file directly into SQLite without holding all image blobs in memory.
+            for relative in referenced {
+                match clipboard::read_image(image_root, &relative) {
+                    Ok(bytes) => {
+                        let hash = clipboard::fingerprint("image", &bytes);
+                        insert_image
+                            .execute(params![relative, hash, bytes])
+                            .map_err(storage_error)?;
+                        image_count += 1;
+                    }
+                    Err(code) if code == "clipboard_image_missing" => continue,
+                    Err(code) => return Err(code),
+                }
+            }
+        }
+        let meta_entries = [
+            ("format_version", BACKUP_FORMAT_VERSION.to_owned()),
+            ("app_version", env!("CARGO_PKG_VERSION").to_owned()),
+            ("schema_version", VERSION.to_string()),
+            ("exported_at", exported_at.clone()),
+            ("clipboard_count", clipboard_count.to_string()),
+            ("image_count", image_count.to_string()),
+        ];
+        for (key, value) in meta_entries {
+            tx.execute(
+                "INSERT INTO _nami_backup_meta(key, value) VALUES(?1, ?2)",
+                params![key, value],
+            )
+            .map_err(storage_error)?;
+        }
+        tx.commit().map_err(storage_error)?;
+        drop(backup);
+
+        let file_size = std::fs::metadata(staging_path)
+            .map_err(|_| "backup_export_failed")?
+            .len();
+        Ok(BackupSummary {
+            exported_at,
+            clipboard_count: clipboard_count.max(0) as usize,
+            image_count,
+            file_size,
+        })
+    })();
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(staging_path);
+    }
+    result
+}
+
+pub fn prepare_backup_import(
+    backup_path: &Path,
+    image_root: &Path,
+    password: Option<&str>,
+) -> Result<PreparedBackupImport, String> {
+    let temp_file = if is_encrypted_backup(backup_path)? {
+        let password = password
+            .filter(|p| !p.is_empty())
+            .ok_or("backup_password_required")?;
+        let staging = TempFileGuard(std::env::temp_dir().join(format!(
+            "nami-backup-import-{}.sqlite3",
+            uuid::Uuid::new_v4().simple()
+        )));
+        decrypt_backup_file(backup_path, &staging.0, password)?;
+        Some(staging)
+    } else {
+        None
+    };
+    let effective_path = temp_file
+        .as_ref()
+        .map_or(backup_path, |guard| guard.0.as_path());
+    let (backup, _) = open_validated_backup(effective_path)?;
+    let restored_images = validate_and_restore_images(&backup, image_root)?;
+    let source_map = load_source_map(&backup)?;
+    Ok(PreparedBackupImport {
+        _temp_file: temp_file,
+        backup,
+        restored_images,
+        source_map,
+    })
+}
+
 impl HistoryDatabase {
-    pub fn export_backup(
-        &self,
-        image_root: &Path,
-        staging_path: &Path,
-    ) -> Result<BackupSummary, String> {
+    pub fn snapshot_for_backup(&self, staging_path: &Path) -> Result<(), String> {
         let staging_str = staging_path.to_str().ok_or("backup_export_failed")?;
         if staging_path.exists() {
             let _ = std::fs::remove_file(staging_path);
@@ -529,95 +661,16 @@ impl HistoryDatabase {
         self.connection
             .execute("VACUUM INTO ?1", params![staging_str])
             .map_err(storage_error)?;
+        Ok(())
+    }
 
-        let result = (|| -> Result<BackupSummary, String> {
-            let mut backup = Connection::open(staging_path).map_err(storage_error)?;
-            backup
-                .pragma_update(None, "journal_mode", "DELETE")
-                .map_err(storage_error)?;
-            backup
-                .pragma_update(None, "synchronous", "FULL")
-                .map_err(storage_error)?;
-            backup
-                .pragma_update(None, "foreign_keys", "ON")
-                .map_err(storage_error)?;
-
-            let referenced = collect_referenced_images(&backup)?;
-            let mut image_blobs: Vec<(String, String, Vec<u8>)> = Vec::new();
-            for relative in referenced {
-                match clipboard::read_image(image_root, &relative) {
-                    Ok(bytes) => {
-                        let hash = clipboard::fingerprint("image", &bytes);
-                        image_blobs.push((relative, hash, bytes));
-                    }
-                    Err(code) if code == "clipboard_image_missing" => continue,
-                    Err(code) => return Err(code),
-                }
-            }
-
-            let exported_at = chrono::Utc::now().to_rfc3339();
-            let clipboard_count: i64 = backup
-                .query_row("SELECT count(*) FROM clipboard_records", [], |row| {
-                    row.get(0)
-                })
-                .map_err(storage_error)?;
-
-            let tx = backup
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(storage_error)?;
-            tx.execute_batch(
-                "DELETE FROM clipboard_pending_image_deletions;
-                CREATE TABLE _nami_backup_meta (
-                    key TEXT PRIMARY KEY NOT NULL,
-                    value TEXT NOT NULL
-                );
-                CREATE TABLE _nami_backup_images (
-                    image_path TEXT PRIMARY KEY NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    data BLOB NOT NULL
-                );",
-            )
-            .map_err(storage_error)?;
-            for (path, sha256, data) in &image_blobs {
-                tx.execute(
-                    "INSERT INTO _nami_backup_images(image_path, sha256, data) VALUES(?1, ?2, ?3)",
-                    params![path, sha256, data],
-                )
-                .map_err(storage_error)?;
-            }
-            let meta_entries = [
-                ("format_version", BACKUP_FORMAT_VERSION.to_owned()),
-                ("app_version", env!("CARGO_PKG_VERSION").to_owned()),
-                ("schema_version", VERSION.to_string()),
-                ("exported_at", exported_at.clone()),
-                ("clipboard_count", clipboard_count.to_string()),
-                ("image_count", image_blobs.len().to_string()),
-            ];
-            for (key, value) in meta_entries {
-                tx.execute(
-                    "INSERT INTO _nami_backup_meta(key, value) VALUES(?1, ?2)",
-                    params![key, value],
-                )
-                .map_err(storage_error)?;
-            }
-            tx.commit().map_err(storage_error)?;
-            drop(backup);
-
-            let file_size = std::fs::metadata(staging_path)
-                .map_err(|_| "backup_export_failed")?
-                .len();
-            Ok(BackupSummary {
-                exported_at,
-                clipboard_count: clipboard_count.max(0) as usize,
-                image_count: image_blobs.len(),
-                file_size,
-            })
-        })();
-
-        if result.is_err() {
-            let _ = std::fs::remove_file(staging_path);
-        }
-        result
+    pub fn export_backup(
+        &self,
+        image_root: &Path,
+        staging_path: &Path,
+    ) -> Result<BackupSummary, String> {
+        self.snapshot_for_backup(staging_path)?;
+        finalize_backup_snapshot(staging_path, image_root)
     }
 
     pub fn import_backup_with_password(
@@ -627,19 +680,8 @@ impl HistoryDatabase {
         mode: BackupImportMode,
         password: Option<&str>,
     ) -> Result<BackupImportReport, String> {
-        if is_encrypted_backup(backup_path)? {
-            let password = password
-                .filter(|p| !p.is_empty())
-                .ok_or("backup_password_required")?;
-            let staging = TempFileGuard(std::env::temp_dir().join(format!(
-                "nami-backup-import-{}.sqlite3",
-                uuid::Uuid::new_v4().simple()
-            )));
-            decrypt_backup_file(backup_path, &staging.0, password)?;
-            self.import_backup(&staging.0, image_root, mode)
-        } else {
-            self.import_backup(backup_path, image_root, mode)
-        }
+        let prepared = prepare_backup_import(backup_path, image_root, password)?;
+        self.commit_prepared_backup_import(prepared, mode)
     }
 
     pub fn import_backup(
@@ -648,9 +690,21 @@ impl HistoryDatabase {
         image_root: &Path,
         mode: BackupImportMode,
     ) -> Result<BackupImportReport, String> {
-        let (backup, _) = open_validated_backup(backup_path)?;
-        let restored_images = validate_and_restore_images(&backup, image_root)?;
-        let source_map = load_source_map(&backup)?;
+        let prepared = prepare_backup_import(backup_path, image_root, None)?;
+        self.commit_prepared_backup_import(prepared, mode)
+    }
+
+    pub fn commit_prepared_backup_import(
+        &mut self,
+        prepared: PreparedBackupImport,
+        mode: BackupImportMode,
+    ) -> Result<BackupImportReport, String> {
+        let PreparedBackupImport {
+            _temp_file,
+            backup,
+            restored_images,
+            source_map,
+        } = prepared;
         let old_images = if mode == BackupImportMode::Replace {
             collect_referenced_images(&self.connection)?
         } else {
@@ -1329,6 +1383,54 @@ mod tests {
         );
 
         drop(src);
+        drop(dst);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn off_lock_backup_snapshot_and_prepared_import_round_trip() {
+        let root = std::env::temp_dir().join(format!("nami-offlock-bak-{}", uuid::Uuid::new_v4()));
+        let src_images = root.join("src_images");
+        let dst_images = root.join("dst_images");
+        std::fs::create_dir_all(&src_images).unwrap();
+        std::fs::create_dir_all(&dst_images).unwrap();
+
+        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        let png = sample_png();
+        let rel_img = clipboard::store_image(&src_images, &png, "png").unwrap();
+        src.clipboard_insert(&clip_text("offlock-1", "off-lock backup text"))
+            .unwrap();
+        src.clipboard_insert(&clip_image("offlock-img", &rel_img, &png))
+            .unwrap();
+        src.preference_set("appearance", "dark").unwrap();
+
+        let snapshot_path = root.join("staging.sqlite3");
+        src.snapshot_for_backup(&snapshot_path).unwrap();
+        drop(src);
+
+        let summary = finalize_backup_snapshot(&snapshot_path, &src_images).unwrap();
+        assert_eq!(summary.clipboard_count, 2);
+        assert_eq!(summary.image_count, 1);
+
+        let encrypted_path = root.join("encrypted.namibak");
+        encrypt_backup_file(&snapshot_path, &encrypted_path, "s4-offlock-pass").unwrap();
+
+        let prepared =
+            prepare_backup_import(&encrypted_path, &dst_images, Some("s4-offlock-pass")).unwrap();
+        assert_eq!(prepared.restored_images, 1);
+
+        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+        let report = dst
+            .commit_prepared_backup_import(prepared, BackupImportMode::Replace)
+            .unwrap();
+        assert_eq!(report.imported_clipboard, 2);
+        assert_eq!(report.restored_images, 1);
+        assert_eq!(clipboard::read_image(&dst_images, &rel_img).unwrap(), png);
+        assert_eq!(
+            dst.preference("appearance").unwrap().as_deref(),
+            Some("dark")
+        );
+
         drop(dst);
         let _ = std::fs::remove_dir_all(root);
     }

@@ -250,7 +250,7 @@ pub async fn translation_copy(
     .await
     {
         Ok(()) => {
-            crate::clipboard_preferences::enforce_history_locked(&app).await;
+            crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
             let _ = crate::clipboard_runtime::changed(&app);
         }
         Err(error) => eprintln!("Nami clipboard history after translation copy: {error}"),
@@ -2725,7 +2725,7 @@ pub async fn clipboard_text_copy(
     .await
     {
         Ok(()) => {
-            crate::clipboard_preferences::enforce_history_locked(&app).await;
+            crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
             let _ = crate::clipboard_runtime::changed(&app);
         }
         Err(error) => eprintln!("Nami clipboard history after detail copy: {error}"),
