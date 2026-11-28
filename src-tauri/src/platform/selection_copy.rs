@@ -29,8 +29,10 @@ unsafe fn snapshot(board: *mut AnyObject) -> Result<CopySnapshot, &'static str> 
     let initial = version(board);
     let objects: Option<Retained<AnyObject>> = msg_send![board, pasteboardItems];
     let mut items = Vec::new();
+    let mut initial_has_items = false;
     if let Some(objects) = objects {
         let count: usize = msg_send![&*objects, count];
+        initial_has_items = count > 0;
         for index in 0..count {
             let item: *mut AnyObject = msg_send![&*objects, objectAtIndex: index];
             let types: Retained<AnyObject> = msg_send![item, types];
@@ -39,7 +41,9 @@ unsafe fn snapshot(board: *mut AnyObject) -> Result<CopySnapshot, &'static str> 
             for index in 0..count {
                 let kind: Retained<NSString> = msg_send![&*types, objectAtIndex: index];
                 let data: Option<Retained<AnyObject>> = msg_send![item, dataForType: &*kind];
-                let data = data.ok_or("clipboard_snapshot_unavailable")?;
+                let Some(data) = data else {
+                    continue;
+                };
                 let length: usize = msg_send![&*data, length];
                 let bytes: *const u8 = msg_send![&*data, bytes];
                 let bytes = if length == 0 {
@@ -49,13 +53,15 @@ unsafe fn snapshot(board: *mut AnyObject) -> Result<CopySnapshot, &'static str> 
                 };
                 formats.push((kind.to_string(), bytes));
             }
-            items.push(formats);
+            if !formats.is_empty() {
+                items.push(formats);
+            }
         }
     }
     Ok(CopySnapshot {
         version: initial,
         initial_text: read_text(board).filter(|text| !text.is_empty()),
-        initial_has_items: !items.is_empty(),
+        initial_has_items,
         items,
     })
 }
@@ -154,6 +160,29 @@ pub fn finish_selection_copy(
     unsafe { finish_on_board(super::runtime_pasteboard(), saved, text, observed_version) }
 }
 
+unsafe fn restore_if_changed_on_board(
+    board: *mut AnyObject,
+    saved: &CopySnapshot,
+    expected_version: Option<i64>,
+) -> Result<Option<i64>, &'static str> {
+    let current = version(board);
+    if current == saved.version {
+        return Ok(None);
+    }
+    if expected_version.is_some_and(|expected| current != expected) {
+        return Ok(None);
+    }
+    let restored = restore(board, saved, true)?;
+    Ok(Some(restored))
+}
+
+pub fn restore_selection_copy_if_changed(
+    saved: &CopySnapshot,
+    expected_version: Option<i64>,
+) -> Result<Option<i64>, &'static str> {
+    unsafe { restore_if_changed_on_board(super::runtime_pasteboard(), saved, expected_version) }
+}
+
 #[cfg(feature = "ui-tests")]
 pub fn test_selection_buffer_text() -> Option<String> {
     unsafe {
@@ -222,6 +251,33 @@ pub fn test_selection_clipboard() -> Result<(), String> {
             let (text, _) = finish_copy(board, &saved, true)?;
             if text != "Copied text" {
                 return Err("copied_text_not_trimmed");
+            }
+            // Cancel/early-exit restore restores changed board when matching expected version,
+            // skips unchanged boards, and refuses to clobber newer external writes.
+            let fresh_saved = snapshot(board)?;
+            if restore_if_changed_on_board(board, &fresh_saved, None)?.is_some() {
+                return Err("unchanged_board_should_not_restore");
+            }
+            let _: isize = msg_send![board, clearContents];
+            let _: bool = msg_send![board, setString: ns_string!("Cancelled copy"), forType: ns_string!("public.utf8-plain-text")];
+            let changed_version = version(board);
+            if restore_if_changed_on_board(board, &fresh_saved, Some(changed_version))?.is_none() {
+                return Err("cancelled_copy_not_restored");
+            }
+            if read_text(board).as_deref() != Some("Original") {
+                return Err("cancelled_copy_wrong_restored_text");
+            }
+            let saved_again = snapshot(board)?;
+            let _: isize = msg_send![board, clearContents];
+            let _: bool = msg_send![board, setString: ns_string!("External write"), forType: ns_string!("public.utf8-plain-text")];
+            let external_version = version(board);
+            if restore_if_changed_on_board(board, &saved_again, Some(external_version - 1))?
+                .is_some()
+            {
+                return Err("external_write_should_not_be_clobbered");
+            }
+            if read_text(board).as_deref() != Some("External write") {
+                return Err("external_write_was_clobbered");
             }
             Ok::<(), &'static str>(())
         })();

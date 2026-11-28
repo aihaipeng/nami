@@ -1111,22 +1111,7 @@ impl HistoryDatabase {
                 return Err("storage_corrupt".into());
             }
         }
-        let mut keys = self
-            .connection
-            .prepare_cached(
-                "SELECT id, pin_paste_key FROM clipboard_records WHERE pin_paste_key IS NOT NULL ORDER BY pin_paste_key",
-            )
-            .map_err(storage_error)?;
-        let pin_paste_keys = keys
-            .query_map([], |row| {
-                Ok(crate::clipboard::PinPasteKey {
-                    id: row.get(0)?,
-                    key: row.get(1)?,
-                })
-            })
-            .map_err(storage_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(storage_error)?;
+        let pin_paste_keys = self.clipboard_pin_paste_keys()?;
         Ok(ClipboardPage {
             records,
             cursor,
@@ -1135,6 +1120,26 @@ impl HistoryDatabase {
             sources,
             pin_paste_keys,
         })
+    }
+
+    pub fn clipboard_pin_paste_keys(&self) -> Result<Vec<crate::clipboard::PinPasteKey>, String> {
+        let mut keys = self
+            .connection
+            .prepare_cached(
+                "SELECT id, pin_paste_key FROM clipboard_records WHERE pin_paste_key IS NOT NULL ORDER BY pin_paste_key",
+            )
+            .map_err(storage_error)?;
+        let rows = keys
+            .query_map([], |row| {
+                Ok(crate::clipboard::PinPasteKey {
+                    id: row.get(0)?,
+                    key: row.get(1)?,
+                })
+            })
+            .map_err(storage_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage_error);
+        rows
     }
 
     pub fn clipboard_record(&self, id: &str) -> Result<ClipboardRecord, String> {
@@ -1873,15 +1878,20 @@ impl HistoryDatabase {
                      SELECT f.image_path FROM clipboard_file_representations f JOIN clipboard_records r USING(sequence) WHERE r.id=?1",
                     [id],
                 ).map_err(storage_error)?;
-                "DELETE FROM clipboard_records WHERE id=?1"
+                transaction
+                    .execute("DELETE FROM clipboard_records WHERE id=?1", [id])
+                    .map_err(storage_error)?;
+                if pinned {
+                    sync_pin_paste_keys(&transaction)?;
+                }
+                transaction.commit().map_err(storage_error)?;
+                self.clipboard_total_records -= 1;
+                return Ok(());
             }
             _ => return Err("invalid_argument".into()),
         };
         transaction.execute(sql, [id]).map_err(storage_error)?;
         transaction.commit().map_err(storage_error)?;
-        if action == "delete" {
-            self.clipboard_total_records -= 1;
-        }
         Ok(())
     }
 
@@ -2026,6 +2036,9 @@ impl HistoryDatabase {
             for &seq in &sequences {
                 removed += delete_stmt.execute([seq]).map_err(storage_error)?;
             }
+        }
+        if removed > 0 {
+            sync_pin_paste_keys(&transaction)?;
         }
         persist_limit(&transaction, policy, expected)?;
         let mut unreferenced = Vec::new();
@@ -2751,6 +2764,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(assigned, 11);
+
+        // Deleting a pinned record immediately frees its letter for an overflow pinned record.
+        db.clipboard_update("oldest", "delete").unwrap();
+        assert_eq!(key(&db, "extra-8").as_deref(), Some("H"));
+        assert_eq!(key(&db, "extra-9"), None);
+
+        // Cleaning pinned records reconciles remaining pin_paste_keys as well.
+        let token = db.records_cleanup_preview(None).unwrap().token;
+        let (removed, _) = db.clipboard_cleanup(None, 4, Some(&token)).unwrap();
+        assert!(removed > 0);
+        assert!(db.clipboard_pin_paste_keys().unwrap().is_empty());
     }
 
     #[test]

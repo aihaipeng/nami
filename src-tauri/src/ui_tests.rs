@@ -1715,7 +1715,7 @@ return {languagePickerOutline:outline};
             "return { ready: !!document.querySelector('.language-popover[aria-label=\"Secondary language\"] .language-options [role=option]') };",
         )?;
         evaluate_dom(app, "const option = [...document.querySelectorAll('.language-options [role=option]')].find(e => e.textContent === 'None'); if (!option) throw Error('missing None language'); option.click(); return true;")?;
-        wait_dom(app, "return { ready: !!document.querySelector('.translation-footer.single-column') && !document.querySelector('.language-popover') };")?;
+        wait_dom(app, "const btn = document.querySelector('.translation-footer button[aria-label=\"Secondary language: None\"]'); const rect = btn?.getBoundingClientRect(); return { ready: !!document.querySelector('.translation-footer.single-column') && !document.querySelector('.language-popover') && !!btn && getComputedStyle(btn).display !== 'none' && rect.width > 0 && rect.height > 0 };")?;
         on_main(app, |app| {
             set_native_width(app, 480.0, true)?;
             track_translation_resize(app, &app.get_window("translation").unwrap())
