@@ -113,7 +113,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const [busy, setBusy] = useState(false);
   const [enlarging, setEnlarging] = useState(false);
   const [textViewMode, setTextViewMode] = useState<'rich' | 'plain'>('rich');
-  const [jsonMode, setJsonMode] = useState<JsonViewMode>('original');
+  const [jsonMode, setJsonMode] = useState<JsonViewMode>('pretty');
   const [imageDataMode, setImageDataMode] = useState<ImageDataViewMode>('preview');
   const [imageDataDims, setImageDataDims] = useState<{ width: number; height: number } | null>(null);
   const [qrCodes, setQrCodes] = useState<string[]>([]);
@@ -199,7 +199,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
-    setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null);
+    setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('pretty'); setImageDataMode('preview'); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
     const cachedPalette = paletteCacheRef.current.get(id);
@@ -258,7 +258,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const smart = useMemo(() => (current?.kind === 'text' ? analyzeSmartDetail(current.text) : null), [current?.kind, current?.text]);
   const hasRichPreview = Boolean(current?.kind === 'text' && current.richTextHtml);
   const showingRich = hasRichPreview && textViewMode === 'rich';
-  const displayedText = current?.kind === 'text' && smart?.kind === 'json'
+  const displayedText = current?.kind === 'text' && !showingRich && smart?.kind === 'json'
     ? (jsonMode === 'pretty' ? smart.pretty : jsonMode === 'minified' ? smart.minified : current.text)
     : current?.text ?? '';
   const imageDataSrc = smart?.kind === 'imageData' ? smart.src : null;
@@ -493,23 +493,24 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
         ? richFormatLabel(current.richTextFormat, t)
         : t('clipboardPlainText'))
     : null;
+  const toolbarModeKey = current?.id ?? '';
   const toolbarMode = smart?.kind === 'json'
-    ? <div className="clipboard-detail-mode" role="group" aria-label="JSON" data-tauri-drag-region="false">
-      {hasRichPreview && <button type="button" aria-pressed={showingRich} onClick={() => setTextViewMode('rich')}>{t('clipboardRichView')}</button>}
-      <button type="button" aria-pressed={!showingRich && jsonMode === 'pretty'} onClick={() => { setTextViewMode('plain'); setJsonMode('pretty'); }}>{t('clipboardJsonFormat')}</button>
-      <button type="button" aria-pressed={!showingRich && jsonMode === 'minified'} onClick={() => { setTextViewMode('plain'); setJsonMode('minified'); }}>{t('clipboardJsonMinify')}</button>
-      <button type="button" aria-pressed={!showingRich && jsonMode === 'original'} onClick={() => { setTextViewMode('plain'); setJsonMode('original'); }}>{t('clipboardJsonOriginal')}</button>
+    ? <div key={`${toolbarModeKey}:json`} className="clipboard-detail-mode" role="group" aria-label="JSON" data-tauri-drag-region="false">
+      {hasRichPreview && <button key="rich" type="button" aria-pressed={showingRich} onClick={() => setTextViewMode('rich')}>{t('clipboardRichView')}</button>}
+      <button key="pretty" type="button" aria-pressed={!showingRich && jsonMode === 'pretty'} onClick={() => { setTextViewMode('plain'); setJsonMode('pretty'); }}>{t('clipboardJsonFormat')}</button>
+      <button key="minified" type="button" aria-pressed={!showingRich && jsonMode === 'minified'} onClick={() => { setTextViewMode('plain'); setJsonMode('minified'); }}>{t('clipboardJsonMinify')}</button>
+      <button key="original" type="button" aria-pressed={!showingRich && jsonMode === 'original'} onClick={() => { setTextViewMode('plain'); setJsonMode('original'); }}>{t('clipboardJsonOriginal')}</button>
     </div>
     : smart?.kind === 'imageData'
-      ? <div className="clipboard-detail-mode" role="group" aria-label={smart.format} data-tauri-drag-region="false">
-        {hasRichPreview && <button type="button" aria-pressed={showingRich} onClick={() => setTextViewMode('rich')}>{t('clipboardRichView')}</button>}
-        <button type="button" aria-pressed={!showingRich && imageDataMode === 'preview'} onClick={() => { setTextViewMode('plain'); setImageDataMode('preview'); }}>{t('clipboardImagePreview')}</button>
-        <button type="button" aria-pressed={!showingRich && imageDataMode === 'source'} onClick={() => { setTextViewMode('plain'); setImageDataMode('source'); }}>{t('clipboardImageSource')}</button>
+      ? <div key={`${toolbarModeKey}:imageData`} className="clipboard-detail-mode" role="group" aria-label={smart.format} data-tauri-drag-region="false">
+        {hasRichPreview && <button key="rich" type="button" aria-pressed={showingRich} onClick={() => setTextViewMode('rich')}>{t('clipboardRichView')}</button>}
+        <button key="preview" type="button" aria-pressed={!showingRich && imageDataMode === 'preview'} onClick={() => { setTextViewMode('plain'); setImageDataMode('preview'); }}>{t('clipboardImagePreview')}</button>
+        <button key="source" type="button" aria-pressed={!showingRich && imageDataMode === 'source'} onClick={() => { setTextViewMode('plain'); setImageDataMode('source'); }}>{t('clipboardImageSource')}</button>
       </div>
       : hasRichPreview
-        ? <div className="clipboard-detail-mode" role="group" aria-label={t('clipboardRichPreviewMode')} data-tauri-drag-region="false">
-          <button type="button" aria-pressed={showingRich} onClick={() => setTextViewMode('rich')}>{t('clipboardRichView')}</button>
-          <button type="button" aria-pressed={!showingRich} onClick={() => setTextViewMode('plain')}>{t('clipboardPlainView')}</button>
+        ? <div key={`${toolbarModeKey}:rich`} className="clipboard-detail-mode" role="group" aria-label={t('clipboardRichPreviewMode')} data-tauri-drag-region="false">
+          <button key="rich" type="button" aria-pressed={showingRich} onClick={() => setTextViewMode('rich')}>{t('clipboardRichView')}</button>
+          <button key="plain" type="button" aria-pressed={!showingRich} onClick={() => setTextViewMode('plain')}>{t('clipboardPlainView')}</button>
         </div>
         : null;
   return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete} className="history-panel clipboard-detail" data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {

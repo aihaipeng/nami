@@ -135,13 +135,19 @@ describe('clipboard detail translate view', () => {
     expect(within(detailPane()).queryByRole('button', { name: 'Paste' })).toBeNull();
 
     // Re-enter translate from detail toolbar, then click second record's Translate -> switches cleanly
+    // and mounts a fresh tab bar for the new record without reusing the previous record's tab buttons.
     fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
+    const firstTabs = translateView().querySelector<HTMLElement>('.clipboard-translate-tabs')!;
+    const firstPrimaryTab = within(firstTabs).getByRole('button', { name: 'Primary' });
     fireEvent.click(within(listRow('second')).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ text: 'Good morning', scope: 'clipboard' }));
     expect(bridge.snapshot.window.clipboardDetailId).toBe('second');
     expect(bridge.snapshot.window.clipboardDetailTranslate).toBe(true);
     expect(listRow('second').dataset.translating).toBeUndefined();
+    const secondTabs = translateView().querySelector<HTMLElement>('.clipboard-translate-tabs')!;
+    expect(secondTabs).not.toBe(firstTabs);
+    expect(firstPrimaryTab.isConnected).toBe(false);
 
     // Clicking second record's Translate again re-translates instead of exiting back to preview,
     // resetting to the Primary tab and closing any open translate dropdown.
@@ -332,7 +338,7 @@ describe('clipboard detail translate view', () => {
     expect(listRow('first').dataset.ocrActive).toBeUndefined();
   });
 
-  it('shows Original/Primary/Secondary tabs, exact 5-button single-row toolbar, targeted language switching, and read-only source', async () => {
+  it('shows Primary/Secondary/Original tabs, exact 6-button single-row toolbar, targeted language switching, and read-only source', async () => {
     const user = userEvent.setup();
     await mount('translation');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
@@ -349,8 +355,10 @@ describe('clipboard detail translate view', () => {
     expect(within(metadata).getByText('23')).toBeTruthy();
     expect(within(metadata).getByText('English')).toBeTruthy();
 
-    // Top tabs show Original/Primary/Secondary with language in tooltip
+    // Top tabs show Primary/Secondary/Original in order with Primary active by default and language in tooltip
     const tabs = within(translateView()).getByRole('group', { name: 'Translation view' });
+    expect(within(tabs).getAllByRole('button').map((button) => button.dataset.tab)).toEqual(['primary', 'secondary', 'source']);
+    expect(within(tabs).getAllByRole('button').map((button) => button.textContent)).toEqual(['Primary', 'Secondary', 'Original']);
     const sourceTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     const primaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
@@ -423,11 +431,13 @@ describe('clipboard detail translate view', () => {
       scope: 'clipboard',
     });
 
-    // Disable secondary language -> Secondary tab disappears and falls back to Primary
+    // Disable secondary language -> Secondary tab disappears, order becomes Primary/Original, and falls back to Primary
     await user.click(secondaryTab());
     await user.click(within(translateView()).getByRole('button', { name: 'Secondary language: French' }));
     await user.click(screen.getByRole('option', { name: 'None' }));
     await waitFor(() => expect(tabs.querySelector('[data-tab="secondary"]')).toBeNull());
+    expect(within(tabs).getAllByRole('button').map((button) => button.dataset.tab)).toEqual(['primary', 'source']);
+    expect(within(tabs).getAllByRole('button').map((button) => button.textContent)).toEqual(['Primary', 'Original']);
     expect(primaryTab().getAttribute('aria-pressed')).toBe('true');
     expect(primaryTab().dataset.tooltip).toBe('Japanese');
   });
@@ -820,6 +830,7 @@ describe('clipboard detail translate view', () => {
     await emit('locale_changed', 'zh-CN');
     expect(within(pane).getByRole('button', { name: '返回' }).dataset.tooltip).toBe('返回');
     expect(within(pane).getByRole('button', { name: '朗读次选译文' }).dataset.tooltip).toBe('朗读次选译文');
+    expect(Array.from(pane.querySelectorAll<HTMLButtonElement>('.clipboard-translate-tabs button'), (button) => button.textContent)).toEqual(['首选译文', '次选译文', '原文']);
     expect(sourceTab.textContent).toBe('原文');
     expect(sourceTab.dataset.tooltip).toBe('自动检测 · English');
     expect(primaryTab.textContent).toBe('首选译文');
