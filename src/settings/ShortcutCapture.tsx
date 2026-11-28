@@ -13,6 +13,7 @@ export function shortcutMessage(code: string, t: Translate) {
   if (code === 'shortcut_reserved_record_menu') return t('shortcutReservedRecordMenu');
   if (code === 'shortcut_reserved_close_window') return t('shortcutReservedCloseWindow');
   if (code === 'shortcut_modifier') return t('shortcutModifier');
+  if (code === 'shortcut_global_modifier') return t('shortcutGlobalModifier');
   if (code === 'shortcut_clipboard') return t('shortcutClipboard');
   if (code.startsWith('shortcut_conflict:')) {
     const action = code.slice('shortcut_conflict:'.length) as ShortcutAction;
@@ -69,20 +70,29 @@ function ShortcutRecorder({ label, binding, macos, recording, saving, onToggle, 
   </div>;
 }
 
-export function ShortcutCapture({ onCancel, onCommit }: { onCancel: () => void; onCommit: (binding: KeyBinding) => void }) {
+let activeCaptureToken = 0;
+
+export function ShortcutCapture({ onCancel, onCommit }: { onCancel: () => void; onCommit: (binding: KeyBinding) => void | Promise<void> }) {
   const cancel = useRef(onCancel);
   const commit = useRef(onCommit);
   cancel.current = onCancel;
   commit.current = onCommit;
   useEffect(() => {
+    const token = ++activeCaptureToken;
+    let pendingCommit: Promise<void> | null = null;
     void invoke('translation_shortcut_capture', { active: true }).catch(() => {});
     const onKey = (event: KeyboardEvent) => {
-      if (event.repeat || event.isComposing) return;
+      if (event.repeat || event.isComposing || event.keyCode === 229) return;
       const binding = bindingFromEvent(event);
       if (!binding || modifierKey(binding.code)) return;
       event.preventDefault();
       event.stopPropagation();
-      commit.current(binding);
+      if (binding.code === 'Escape' && binding.modifiers.length === 0) {
+        cancel.current();
+        return;
+      }
+      const result = commit.current(binding);
+      if (result && typeof result.finally === 'function') pendingCommit = result;
     };
     const onPointer = (event: MouseEvent) => {
       const row = document.querySelector('[data-recording]');
@@ -97,7 +107,13 @@ export function ShortcutCapture({ onCancel, onCommit }: { onCancel: () => void; 
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('mousedown', onPointer, true);
-      void invoke('translation_shortcut_capture', { active: false }).catch(() => {});
+      const release = () => {
+        if (activeCaptureToken === token) {
+          void invoke('translation_shortcut_capture', { active: false }).catch(() => {});
+        }
+      };
+      if (pendingCommit) void pendingCommit.finally(release);
+      else release();
     };
   }, []);
   return null;

@@ -1583,6 +1583,8 @@ pub async fn translation_shortcut_capture(
     active: bool,
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
     on_main(&app, move |app| {
         #[cfg(target_os = "macos")]
         crate::shortcut_capture::set_active(&app, active);
@@ -2968,6 +2970,13 @@ pub fn clipboard_translation_take(
     Ok(context)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardRecordUpdateResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pin_paste_keys: Option<Vec<nami::clipboard::PinPasteKey>>,
+}
+
 #[tauri::command]
 pub async fn clipboard_record_update(
     window: Webview,
@@ -2976,13 +2985,13 @@ pub async fn clipboard_record_update(
     action: String,
     title: Option<String>,
     text: Option<String>,
-) -> Result<(), String> {
+) -> Result<ClipboardRecordUpdateResult, String> {
     authorize(&window, &["clipboard", "translation"])?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let root = crate::clipboard_runtime::image_root(&app)?;
     let deleting = action == "delete";
-    let (invalidated_id, deleted_had_files) =
+    let (invalidated_id, deleted_had_files, pin_paste_keys) =
         crate::clipboard_runtime::database(&app, move |database| {
             if action == "edit" {
                 let text_changed = text.as_deref().is_some_and(|next| {
@@ -2996,7 +3005,7 @@ pub async fn clipboard_record_update(
                     title.as_deref().ok_or("invalid_argument")?,
                     text.as_deref(),
                 )?;
-                Ok((text_changed.then_some(record_id), false))
+                Ok((text_changed.then_some(record_id), false, None))
             } else {
                 if title.is_some() || text.is_some() {
                     return Err("invalid_argument".into());
@@ -3007,7 +3016,10 @@ pub async fn clipboard_record_update(
                         .ok()
                         .is_some_and(|existing| existing.kind == "files");
                 database.clipboard_update(&record_id, &action)?;
-                Ok(((action == "delete").then_some(record_id), had_files))
+                let keys = matches!(action.as_str(), "pin" | "delete")
+                    .then(|| database.clipboard_pin_paste_keys())
+                    .transpose()?;
+                Ok(((action == "delete").then_some(record_id), had_files, keys))
             }
         })
         .await?;
@@ -3049,7 +3061,7 @@ pub async fn clipboard_record_update(
             return Err("clipboard_cleanup_failed".into());
         }
     }
-    Ok(())
+    Ok(ClipboardRecordUpdateResult { pin_paste_keys })
 }
 
 #[tauri::command]

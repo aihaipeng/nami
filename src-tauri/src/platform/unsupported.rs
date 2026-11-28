@@ -44,6 +44,12 @@ pub fn finish_selection_copy(
 ) -> Result<(String, i64), &'static str> {
     Err(UNAVAILABLE)
 }
+pub fn restore_selection_copy_if_changed(
+    _: &CopySnapshot,
+    _: Option<i64>,
+) -> Result<Option<i64>, &'static str> {
+    Ok(None)
+}
 
 pub fn activation_epoch() -> u64 {
     0

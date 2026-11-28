@@ -218,7 +218,7 @@ describe('clipboard recording settings', () => {
       expect(toggle.checked).toBe(true);
     });
 
-  it.each([[' ', 'Space', false, 'Space'], ['F6', 'F6', false, 'F6'], ['J', 'KeyJ', true, '⇧J'], ['Escape', 'Escape', false, 'Escape'], ['Backspace', 'Backspace', false, '⌫']])('records %s in the preview recorder', async (key, code, shiftKey, label) => {
+  it.each([[' ', 'Space', false, 'Space'], ['F6', 'F6', false, 'F6'], ['J', 'KeyJ', true, '⇧J'], ['Tab', 'Tab', false, 'Tab'], ['Backspace', 'Backspace', false, '⌫']])('records %s in the preview recorder', async (key, code, shiftKey, label) => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
     const recorder = screen.getByRole('button', { name: 'Preview shortcut' });
@@ -226,6 +226,46 @@ describe('clipboard recording settings', () => {
     fireEvent.keyDown(window, { key, code, shiftKey });
     await waitFor(() => expect(recorder.textContent).toBe(label));
     expect(bridge.snapshot.clipboardControls.shortcuts.preview.binding).toEqual({ code, modifiers: shiftKey ? ['shift'] : [] });
+  });
+
+  it('cancels shortcut recording on bare Escape, rejects bare non-function global keys, and serializes capture release after save', async () => {
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
+    const openClipboard = screen.getByRole('button', { name: 'Open Clipboard History shortcut' });
+    fireEvent.click(openClipboard);
+    expect(openClipboard.getAttribute('aria-pressed')).toBe('true');
+
+    // Bare Escape cancels recording without saving or hijacking global Escape.
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(openClipboard.getAttribute('aria-pressed')).toBe('false'));
+    expect(calls('clipboard_shortcut_set')).toHaveLength(0);
+    expect(calls('translation_shortcut_capture').at(-1)?.[1]).toEqual({ active: false });
+
+    // Bare character key is rejected for global shortcut with explicit error dialog.
+    fireEvent.click(openClipboard);
+    fireEvent.keyDown(window, { key: 'a', code: 'KeyA' });
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('Global shortcuts require a modifier or function key.');
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+
+    // Capture release waits for the shortcut save promise to settle before re-enabling globals.
+    const defaultInvoke = bridge.invoke.getMockImplementation()!;
+    let releaseSave!: () => void;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_shortcut_set') {
+        return new Promise((resolve) => {
+          releaseSave = () => resolve(defaultInvoke(name, args));
+        });
+      }
+      return defaultInvoke(name, args);
+    });
+    bridge.invoke.mockClear();
+    fireEvent.click(openClipboard);
+    expect(calls('translation_shortcut_capture').map(([, args]) => args)).toEqual([{ active: true }]);
+    fireEvent.keyDown(window, { key: 'l', code: 'KeyL', altKey: true });
+    await waitFor(() => expect(calls('clipboard_shortcut_set')).toHaveLength(1));
+    expect(calls('translation_shortcut_capture').map(([, args]) => args)).toEqual([{ active: true }]);
+    await act(async () => { releaseSave(); });
+    await waitFor(() => expect(calls('translation_shortcut_capture').map(([, args]) => args)).toEqual([{ active: true }, { active: false }]));
   });
 
   it('waits for a main key during shortcut capture and omits the manual key picker', async () => {

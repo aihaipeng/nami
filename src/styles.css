@@ -198,8 +198,9 @@
   :where(:root:not([data-window-moving=true])) .translation-footer .language-picker:hover:not(:disabled)::before { background: hsl(var(--foreground) / .06); }
   .translation-footer .language-picker:active:not(:disabled)::before { background: hsl(var(--foreground) / .1); }
 
-  .single-column .language-slot { width: 100%; }
-  .secondary-off { display: none; }
+  .single-column .language-slot { width: auto; flex: 0 1 auto; }
+  .single-column .language-slot.secondary-off { margin-left: auto; padding-left: 8px; padding-right: 16px; }
+  .secondary-off .language-picker { color: hsl(var(--muted-foreground)); }
   .native-chrome .source-bar > .language-picker { visibility: hidden; pointer-events: none; }
   .floating-panel { position: fixed; z-index: 40; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: hidden; border: 1px solid var(--popover-border); border-radius: 12px; background: var(--popover-glass); color: hsl(var(--foreground)); box-shadow: var(--popover-highlight), var(--popover-shadow); -webkit-backdrop-filter: blur(24px) saturate(140%); backdrop-filter: blur(24px) saturate(140%); }
   .floating-panel:focus { outline: none; }

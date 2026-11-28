@@ -67,6 +67,44 @@ function insertByLastCopy(records: ClipboardRecord[], record: ClipboardRecord) {
   records.splice(index, 0, record);
 }
 
+function insertUnpinnedWithinPage(records: ClipboardRecord[], record: ClipboardRecord, hasMore: boolean) {
+  const tail = records[records.length - 1];
+  if (!hasMore || !tail || tail.isPinned || Date.parse(record.date) >= Date.parse(tail.date)) {
+    insertByLastCopy(records, record);
+  }
+}
+
+function applyPinPasteKeys(
+  page: ClipboardPage,
+  serverKeys: { id: string; key: string }[] | undefined,
+  clearedId?: string,
+): ClipboardPage {
+  if (serverKeys !== undefined) {
+    const byId = new Map(serverKeys.map(({ id, key }) => [id, key]));
+    let recordsChanged = false;
+    const records = page.records.map((record) => {
+      const nextKey = byId.get(record.id);
+      if (record.pinPasteKey === nextKey) return record;
+      recordsChanged = true;
+      return { ...record, pinPasteKey: nextKey };
+    });
+    return { ...page, pinPasteKeys: serverKeys, records: recordsChanged ? records : page.records };
+  }
+  if (!clearedId) return page;
+  const nextKeys = page.pinPasteKeys?.filter((entry) => entry.id !== clearedId);
+  let recordsChanged = false;
+  const records = page.records.map((record) => {
+    if (record.id !== clearedId || record.pinPasteKey === undefined) return record;
+    recordsChanged = true;
+    return { ...record, pinPasteKey: undefined };
+  });
+  return {
+    ...page,
+    ...(page.pinPasteKeys !== undefined ? { pinPasteKeys: nextKeys } : {}),
+    records: recordsChanged ? records : page.records,
+  };
+}
+
 export function useClipboard(native: boolean, query: string, favoritesOnly: boolean, deferRefresh?: () => boolean, kind: ClipboardKind | null = null, rulesKey = '', panelActive = true) {
   const searchKey = query.trim() ? rulesKey : '';
   const [page, setPage] = useState(emptyPage);
@@ -324,8 +362,11 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     if (!active.current || session !== lifecycle.current) { --localWrites.current; release(); return false; }
     const previous = latest.current.records.find((record) => record.id === recordId);
     try {
-      await invoke('clipboard_record_update', { recordId, action });
+      const updateResult = await invoke<{ pinPasteKeys?: { id: string; key: string }[] } | void>('clipboard_record_update', { recordId, action });
       if (!active.current || session !== lifecycle.current) return false;
+      const serverPinKeys = updateResult && typeof updateResult === 'object' && Array.isArray(updateResult.pinPasteKeys)
+        ? updateResult.pinPasteKeys
+        : undefined;
       if (action === 'pin') copiedMark.current = null;
       const inDefaultView = !filters.current.query && !filters.current.kind && !filters.current.favoritesOnly;
       const canPatchInPlace = previous !== undefined
@@ -333,10 +374,22 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
           || action === 'favorite'
           || (action === 'delete' && !latest.current.hasMore));
       if (!canPatchInPlace) {
-        if (action === 'delete' && defaultPage.current) defaultPage.current.page = { ...defaultPage.current.page, records: defaultPage.current.page.records.filter((record) => record.id !== recordId) };
+        if (action === 'delete' && defaultPage.current) {
+          defaultPage.current.page = applyPinPasteKeys(
+            { ...defaultPage.current.page, records: defaultPage.current.page.records.filter((record) => record.id !== recordId) },
+            serverPinKeys,
+            recordId,
+          );
+        }
         pages.current.clear(); invalidPages.current.clear(); deferred.current = null; void fetchPage(false, false);
       } else {
-        const updated = action === 'delete' ? null : { ...previous, ...(action === 'favorite' ? { isFavorite: !previous.isFavorite } : { isPinned: !previous.isPinned }) };
+        const clearedPinId = action === 'delete' || (action === 'pin' && previous.isPinned) ? recordId : undefined;
+        const updated = action === 'delete' ? null : {
+          ...previous,
+          ...(action === 'favorite'
+            ? { isFavorite: !previous.isFavorite }
+            : { isPinned: !previous.isPinned, ...(previous.isPinned ? { pinPasteKey: undefined } : {}) }),
+        };
         const pinOrder = new Map(latest.current.records.filter((record) => record.isPinned).map((record, index) => [record.id, index]));
         if (defaultPage.current) {
           const def = defaultPage.current.page;
@@ -345,9 +398,29 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
             ? defaultRevision.current
             : defaultPage.current.revision;
           if (action === 'delete' && hadDef) {
-            defaultPage.current = { revision: nextRevision, page: { ...def, records: def.records.filter((record) => record.id !== recordId), totalRecords: Math.max(0, def.totalRecords - 1) } };
+            defaultPage.current = {
+              revision: nextRevision,
+              page: applyPinPasteKeys(
+                { ...def, records: def.records.filter((record) => record.id !== recordId), totalRecords: Math.max(0, def.totalRecords - 1) },
+                serverPinKeys,
+                clearedPinId,
+              ),
+            };
           } else if (updated && action === 'favorite' && hadDef) {
             defaultPage.current = { revision: nextRevision, page: { ...def, records: def.records.map((record) => record.id === recordId ? updated : record) } };
+          } else if (updated && action === 'pin') {
+            const defRecords = def.records.filter((record) => record.id !== recordId);
+            if (updated.isPinned) insertByLastCopy(defRecords, updated);
+            else insertUnpinnedWithinPage(defRecords, updated, def.hasMore);
+            defaultPage.current = {
+              revision: nextRevision,
+              page: applyPinPasteKeys({ ...def, records: defRecords }, serverPinKeys, clearedPinId),
+            };
+          } else if (serverPinKeys !== undefined || clearedPinId) {
+            defaultPage.current = {
+              revision: nextRevision,
+              page: applyPinPasteKeys(def, serverPinKeys, clearedPinId),
+            };
           }
         }
         for (const [key, cached] of pages.current) {
@@ -356,29 +429,28 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
           const totalRecords = cached.totalRecords + Number(after) - Number(before);
           if (invalidPages.current.has(key)) {
             invalidPages.current.set(key, invalidPages.current.get(key)! + Number(after) - Number(before));
-            pages.current.set(key, { ...cached, totalRecords }); continue;
+            pages.current.set(key, applyPinPasteKeys({ ...cached, totalRecords }, serverPinKeys, clearedPinId)); continue;
           }
           const records = cached.records.filter((record) => record.id !== recordId);
           if (after && updated) {
-            if (action === 'pin') insertByLastCopy(records, updated);
-            else {
+            if (action === 'pin') {
+              if (updated.isPinned) insertByLastCopy(records, updated);
+              else insertUnpinnedWithinPage(records, updated, cached.hasMore);
+            } else {
               const oldIndex = cached.records.findIndex((record) => record.id === recordId);
               if (oldIndex < 0 && updated.isPinned) {
                 if (!pinOrder.has(recordId) || records.some((record) => record.isPinned && !pinOrder.has(record.id))) {
                   invalidPages.current.set(key, cached.records.length + Number(after) - Number(before));
-                  pages.current.set(key, { ...cached, totalRecords }); continue;
+                  pages.current.set(key, applyPinPasteKeys({ ...cached, totalRecords }, serverPinKeys, clearedPinId)); continue;
                 }
                 const index = records.findIndex((record) => !record.isPinned || pinOrder.get(record.id)! > pinOrder.get(recordId)!);
                 records.splice(index < 0 ? records.length : index, 0, updated);
               } else if (oldIndex < 0) {
-                const tail = records[records.length - 1];
-                if (!cached.hasMore || !tail || tail.isPinned || updated.date >= tail.date) {
-                  insertByLastCopy(records, updated);
-                }
+                insertUnpinnedWithinPage(records, updated, cached.hasMore);
               } else records.splice(oldIndex, 0, updated);
             }
           }
-          pages.current.set(key, { ...cached, records, totalRecords });
+          pages.current.set(key, applyPinPasteKeys({ ...cached, records, totalRecords }, serverPinKeys, clearedPinId));
         }
         const next = pages.current.get(cacheKey(filters.current.kind, filters.current.favoritesOnly));
         if (next) { latest.current = next; setPage(next); }

@@ -52,12 +52,19 @@ export function sameBinding(left: KeyBinding, right: KeyBinding) {
   return Boolean(a && b && a.code === b.code && a.modifiers.join('+') === b.modifiers.join('+'));
 }
 
+export function isFunctionKey(code: string) {
+  return /^F([1-9]|1[0-9]|2[0-4])$/.test(code);
+}
+
 export function shortcutError(action: ShortcutAction | 'clipboard', binding: KeyBinding | null, current: TranslationShortcuts, clipboard: KeyBinding | null = defaultClipboardBinding) {
   if (!binding) return null;
   const value = normalizeBinding(binding);
   if (!value) return 'shortcut_key';
-  if (clipboard && sameBinding(value, clipboard)) return 'shortcut_clipboard';
   const globalTranslation = (candidate: string) => globalTranslationActions.some((entry) => entry === candidate);
+  if ((action === 'clipboard' || globalTranslation(action)) && value.modifiers.length === 0 && !isFunctionKey(value.code)) {
+    return 'shortcut_global_modifier';
+  }
+  if (clipboard && sameBinding(value, clipboard)) return 'shortcut_clipboard';
   const conflict = shortcutActions.find((other) => other !== action && !(globalTranslation(other) && globalTranslation(action))
     && current[other] && sameBinding(current[other], value));
   return conflict ? `shortcut_conflict:${conflict}` : null;

@@ -152,7 +152,15 @@ async fn ax_capture(
         return Ok(String::new());
     }
     tokio::time::sleep(AX_STABILIZE_DELAY).await;
-    let text = selection_ax(app, revision, move || platform::selected_text(Some(target))).await??;
+    let text =
+        match selection_ax(app, revision, move || platform::selected_text(Some(target))).await {
+            Ok(Ok(text)) => text,
+            Ok(Err("selection_application_unavailable" | "selection_focus_unavailable")) => {
+                String::new()
+            }
+            Ok(Err(code)) => return Err(code),
+            Err(code) => return Err(code),
+        };
     record_phase(
         app,
         if text.trim().is_empty() {
@@ -242,6 +250,69 @@ async fn wait_for_selection_payload(
     Ok((payload.text.unwrap_or_default(), payload.version))
 }
 
+struct RestoreGuard {
+    app: AppHandle,
+    saved: Arc<platform::CopySnapshot>,
+    expected_version: Option<i64>,
+    armed: bool,
+}
+
+impl RestoreGuard {
+    fn new(app: &AppHandle, saved: Arc<platform::CopySnapshot>) -> Self {
+        Self {
+            app: app.clone(),
+            saved,
+            expected_version: None,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    async fn restore_now(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let saved = Arc::clone(&self.saved);
+        let expected_version = self.expected_version;
+        let _ = crate::commands::on_main(&self.app, move |app| {
+            if let Ok(Some(restored)) =
+                platform::restore_selection_copy_if_changed(&saved, expected_version)
+            {
+                app.state::<AppState>()
+                    .clipboard_version
+                    .store(restored, Ordering::SeqCst);
+            }
+        })
+        .await;
+    }
+}
+
+impl Drop for RestoreGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let owned = self.app.clone();
+        let saved = Arc::clone(&self.saved);
+        let expected_version = self.expected_version;
+        let _ = self.app.run_on_main_thread(move || {
+            if let Ok(Some(restored)) =
+                platform::restore_selection_copy_if_changed(&saved, expected_version)
+            {
+                owned
+                    .state::<AppState>()
+                    .clipboard_version
+                    .store(restored, Ordering::SeqCst);
+            }
+        });
+    }
+}
+
 /// Snapshots the pasteboard, activates the captured application, sends the
 /// layout-aware copy shortcut, waits for the copied payload to settle, then
 /// restores the snapshot.
@@ -268,42 +339,61 @@ async fn copy_capture(
         .await
         .map_err(|_| "main_thread_unavailable")??,
     );
-    wait_for_copy(
-        app,
-        revision,
-        saved.version,
-        saved.initial_text.clone(),
-        saved.initial_has_items,
-    )
-    .await?;
-    let (mut text, mut observed_version) = wait_for_selection_payload(app, revision).await?;
-    for _ in 0..COPY_FINISH_ATTEMPTS {
-        let saved = Arc::clone(&saved);
-        let finish_text = text.clone();
-        let result = crate::commands::on_main(app, move |app| {
-            if !selection_is_current(&app.state::<AppState>(), revision) {
-                return Err("translation_cancelled");
+    let mut restore_guard = RestoreGuard::new(app, Arc::clone(&saved));
+    let outcome = async {
+        let observed = wait_for_copy(
+            app,
+            revision,
+            saved.version,
+            saved.initial_text.clone(),
+            saved.initial_has_items,
+        )
+        .await?;
+        restore_guard.expected_version = Some(observed);
+        let (mut text, mut observed_version) = wait_for_selection_payload(app, revision).await?;
+        restore_guard.expected_version = Some(observed_version);
+        for _ in 0..COPY_FINISH_ATTEMPTS {
+            let saved = Arc::clone(&saved);
+            let finish_text = text.clone();
+            let result = crate::commands::on_main(app, move |app| {
+                if !selection_is_current(&app.state::<AppState>(), revision) {
+                    return Err("translation_cancelled");
+                }
+                let (text, restored) =
+                    platform::finish_selection_copy(&saved, finish_text, observed_version)?;
+                app.state::<AppState>()
+                    .clipboard_version
+                    .store(restored, Ordering::SeqCst);
+                Ok(text)
+            })
+            .await
+            .map_err(|_| "main_thread_unavailable")?;
+            match result {
+                Ok(text) => {
+                    restore_guard.disarm();
+                    return Ok(text);
+                }
+                Err("selection_copy_changed") => {
+                    let (next_text, next_version) =
+                        wait_for_selection_payload(app, revision).await?;
+                    text = next_text;
+                    observed_version = next_version;
+                    restore_guard.expected_version = Some(observed_version);
+                }
+                Err(code) => return Err(code),
             }
-            let (text, restored) =
-                platform::finish_selection_copy(&saved, finish_text, observed_version)?;
-            app.state::<AppState>()
-                .clipboard_version
-                .store(restored, Ordering::SeqCst);
-            Ok(text)
-        })
-        .await
-        .map_err(|_| "main_thread_unavailable")?;
-        match result {
-            Ok(text) => return Ok(text),
-            Err("selection_copy_changed") => {
-                let (next_text, next_version) = wait_for_selection_payload(app, revision).await?;
-                text = next_text;
-                observed_version = next_version;
-            }
-            Err(code) => return Err(code),
         }
+        Err("selection_copy_changed")
     }
-    Err("selection_copy_changed")
+    .await;
+    if outcome.is_err() {
+        restore_guard.restore_now().await;
+    }
+    outcome
+}
+
+fn should_abort_capture(error: &str) -> bool {
+    matches!(error, "translation_cancelled" | "selection_secure")
 }
 
 async fn capture_text(
@@ -313,13 +403,19 @@ async fn capture_text(
 ) -> Result<String, &'static str> {
     let mut last_error = "selection_unavailable";
     for attempt in 0..CAPTURE_ATTEMPTS {
-        if let Ok(text) = ax_capture(app, target, revision).await {
-            if !text.trim().is_empty() {
-                return Ok(text);
-            }
+        let mut ax_error = None;
+        match ax_capture(app, target, revision).await {
+            Ok(text) if !text.trim().is_empty() => return Ok(text),
+            Ok(_) => {}
+            Err(code) if should_abort_capture(code) => return Err(code),
+            Err(code) => ax_error = Some(code),
         }
         match copy_capture(app, target, revision).await {
             Ok(text) => return Ok(text),
+            Err(code) if should_abort_capture(code) => return Err(code),
+            Err("selection_copy_no_change") => {
+                last_error = ax_error.unwrap_or("selection_copy_no_change");
+            }
             Err(code) => last_error = code,
         }
         if attempt + 1 < CAPTURE_ATTEMPTS {
@@ -432,7 +528,7 @@ pub fn show_selected(app: &AppHandle, open_when_empty: bool) -> Result<(), Strin
             }
             state.standalone_translation.bump_revision();
             if let Err(code) = queue_input(&owned, revision, target, text, error) {
-                state.shortcut_errors.lock().unwrap().push(code);
+                eprintln!("Nami selection dispatch: {code}");
             }
         });
     });
@@ -503,7 +599,7 @@ pub(crate) fn test_empty_summon(app: &AppHandle, open_when_empty: bool) -> Resul
             }
             state.standalone_translation.bump_revision();
             if let Err(code) = queue_input(&owned, revision, None, String::new(), None) {
-                state.shortcut_errors.lock().unwrap().push(code);
+                eprintln!("Nami test selection dispatch: {code}");
             }
         });
     });
@@ -563,5 +659,13 @@ mod tests {
             has_items: true,
         };
         assert!(copy_observed(7, Some("same"), true, &payload));
+    }
+
+    #[test]
+    fn cancelled_and_secure_errors_short_circuit_retries() {
+        assert!(should_abort_capture("translation_cancelled"));
+        assert!(should_abort_capture("selection_secure"));
+        assert!(!should_abort_capture("selection_copy_no_change"));
+        assert!(!should_abort_capture("selection_focus_unavailable"));
     }
 }

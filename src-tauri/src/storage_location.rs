@@ -171,15 +171,19 @@ fn validate_migration_target(
     Ok(target)
 }
 
-fn copy_images_tree(source_images: &Path, target_images: &Path) -> Result<bool, String> {
+fn copy_images_tree(
+    source_images: &Path,
+    target_images: &Path,
+    touched_target: &mut bool,
+) -> Result<(), String> {
     match fs::symlink_metadata(source_images) {
         Ok(meta) if meta.is_dir() => (),
         Ok(_) => return Err("storage_path".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err("storage_unavailable".into()),
     }
-    copy_dir_recursive(source_images, target_images)?;
-    Ok(true)
+    *touched_target = true;
+    copy_dir_recursive(source_images, target_images)
 }
 
 fn copy_dir_recursive(source: &Path, target: &Path) -> Result<(), String> {
@@ -257,7 +261,7 @@ fn migrate_database_and_images(
         db.vacuum_into(&temp_db)?;
         let source_images = source_dir.join("resources").join("clipboard-images");
         let target_images = target.join("resources").join("clipboard-images");
-        copied_images = copy_images_tree(&source_images, &target_images)?;
+        copy_images_tree(&source_images, &target_images, &mut copied_images)?;
         let target_db_path = target.join(DB_FILENAME);
         fs::rename(&temp_db, &target_db_path).map_err(|_| "storage_migrate_failed")?;
         let new_db = HistoryDatabase::open(&target_db_path)?;
@@ -631,5 +635,51 @@ mod tests {
         assert!(!default_dir.join(LOCATION_POINTER_FILE).exists());
         assert!(reset_target.join(DB_FILENAME).exists());
         assert!(reset_db.clipboard_record("rec-img-1").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mid_copy_image_failure_cleans_partial_directory_and_allows_retry() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TempRoot::new("migrate-retry");
+        let default_dir = root.0.join("default");
+        let target_dir = root.0.join("target");
+        fs::create_dir_all(&default_dir).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let db = HistoryDatabase::open(&default_dir.join(DB_FILENAME)).unwrap();
+        let img_root = default_dir.join("resources").join("clipboard-images");
+        let first = clipboard::store_image(&img_root, b"\x89PNG\r\n\x1a\nfirst", "png").unwrap();
+        let second = clipboard::store_image(&img_root, b"\x89PNG\r\n\x1a\nsecond", "png").unwrap();
+        let blocked_file = img_root.join(&second);
+        fs::set_permissions(&blocked_file, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let failed = migrate_database_and_images(&db, &default_dir, &target_dir, &default_dir, &[]);
+        // Restore permissions immediately so TempRoot drop and retry work cleanly.
+        fs::set_permissions(&blocked_file, fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert_eq!(failed.err().as_deref(), Some("storage_migrate_failed"));
+        assert!(!target_dir
+            .join("resources")
+            .join("clipboard-images")
+            .exists());
+        assert!(!target_dir.join(DB_FILENAME).exists());
+
+        // Retrying migration to the exact same target must succeed rather than failing with storage_dir_not_empty.
+        let (migrated_db, canonical) =
+            migrate_database_and_images(&db, &default_dir, &target_dir, &default_dir, &[]).unwrap();
+        drop(db);
+        assert!(canonical
+            .join("resources")
+            .join("clipboard-images")
+            .join(&first)
+            .exists());
+        assert!(canonical
+            .join("resources")
+            .join("clipboard-images")
+            .join(&second)
+            .exists());
+        drop(migrated_db);
     }
 }
