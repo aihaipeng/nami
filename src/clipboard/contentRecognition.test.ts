@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { recognizeClipboardText } from './contentRecognition';
+import { mayHaveTextOpenTarget, normalizeTextOpenTargetKind } from './openTarget';
 
 describe('clipboard L1 text content recognition', () => {
   it('recognizes valid CSS colors and marks translucent colors for checkerboard preview', () => {
@@ -110,5 +111,43 @@ describe('clipboard L1 text content recognition', () => {
     ]) {
       expect(recognizeClipboardText(prose).match.kind, prose).toBe('plain');
     }
+  });
+
+  it('fast-rejects non-target text summaries while never missing openable links, emails, or file paths', () => {
+    for (const candidate of [
+      'https://example.test/path',
+      '  http://localhost:8080  ',
+      'www.example.test/abc',
+      'a+b@example.test',
+      '/Users/demo/My File.png',
+      'C:\\Users\\demo\\file.txt',
+      '\\\\server\\share\\doc.pdf',
+      'https://example.test\n',
+      ' '.repeat(256),
+      `${' '.repeat(252)}http`,
+      `${' '.repeat(200)}${'a'.repeat(56)}`,
+    ]) {
+      expect(mayHaveTextOpenTarget(candidate), candidate).toBe(true);
+    }
+
+    for (const rejected of [
+      '',
+      '   ',
+      'Hello world',
+      'example.test',
+      'see https://example.test',
+      'https://example.test\nsecond line',
+      '{"app":"Nami"}',
+      '#ff0088',
+      `   Hello world ${'a'.repeat(245)}`,
+    ]) {
+      expect(mayHaveTextOpenTarget(rejected), rejected).toBe(false);
+    }
+
+    expect(normalizeTextOpenTargetKind('link')).toBe('link');
+    expect(normalizeTextOpenTargetKind('email')).toBe('email');
+    expect(normalizeTextOpenTargetKind('file')).toBe('file');
+    expect(normalizeTextOpenTargetKind('files')).toBeNull();
+    expect(normalizeTextOpenTargetKind(null)).toBeNull();
   });
 });
