@@ -270,8 +270,14 @@ pub fn speech_bump_generation() -> u64 {
     0
 }
 
-pub fn speech_supported_languages(_: &[String]) -> Vec<String> {
+pub fn speech_warm_voices() {}
+
+pub fn speech_supported_languages(_: &[String], _: bool) -> Vec<String> {
     Vec::new()
+}
+
+pub fn speech_resolve_language(_: &str, _: bool) -> Option<String> {
+    None
 }
 
 pub fn speech_prepare(

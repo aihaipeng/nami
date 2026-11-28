@@ -475,6 +475,7 @@ fn main() {
             commands::translation_engine_set,
             commands::translation_language_settings_open,
             commands::speech_supported_languages,
+            commands::speech_resolve_language,
             commands::speech_speak,
             commands::speech_stop,
             commands::speech_settings_open,
