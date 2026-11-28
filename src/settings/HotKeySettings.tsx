@@ -14,7 +14,7 @@ type Recorder = { domain: 'clipboard'; action: ClipboardAction } | { domain: 'tr
 
 const recordActionOrder: readonly ClipboardRecordAction[] = [
   'preview', 'pastePlain', 'favorite', 'pin', 'note',
-  'translate', 'ocr', 'openTarget', 'delete',
+  'translate', 'openTarget', 'delete',
 ];
 
 const translationHints: Partial<Record<ShortcutAction, MessageKey>> = {
@@ -25,7 +25,6 @@ const translationHints: Partial<Record<ShortcutAction, MessageKey>> = {
 const recordHints: Partial<Record<ClipboardRecordAction, MessageKey>> = {
   pastePlain: 'pastePlainHint',
   translate: 'translateRecordHint',
-  ocr: 'ocrRecordHint',
 };
 
 export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 'snapshot' | 'native'>) {

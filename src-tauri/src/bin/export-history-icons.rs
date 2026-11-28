@@ -137,7 +137,6 @@ mod macos {
                     ("reference-text", "text", false),
                     ("reference-image", "image", false),
                     ("reference-file", "file", false),
-                    ("reference-ocr", "ocr", false),
                     ("reference-clock", "clock", false),
                     ("reference-keyboard", "keyboard", false),
                     ("reference-list", "list", false),

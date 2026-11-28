@@ -147,21 +147,20 @@ export default function App() {
           window: {
             ...value.window,
             clipboardDetailId: nextId,
-            ...(value.window.clipboardDetailId !== nextId ? { clipboardDetailOcr: false, clipboardDetailTranslate: false } : {}),
+            ...(value.window.clipboardDetailId !== nextId ? { clipboardDetailTranslate: false } : {}),
           },
         };
       });
       if (name === 'records_details_toggle') setSnapshot((value) => {
         const recordId = args?.recordId as string | undefined;
         const visible = !value.window.clipboardDetailVisible || Boolean(recordId && value.window.clipboardDetailId !== recordId);
-        const next: WindowState = { ...value.window, clipboardVisible: true, standaloneTranslationVisible: false, clipboardDetailVisible: visible, clipboardDetailOcr: false, clipboardDetailTranslate: false, clipboardExtent: value.window.clipboardWidth, recordsBrowsing: true, ...(recordId ? { clipboardDetailId: recordId } : {}) };
+        const next: WindowState = { ...value.window, clipboardVisible: true, standaloneTranslationVisible: false, clipboardDetailVisible: visible, clipboardDetailTranslate: false, clipboardExtent: value.window.clipboardWidth, recordsBrowsing: true, ...(recordId ? { clipboardDetailId: recordId } : {}) };
         return { ...value, window: { ...next, rightExtent: rightExtentFor(next) } };
       });
       if (name === 'clipboard_detail_mode_exit') setSnapshot((value) => ({
         ...value,
         window: {
           ...value.window,
-          clipboardDetailOcr: false,
           clipboardDetailTranslate: false,
         },
       }));
@@ -185,7 +184,7 @@ export default function App() {
         const nextTarget = args?.target as WindowTarget;
         setTarget(nextTarget);
         if (nextTarget === 'translation') setSnapshot((value) => {
-          const next: WindowState = { ...value.window, standaloneTranslationVisible: true, clipboardVisible: false, clipboardDetailVisible: false, clipboardDetailOcr: false, clipboardDetailTranslate: false, clipboardExtent: 0 };
+          const next: WindowState = { ...value.window, standaloneTranslationVisible: true, clipboardVisible: false, clipboardDetailVisible: false, clipboardDetailTranslate: false, clipboardExtent: 0 };
           return { ...value, window: { ...next, rightExtent: rightExtentFor(next) } };
         });
         if (nextTarget === 'clipboard') setSnapshot((value) => {
@@ -195,7 +194,7 @@ export default function App() {
       }
       if (name === 'window_hide') setSnapshot((value) => {
         const next: WindowState = args?.region === 'clipboard'
-          ? { ...value.window, clipboardVisible: false, clipboardDetailVisible: false, clipboardDetailOcr: false, clipboardDetailTranslate: false, clipboardExtent: 0 }
+          ? { ...value.window, clipboardVisible: false, clipboardDetailVisible: false, clipboardDetailTranslate: false, clipboardExtent: 0 }
           : { ...value.window, standaloneTranslationVisible: false };
         return { ...value, window: { ...next, rightExtent: rightExtentFor(next) } };
       });
