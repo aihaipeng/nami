@@ -70,7 +70,6 @@ export interface SmartUrl {
   removedTrackingCount: number;
   decodedUrl: string | null;
   params: SmartUrlParam[];
-  totalParams: number;
 }
 
 export interface SmartJwt {
@@ -112,7 +111,6 @@ export type SmartDetailMatch =
   | SmartDecoded;
 
 const MAX_SMART_TEXT_CHARS = 200_000;
-const MAX_URL_PARAMS = 24;
 const NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 const PERCENT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)%$/;
 const ANGLE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/i;
@@ -542,8 +540,7 @@ export function parseSmartUrl(trimmed: string): SmartUrl | null {
     cleanUrl,
     removedTrackingCount,
     decodedUrl,
-    params: allParams.slice(0, MAX_URL_PARAMS).map(([key, value]) => ({ key, value })),
-    totalParams: allParams.length,
+    params: allParams.map(([key, value]) => ({ key, value })),
   };
 }
 

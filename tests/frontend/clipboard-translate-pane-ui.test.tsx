@@ -162,7 +162,7 @@ describe('clipboard attached translate pane', () => {
     expect(within(detailPane()).getByRole('button', { name: 'Translate' }).getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('shows full language names in top tabs, dynamic language metadata row with Auto-Detect prefix, switches languages with targeted retranslation, and keeps source read-only', async () => {
+  it('shows Original for the source tab with detected language in tooltip, full language names for targets, switches languages with targeted retranslation, and keeps source read-only', async () => {
     const user = userEvent.setup();
     await mount('translation');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
@@ -186,12 +186,13 @@ describe('clipboard attached translate pane', () => {
     expect(within(metadata).getByText('English')).toBeTruthy();
     expect(within(metadata).queryByText('Retranslate')).toBeNull();
 
-    // Top tabs show full language names (detected source English, primary English, secondary Chinese (Simplified))
+    // Top tabs show Original for source (with detected language in tooltip) and full language names for targets
     const tabs = within(translatePane()).getByRole('group', { name: 'Translation view' });
     const sourceTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     const primaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
-    expect(sourceTab().textContent).toBe('English');
+    expect(sourceTab().textContent).toBe('Original');
+    expect(sourceTab().dataset.tooltip).toBe('Original · English');
     expect(primaryTab().textContent).toBe('English');
     expect(primaryTab().getAttribute('aria-pressed')).toBe('true');
     expect(secondaryTab().textContent).toBe('Chinese (Simplified)');
@@ -248,11 +249,12 @@ describe('clipboard attached translate pane', () => {
     fireEvent.keyDown(translatePane(), { key: 'Enter', code: 'Enter', metaKey: true });
     expect(calls('translation_run')).toHaveLength(3);
 
-    // Change Source language to German -> updates Source tab & metadata row immediately (manual, no Auto-Detect prefix) and retranslates BOTH targets
+    // Change Source language to German -> keeps Source tab labeled Original, updates tooltip & metadata row (manual, no Auto-Detect prefix), and retranslates BOTH targets
     await user.click(within(translatePane()).getByRole('button', { name: 'Source language: English' }));
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(4));
-    expect(sourceTab().textContent).toBe('German');
+    expect(sourceTab().textContent).toBe('Original');
+    expect(sourceTab().dataset.tooltip).toBe('Original · German');
     expect(within(metadata).getByText('Original')).toBeTruthy();
     expect(within(metadata).getByText('German')).toBeTruthy();
     expect(calls('translation_run')[3][1]).toEqual({
@@ -554,10 +556,18 @@ describe('clipboard attached translate pane', () => {
   });
 
   it('cancels pending clipboard translation and resets state when session ends', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') return new Promise(() => {});
+      return baseInvoke(name, args);
+    });
     await mount('translation');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     fireEvent.click(within(listRow('first')).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translatePane()).toBeTruthy());
+    const sourceTab = translatePane().querySelector<HTMLButtonElement>('[data-tab="source"]')!;
+    expect(sourceTab.textContent).toBe('Original');
+    expect(sourceTab.dataset.tooltip).toBe('Original');
     const before = calls('translation_cancel').length;
     await windowState({ clipboardTranslationVisible: false, clipboardTranslationRecordId: null, recordsSession: 1 });
     expect(calls('translation_cancel').length).toBeGreaterThan(before);

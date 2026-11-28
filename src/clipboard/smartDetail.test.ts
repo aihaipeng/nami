@@ -141,7 +141,6 @@ describe('smartDetail', () => {
         { key: 'si', value: 'xyz' },
         { key: 'tab', value: 'info' },
       ],
-      totalParams: 5,
     });
 
     const onlyTracking = analyzeSmartDetail('https://example.test/post?utm_campaign=launch&spm=1.2');
@@ -157,15 +156,15 @@ describe('smartDetail', () => {
       cleanUrl: null,
       decodedUrl: 'https://example.test/wiki/中文?q=测试',
       params: [{ key: 'q', value: '测试' }],
-      totalParams: 1,
     });
 
     const manyParams = Array.from({ length: 30 }, (_, i) => `k${i}=v${i}`).join('&');
-    const capped = analyzeSmartDetail(`https://example.test/api?${manyParams}`);
-    expect(capped?.kind).toBe('url');
-    if (capped?.kind === 'url') {
-      expect(capped.params).toHaveLength(24);
-      expect(capped.totalParams).toBe(30);
+    const expanded = analyzeSmartDetail(`https://example.test/api?${manyParams}`);
+    expect(expanded?.kind).toBe('url');
+    if (expanded?.kind === 'url') {
+      expect(expanded.params).toHaveLength(30);
+      expect(expanded.params[0]).toEqual({ key: 'k0', value: 'v0' });
+      expect(expanded.params[29]).toEqual({ key: 'k29', value: 'v29' });
     }
 
     expect(analyzeSmartDetail('https://example.test/docs')).toBeNull();
