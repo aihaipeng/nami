@@ -3330,20 +3330,139 @@ describe('database clipboard history', () => {
 });
 
 describe('clipboard open target', () => {
-  it('keeps Command-O for links without showing link actions in the text menu', async () => {
-    records = records.map((record) => ({ ...record, kind: 'text', text: `https://example.test/${record.id}` }));
+  it('exposes Open Link, Open Email, and Show in Finder in the text context menu for openable records', async () => {
+    records = [
+      { id: 'link-row', kind: 'text', text: 'https://example.test/docs', date: '2026-11-15T12:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'mail-row', kind: 'text', text: 'hello+tag@example.test', date: '2026-11-15T11:59:00Z', isFavorite: false, isPinned: false },
+      { id: 'path-row', kind: 'text', text: '/Users/demo/notes.txt', date: '2026-11-15T11:58:00Z', isFavorite: false, isPinned: false },
+      { id: 'missing-path', kind: 'text', text: '/api/v1/users', date: '2026-11-15T11:57:00Z', isFavorite: false, isPinned: false },
+      { id: 'truncated-plain', kind: 'text', text: `https://example.test/${'a'.repeat(235)}`, date: '2026-11-15T11:56:00Z', isFavorite: false, isPinned: false },
+      { id: 'plain-row', kind: 'text', text: 'Regular clipboard note', date: '2026-11-15T11:55:00Z', isFavorite: false, isPinned: false },
+    ];
+    const targetKinds: Record<string, 'link' | 'email' | 'file' | null> = {
+      'link-row': 'link',
+      'mail-row': 'email',
+      'path-row': 'file',
+      'missing-path': null,
+      'truncated-plain': null,
+    };
     const original = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation(async (name, args) => name === 'clipboard_open_target' ? 'link' : original(name, args));
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_open_target') {
+        const recordId = (args as { recordId: string }).recordId;
+        return targetKinds[recordId] ?? null;
+      }
+      return original(name, args);
+    });
     await mount('clipboard');
     const search = screen.getByRole('searchbox');
-    await waitFor(() => expect(row('first').hasAttribute('data-keyboard-current')).toBe(true));
+    await waitFor(() => expect(row('link-row').hasAttribute('data-keyboard-current')).toBe(true));
+
+    // Command-O from search still opens the active record directly.
     search.focus();
     fireEvent.keyDown(search, { key: 'o', code: 'KeyO', metaKey: true });
-    expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'first', execute: true });
-    fireEvent.contextMenu(row('pinned'));
-    expect(screen.queryByRole('menuitem', { name: 'Open Link' })).toBeNull();
-    expect(calls('clipboard_open_target')).toHaveLength(1);
+    expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'link-row', execute: true });
+
+    const menuLayout = (menu: HTMLElement) => [...menu.querySelectorAll('[role=menuitem], [role=separator]')].map((item) =>
+      item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
+
+    // Link text context menu includes Open Link (⌘O) in its own group and dispatches on click.
+    fireEvent.contextMenu(row('link-row'));
+    const linkMenu = await screen.findByRole('menu');
+    expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'link-row', execute: false, fileIndex: undefined });
+    expect(menuLayout(linkMenu)).toEqual([
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Link', '⌘O'], '/',
+      ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+    ]);
+    fireEvent.click(within(linkMenu).getByRole('menuitem', { name: 'Open Link' }));
+    await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'link-row', execute: true }));
+
+    // Email text context menu includes Open Email (⌘O) and supports Command-O while menu is open.
+    fireEvent.contextMenu(row('mail-row'));
+    const mailMenu = await screen.findByRole('menu');
+    expect(menuLayout(mailMenu)).toEqual([
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Email', '⌘O'], '/',
+      ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+    ]);
+    fireEvent.keyDown(document.activeElement!, { key: 'o', code: 'KeyO', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'mail-row', execute: true }));
+
+    // Existing absolute file path text includes Show in Finder (⌘O).
+    fireEvent.contextMenu(row('path-row'));
+    const pathMenu = await screen.findByRole('menu');
+    expect(menuLayout(pathMenu)).toEqual([
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Show in Finder', '⌘O'], '/',
+      ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+    ]);
+    fireEvent.click(within(pathMenu).getByRole('menuitem', { name: 'Show in Finder' }));
+    await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'path-row', execute: true }));
+
+    // Non-existent path and truncated multi-line URL omit open actions when backend resolves null.
+    for (const id of ['missing-path', 'truncated-plain']) {
+      fireEvent.contextMenu(row(id));
+      const menu = await screen.findByRole('menu');
+      expect(menuLayout(menu)).toEqual([
+        ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/',
+        ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ]);
+      fireEvent.pointerDown(document.body);
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    }
+
+    // Plain prose opens synchronously with zero clipboard_open_target probes.
+    const callsBeforePlain = calls('clipboard_open_target').length;
+    fireEvent.contextMenu(row('plain-row'));
+    const plainMenu = screen.getByRole('menu');
+    expect(menuLayout(plainMenu)).toEqual([
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/',
+      ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+    ]);
+    expect(calls('clipboard_open_target')).toHaveLength(callsBeforePlain);
     expect(calls('clipboard_record_use')).toHaveLength(0);
+  });
+
+  it('keeps text open actions clickable when shortcut is disabled and drops stale menu probes', async () => {
+    bridge.snapshot.clipboardControls.shortcuts.openTarget.enabled = false;
+    records = [
+      { id: 'slow-link', kind: 'text', text: 'https://example.test/slow', date: '2026-11-15T12:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'plain-row', kind: 'text', text: 'Plain row', date: '2026-11-15T11:59:00Z', isFavorite: false, isPinned: false },
+    ];
+    let resolveProbe!: (value: 'link') => void;
+    let deferFirstProbe = true;
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_open_target') {
+        const payload = args as { execute: boolean };
+        if (!payload.execute && deferFirstProbe) {
+          deferFirstProbe = false;
+          return new Promise<'link'>((resolve) => { resolveProbe = resolve; });
+        }
+        return 'link';
+      }
+      return original(name, args);
+    });
+    await mount('clipboard');
+    await waitFor(() => expect(row('slow-link')).toBeTruthy());
+
+    // Start a slow probe on slow-link, then right-click plain-row before it settles.
+    fireEvent.contextMenu(row('slow-link'));
+    fireEvent.contextMenu(row('plain-row'));
+    expect(screen.getByRole('menu')).toBeTruthy();
+    expect(row('plain-row').classList.contains('context-target')).toBe(true);
+    await act(async () => { resolveProbe('link'); });
+    expect(row('plain-row').classList.contains('context-target')).toBe(true);
+    expect(screen.queryByRole('menuitem', { name: 'Open Link' })).toBeNull();
+    fireEvent.pointerDown(document.body);
+
+    // When shortcut is disabled, Open Link still appears clickable with '—' keycap.
+    fireEvent.contextMenu(row('slow-link'));
+    const openLink = await screen.findByRole('menuitem', { name: 'Open Link' });
+    expect(openLink.querySelector('kbd')?.textContent).toBe('—');
+    const executeCallsBefore = calls('clipboard_open_target').filter(([, arg]) => (arg as { execute: boolean }).execute).length;
+    fireEvent.keyDown(openLink, { key: 'o', code: 'KeyO', metaKey: true });
+    expect(calls('clipboard_open_target').filter(([, arg]) => (arg as { execute: boolean }).execute)).toHaveLength(executeCallsBefore);
+    fireEvent.click(openLink);
+    await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'slow-link', execute: true }));
   });
 
   it('groups file actions and sends only the context row ID for path paste or reveal', async () => {

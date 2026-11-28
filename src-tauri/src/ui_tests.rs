@@ -8478,6 +8478,7 @@ return {{ready:true,deleteAvailableWith:{action:?}}};
 const probe=document.createElement('span');probe.style.color='var(--history-red)';detail.append(probe);
 const expected=getComputedStyle(probe).color;probe.remove();if(button.disabled||getComputedStyle(button).color!==expected)throw Error('detail delete must be enabled and red');button.click();return true;"#,
         )?;
+        let mut deleted = false;
         for _ in 0..120 {
             if app
                 .state::<AppState>()
@@ -8490,11 +8491,153 @@ const expected=getComputedStyle(probe).color;probe.remove();if(button.disabled||
                 .is_err()
             {
                 samples.push(serde_json::json!({"detailDeletedOnFirstClick": true}));
-                return Ok(());
+                deleted = true;
+                break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        Err("detail record was not deleted on the first click".into())
+        if !deleted {
+            return Err("detail record was not deleted on the first click".into());
+        }
+        // Verify text open-target context menu items via real macOS clipboard_open_target IPC.
+        let fixture = std::env::temp_dir().join(format!("nami-text-menu-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&fixture).map_err(|error| error.to_string())?;
+        let text_menu_check = (|| {
+            let existing = fixture.join("sample.txt");
+            std::fs::write(&existing, "synthetic open target")
+                .map_err(|error| error.to_string())?;
+            {
+                let state = app.state::<AppState>();
+                let mut database = state.database.lock().unwrap();
+                let database = database.as_mut().ok_or("isolated test database")?;
+                for (record_id, text, title) in [
+                    (
+                        "menu-open-url",
+                        format!("www.example.test/{}", "a".repeat(2200)),
+                        "Menu open url",
+                    ),
+                    (
+                        "menu-open-mail",
+                        "test+tag@example.test".into(),
+                        "Menu open mail",
+                    ),
+                    (
+                        "menu-open-path",
+                        existing.to_string_lossy().into_owned(),
+                        "Menu open path",
+                    ),
+                    (
+                        "menu-open-missing",
+                        fixture.join("missing.txt").to_string_lossy().into_owned(),
+                        "Menu open missing",
+                    ),
+                    (
+                        "menu-open-plain",
+                        format!(
+                            "https://example.test/{}\nNot a standalone link",
+                            "a".repeat(2200)
+                        ),
+                        "Menu open plain",
+                    ),
+                ] {
+                    database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                        id: record_id.into(),
+                        kind: "text".into(),
+                        text,
+                        date: "2099-01-01T00:00:00Z".into(),
+                        is_favorite: false,
+                        is_pinned: false,
+                        source_app: None,
+                        image_path: None,
+                        fingerprint: record_id.into(),
+                    })?;
+                    database.clipboard_edit(record_id, title, None)?;
+                }
+            }
+            crate::clipboard_runtime::changed(app);
+            for (record_id, query, expected_open_label) in [
+                ("menu-open-url", "Menu open url", Some("Open Link")),
+                ("menu-open-mail", "Menu open mail", Some("Open Email")),
+                ("menu-open-path", "Menu open path", Some("Show in Finder")),
+                ("menu-open-missing", "Menu open missing", None),
+                ("menu-open-plain", "Menu open plain", None),
+            ] {
+                evaluate_view_dom(
+                    app,
+                    "clipboard",
+                    &format!(
+                        r#"
+const search=document.querySelector('.clipboard-panel input[type=search]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(search,{query:?});search.dispatchEvent(new Event('input',{{bubbles:true}}));return true;
+"#
+                    ),
+                )?;
+                wait_records(
+                    app,
+                    &format!(
+                        "return {{ready:document.querySelector('.clipboard-panel [data-keyboard-current]')?.dataset.recordId==={record_id:?}&&document.querySelector('.clipboard-panel .history-record-count')?.textContent==='1 record'}};"
+                    ),
+                )?;
+                evaluate_view_dom(
+                    app,
+                    "clipboard",
+                    &format!(
+                        r#"
+const row=document.querySelector('[data-record-id='+{record_id:?}+']');row.dispatchEvent(new MouseEvent('contextmenu',{{bubbles:true,cancelable:true,clientX:40,clientY:100}}));return true;
+"#
+                    ),
+                )?;
+                let expected: Vec<&str> = match expected_open_label {
+                    Some(label) => vec![
+                        "Paste",
+                        "Paste as Plain Text",
+                        "/",
+                        label,
+                        "/",
+                        "Favorite",
+                        "Pin",
+                        "Note",
+                        "/",
+                        "Delete",
+                    ],
+                    None => vec![
+                        "Paste",
+                        "Paste as Plain Text",
+                        "/",
+                        "Favorite",
+                        "Pin",
+                        "Note",
+                        "/",
+                        "Delete",
+                    ],
+                };
+                samples.push(wait_records(
+                    app,
+                    &format!(
+                        r#"
+const menu=document.querySelector('.clipboard-context-menu');if(!menu)return {{ready:false}};
+const items=[...menu.querySelectorAll('[role=menuitem],[role=separator]')].map(el=>el.getAttribute('role')==='separator'?'/':el.querySelector('.record-menu-label').textContent);
+const expected={};
+if(JSON.stringify(items)!==JSON.stringify(expected))throw Error('text menu order for '+{record_id:?}+': '+items);
+return {{ready:true,textMenuId:{record_id:?},textMenu:items}};
+"#,
+                        serde_json::to_string(&expected).unwrap()
+                    ),
+                )?);
+                evaluate_view_dom(
+                    app,
+                    "clipboard",
+                    "document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));return true;",
+                )?;
+                wait_records(
+                    app,
+                    "return {ready:!document.querySelector('.clipboard-context-menu')};",
+                )?;
+            }
+            Ok::<(), String>(())
+        })();
+        let _ = std::fs::remove_dir_all(fixture);
+        text_menu_check?;
+        Ok(())
     })();
     if let Some(database) = original_database {
         *app.state::<AppState>().database.lock().unwrap() = database;
