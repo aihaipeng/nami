@@ -462,7 +462,9 @@ pub(crate) fn refresh_disk_usage(app: &AppHandle, debounce_ms: u64) {
             return;
         };
         let state = app.state::<AppState>();
-        if state.tray_disk_refresh_generation.load(Ordering::SeqCst) != generation {
+        if state.tray_disk_refresh_generation.load(Ordering::SeqCst) != generation
+            || state.clipboard_revision.load(Ordering::SeqCst) != revision
+        {
             return;
         }
         *state.tray_storage_snapshot.lock().unwrap() = Some(usage);

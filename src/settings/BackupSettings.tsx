@@ -1,7 +1,8 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SettingsDialog } from './SettingsDialog';
+import { useStorageTaskSnapshot, useStorageTaskStore } from './storageTaskState';
 
 interface BackupSummary {
   exportedAt: string;
@@ -34,10 +35,6 @@ function errorKey(error: unknown, fallback: 'backupExportFailed' | 'backupImport
   return fallback;
 }
 
-type BackupStatus =
-  | { kind: 'exported'; encrypted: boolean; clipboard: number; images: number }
-  | { kind: 'imported'; clipboard: number; images: number };
-
 export function BackupSettings({ t, available, storageUnavailable = false, activity, onImported }: {
   t: Translate;
   available: boolean;
@@ -46,9 +43,14 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
   onImported?: () => void;
 }) {
   const id = useId();
+  const storageTasks = useStorageTaskStore();
+  const taskState = useStorageTaskSnapshot(storageTasks);
+  const busy = taskState.backupBusy;
+  const status = taskState.backupStatus;
+  const error = taskState.backupError;
   const importButton = useRef<HTMLButtonElement>(null);
   const unlockPasswordRef = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState<'export' | 'pick' | 'unlock' | 'import-merge' | 'import-replace' | null>(null);
+  const mounted = useRef(false);
   const importing = busy === 'import-merge' || busy === 'import-replace';
   const [exportOpen, setExportOpen] = useState(false);
   const [exportPassword, setExportPassword] = useState('');
@@ -57,8 +59,11 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
   const [preview, setPreview] = useState<BackupImportPreview | null>(null);
   const [importPassword, setImportPassword] = useState('');
   const [unlockError, setUnlockError] = useState<MessageKey | null>(null);
-  const [status, setStatus] = useState<BackupStatus | null>(null);
-  const [error, setError] = useState<MessageKey | null>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   function formatCounts(clipboard: number, images: number) {
     return `${clipboard} ${t('backupClipboard')} · ${images} ${t('backupImages')}`;
@@ -81,85 +86,93 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
   }
 
   async function handleExportSubmit() {
-    if (!available || busy) return;
+    if (!available || storageTasks.getSnapshot().backupBusy !== null) return;
     if (exportPassword && exportPassword !== exportConfirm) {
       setExportError('backupPasswordMismatch');
       return;
     }
     const password = exportPassword || undefined;
-    setBusy('export');
+    storageTasks.setBackupBusy('export');
     setExportError(null);
-    setError(null);
-    setStatus(null);
+    storageTasks.setBackupError(null);
+    storageTasks.setBackupStatus(null);
     activity?.(1);
     try {
       const summary = await invoke<BackupSummary | null>(
         'backup_export',
         password ? { password } : undefined,
       );
-      setExportOpen(false);
-      setExportPassword('');
-      setExportConfirm('');
+      if (mounted.current) {
+        setExportOpen(false);
+        setExportPassword('');
+        setExportConfirm('');
+      }
       if (summary) {
-        setStatus({ kind: 'exported', encrypted: Boolean(password), clipboard: summary.clipboardCount, images: summary.imageCount });
+        storageTasks.setBackupStatus({ kind: 'exported', encrypted: Boolean(password), clipboard: summary.clipboardCount, images: summary.imageCount });
       }
     } catch (cause) {
-      setExportOpen(false);
-      setExportPassword('');
-      setExportConfirm('');
-      setError(errorKey(cause, 'backupExportFailed'));
+      if (mounted.current) {
+        setExportOpen(false);
+        setExportPassword('');
+        setExportConfirm('');
+      }
+      storageTasks.setBackupError(errorKey(cause, 'backupExportFailed'));
     } finally {
       activity?.(-1);
-      setBusy(null);
+      storageTasks.setBackupBusy(null);
     }
   }
 
   async function handleImportPick() {
-    if (!available || busy) return;
-    setBusy('pick');
-    setError(null);
-    setStatus(null);
+    if (!available || storageTasks.getSnapshot().backupBusy !== null) return;
+    storageTasks.setBackupBusy('pick');
+    storageTasks.setBackupError(null);
+    storageTasks.setBackupStatus(null);
     setUnlockError(null);
     setImportPassword('');
     try {
       const picked = await invoke<BackupImportPreview | null>('backup_import_pick');
-      if (picked) setPreview(picked);
+      if (mounted.current && picked) setPreview(picked);
     } catch (cause) {
-      setError(errorKey(cause, 'backupImportFailed'));
+      storageTasks.setBackupError(errorKey(cause, 'backupImportFailed'));
     } finally {
-      setBusy(null);
+      storageTasks.setBackupBusy(null);
     }
   }
 
   async function handleImportUnlock() {
-    if (!preview || busy) return;
+    if (!preview || storageTasks.getSnapshot().backupBusy !== null) return;
     if (!importPassword) {
       setUnlockError('backupPasswordRequired');
       unlockPasswordRef.current?.focus({ preventScroll: true });
       return;
     }
     const token = preview.token;
-    setBusy('unlock');
+    storageTasks.setBackupBusy('unlock');
     setUnlockError(null);
     activity?.(1);
     let refocusUnlock = false;
     try {
       const summary = await invoke<BackupSummary>('backup_import_unlock', { token, password: importPassword });
-      setPreview((current) => current && current.token === token ? { ...current, summary } : current);
+      if (mounted.current) {
+        setPreview((current) => current && current.token === token ? { ...current, summary } : current);
+      }
     } catch (cause) {
       const code = typeof cause === 'string' ? cause : cause instanceof Error ? cause.message : '';
       if (code === 'backup_changed' || code === 'backup_token_expired') {
-        setPreview(null);
-        setImportPassword('');
-        setError(errorKey(cause, 'backupImportFailed'));
-      } else {
+        if (mounted.current) {
+          setPreview(null);
+          setImportPassword('');
+        }
+        storageTasks.setBackupError(errorKey(cause, 'backupImportFailed'));
+      } else if (mounted.current) {
         setUnlockError(errorKey(cause, 'backupImportFailed'));
         refocusUnlock = true;
       }
     } finally {
       activity?.(-1);
-      setBusy(null);
-      if (refocusUnlock) {
+      storageTasks.setBackupBusy(null);
+      if (mounted.current && refocusUnlock) {
         unlockPasswordRef.current?.focus({ preventScroll: true });
         unlockPasswordRef.current?.select();
       }
@@ -167,11 +180,11 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
   }
 
   async function handleImportApply(mode: 'merge' | 'replace') {
-    if (!preview || !preview.summary || busy) return;
+    if (!preview || !preview.summary || storageTasks.getSnapshot().backupBusy !== null) return;
     const token = preview.token;
     const password = preview.encrypted ? importPassword : undefined;
-    setBusy(mode === 'replace' ? 'import-replace' : 'import-merge');
-    setError(null);
+    storageTasks.setBackupBusy(mode === 'replace' ? 'import-replace' : 'import-merge');
+    storageTasks.setBackupError(null);
     activity?.(1);
     try {
       const report = await invoke<BackupImportReport>('backup_import_apply', {
@@ -179,21 +192,25 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
         mode,
         ...(password ? { password } : {}),
       });
-      setPreview(null);
-      setImportPassword('');
-      setUnlockError(null);
-      setStatus({ kind: 'imported', clipboard: report.importedClipboard, images: report.restoredImages });
-      onImported?.();
-      requestAnimationFrame(() => { importButton.current?.focus({ preventScroll: true }); });
+      storageTasks.setBackupStatus({ kind: 'imported', clipboard: report.importedClipboard, images: report.restoredImages });
+      if (mounted.current) {
+        setPreview(null);
+        setImportPassword('');
+        setUnlockError(null);
+        onImported?.();
+        requestAnimationFrame(() => { importButton.current?.focus({ preventScroll: true }); });
+      }
     } catch (cause) {
-      setPreview(null);
-      setImportPassword('');
-      setUnlockError(null);
-      setError(errorKey(cause, 'backupImportFailed'));
-      requestAnimationFrame(() => { importButton.current?.focus({ preventScroll: true }); });
+      storageTasks.setBackupError(errorKey(cause, 'backupImportFailed'));
+      if (mounted.current) {
+        setPreview(null);
+        setImportPassword('');
+        setUnlockError(null);
+        requestAnimationFrame(() => { importButton.current?.focus({ preventScroll: true }); });
+      }
     } finally {
       activity?.(-1);
-      setBusy(null);
+      storageTasks.setBackupBusy(null);
     }
   }
 

@@ -595,7 +595,8 @@ pub fn unlink_orphan_clipboard_images(
 
 pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result<(), String> {
     connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_kind_order ON clipboard_records(kind,is_pinned DESC,created_at DESC,sequence DESC);
-        CREATE INDEX IF NOT EXISTS clipboard_kind_favorites ON clipboard_records(kind,is_favorite,is_pinned DESC,created_at DESC,sequence DESC);").map_err(storage_error)
+        CREATE INDEX IF NOT EXISTS clipboard_kind_favorites ON clipboard_records(kind,is_favorite,is_pinned DESC,created_at DESC,sequence DESC);
+        CREATE INDEX IF NOT EXISTS clipboard_retention_date ON clipboard_records(is_favorite,is_pinned,date,sequence);").map_err(storage_error)
 }
 
 // Non-indexed modes use a bounded query-local matcher without retaining user input in the DB.
@@ -1974,7 +1975,7 @@ impl HistoryDatabase {
                 && policy.max_age_days.is_none()
                 && policy.max_storage_mb.is_none()
                 && storage_budget_override.is_none()
-                && self.clipboard_total_records <= policy.limit as usize
+                && (policy.limit == 0 || self.clipboard_total_records <= policy.limit as usize)
             {
                 return Ok((0, vec![], false));
             }
@@ -1991,8 +1992,11 @@ impl HistoryDatabase {
             image_root,
             storage_budget_override,
         };
-        check_cleanup(&transaction, ctx, expected)?;
-        let sequences = clipboard_cleanup_sequences(&transaction, ctx)?;
+        let verified_sequences = check_cleanup(&transaction, ctx, expected)?;
+        let sequences = match verified_sequences {
+            Some(sequences) => sequences,
+            None => clipboard_cleanup_sequences(&transaction, ctx)?,
+        };
         let mut images = std::collections::HashSet::new();
         let mut removed_files = false;
         {
@@ -5654,7 +5658,7 @@ mod tests {
             auto_cleanup_interval_hours: 1,
         };
         assert!(custom_mb.valid());
-        assert_eq!(custom_mb.max_storage_bytes(), Some(256 * 1024 * 1024));
+        assert_eq!(custom_mb.max_storage_bytes(), Some(256 * 1_000_000));
         assert!(!HistoryPolicy {
             max_storage_mb: Some(0),
             ..custom_mb

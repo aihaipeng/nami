@@ -1995,15 +1995,37 @@ pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
     }
     let handle = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-        let state = handle.state::<AppState>();
-        if state.settings_close_generation.load(Ordering::SeqCst) == generation
-            && state.settings_closing.swap(false, Ordering::SeqCst)
-        {
-            let close_app = handle.clone();
-            let _ = handle.run_on_main_thread(move || {
-                let _ = hide(&close_app, "settings");
-            });
+        // Never force-destroy the Settings window mid-flight while a heavy storage/backup/preview task is running.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut idle_since: Option<std::time::Instant> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let state = handle.state::<AppState>();
+            if state.settings_close_generation.load(Ordering::SeqCst) != generation
+                || !state.settings_closing.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            if state.storage_task_active.load(Ordering::SeqCst) > 0
+                && std::time::Instant::now() < deadline
+            {
+                idle_since = None;
+                continue;
+            }
+            let started = *idle_since.get_or_insert_with(std::time::Instant::now);
+            if started.elapsed() >= std::time::Duration::from_millis(1200)
+                || std::time::Instant::now() >= deadline
+            {
+                if state.settings_close_generation.load(Ordering::SeqCst) == generation
+                    && state.settings_closing.swap(false, Ordering::SeqCst)
+                {
+                    let close_app = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        let _ = hide(&close_app, "settings");
+                    });
+                }
+                return;
+            }
         }
     });
     Ok(())

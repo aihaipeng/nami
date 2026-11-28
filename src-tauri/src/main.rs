@@ -30,7 +30,7 @@ use serde::Serialize;
 use std::io::Write;
 use std::str::FromStr;
 use std::sync::{
-    atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
     Mutex,
 };
 use tauri::{menu::MenuItem, tray::TrayIconBuilder, Emitter, Manager};
@@ -128,6 +128,28 @@ pub struct AppState {
     selection_copy_busy: AtomicBool,
     selection_origin: Mutex<Option<selection::SelectionOrigin>>,
     pending_backup_import: Mutex<Option<backup_runtime::PendingBackupImport>>,
+    storage_task_active: AtomicUsize,
+    last_heavy_retention_sweep: Mutex<Option<std::time::Instant>>,
+}
+
+pub(crate) struct StorageTaskGuard(tauri::AppHandle);
+
+impl StorageTaskGuard {
+    pub(crate) fn new(app: &tauri::AppHandle) -> Self {
+        app.state::<AppState>()
+            .storage_task_active
+            .fetch_add(1, Ordering::SeqCst);
+        Self(app.clone())
+    }
+}
+
+impl Drop for StorageTaskGuard {
+    fn drop(&mut self) {
+        self.0
+            .state::<AppState>()
+            .storage_task_active
+            .fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl AppState {
@@ -209,6 +231,8 @@ impl Default for AppState {
             selection_copy_busy: AtomicBool::new(false),
             selection_origin: Mutex::new(None),
             pending_backup_import: Mutex::new(None),
+            storage_task_active: AtomicUsize::new(0),
+            last_heavy_retention_sweep: Mutex::new(None),
         }
     }
 }
