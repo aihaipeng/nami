@@ -635,15 +635,20 @@ pub fn translation_columns_set(
     secondary_enabled: bool,
 ) -> Result<(), String> {
     authorize(&window, &["translation"])?;
-    {
+    let standalone_visible = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
         state.secondary_enabled = secondary_enabled;
         state.translation_width = state
             .translation_width
             .max(state.standalone_translation_min_width());
+        state.standalone_translation_visible
+    };
+    if standalone_visible {
+        windows::apply_translation(&app)
+    } else {
+        windows::emit_state(&app)
     }
-    windows::apply_translation(&app)
 }
 
 #[tauri::command]
@@ -1189,6 +1194,7 @@ async fn commit_preferences(
     app: &AppHandle,
     preferences: crate::translation::Preferences,
     engine_changed: bool,
+    sync_shortcuts: bool,
 ) -> Result<(), String> {
     store_preferences(app, preferences.clone()).await?;
     on_main(app, move |app| {
@@ -1201,7 +1207,9 @@ async fn commit_preferences(
             state.clipboard_side_translation.bump_revision();
         }
         publish_preferences(&app, &preferences)?;
-        crate::sync_global_shortcuts(&app);
+        if sync_shortcuts {
+            crate::sync_global_shortcuts(&app);
+        }
         Ok(())
     })
     .await?
@@ -1235,8 +1243,10 @@ pub async fn translation_preferences_set(
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
     let mut preferences = state.translation_preferences.lock().unwrap().clone();
+    let previous_selection_enabled = preferences.selection_enabled;
     let engine_changed = preferences.apply(patch)?;
-    commit_preferences(&app, preferences, engine_changed).await
+    let sync_shortcuts = preferences.selection_enabled != previous_selection_enabled;
+    commit_preferences(&app, preferences, engine_changed, sync_shortcuts).await
 }
 
 #[tauri::command]
@@ -1283,7 +1293,7 @@ pub async fn translation_shortcut_set(
         preferences.set_shortcut_enabled(&action, enabled)?;
     }
     if !shortcut_action.is_global() || !platform::capabilities().selection {
-        commit_preferences(&app, preferences, false).await?;
+        commit_preferences(&app, preferences, false, false).await?;
         return crate::clipboard_runtime::sync_pin_paste_keys(&app).await;
     }
     let next = preferences

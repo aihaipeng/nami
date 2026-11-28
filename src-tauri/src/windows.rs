@@ -946,7 +946,16 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 return;
             }
             if owned_label == "translation" {
-                handle.state::<AppState>().windows.lock().unwrap().blur();
+                let state = handle.state::<AppState>();
+                let left_standalone = {
+                    let mut regions = state.windows.lock().unwrap();
+                    let was_standalone = regions.standalone_translation_visible;
+                    regions.blur();
+                    was_standalone && !regions.standalone_translation_visible
+                };
+                if left_standalone {
+                    state.standalone_translation.bump_revision();
+                }
                 let _ = apply_translation(&handle);
             } else if owned_label == "clipboard"
                 && !handle
@@ -1434,7 +1443,26 @@ fn layout_translation(app: &AppHandle, animated: bool) -> Result<(), String> {
                 work.size.to_logical::<f64>(scale),
             )
         });
-    let (start, velocity, mut target, revision, visible) = {
+    let visible = window.is_visible().map_err(|_| "window_geometry")?;
+    let placement_anchor = if !visible {
+        let mode = *app.state::<AppState>().window_position_mode.lock().unwrap();
+        let pending_anchor = app
+            .state::<AppState>()
+            .pending_window_anchor
+            .lock()
+            .unwrap()
+            .take();
+        if mode != nami::model::WindowPositionMode::LastPosition {
+            pending_anchor
+                .or_else(|| platform::capture_window_anchor(mode))
+                .map(|anchor| (mode, anchor))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let (start, velocity, mut target, revision) = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
         state.motion_revision += 1;
@@ -1446,59 +1474,52 @@ fn layout_translation(app: &AppHandle, animated: bool) -> Result<(), String> {
             platform::release_allocator_memory();
             return emit_state(app);
         }
-        if let Some((_, available)) = monitor_work {
-            state.clamp_right_panes_to_available(available.width);
+        let clamp_width = placement_anchor
+            .map(|(_, anchor)| anchor.visible_frame.width)
+            .or_else(|| monitor_work.map(|(_, available)| available.width));
+        if let Some(max_width) = clamp_width {
+            state.clamp_right_panes_to_available(max_width);
         }
-        let initial_anchor = native_translation_frame(&window)?.origin.x + state.clipboard_extent;
-        let anchor = *state.motion_anchor.get_or_insert(initial_anchor);
-        let start = PanelFrame {
-            left: native_translation_frame(&window)?.origin.x,
-            clipboard: state.clipboard_extent,
-            right: state.right_extent,
-        };
+        let origin_x = native_translation_frame(&window)?.origin.x;
         let target_clipboard = if state.clipboard_visible {
             state.clipboard_width
         } else {
             0.0
+        };
+        let mode_switched = !visible || (state.clipboard_extent > 0.0) != state.clipboard_visible;
+        let anchor = if mode_switched {
+            let next = origin_x + target_clipboard;
+            state.motion_anchor = Some(next);
+            next
+        } else {
+            let initial_anchor = origin_x + state.clipboard_extent;
+            *state.motion_anchor.get_or_insert(initial_anchor)
+        };
+        let start = PanelFrame {
+            left: origin_x,
+            clipboard: state.clipboard_extent,
+            right: state.right_extent,
         };
         let target = PanelFrame {
             left: anchor - target_clipboard,
             clipboard: target_clipboard,
             right: state.right_target_width(),
         };
-        (
-            start,
-            state.motion_velocity,
-            target,
-            state.motion_revision,
-            window.is_visible().map_err(|_| "window_geometry")?,
-        )
+        (start, state.motion_velocity, target, state.motion_revision)
     };
     let mut top = position.y;
     let mut height = size.height;
     let mut ns_y_override: Option<f64> = None;
-    if !visible {
-        let mode = *app.state::<AppState>().window_position_mode.lock().unwrap();
-        let pending_anchor = app
-            .state::<AppState>()
-            .pending_window_anchor
-            .lock()
-            .unwrap()
-            .take();
-        if mode != nami::model::WindowPositionMode::LastPosition {
-            let anchor = pending_anchor.or_else(|| platform::capture_window_anchor(mode));
-            if let Some(anchor) = anchor {
-                height = height.min(anchor.visible_frame.height);
-                if let Some(origin) = nami::model::compute_window_origin(
-                    mode,
-                    target.clipboard + target.right,
-                    height,
-                    anchor,
-                ) {
-                    target.left = origin.x;
-                    ns_y_override = Some(origin.y);
-                }
-            }
+    if let Some((mode, anchor)) = placement_anchor {
+        height = height.min(anchor.visible_frame.height);
+        if let Some(origin) = nami::model::compute_window_origin(
+            mode,
+            target.clipboard + target.right,
+            height,
+            anchor,
+        ) {
+            target.left = origin.x;
+            ns_y_override = Some(origin.y);
         }
     }
     let ns_y = if let Some(ns_y) = ns_y_override {
@@ -1783,15 +1804,22 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     }
     let window = create(app, target)?;
     if target != "settings" {
-        {
+        let left_standalone = {
             let state = app.state::<AppState>();
             let mut regions = state.windows.lock().unwrap();
+            let was_standalone = regions.standalone_translation_visible;
             if target == "translation" {
                 regions.summon_standalone_translation();
             } else {
                 regions.show_clipboard();
                 regions.records_focus += 1;
             }
+            was_standalone && !regions.standalone_translation_visible
+        };
+        if left_standalone {
+            app.state::<AppState>()
+                .standalone_translation
+                .bump_revision();
         }
         apply_translation(app)?;
     }
@@ -1801,7 +1829,11 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     if let Some(view) = app.get_webview(target) {
         view.set_focus().map_err(|_| "window_focus")?;
     }
-    emit_state(app)
+    if target == "settings" {
+        emit_state(app)
+    } else {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1916,12 +1948,12 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
     match region {
         "translation" | "clipboard" => {
             platform::speech_stop();
+            let state = app.state::<AppState>();
+            state.standalone_translation.bump_revision();
             if region == "clipboard" {
-                app.state::<AppState>()
-                    .operation
-                    .fetch_add(1, Ordering::SeqCst);
+                state.operation.fetch_add(1, Ordering::SeqCst);
             }
-            app.state::<AppState>().windows.lock().unwrap().dismiss();
+            state.windows.lock().unwrap().dismiss();
             apply_translation(app)
         }
         "settings" => {

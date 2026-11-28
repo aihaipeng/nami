@@ -409,7 +409,11 @@ pub fn speech_start_on_main(
     }
     let state = autoreleasepool(|_| {
         with_engine(|engine| {
+            // Dekker fence: publish SPEAKING_ACTIVE before checking session so a concurrent
+            // speech_stop() either observes active=true or advances session before our check.
+            SPEAKING_ACTIVE.store(true, Ordering::SeqCst);
             if SPEECH_SESSION.load(Ordering::SeqCst) != expected_generation {
+                SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
                 return Err("cancelled".into());
             }
             engine.teardown_synthesizer();
@@ -417,7 +421,10 @@ pub fn speech_start_on_main(
 
             let synthesizer: Option<Retained<AnyObject>> =
                 unsafe { msg_send![class!(AVSpeechSynthesizer), new] };
-            let synthesizer = synthesizer.ok_or_else(|| "speech_unavailable".to_string())?;
+            let Some(synthesizer) = synthesizer else {
+                SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+                return Err("speech_unavailable".to_string());
+            };
             unsafe {
                 let _: () = msg_send![&*synthesizer, setDelegate: &*engine.delegate];
             }
@@ -435,19 +442,27 @@ pub fn speech_start_on_main(
                 return Err(error);
             }
 
+            if SPEECH_SESSION.load(Ordering::SeqCst) != expected_generation {
+                engine.teardown_synthesizer();
+                SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+                engine.state = SpeechState::idle();
+                return Err("cancelled".into());
+            }
+
             let next_state = SpeechState::active(&prepared.target);
             engine.state = next_state.clone();
-            SPEAKING_ACTIVE.store(true, Ordering::SeqCst);
             Ok(next_state)
         })
     })?;
-    notify_state(state.clone());
+    if SPEECH_SESSION.load(Ordering::SeqCst) == expected_generation {
+        notify_state(state.clone());
+    }
     Ok(state)
 }
 
 pub fn speech_stop() {
-    let was_active = SPEAKING_ACTIVE.swap(false, Ordering::SeqCst);
     let stop_session = SPEECH_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
+    let was_active = SPEAKING_ACTIVE.swap(false, Ordering::SeqCst);
     if !was_active {
         return;
     }

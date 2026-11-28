@@ -520,7 +520,11 @@ export function resolveLanguage(locale: Locale, systemLanguage = navigator.langu
   return /^(zh-CN|zh-SG|zh-Hans)(-|$)/i.test(systemLanguage) ? 'zh-CN' : 'en';
 }
 
+const translators: Record<'zh-CN' | 'en', Translate> = {
+  'zh-CN': (key) => messages[key][0],
+  en: (key) => messages[key][1],
+};
+
 export function translator(locale: Locale): Translate {
-  const index = resolveLanguage(locale) === 'zh-CN' ? 0 : 1;
-  return (key) => messages[key][index];
+  return translators[resolveLanguage(locale)];
 }

@@ -106,7 +106,10 @@ export function ClipboardDetailTranslate({
     [resolvedSourceLanguage, primary, secondary === 'none' ? null : secondary].filter(isSpeakableLanguage),
   )].join(',');
 
+  const consumedVoiceRefreshSeq = useRef(voiceRefreshSeq);
   useEffect(() => {
+    const forceRefresh = consumedVoiceRefreshSeq.current !== voiceRefreshSeq;
+    if (forceRefresh) consumedVoiceRefreshSeq.current = voiceRefreshSeq;
     if (!native || !capabilities.speech || !active) {
       setSupportedSpeechLanguages([]);
       return;
@@ -117,7 +120,7 @@ export function ClipboardDetailTranslate({
       return;
     }
     let cancelled = false;
-    void invoke<string[]>('speech_supported_languages', voiceRefreshSeq > 0 ? { languages, refresh: true } : { languages })
+    void invoke<string[]>('speech_supported_languages', forceRefresh ? { languages, refresh: true } : { languages })
       .then((supported) => {
         if (!cancelled) setSupportedSpeechLanguages(Array.isArray(supported) ? supported : []);
       })

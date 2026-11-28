@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import type { ViewProps } from '../App';
+import { ActivityBeam } from '../shared/ActivityBeam';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { languageName, providerLanguages, supportsLanguage, supportsTranslation, type TranslationEngine as Engine } from '../shared/languages';
 import { appleLanguagePackMissing, translationRetryServices } from '../shared/translationServices';
@@ -50,6 +51,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const [retrying, setRetrying] = useState(false);
   const [failedRequest, setFailedRequest] = useState<{ request: TranslationRequest; engine: Engine; reuseTargetIndex?: number } | null>(null);
   const [partialEngine, setPartialEngine] = useState<Engine | null>(null);
+  const [standalonePending, setStandalonePending] = useState(0);
+  const activeRunReleases = useRef(new Set<() => void>());
+  const pendingLanguageInFlight = useRef<{ source: number; primary: number; secondary: number }>({ source: 0, primary: 0, secondary: 0 });
   const cancellation = useRef<Promise<unknown>>(Promise.resolve());
   const receiveSelection = useRef<(context: { text: string; error: string | null }) => void>(() => {});
   const [popup, setPopup] = useState<Popup | null>(null);
@@ -75,6 +79,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   const state = snapshot.window;
   const standaloneVisible = state.standaloneTranslationVisible;
+  const standaloneVisibleRef = useRef(standaloneVisible);
+  standaloneVisibleRef.current = standaloneVisible;
   const clipboardRightVisible = state.clipboardVisible && state.clipboardDetailVisible;
   const rightVisible = standaloneVisible || clipboardRightVisible;
   useRecordsPreviewShortcut({
@@ -138,7 +144,18 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     cancelRequest(); setCachedResults([]); setServiceError(null); setDetectedSource(null);
   }, [snapshot.translationEngine]);
 
-  useEffect(() => { void command('translation_columns_set', { secondaryEnabled: secondary !== 'none' }); }, [secondary]);
+  useEffect(() => {
+    if (!standaloneVisible) return;
+    void command('translation_columns_set', { secondaryEnabled: secondary !== 'none' });
+  }, [secondary, standaloneVisible, command]);
+
+  const wasStandaloneVisible = useRef(standaloneVisible);
+  useEffect(() => {
+    if (wasStandaloneVisible.current && !standaloneVisible) {
+      cancelRequest();
+    }
+    wasStandaloneVisible.current = standaloneVisible;
+  }, [standaloneVisible]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -236,12 +253,17 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   function discardRequestView() {
     ++requestRevision.current;
+    activeRunReleases.current.forEach((release) => release());
+    activeRunReleases.current.clear();
     partialTicket.current = null; setPartial(null); setRetrying(false); setFailedRequest(null); setPartialEngine(null);
   }
 
   function cancelRequest() {
+    const hasBackendWork = activeRunReleases.current.size > 0 || partialTicket.current !== null;
     discardRequestView();
-    if (native) cancellation.current = cancellation.current.then(() => invoke('translation_cancel', { scope: 'standalone' })).catch(() => {});
+    if (native && hasBackendWork) {
+      cancellation.current = cancellation.current.then(() => invoke('translation_cancel', { scope: 'standalone' })).catch(() => {});
+    }
   }
 
   async function translateText(text: string, sourceLanguage: string, targetLanguages: string[], reuse?: TranslationOutput, refreshTarget?: number) {
@@ -269,7 +291,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   async function runTranslation(request: TranslationRequest, revision: number, options: { retryId?: string; retryEngine?: Engine; reuseTargetIndex?: number }) {
     const engine = options.retryEngine ?? (options.retryId ? partialEngine : null) ?? snapshot.translationEngine;
-    activity(1);
+    let counted = true;
+    const releasePending = () => {
+      if (!counted) return;
+      counted = false;
+      setStandalonePending((count) => Math.max(0, count - 1));
+    };
+    activeRunReleases.current.add(releasePending);
+    setStandalonePending((count) => count + 1);
     try {
       const result = await invoke<TranslationOutput | { partial: PartialTranslation }>('translation_run', { ...request, scope: 'standalone', ...options });
       if (requestRevision.current !== revision) return;
@@ -294,7 +323,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         if (partialTicket.current) partialTicket.current.pending = false;
         setRetrying(false);
       }
-      activity(-1);
+      activeRunReleases.current.delete(releasePending);
+      releasePending();
     }
   }
 
@@ -354,7 +384,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const next = { ...current, [side]: value };
     sourceRef.current = next.source; primaryRef.current = next.primary; secondaryRef.current = next.secondary;
     ({ source: setSource, primary: setPrimary, secondary: setSecondary })[side](value);
-    void command('translation_preferences_set', side === 'source' ? { sourceLanguage: value } : side === 'primary' ? { primaryLanguage: value } : { secondaryLanguage: value });
+    pendingLanguageInFlight.current[side] += 1;
+    void command('translation_preferences_set', side === 'source' ? { sourceLanguage: value } : side === 'primary' ? { primaryLanguage: value } : { secondaryLanguage: value })
+      .finally(() => {
+        pendingLanguageInFlight.current[side] = Math.max(0, pendingLanguageInFlight.current[side] - 1);
+      });
     if (side === 'source') setDetectedSource(null);
     const targets = [next.primary, ...(next.secondary === 'none' ? [] : [next.secondary])];
     if (draft.trim()) {
@@ -427,14 +461,27 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const previous = lastBroadcast.current;
     lastBroadcast.current = preferences;
     const current = { source: sourceRef.current, primary: primaryRef.current, secondary: secondaryRef.current };
+    const resolveSide = (side: 'source' | 'primary' | 'secondary', incoming: string, prev: string) => {
+      if (incoming === prev) return current[side];
+      if (pendingLanguageInFlight.current[side] > 0 && incoming !== current[side]) return current[side];
+      return incoming;
+    };
     const next = {
-      source: preferences.sourceLanguage === previous.sourceLanguage ? current.source : preferences.sourceLanguage,
-      primary: preferences.primaryLanguage === previous.primaryLanguage ? current.primary : preferences.primaryLanguage,
-      secondary: preferences.secondaryLanguage === previous.secondaryLanguage ? current.secondary : preferences.secondaryLanguage,
+      source: resolveSide('source', preferences.sourceLanguage, previous.sourceLanguage),
+      primary: resolveSide('primary', preferences.primaryLanguage, previous.primaryLanguage),
+      secondary: resolveSide('secondary', preferences.secondaryLanguage, previous.secondaryLanguage),
     };
     if (next.source === current.source && next.primary === current.primary && next.secondary === current.secondary) return;
     sourceRef.current = next.source; primaryRef.current = next.primary; secondaryRef.current = next.secondary;
     setSource(next.source); setPrimary(next.primary); setSecondary(next.secondary);
+    if (!standaloneVisibleRef.current) {
+      completedOutput.current = null;
+      cancelRequest();
+      setCachedResults([]);
+      setServiceError(null);
+      setDetectedSource(null);
+      return;
+    }
     const text = draftRef.current;
     if (!text.trim()) return;
     const targets = [next.primary, ...(next.secondary === 'none' ? [] : [next.secondary])];
@@ -487,6 +534,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         onKeyDownCapture={(event) => {
           if (primaryPressed(event)) { keydown(event); if (event.defaultPrevented) event.stopPropagation(); }
         }}>
+        <ActivityBeam label={t('working')} active={standaloneVisible && standalonePending > 0} />
         <div className="drag-strip" data-tauri-drag-region />
         <header ref={sourceBar} className="source-bar" data-detected-language={detectedSource ?? undefined}>
           <textarea ref={input} className="source-input" aria-label={t('sourceLabel')} rows={1} wrap="off" spellCheck={false} value={displaySource(draft)}

@@ -4385,4 +4385,47 @@ describe('clipboard open target', () => {
     pressMeta('KeyE');
     expect(calls('clipboard_record_use')).toHaveLength(usesBeforeE);
   });
+
+  it('preserves restored scroll position when revisiting a scrolled virtualized category instead of snapping to top', async () => {
+    records = Array.from({ length: 40 }, (_, index) => ({
+      id: `item-${index}`,
+      kind: index === 39 ? 'image' : 'text',
+      text: `Clipboard item ${index}`,
+      date: new Date(Date.UTC(2026, 10, 30, 12, 0, 40 - index)).toISOString(),
+      isFavorite: false,
+      isPinned: false,
+    }));
+    await mount('clipboard');
+    await waitFor(() => expect(listRows().length).toBeGreaterThan(0));
+
+    const scroller = document.querySelector<HTMLElement>('.history-list')!;
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 240, configurable: true },
+      scrollHeight: { value: 2400, configurable: true },
+    });
+    let currentScrollTop = 0;
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => currentScrollTop,
+      set: (value: number) => { currentScrollTop = value; },
+      configurable: true,
+    });
+    scroller.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
+      if (typeof options === 'number') currentScrollTop = y ?? 0;
+      else if (options && typeof options.top === 'number') currentScrollTop = options.top;
+    }) as HTMLElement['scrollTo'];
+
+    // Scroll All down to 900px so virtualized row 0 is unmounted.
+    currentScrollTop = 900;
+    fireEvent.scroll(scroller);
+    await waitFor(() => expect(document.querySelector('[data-record-id="item-0"]')).toBeNull());
+
+    // Switch to Images and back to All -> scrollTop must stay restored at 900px, not jump back to 0.
+    fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
+    await waitFor(() => expect(row('item-39')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'All clipboard records' }));
+    await waitFor(() => expect(currentScrollTop).toBe(900));
+    await act(async () => {});
+    expect(currentScrollTop).toBe(900);
+    expect(document.querySelector('[data-record-id="item-0"]')).toBeNull();
+  });
 });

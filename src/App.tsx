@@ -1,6 +1,6 @@
 import { editsText, listenForModifierTaps, matchesBinding } from './shared/shortcuts';
 import { installWindowMoveGuard } from './shared/windowMoveGuard';
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -53,7 +53,7 @@ export default function App() {
     let latestClipboardBinding: ClipboardBindingChange | undefined;
     let latestLaunchAtLogin: boolean | undefined;
     async function connect() {
-      for (const subscribe of [
+      const subscriptions = [
         () => getCurrentWindow().onMoved(() => window.dispatchEvent(new Event('nami:window-moved'))),
         () => getCurrentWindow().onResized(() => window.dispatchEvent(new Event('nami:window-resized'))),
         () => listen<AppSnapshot['translationEngine']>('translation_engine_changed', ({ payload }) => {
@@ -99,10 +99,17 @@ export default function App() {
           latestWindowPositionMode = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, windowPositionMode: payload }));
         }),
-      ]) {
-        const remove = await subscribe();
-        if (disposed) { remove(); return; }
-        removers.push(remove);
+      ];
+      const settled = await Promise.allSettled(subscriptions.map((subscribe) => subscribe()));
+      let failed: unknown = null;
+      for (const result of settled) {
+        if (result.status === 'fulfilled') removers.push(result.value);
+        else failed ??= result.reason;
+      }
+      if (disposed || failed !== null) {
+        removers.splice(0).forEach((remove) => remove());
+        if (failed !== null) throw failed;
+        return;
       }
       const data = await invoke<AppSnapshot>('app_snapshot');
       if (!disposed) {
@@ -132,7 +139,7 @@ export default function App() {
     document.documentElement.dataset.appearance = snapshot.appearance ?? 'system';
   }, [snapshot.appearance]);
 
-  async function command(name: string, args?: Record<string, unknown>) {
+  const command = useCallback(async (name: string, args?: Record<string, unknown>) => {
     setError(false);
     if (!native) {
       const rightExtentFor = (window: WindowState) => {
@@ -200,20 +207,21 @@ export default function App() {
       });
       return;
     }
-    const showsActivity = !['records_details_toggle', 'clipboard_details_select', 'clipboard_detail_mode_exit', 'clipboard_detail_mode_forget', 'records_editor_escape', 'clipboard_note_open', 'clipboard_width_set', 'translation_columns_set', 'window_pin', 'window_hide', 'window_show', 'locale_set', 'appearance_set', 'window_position_mode_set', 'records_open_focus_set', 'launch_at_login_set', 'clipboard_capture_set'].includes(name);
-    if (showsActivity) setPending((count) => count + 1);
+    const refreshesSnapshot = name === 'permission_request' || name === 'app_snapshot';
+    if (refreshesSnapshot) setPending((count) => count + 1);
     try {
-      await invoke(name, args);
-      if (showsActivity) {
-        const refreshed = await invoke<AppSnapshot>('app_snapshot');
+      const refreshed = name === 'app_snapshot'
+        ? await invoke<AppSnapshot>('app_snapshot')
+        : (await invoke(name, args), refreshesSnapshot ? await invoke<AppSnapshot>('app_snapshot') : null);
+      if (refreshed) {
         setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, appearance: refreshed.appearance, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
       }
     } catch {
       setError(true);
     } finally {
-      if (showsActivity) setPending((count) => count - 1);
+      if (refreshesSnapshot) setPending((count) => count - 1);
     }
-  }
+  }, []);
 
   const windowKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (snapshot.window.clipboardVisible && matchesBinding({ code: 'KeyW', modifiers: ['meta'] }, event)) {
@@ -234,7 +242,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', keydown, true);
   }, [connected, target]);
 
-  function activity(delta: 1 | -1) { setPending((count) => count + delta); }
+  const activity = useCallback((delta: 1 | -1) => { setPending((count) => count + delta); }, []);
   const common = { t, snapshot, command, native, activity };
   return <>
     {!native && <nav className="preview-bar" aria-label={t('preview')}>

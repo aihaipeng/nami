@@ -1,5 +1,5 @@
 import { clipboardOpenTarget } from './openTarget';
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ViewProps } from '../App';
@@ -107,7 +107,7 @@ function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && sameFileEntries(a.files, b.files);
 }
 
-export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
+export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const id = snapshot.window.clipboardDetailId;
   const active = snapshot.window.clipboardVisible && snapshot.window.clipboardDetailVisible;
   const [detail, setDetail] = useState<ClipboardDetailData | null>(null);
@@ -845,4 +845,4 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     {confirmDelete && current && <ClipboardDeleteConfirm t={t} native={native} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} description={markedDeleteDescription(t, current)} onCancel={() => { returnFocusAction.current = 'delete'; setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
     <ActionTooltipHost />
   </section>;
-}
+});

@@ -2724,3 +2724,39 @@ it('hides detail Speak for structured/machine text, unsupported voices, oversize
   expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
   expect(calls('speech_resolve_language')).toHaveLength(1);
 });
+
+it('rejects stale speech_speak completion after idle event and keeps voice cache across short focus hops', async () => {
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    text: 'This is a natural English sentence for speech playback.',
+    openTargetKind: null,
+    speechLanguage: undefined,
+  };
+  let resolveSpeak!: (state: { speaking: boolean; scope: string; recordId: string; tab: string }) => void;
+  const defaultInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'speech_speak') {
+      return new Promise((resolve) => { resolveSpeak = resolve; });
+    }
+    return defaultInvoke(name, args);
+  });
+  direct();
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Speak text' })).toBeTruthy());
+  expect(calls('speech_resolve_language')).toHaveLength(1);
+
+  // C6: Rapid blur/focus within 30s does not clear cache or re-probe with refresh=true.
+  fireEvent(window, new Event('blur'));
+  fireEvent(window, new Event('focus'));
+  expect(calls('speech_resolve_language')).toHaveLength(1);
+
+  // C4: If backend emits speaking=false while speech_speak is still resolving, late resolve cannot stick UI in speaking=true.
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Speak text' }));
+  await waitFor(() => expect(calls('speech_speak')).toHaveLength(1));
+  await emit('speech_state_changed', { speaking: false, scope: null, recordId: null, tab: null });
+  await act(async () => {
+    resolveSpeak({ speaking: true, scope: 'clipboard', recordId: 'first', tab: 'detail' });
+  });
+  expect(within(pane()).getByRole('button', { name: 'Speak text' }).getAttribute('aria-pressed')).toBe('false');
+});

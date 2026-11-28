@@ -170,4 +170,18 @@ describe('native view connection and feedback', () => {
     await act(async () => { finish(stale); });
     await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard details' })).toBeTruthy());
   });
+
+  it('invokes app_snapshot once on Refresh permission status and skips redundant snapshot on preference changes', async () => {
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Privacy & data' }));
+    const snapshotsBefore = calls('app_snapshot').length;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh permission status' }));
+    await waitFor(() => expect(calls('app_snapshot')).toHaveLength(snapshotsBefore + 1));
+
+    fireEvent.click(screen.getByRole('button', { name: /^Translation$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Primary Language:/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'German' }));
+    await waitFor(() => expect(calls('translation_preferences_set')).toHaveLength(1));
+    expect(calls('app_snapshot')).toHaveLength(snapshotsBefore + 1);
+  });
 });
