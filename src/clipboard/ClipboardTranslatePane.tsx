@@ -1,27 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { ArrowLeftRight, CircleCheck, ClipboardPaste, Globe, Square, Undo2, Volume2 } from 'lucide-react';
+import { AnimatePresence, useIsPresent, useReducedMotion } from 'motion/react';
 import type { ViewProps } from '../App';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { HistoryList } from '../shared/HistoryList';
+import { AnimatedDetailAction } from '../shared/RecordActions';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
-import type { ClipboardResult, SpeechState } from '../shared/contracts';
+import type { ClipboardResult } from '../shared/contracts';
 import { languageName, providerLanguages, supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
 import { appleLanguagePackMissing, availableTranslationServices, translationRetryServices, translationServices } from '../shared/translationServices';
 import { useActionDone } from '../shared/useActionDone';
+import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import type { ClipboardTranslationSession, TranslationTab } from './translationSession';
-
-const IDLE_SPEECH: SpeechState = { speaking: false, scope: null, recordId: null, tab: null };
-
-function isSpeakableLanguage(code: string | null | undefined): code is string {
-  if (!code) return false;
-  const trimmed = code.trim();
-  if (!trimmed) return false;
-  const lower = trimmed.toLowerCase();
-  return lower !== 'auto' && lower !== 'mul' && lower !== 'und' && lower !== 'none';
-}
 
 export function ClipboardDetailTranslate({
   t,
@@ -44,16 +36,17 @@ export function ClipboardDetailTranslate({
   const capabilities = snapshot.capabilities;
   const entry = session.entry;
   const [popup, setPopup] = useState<'language' | 'engine' | null>(null);
-  const [speechState, setSpeechState] = useState<SpeechState>(IDLE_SPEECH);
   const [supportedSpeechLanguages, setSupportedSpeechLanguages] = useState<string[]>([]);
-  const [voiceRefreshSeq, setVoiceRefreshSeq] = useState(0);
   const copyPasteRevision = useRef(0);
-  const speechGeneration = useRef(0);
-  const speechPending = useRef(false);
-  const speakingRef = useRef(false);
   const previousContext = useRef<{ recordId: string | null; tab: TranslationTab; recordsSession: number | undefined } | null>(null);
   const resultList = useRef<HTMLDivElement>(null);
   const resultPinned = useRef<HTMLDivElement>(null);
+  const reduceMotion = useReducedMotion();
+  const { speechState, voiceRefreshSeq, stopSpeech, speak } = useSpeechPlayback({
+    native,
+    enabled: capabilities.speech,
+    active,
+  });
 
   const draft = entry?.draft ?? '';
   const activeTab: TranslationTab = entry?.activeTab ?? 'primary';
@@ -88,18 +81,6 @@ export function ClipboardDetailTranslate({
   const primaryLabel = `${languageName(primary, t)}${supportsLanguage(effectiveEngine, 'target', primary) ? '' : ` (${t('languageUnavailable')})`}`;
   const secondaryLabel = `${languageName(secondary, t)}${secondary === 'none' || supportsLanguage(effectiveEngine, 'target', secondary) ? '' : ` (${t('languageUnavailable')})`}`;
 
-  speakingRef.current = speechState.speaking || speechPending.current;
-
-  function stopSpeech() {
-    ++speechGeneration.current;
-    speechPending.current = false;
-    setSpeechState(IDLE_SPEECH);
-    if (native && capabilities.speech && speakingRef.current) {
-      speakingRef.current = false;
-      void invoke('speech_stop').catch(() => {});
-    }
-  }
-
   function selectTab(next: TranslationTab) {
     setPopup(null);
     if (next !== currentTab) stopSpeech();
@@ -114,37 +95,11 @@ export function ClipboardDetailTranslate({
     if (previous && (previous.recordId !== recordId || previous.tab !== currentTab || previous.recordsSession !== state.recordsSession)) {
       stopSpeech();
     }
-  }, [currentTab, recordId, state.recordsSession]);
-
-  useEffect(() => {
-    if (!active) stopSpeech();
-  }, [active]);
+  }, [currentTab, recordId, state.recordsSession, stopSpeech]);
 
   useEffect(() => () => {
     ++copyPasteRevision.current;
-    ++speechGeneration.current;
-    if (native && capabilities.speech && speakingRef.current) {
-      speakingRef.current = false;
-      void invoke('speech_stop').catch(() => {});
-    }
-  }, [native, capabilities.speech]);
-
-  useEffect(() => {
-    if (!native || !capabilities.speech || !active) return;
-    let disposed = false;
-    const remove = listen<SpeechState>('speech_state_changed', ({ payload }) => {
-      if (disposed) return;
-      if (!payload.speaking) speechPending.current = false;
-      setSpeechState(payload);
-    });
-    const refreshVoices = () => setVoiceRefreshSeq((seq) => seq + 1);
-    window.addEventListener('focus', refreshVoices);
-    return () => {
-      disposed = true;
-      window.removeEventListener('focus', refreshVoices);
-      void remove.then((unlisten) => unlisten()).catch(() => {});
-    };
-  }, [native, capabilities.speech, active]);
+  }, []);
 
   const resolvedSourceLanguage = source === 'auto' ? detectedSource : source;
   const speechCandidatesKey = [...new Set(
@@ -162,7 +117,7 @@ export function ClipboardDetailTranslate({
       return;
     }
     let cancelled = false;
-    void invoke<string[]>('speech_supported_languages', { languages })
+    void invoke<string[]>('speech_supported_languages', voiceRefreshSeq > 0 ? { languages, refresh: true } : { languages })
       .then((supported) => {
         if (!cancelled) setSupportedSpeechLanguages(Array.isArray(supported) ? supported : []);
       })
@@ -240,6 +195,13 @@ export function ClipboardDetailTranslate({
   const secondaryTabTooltip = secondaryLabel;
   const canCopy = native && Boolean(displayedText.trim()) && capabilities.clipboardWrite;
   const canPaste = native && Boolean(displayedText.trim()) && capabilities.autoPaste && capabilities.clipboardWrite;
+  const contentActionsReady = !translating && !retrying && !busy && !notice && (
+    currentTab === 'source'
+      ? Boolean(draft.trim())
+      : Boolean(activeResult.trim()) && !activePartialError
+  );
+  const showCopy = contentActionsReady && canCopy;
+  const showPaste = contentActionsReady && canPaste;
   const activeSpeechLanguage = currentTab === 'source'
     ? resolvedSourceLanguage
     : currentTab === 'secondary'
@@ -260,35 +222,20 @@ export function ClipboardDetailTranslate({
     && speechState.recordId === recordId
     && speechState.tab === currentTab;
 
-  async function toggleSpeech() {
+  function toggleSpeech() {
     if (!native || !capabilities.speech) return;
     if (isSpeakingHere) {
       stopSpeech();
       return;
     }
-    if (!canSpeak || !isSpeakableLanguage(activeSpeechLanguage) || speechPending.current) return;
-    const generation = ++speechGeneration.current;
-    speechPending.current = true;
-    speakingRef.current = true;
-    try {
-      const next = await invoke<SpeechState>('speech_speak', {
-        text: displayedText,
-        language: activeSpeechLanguage,
-        scope: 'clipboard',
-        recordId,
-        tab: currentTab,
-      });
-      if (speechGeneration.current === generation) {
-        speechPending.current = false;
-        setSpeechState(next);
-      }
-    } catch {
-      if (speechGeneration.current === generation) {
-        speechPending.current = false;
-        speakingRef.current = false;
-        setSpeechState(IDLE_SPEECH);
-      }
-    }
+    if (!canSpeak || !isSpeakableLanguage(activeSpeechLanguage)) return;
+    void speak({
+      text: displayedText,
+      language: activeSpeechLanguage,
+      scope: 'clipboard',
+      recordId,
+      tab: currentTab,
+    });
   }
 
   async function copyCurrentText(): Promise<boolean> {
@@ -330,6 +277,33 @@ export function ClipboardDetailTranslate({
         <button key="source" type="button" data-tab="source" aria-pressed={currentTab === 'source'} data-tooltip={sourceTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
       </div>
       <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
+        <AnimatePresence key={recordId ?? ''} initial={false}>
+          {showCopy && <AnimatedDetailAction key="copy" actionId="copy" reduceMotion={reduceMotion}>
+            <TranslateContentActionButton
+              className={doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
+              label={activeCopyTooltip}
+              onClick={() => { void run('copy', copyCurrentText, { lockWhileDone: true }); }}>
+              {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
+            </TranslateContentActionButton>
+          </AnimatedDetailAction>}
+          {showPaste && <AnimatedDetailAction key="paste" actionId="paste" reduceMotion={reduceMotion}>
+            <TranslateContentActionButton
+              className={doneKey === 'paste' ? 'icon-button record-copied' : 'icon-button'}
+              label={activePasteTooltip}
+              onClick={() => { void run('paste', pasteCurrentText, { lockWhileDone: true }); }}>
+              {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
+            </TranslateContentActionButton>
+          </AnimatedDetailAction>}
+          {canSpeak && <AnimatedDetailAction key="speak" actionId="speak" reduceMotion={reduceMotion}>
+            <TranslateContentActionButton
+              className={isSpeakingHere ? 'icon-button speech-active' : 'icon-button'}
+              label={isSpeakingHere ? t('stopSpeaking') : activeSpeakTooltip}
+              pressed={isSpeakingHere}
+              onClick={() => { toggleSpeech(); }}>
+              {isSpeakingHere ? <Square className="speech-stop-icon" aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
+            </TranslateContentActionButton>
+          </AnimatedDetailAction>}
+        </AnimatePresence>
         <span className="history-action" data-action="translate">
           <button type="button"
             className="icon-button"
@@ -339,32 +313,6 @@ export function ClipboardDetailTranslate({
             <Undo2 aria-hidden="true" />
           </button>
         </span>
-        <span className="history-action" data-action="copy">
-          <button type="button" className={doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
-            data-tooltip={activeCopyTooltip} data-tooltip-side="bottom" aria-label={activeCopyTooltip}
-            disabled={!canCopy}
-            onClick={() => { void run('copy', copyCurrentText, { lockWhileDone: true }); }}>
-            {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
-          </button>
-        </span>
-        <span className="history-action" data-action="paste">
-          <button type="button" className={doneKey === 'paste' ? 'icon-button record-copied' : 'icon-button'}
-            data-tooltip={activePasteTooltip} data-tooltip-side="bottom" aria-label={activePasteTooltip}
-            disabled={!canPaste}
-            onClick={() => { void run('paste', pasteCurrentText, { lockWhileDone: true }); }}>
-            {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
-          </button>
-        </span>
-        {canSpeak && <span className="history-action" data-action="speak">
-          <button type="button" className={isSpeakingHere ? 'icon-button speech-active' : 'icon-button'}
-            data-tooltip={isSpeakingHere ? t('stopSpeaking') : activeSpeakTooltip}
-            data-tooltip-side="bottom"
-            aria-label={isSpeakingHere ? t('stopSpeaking') : activeSpeakTooltip}
-            aria-pressed={isSpeakingHere}
-            onClick={() => { void toggleSpeech(); }}>
-            {isSpeakingHere ? <Square className="speech-stop-icon" aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
-          </button>
-        </span>}
         <span className="history-action" data-action="language">
           <SearchableDropdown
             value={activePickerValue}
@@ -438,4 +386,34 @@ export function ClipboardDetailTranslate({
       </div>
     </footer>
   </>;
+}
+
+function TranslateContentActionButton({
+  className,
+  label,
+  pressed,
+  onClick,
+  children,
+}: {
+  className: string;
+  label: string;
+  pressed?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  const present = useIsPresent();
+  return <button
+    type="button"
+    className={className}
+    data-tooltip={label}
+    data-tooltip-side="bottom"
+    aria-label={label}
+    aria-pressed={pressed}
+    disabled={!present}
+    aria-hidden={!present}
+    inert={!present}
+    tabIndex={present ? undefined : -1}
+    onClick={present ? onClick : undefined}>
+    {children}
+  </button>;
 }

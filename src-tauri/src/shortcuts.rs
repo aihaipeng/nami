@@ -253,7 +253,6 @@ impl TranslationShortcuts {
 pub enum ClipboardRecordAction {
     Preview,
     Note,
-    Ocr,
     OpenTarget,
     Translate,
     Favorite,
@@ -264,10 +263,7 @@ pub enum ClipboardRecordAction {
 
 impl ClipboardRecordAction {
     pub fn shared_with_translation(self) -> bool {
-        !matches!(
-            self,
-            Self::Ocr | Self::OpenTarget | Self::Translate | Self::PastePlain
-        )
+        !matches!(self, Self::OpenTarget | Self::Translate | Self::PastePlain)
     }
 }
 
@@ -282,7 +278,6 @@ pub struct RecordShortcut {
 pub struct ClipboardRecordShortcuts {
     preview: RecordShortcut,
     note: RecordShortcut,
-    ocr: RecordShortcut,
     open_target: RecordShortcut,
     translate: RecordShortcut,
     favorite: RecordShortcut,
@@ -310,7 +305,6 @@ impl Default for ClipboardRecordShortcuts {
         Self {
             preview: enabled("Space", &[]),
             note: enabled("KeyN", &[primary]),
-            ocr: enabled("KeyO", &shifted),
             open_target: enabled("KeyO", &[primary]),
             translate: enabled(
                 "KeyT",
@@ -336,12 +330,11 @@ impl Default for ClipboardRecordShortcuts {
 }
 
 impl ClipboardRecordShortcuts {
-    fn entries(&self) -> [(ClipboardRecordAction, &RecordShortcut); 9] {
+    fn entries(&self) -> [(ClipboardRecordAction, &RecordShortcut); 8] {
         use ClipboardRecordAction::*;
         [
             (Preview, &self.preview),
             (Note, &self.note),
-            (Ocr, &self.ocr),
             (OpenTarget, &self.open_target),
             (Translate, &self.translate),
             (Favorite, &self.favorite),
@@ -391,7 +384,6 @@ impl ClipboardRecordShortcuts {
     pub fn restore_clipboard(&self) -> Result<Self, String> {
         let defaults = Self::default();
         let restored = Self {
-            ocr: defaults.ocr,
             open_target: defaults.open_target,
             translate: defaults.translate,
             paste_plain: defaults.paste_plain,
@@ -403,7 +395,6 @@ impl ClipboardRecordShortcuts {
 
     pub fn restore_general(&self) -> Result<Self, String> {
         let restored = Self {
-            ocr: self.ocr.clone(),
             open_target: self.open_target.clone(),
             translate: self.translate.clone(),
             paste_plain: self.paste_plain.clone(),
@@ -505,7 +496,6 @@ impl ClipboardRecordShortcuts {
         let current = match action {
             ClipboardRecordAction::Preview => &mut self.preview,
             ClipboardRecordAction::Note => &mut self.note,
-            ClipboardRecordAction::Ocr => &mut self.ocr,
             ClipboardRecordAction::OpenTarget => &mut self.open_target,
             ClipboardRecordAction::Translate => &mut self.translate,
             ClipboardRecordAction::Favorite => &mut self.favorite,
@@ -542,7 +532,6 @@ impl ClipboardRecordShortcuts {
                     ("favorite", ClipboardRecordAction::Favorite),
                     ("pin", ClipboardRecordAction::Pin),
                     ("delete", ClipboardRecordAction::Delete),
-                    ("ocr", ClipboardRecordAction::Ocr),
                     ("openTarget", ClipboardRecordAction::OpenTarget),
                     ("translate", ClipboardRecordAction::Translate),
                     ("pastePlain", ClipboardRecordAction::PastePlain),
@@ -877,7 +866,7 @@ mod tests {
 
     #[test]
     fn plain_paste_shortcut_persists_and_reserves_its_binding() {
-        use ClipboardRecordAction::{Ocr, PastePlain};
+        use ClipboardRecordAction::{OpenTarget, PastePlain};
         let defaults = ClipboardRecordShortcuts::default();
         let mut custom = ClipboardRecordShortcuts::default();
         let key = KeyBinding::new("KeyJ", &["alt"]);
@@ -885,7 +874,9 @@ mod tests {
             .set(PastePlain, Some(key.clone()), None, &[])
             .unwrap();
         custom.set(PastePlain, None, Some(false), &[]).unwrap();
-        assert!(custom.set(Ocr, Some(key.clone()), None, &[]).is_err());
+        assert!(custom
+            .set(OpenTarget, Some(key.clone()), None, &[])
+            .is_err());
         for code in ["Escape", "Enter"] {
             assert!(custom
                 .set(PastePlain, Some(KeyBinding::new(code, &[])), None, &[])
@@ -1250,12 +1241,15 @@ mod tests {
     }
 
     #[test]
-    fn adds_note_ocr_and_translate_without_overwriting_a_custom_key() {
+    fn adds_note_and_translate_without_overwriting_a_custom_key_and_ignores_legacy_ocr() {
         let mut stored = serde_json::to_value(ClipboardRecordShortcuts::default()).unwrap();
         let object = stored.as_object_mut().unwrap();
         let note = object.remove("note").unwrap();
-        let ocr = object.remove("ocr").unwrap();
         let translate = object.remove("translate").unwrap();
+        object.insert(
+            "ocr".into(),
+            serde_json::json!({ "binding": { "code": "KeyO", "modifiers": ["shift", "meta"] }, "enabled": true }),
+        );
         object.insert("pin".into(), note.clone());
         let restored = serde_json::to_value(ClipboardRecordShortcuts::from_store(Some(
             stored.to_string(),
@@ -1263,7 +1257,7 @@ mod tests {
         .unwrap();
         assert_eq!(restored["pin"], note);
         assert!(restored["note"]["binding"].is_null());
-        assert_eq!(restored["ocr"], ocr);
+        assert!(restored.get("ocr").is_none());
         assert_eq!(restored["translate"], translate);
     }
 

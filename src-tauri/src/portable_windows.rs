@@ -299,16 +299,6 @@ pub fn open_clipboard_translation(app: &AppHandle, record_id: String) -> Result<
     apply_translation(app)
 }
 
-pub fn open_clipboard_ocr(app: &AppHandle, record_id: String) -> Result<(), String> {
-    platform::speech_stop();
-    app.state::<AppState>()
-        .windows
-        .lock()
-        .unwrap()
-        .open_clipboard_ocr(record_id);
-    apply_translation(app)
-}
-
 pub fn show(app: &AppHandle, target: &str) -> Result<(), String> {
     show_entry(app, target, true)
 }

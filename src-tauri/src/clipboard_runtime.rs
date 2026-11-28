@@ -553,7 +553,6 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     let regions = state.windows.lock().unwrap();
                     (regions.clipboard_visible
                         && regions.clipboard_detail_visible
-                        && regions.clipboard_detail_ocr
                         && !regions.records_editor_open)
                         .then(|| regions.clipboard_detail_id.clone())
                         .flatten()

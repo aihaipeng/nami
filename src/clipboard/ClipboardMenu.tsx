@@ -7,11 +7,11 @@ import { keycapLabels } from '../shared/shortcuts';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import type { ClipboardRecord } from './useClipboard';
 
-type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'translate' | 'ocr' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
+type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'translate' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
 type Item = RecordMenuItem & { action: Action };
 
-export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, canOcr, canOpenTarget, t, busy, deleteBusy = busy, onClose, onReturnFocus, onAction }: {
-  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; canPaste: boolean; canTranslate: boolean; canOcr: boolean; canOpenTarget: boolean; t: Translate; busy: boolean; deleteBusy?: boolean;
+export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, canOpenTarget, t, busy, deleteBusy = busy, onClose, onReturnFocus, onAction }: {
+  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; canPaste: boolean; canTranslate: boolean; canOpenTarget: boolean; t: Translate; busy: boolean; deleteBusy?: boolean;
   onReturnFocus: () => void; onClose: () => void; onAction: (action: Action) => void;
 }) {
   const mac = snapshot.capabilities.platform === 'macos';
@@ -36,7 +36,6 @@ export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, 
     marks,
     [
       ...(canTranslate ? [{ action: 'translate' as const, label: t('translation'), description: t('clipboardTranslatePrivacy'), icon: <HistoryIcon name="languages" />, disabled: busy }] : []),
-      ...(canOcr ? [{ action: 'ocr' as const, label: t('clipboardShortcutOcr'), description: t('clipboardOcrPrivacy'), icon: <HistoryIcon name="ocr" />, disabled: busy }] : []),
     ],
     remove,
   ] : record.kind === 'files' ? [

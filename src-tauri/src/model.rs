@@ -203,7 +203,6 @@ pub const CLIPBOARD_DETAIL_MODE_LIMIT: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardDetailMode {
     Translate,
-    Ocr,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -211,7 +210,6 @@ pub enum ClipboardDetailMode {
 pub struct WindowState {
     pub records_browsing: bool,
     pub clipboard_detail_id: Option<String>,
-    pub clipboard_detail_ocr: bool,
     pub clipboard_detail_translate: bool,
     #[serde(skip)]
     pub clipboard_detail_modes: VecDeque<(String, ClipboardDetailMode)>,
@@ -252,7 +250,6 @@ impl Default for WindowState {
         Self {
             records_browsing: true,
             clipboard_detail_id: None,
-            clipboard_detail_ocr: false,
             clipboard_detail_translate: false,
             clipboard_detail_modes: VecDeque::new(),
             detail_selection_revision: 0,
@@ -346,8 +343,7 @@ impl WindowState {
     }
 
     pub fn has_clipboard_detail_mode(&self) -> bool {
-        self.clipboard_detail_visible
-            && (self.clipboard_detail_translate || self.clipboard_detail_ocr)
+        self.clipboard_detail_visible && self.clipboard_detail_translate
     }
 
     fn remember_clipboard_detail_mode(&mut self, record_id: String, mode: ClipboardDetailMode) {
@@ -379,12 +375,10 @@ impl WindowState {
             None
         };
         self.clipboard_detail_translate = mode == Some(ClipboardDetailMode::Translate);
-        self.clipboard_detail_ocr = mode == Some(ClipboardDetailMode::Ocr);
     }
 
     pub fn reset_clipboard_detail_modes(&mut self) {
         self.clipboard_detail_modes.clear();
-        self.clipboard_detail_ocr = false;
         self.clipboard_detail_translate = false;
     }
 
@@ -393,10 +387,8 @@ impl WindowState {
             .retain(|(stored, _)| stored != record_id);
         if self.clipboard_detail_id.as_deref() == Some(record_id) {
             let exited_translate = self.clipboard_detail_translate;
-            let active_changed = self.clipboard_detail_ocr || self.clipboard_detail_translate;
-            self.clipboard_detail_ocr = false;
             self.clipboard_detail_translate = false;
-            (active_changed, exited_translate)
+            (exited_translate, exited_translate)
         } else {
             (false, false)
         }
@@ -428,7 +420,6 @@ impl WindowState {
             self.clipboard_detail_modes
                 .retain(|(stored, _)| stored != &record_id);
         }
-        self.clipboard_detail_ocr = false;
         self.clipboard_detail_translate = false;
         exited_translate
     }
@@ -449,26 +440,6 @@ impl WindowState {
             self.detail_selection_revision = self.detail_selection_revision.wrapping_add(1);
             self.invalidate_preview_qr();
         }
-    }
-
-    pub fn open_clipboard_ocr(&mut self, record_id: String) {
-        self.standalone_translation_visible = false;
-        self.clipboard_visible = true;
-        self.records_browsing = true;
-        self.remember_clipboard_detail_mode(record_id.clone(), ClipboardDetailMode::Ocr);
-        self.select_clipboard_detail(Some(record_id));
-        self.set_clipboard_detail_visible(true);
-        self.clipboard_detail_width = self.clipboard_detail_width.max(CLIPBOARD_DETAIL_MIN_WIDTH);
-        self.apply_active_clipboard_detail_mode();
-    }
-
-    pub fn close_clipboard_ocr(&mut self) {
-        if let Some(record_id) = self.clipboard_detail_id.as_deref() {
-            self.clipboard_detail_modes.retain(|(stored, mode)| {
-                !(stored == record_id && *mode == ClipboardDetailMode::Ocr)
-            });
-        }
-        self.clipboard_detail_ocr = false;
     }
 
     pub fn toggle_clipboard_details(&mut self) {
@@ -696,7 +667,6 @@ mod tests {
         assert!(state.clipboard_visible);
         assert!(state.clipboard_detail_visible);
         assert!(state.clipboard_detail_translate);
-        assert!(!state.clipboard_detail_ocr);
         assert_eq!(state.clipboard_detail_id.as_deref(), Some("rec-1"));
         assert_eq!(state.right_target_width(), CLIPBOARD_DETAIL_DEFAULT_WIDTH);
 
@@ -707,16 +677,10 @@ mod tests {
         assert_eq!(state.clipboard_detail_id.as_deref(), Some("rec-1"));
         assert_eq!(state.right_target_width(), CLIPBOARD_DETAIL_DEFAULT_WIDTH);
 
-        // Switching between translate and OCR is mutually exclusive
-        state.open_clipboard_translation("img-1".into());
-        assert!(state.clipboard_detail_translate && !state.clipboard_detail_ocr);
-        state.open_clipboard_ocr("img-1".into());
-        assert!(state.clipboard_detail_ocr && !state.clipboard_detail_translate);
-        state.open_clipboard_translation("img-1".into());
-        assert!(state.clipboard_detail_translate && !state.clipboard_detail_ocr);
-
         // Navigating to another record shows that record's view (normal preview when none remembered)
         // and returning to img-1 restores its remembered translate mode.
+        state.open_clipboard_translation("img-1".into());
+        assert!(state.clipboard_detail_translate);
         state.select_clipboard_detail(Some("rec-2".into()));
         assert!(state.clipboard_detail_visible);
         assert!(!state.clipboard_detail_translate);
@@ -805,7 +769,6 @@ mod tests {
         assert!(state.clipboard_detail_id.is_none());
         assert!(!state.clipboard_detail_visible);
         assert!(!state.clipboard_detail_translate);
-        assert!(!state.clipboard_detail_ocr);
     }
 
     #[test]
@@ -879,86 +842,35 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_detail_ocr_opens_toggles_and_resets_on_navigation_or_dismiss() {
-        let mut state = WindowState::default();
-        state.show_clipboard();
-        state.open_clipboard_ocr("img-1".into());
-        assert!(state.clipboard_visible);
-        assert!(state.clipboard_detail_visible);
-        assert!(state.clipboard_detail_ocr);
-        assert_eq!(state.clipboard_detail_id.as_deref(), Some("img-1"));
-        let rev_after_open = state.detail_selection_revision;
-
-        state.close_clipboard_ocr();
-        assert!(state.clipboard_detail_visible);
-        assert!(!state.clipboard_detail_ocr);
-        assert_eq!(state.clipboard_detail_id.as_deref(), Some("img-1"));
-        assert_eq!(state.detail_selection_revision, rev_after_open);
-
-        state.open_clipboard_ocr("img-1".into());
-        assert!(state.clipboard_detail_ocr);
-        state.select_clipboard_detail(Some("other".into()));
-        assert!(!state.clipboard_detail_ocr);
-        assert_eq!(state.clipboard_detail_id.as_deref(), Some("other"));
-        assert_ne!(state.detail_selection_revision, rev_after_open);
-
-        state.open_clipboard_ocr("img-1".into());
-        assert!(state.clipboard_detail_ocr);
-        state.toggle_clipboard_details();
-        assert!(!state.clipboard_detail_visible);
-        assert!(!state.clipboard_detail_ocr);
-
-        state.open_clipboard_ocr("img-1".into());
-        state.dismiss();
-        assert!(!state.clipboard_detail_visible);
-        assert!(!state.clipboard_detail_ocr);
-    }
-
-    #[test]
-    fn clipboard_detail_modes_share_unified_lifecycle_for_ocr_and_translate() {
+    fn clipboard_detail_modes_preserve_per_record_translate_lifecycle() {
         let mut state = WindowState::default();
         state.show_clipboard();
         state.preview_clipboard_record("rec-1".into());
         assert!(!state.has_clipboard_detail_mode());
 
-        // Enter OCR mode
-        state.open_clipboard_ocr("rec-1".into());
-        assert!(state.clipboard_detail_ocr);
-        assert!(state.has_clipboard_detail_mode());
-
-        // Entering translate clears OCR
+        // Enter translate mode
         state.open_clipboard_translation("rec-1".into());
-        assert!(state.clipboard_detail_translate && !state.clipboard_detail_ocr);
+        assert!(state.clipboard_detail_translate);
         assert!(state.has_clipboard_detail_mode());
 
-        // Entering OCR from translate clears translate
-        state.open_clipboard_ocr("rec-1".into());
-        assert!(state.clipboard_detail_ocr && !state.clipboard_detail_translate);
-
-        // Unified clear exits OCR without closing detail
-        assert!(!state.clear_clipboard_detail_modes());
-        assert!(state.clipboard_detail_visible);
-        assert!(!state.has_clipboard_detail_mode());
-
-        // Switching records preserves per-record OCR mode across round-trip and detail collapse,
+        // Switching records preserves per-record translate mode across round-trip and detail collapse,
         // while explicit clear resets only the active record.
-        state.open_clipboard_ocr("rec-1".into());
         state.select_clipboard_detail(Some("rec-2".into()));
-        assert!(!state.clipboard_detail_ocr);
+        assert!(!state.clipboard_detail_translate);
         state.select_clipboard_detail(Some("rec-1".into()));
-        assert!(state.clipboard_detail_ocr);
+        assert!(state.clipboard_detail_translate);
 
         state.toggle_clipboard_details();
-        assert!(!state.clipboard_detail_visible && !state.clipboard_detail_ocr);
+        assert!(!state.clipboard_detail_visible && !state.clipboard_detail_translate);
         state.toggle_clipboard_details();
-        assert!(state.clipboard_detail_visible && state.clipboard_detail_ocr);
+        assert!(state.clipboard_detail_visible && state.clipboard_detail_translate);
 
         state.open_clipboard_translation("rec-2".into());
         assert!(state.clear_clipboard_detail_modes());
         assert!(state.clipboard_detail_visible && !state.has_clipboard_detail_mode());
-        // Returning to rec-1 still recalls OCR, while rec-2 stays cleared.
+        // Returning to rec-1 still recalls translate, while rec-2 stays cleared.
         state.select_clipboard_detail(Some("rec-1".into()));
-        assert!(state.clipboard_detail_ocr);
+        assert!(state.clipboard_detail_translate);
         state.select_clipboard_detail(Some("rec-2".into()));
         assert!(!state.has_clipboard_detail_mode());
     }
@@ -968,29 +880,25 @@ mod tests {
         let mut state = WindowState::default();
         state.show_clipboard();
         assert!(!state.sync_records_session());
-        state.open_clipboard_ocr("rec-1".into());
-        for idx in 2..=CLIPBOARD_DETAIL_MODE_LIMIT {
+        for idx in 1..=CLIPBOARD_DETAIL_MODE_LIMIT {
             state.open_clipboard_translation(format!("rec-{idx}"));
         }
         // Touch rec-1 so rec-2 becomes the oldest entry.
         state.select_clipboard_detail(Some("rec-1".into()));
-        assert!(state.clipboard_detail_ocr);
+        assert!(state.clipboard_detail_translate);
 
         // Remembering rec-33 evicts rec-2 (not rec-1).
         state.open_clipboard_translation("rec-33".into());
         state.select_clipboard_detail(Some("rec-2".into()));
         assert!(!state.has_clipboard_detail_mode());
         state.select_clipboard_detail(Some("rec-1".into()));
-        assert!(state.clipboard_detail_ocr);
+        assert!(state.clipboard_detail_translate);
 
-        // Selective translate forget removes Translate entries without touching OCR/QR entries.
-        let (changed, exited) = state.forget_clipboard_detail_translate_modes(&[
-            "rec-1".into(),
-            "rec-3".into(),
-            "rec-33".into(),
-        ]);
+        // Selective translate forget removes listed entries without touching others.
+        let (changed, exited) =
+            state.forget_clipboard_detail_translate_modes(&["rec-3".into(), "rec-33".into()]);
         assert!(!changed && !exited);
-        assert!(state.clipboard_detail_ocr);
+        assert!(state.clipboard_detail_translate);
         state.select_clipboard_detail(Some("rec-3".into()));
         assert!(!state.has_clipboard_detail_mode());
         state.select_clipboard_detail(Some("rec-33".into()));

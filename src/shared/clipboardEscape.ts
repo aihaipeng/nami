@@ -5,8 +5,7 @@ import { matchesBinding } from './shortcuts';
 export function hasClipboardDetailMode(windowState: WindowState) {
   return Boolean(
     windowState.clipboardDetailVisible
-    && (windowState.clipboardDetailTranslate
-      || windowState.clipboardDetailOcr),
+    && windowState.clipboardDetailTranslate,
   );
 }
 
@@ -41,7 +40,7 @@ export function useClipboardEscape({
     }
     // Local transient overlay fallback (e.g. context menu when focus slipped to document.body).
     if (onLocalOverlayEscape?.()) return;
-    // Active detail sub-modes (Translate / OCR) exit back to normal detail preview first.
+    // Active detail translate view exits back to normal detail preview first.
     if (hasClipboardDetailMode(windowState)) {
       void command('clipboard_detail_mode_exit');
       return;

@@ -35,11 +35,13 @@ import {
   type JsonViewMode,
 } from './ClipboardSmartDetail';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
+import { recognizeClipboardText } from './contentRecognition';
 import { extractImagePalette } from './imagePalette';
 import { prepareSmartImageForEnlarge } from './imageDataExport';
 import { analyzeSmartDetail, type SmartImageData } from './smartDetail';
 import { resolveLanguage } from '../shared/i18n';
-import type { ClipboardResult } from '../shared/contracts';
+import { MAX_SPEECH_UTF16_LEN, type ClipboardResult } from '../shared/contracts';
+import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
 import type { ClipboardRecord } from './useClipboard';
 import './clipboard.css';
 
@@ -54,6 +56,7 @@ export interface ClipboardDetailData extends ClipboardRecord {
   imageIndexStatus?: 'unindexed' | 'pending' | 'failed' | 'empty' | 'indexed';
   ocrText?: string;
   openTargetKind?: 'file' | 'link' | 'email' | null;
+  speechLanguage?: string | null;
 }
 
 const QR_PREVIEW_DWELL_MS = 150;
@@ -94,6 +97,7 @@ function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && a.richTextFormat === b.richTextFormat
     && a.richTextHtml === b.richTextHtml
     && a.openTargetKind === b.openTargetKind
+    && a.speechLanguage === b.speechLanguage
     && a.characterCount === b.characterCount
     && a.size === b.size
     && a.width === b.width
@@ -113,6 +117,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const [busy, setBusy] = useState(false);
   const [enlarging, setEnlarging] = useState(false);
   const [textViewMode, setTextViewMode] = useState<'rich' | 'plain'>('rich');
+  const [imageViewMode, setImageViewMode] = useState<'image' | 'text'>('image');
   const [jsonMode, setJsonMode] = useState<JsonViewMode>('pretty');
   const [imageDataMode, setImageDataMode] = useState<ImageDataViewMode>('preview');
   const [imageDataDims, setImageDataDims] = useState<{ width: number; height: number } | null>(null);
@@ -122,6 +127,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const [recognizedEmpty, setRecognizedEmpty] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
+  const [resolvedSpeech, setResolvedSpeech] = useState<{ key: string; language: string | null } | null>(null);
   const operation = useRef(0);
   const processing = useRef(false);
   const enlargingRef = useRef(false);
@@ -132,6 +138,14 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const pinned = useRef<HTMLDivElement>(null);
   const detailCacheRef = useRef(new Map<string, ClipboardDetailData>());
   const paletteCacheRef = useRef(new Map<string, string[]>());
+  const speechLanguageCacheRef = useRef(new Map<string, { len: number; sample: string; language: string | null }>());
+  const retainedActionsRef = useRef<{
+    openTargetKind: 'file' | 'link' | 'email' | null;
+    showCopy: boolean;
+    showPaste: boolean;
+    showSpeak: boolean;
+    showTranslate: boolean;
+  } | null>(null);
   const paletteTimerRef = useRef<number | null>(null);
   const cachePut = (record: ClipboardDetailData) => {
     const cache = detailCacheRef.current;
@@ -148,11 +162,15 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       returnFocusAction.current = null;
       detailCacheRef.current.clear();
       paletteCacheRef.current.clear();
+      speechLanguageCacheRef.current.clear();
+      setResolvedSpeech(null);
     }
   }, [active, snapshot.window.recordsSession]);
   useEffect(() => {
     detailCacheRef.current.clear();
     paletteCacheRef.current.clear();
+    speechLanguageCacheRef.current.clear();
+    setResolvedSpeech(null);
   }, [snapshot.window.recordsSession]);
   useEffect(() => () => {
     if (paletteTimerRef.current !== null) {
@@ -199,7 +217,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
-    setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('pretty'); setImageDataMode('preview'); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null);
+    setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setImageViewMode('image'); setJsonMode('pretty'); setImageDataMode('preview'); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
     const cachedPalette = paletteCacheRef.current.get(id);
@@ -254,7 +272,6 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const current = shown?.id === id ? shown : null;
   const singleImage = shown?.kind === 'image' || shown?.kind === 'files' && isSingleImage(shown.files);
   const canTranslate = shown?.kind === 'text' ? !!shown.text.trim() : shown?.kind === 'image' && snapshot.capabilities.imageOcr && shown.imageIndexStatus !== 'empty' && !recognizedEmpty;
-  const canOcr = canTranslate && shown?.kind === 'image';
   const smart = useMemo(() => (current?.kind === 'text' ? analyzeSmartDetail(current.text) : null), [current?.kind, current?.text]);
   const hasRichPreview = Boolean(current?.kind === 'text' && current.richTextHtml);
   const showingRich = hasRichPreview && textViewMode === 'rich';
@@ -379,8 +396,8 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       return false;
     }
   }
-  async function action(type: 'translate' | 'ocr' | 'favorite' | 'pin' | 'delete'): Promise<boolean> {
-    const process = type === 'translate' || type === 'ocr';
+  async function action(type: 'translate' | 'favorite' | 'pin' | 'delete'): Promise<boolean> {
+    const process = type === 'translate';
     if (!current || loading || processing.current && (process || type === 'delete')) return false;
     const revision = operation.current;
     if (process) { processing.current = true; setBusy(true); }
@@ -460,32 +477,206 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     clipboardReadError: t('clipboardReadError'),
   });
   const translateBusy = Boolean(translateActive && translationSession.entry?.translating);
-  const ocrActive = Boolean(
-    active
-    && snapshot.window.clipboardDetailVisible
-    && snapshot.window.clipboardDetailOcr
-    && !translateActive
-    && current?.kind === 'image'
-    && snapshot.window.clipboardDetailId === current.id,
-  );
   const ocrText = current?.kind === 'image' ? (current.ocrText ?? '') : '';
+  const hasOcrText = Boolean(ocrText.trim());
+  const showingImageText = Boolean(current?.kind === 'image' && hasOcrText && imageViewMode === 'text');
+  const recognizedText = useMemo(
+    () => (current?.kind === 'text' ? recognizeClipboardText(current.text) : null),
+    [current?.kind, current?.text],
+  );
+  const ocrSmart = useMemo(
+    () => (current?.kind === 'image' && hasOcrText ? analyzeSmartDetail(ocrText) : null),
+    [current?.kind, hasOcrText, ocrText],
+  );
+  const ocrRecognized = useMemo(
+    () => (current?.kind === 'image' && hasOcrText ? recognizeClipboardText(ocrText) : null),
+    [current?.kind, hasOcrText, ocrText],
+  );
   useEffect(() => {
     if (current?.kind === 'text') translationSession.invalidateIfTextChanged(current.id, current.text);
   }, [current?.id, current?.kind, current?.text, translationSession.invalidateIfTextChanged]);
-  useEffect(() => { list.current?.scrollTo(0, 0); }, [ocrActive]);
+  useEffect(() => { list.current?.scrollTo(0, 0); }, [showingImageText]);
+  useEffect(() => { if (!translateActive) setImageViewMode('image'); }, [translateActive]);
   const enlargeInteractive = native && current !== null && !loading;
   const language = resolveLanguage(snapshot.locale);
   const mac = snapshot.capabilities.platform === 'macos';
   const effectiveOpenTarget = current?.kind === 'text' && snapshot.capabilities.clipboardOpenTarget && current.openTargetKind !== undefined
     ? (current.openTargetKind === 'file' || current.openTargetKind === 'link' || current.openTargetKind === 'email' ? current.openTargetKind : null)
     : openTargetKind;
-  const openTargetAction = current && effectiveOpenTarget ? {
-    kind: effectiveOpenTarget,
-    label: effectiveOpenTarget === 'file' ? t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')
-      : effectiveOpenTarget === 'link' ? t('clipboardQrOpenLink') : t('clipboardShortcutOpenTarget'),
-    tooltip: effectiveOpenTarget === 'email' ? t('clipboardOpenEmail') : undefined,
+  const detailSpeech = useSpeechPlayback({
+    native,
+    enabled: snapshot.capabilities.speech,
+    active: active && !translateActive,
+  });
+  const speakProbeText = !translateActive && current && !loading
+    ? (current.kind === 'text'
+      ? (smart === null && recognizedText?.match.kind === 'plain' && effectiveOpenTarget === null ? current.text : '')
+      : current.kind === 'image' && hasOcrText
+        ? (ocrSmart === null && ocrRecognized?.match.kind === 'plain' ? ocrText : '')
+        : '')
+    : '';
+  const speakProbeEligible = Boolean(
+    active
+    && !translateActive
+    && native
+    && snapshot.capabilities.speech
+    && current
+    && speakProbeText.trim()
+    && speakProbeText.length <= MAX_SPEECH_UTF16_LEN,
+  );
+  const showingSpeakSurface = current?.kind === 'text' || showingImageText;
+  const speakCandidateText = showingSpeakSurface ? speakProbeText : '';
+  const speakEligible = speakProbeEligible && showingSpeakSurface;
+  const speechProbeMode: 'text' | 'ocr' | 'none' = speakProbeEligible
+    ? (current?.kind === 'image' ? 'ocr' : 'text')
+    : 'none';
+  const speechTargetMode: 'text' | 'ocr' | 'none' = speakEligible
+    ? (showingImageText ? 'ocr' : 'text')
+    : 'none';
+  const speakSampleKey = speakProbeEligible ? speakProbeText.trim().slice(0, 512) : '';
+  const speakCacheSlot = speakProbeEligible && current ? `${current.id}:${speechProbeMode}` : '';
+  const speakCacheKey = speakCacheSlot ? `${speakCacheSlot}:${speakProbeText.length}:${speakSampleKey}` : '';
+  const inlineSpeechLanguage = current?.speechLanguage;
+  const previousSpeechTarget = useRef<{
+    id: string | null;
+    mode: 'text' | 'ocr' | 'none';
+    text: string;
+    recordsSession: number | undefined;
+  } | null>(null);
+  useEffect(() => {
+    const next = {
+      id: current?.id ?? null,
+      mode: speechTargetMode,
+      text: speakCandidateText,
+      recordsSession: snapshot.window.recordsSession,
+    };
+    const prev = previousSpeechTarget.current;
+    previousSpeechTarget.current = next;
+    if (
+      prev
+      && (prev.id !== next.id
+        || prev.mode !== next.mode
+        || prev.text !== next.text
+        || prev.recordsSession !== next.recordsSession)
+    ) {
+      detailSpeech.stopSpeech();
+    }
+  }, [current?.id, speechTargetMode, speakCandidateText, snapshot.window.recordsSession, detailSpeech.stopSpeech]);
+  const previousVoiceRefreshSeq = useRef(detailSpeech.voiceRefreshSeq);
+  useEffect(() => {
+    const voiceRefreshed = previousVoiceRefreshSeq.current !== detailSpeech.voiceRefreshSeq;
+    if (voiceRefreshed) {
+      previousVoiceRefreshSeq.current = detailSpeech.voiceRefreshSeq;
+      speechLanguageCacheRef.current.clear();
+    }
+    if (!speakProbeEligible || !speakCacheSlot || !speakCacheKey) return;
+    if (!voiceRefreshed && inlineSpeechLanguage !== undefined) {
+      const nextLanguage = isSpeakableLanguage(inlineSpeechLanguage) ? inlineSpeechLanguage : null;
+      const cache = speechLanguageCacheRef.current;
+      cache.delete(speakCacheSlot);
+      cache.set(speakCacheSlot, { len: speakProbeText.length, sample: speakSampleKey, language: nextLanguage });
+      if (cache.size > 32) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      return;
+    }
+    const cached = speechLanguageCacheRef.current.get(speakCacheSlot);
+    if (cached && cached.len === speakProbeText.length && cached.sample === speakSampleKey) {
+      setResolvedSpeech((prev) => (prev?.key === speakCacheKey && prev.language === cached.language ? prev : { key: speakCacheKey, language: cached.language }));
+      return;
+    }
+    let cancelled = false;
+    const probeText = speakProbeText.trim().slice(0, 4096);
+    void invoke<string | null>(
+      'speech_resolve_language',
+      voiceRefreshed ? { text: probeText, refresh: true } : { text: probeText },
+    )
+      .then((resolved) => {
+        if (cancelled) return;
+        const nextLanguage = isSpeakableLanguage(resolved) ? resolved : null;
+        const cache = speechLanguageCacheRef.current;
+        cache.delete(speakCacheSlot);
+        cache.set(speakCacheSlot, { len: speakProbeText.length, sample: speakSampleKey, language: nextLanguage });
+        if (cache.size > 32) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        setResolvedSpeech({ key: speakCacheKey, language: nextLanguage });
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedSpeech({ key: speakCacheKey, language: null });
+      });
+    return () => { cancelled = true; };
+  }, [speakProbeEligible, speakCacheSlot, speakCacheKey, speakProbeText, speakSampleKey, inlineSpeechLanguage, detailSpeech.voiceRefreshSeq]);
+  const cachedSpeechEntry = speakCacheSlot ? speechLanguageCacheRef.current.get(speakCacheSlot) : undefined;
+  const cachedSpeechLanguage = cachedSpeechEntry
+    && cachedSpeechEntry.len === speakProbeText.length
+    && cachedSpeechEntry.sample === speakSampleKey
+    ? cachedSpeechEntry.language
+    : undefined;
+  const resolvedSpeechLanguage = !speakProbeEligible
+    ? null
+    : cachedSpeechLanguage !== undefined
+      ? cachedSpeechLanguage
+      : resolvedSpeech?.key === speakCacheKey
+        ? resolvedSpeech.language
+        : inlineSpeechLanguage !== undefined
+          ? (isSpeakableLanguage(inlineSpeechLanguage) ? inlineSpeechLanguage : null)
+          : null;
+  const canSpeakDetail = Boolean(speakEligible && current && isSpeakableLanguage(resolvedSpeechLanguage));
+  const isSpeakingDetail = detailSpeech.speechState.speaking
+    && detailSpeech.speechState.scope === 'clipboard'
+    && detailSpeech.speechState.recordId === current?.id
+    && detailSpeech.speechState.tab === 'detail';
+  function toggleDetailSpeech() {
+    if (!native || !snapshot.capabilities.speech) return;
+    if (isSpeakingDetail) {
+      detailSpeech.stopSpeech();
+      return;
+    }
+    if (!canSpeakDetail || !current || !isSpeakableLanguage(resolvedSpeechLanguage)) return;
+    void detailSpeech.speak({
+      text: speakCandidateText,
+      language: resolvedSpeechLanguage,
+      scope: 'clipboard',
+      recordId: current.id,
+      tab: 'detail',
+    });
+  }
+  const showingJsonDerived = Boolean(
+    current?.kind === 'text'
+    && !showingRich
+    && smart?.kind === 'json'
+    && (jsonMode === 'pretty' || jsonMode === 'minified'),
+  );
+  const derivedActionText = showingImageText ? ocrText : showingJsonDerived ? displayedText : null;
+  const derivedCopySourceId = showingImageText && current ? current.id : undefined;
+  const switchingCold = Boolean(loading && !current && shown !== null && !translateActive);
+  if (!active || translateActive || failed || !shown) {
+    retainedActionsRef.current = null;
+  } else if (current && !loading) {
+    retainedActionsRef.current = {
+      openTargetKind: effectiveOpenTarget,
+      showCopy: Boolean(derivedActionText !== null && canCopyDerived),
+      showPaste: Boolean(derivedActionText !== null && canPasteDerived),
+      showSpeak: canSpeakDetail,
+      showTranslate: Boolean(canTranslate),
+    };
+  }
+  const retainedActions = switchingCold ? retainedActionsRef.current : null;
+  const toolbarOpenTargetKind = switchingCold ? (retainedActions?.openTargetKind ?? null) : effectiveOpenTarget;
+  const openTargetAction = shown && toolbarOpenTargetKind ? {
+    kind: toolbarOpenTargetKind,
+    label: toolbarOpenTargetKind === 'file' ? t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')
+      : toolbarOpenTargetKind === 'link' ? t('clipboardQrOpenLink') : t('clipboardShortcutOpenTarget'),
+    tooltip: toolbarOpenTargetKind === 'email' ? t('clipboardOpenEmail') : undefined,
     onClick: () => openCurrentTarget(),
   } : undefined;
+  const showToolbarCopy = switchingCold ? Boolean(retainedActions?.showCopy) : Boolean(derivedActionText !== null && canCopyDerived);
+  const showToolbarPaste = switchingCold ? Boolean(retainedActions?.showPaste) : Boolean(derivedActionText !== null && canPasteDerived);
+  const showToolbarSpeak = switchingCold ? Boolean(retainedActions?.showSpeak) : canSpeakDetail;
+  const showToolbarTranslate = switchingCold ? Boolean(retainedActions?.showTranslate) : Boolean(canTranslate);
   const detailFormatLabel = current?.kind === 'text'
     ? (smart?.kind === 'imageData' && !showingRich
       ? formatImageDataMeta(smart, imageDataDims)
@@ -512,7 +703,50 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
           <button key="rich" type="button" aria-pressed={showingRich} onClick={() => setTextViewMode('rich')}>{t('clipboardRichView')}</button>
           <button key="plain" type="button" aria-pressed={!showingRich} onClick={() => setTextViewMode('plain')}>{t('clipboardPlainView')}</button>
         </div>
-        : null;
+        : current?.kind === 'image' && hasOcrText
+          ? <div key={`${toolbarModeKey}:image`} className="clipboard-detail-mode" role="group" aria-label={t('clipboardImageViewMode')} data-tauri-drag-region="false">
+            <button key="image" type="button" data-tab="image" aria-pressed={!showingImageText} onClick={() => setImageViewMode('image')}>{t('clipboardImage')}</button>
+            <button key="text" type="button" data-tab="text" aria-pressed={showingImageText} onClick={() => setImageViewMode('text')}>{t('text')}</button>
+          </div>
+          : null;
+  const renderImagePreviewContent = () => current ? <>
+    <ImagePreview
+      key={current.id}
+      recordId={current.id}
+      native={native}
+      active={active}
+      t={t}
+      enlargeLabel={t('clipboardImageEnlarge')}
+      onEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome ? () => enlargeRecordImage(current.id) : undefined}
+      onImageLoad={(img) => {
+        if (paletteRecord.current === current.id) return;
+        paletteRecord.current = current.id;
+        const cached = paletteCacheRef.current.get(current.id);
+        if (cached) {
+          setImagePalette(cached);
+          return;
+        }
+        const targetRecordId = current.id;
+        if (paletteTimerRef.current !== null) window.clearTimeout(paletteTimerRef.current);
+        paletteTimerRef.current = window.setTimeout(() => {
+          paletteTimerRef.current = null;
+          if (paletteRecord.current !== targetRecordId) return;
+          const colors = extractImagePalette(img);
+          if (paletteCacheRef.current.size >= 32) {
+            const oldest = paletteCacheRef.current.keys().next().value;
+            if (oldest !== undefined) paletteCacheRef.current.delete(oldest);
+          }
+          paletteCacheRef.current.set(targetRecordId, colors);
+          setImagePalette(colors);
+        }, 0);
+      }}
+    />
+    <ClipboardImagePalette colors={imagePalette} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
+    {current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} t={t} />}
+    {current.files.length > 0 && <ClipboardFilesCard entries={current.files} compact canCopy={canCopyDerived} onCopy={copyDerivedText}
+      onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
+      revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
+  </> : null;
   return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete} className="history-panel clipboard-detail" data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
     const target = event.target;
     if (target instanceof Element
@@ -535,16 +769,16 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       session={translationSession}
       onExitTranslate={exitDetailMode}
     /> : <>
-      <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || (ocrActive && !ocrText))} />
+      <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
         {shown && <RecordActions detailMode recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} deleteLabel={t('deleteClipboard')}
           tooltipSide="bottom" onOpenTarget={openTargetAction}
-          onCopy={ocrActive && ocrText && canCopyDerived ? () => copyDerivedText(ocrText, current.id) : undefined}
-          onPaste={ocrActive && ocrText && canPasteDerived ? () => pasteDerivedText(ocrText, current.id) : undefined}
+          onCopy={showToolbarCopy ? () => (derivedActionText !== null ? copyDerivedText(derivedActionText, derivedCopySourceId) : false) : undefined}
+          onPaste={showToolbarPaste ? () => (derivedActionText !== null && current ? pasteDerivedText(derivedActionText, current.id) : false) : undefined}
+          onSpeak={showToolbarSpeak ? { speaking: isSpeakingDetail, label: t('speakText'), disabled: busy, onClick: toggleDetailSpeech } : undefined}
           translateActive={false}
-          ocrActive={ocrActive}
-          onTranslate={canTranslate ? () => action('translate') : undefined} onOcr={canOcr ? () => (ocrActive ? exitDetailMode() : action('ocr')) : undefined}
+          onTranslate={showToolbarTranslate ? () => { detailSpeech.stopSpeech(); return action('translate'); } : undefined}
           onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } return action(type); }} busy={busy} retainDelete />}
       </header>
       <HistoryList scrollOnly active={active} scrollLabel={t('scrollRecordsAria')} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
@@ -572,47 +806,10 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
                 {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
                 {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
               </>)
-            : current.kind === 'image' && ocrActive
-              ? (ocrText ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div> : null)
+            : showingImageText
+              ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div>
               : singleImage
-              ? <>
-                <ImagePreview
-                  key={current.id}
-                  recordId={current.id}
-                  native={native}
-                  active={active}
-                  t={t}
-                  enlargeLabel={t('clipboardImageEnlarge')}
-                  onEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome ? () => enlargeRecordImage(current.id) : undefined}
-                  onImageLoad={(img) => {
-                    if (paletteRecord.current === current.id) return;
-                    paletteRecord.current = current.id;
-                    const cached = paletteCacheRef.current.get(current.id);
-                    if (cached) {
-                      setImagePalette(cached);
-                      return;
-                    }
-                    const targetRecordId = current.id;
-                    if (paletteTimerRef.current !== null) window.clearTimeout(paletteTimerRef.current);
-                    paletteTimerRef.current = window.setTimeout(() => {
-                      paletteTimerRef.current = null;
-                      if (paletteRecord.current !== targetRecordId) return;
-                      const colors = extractImagePalette(img);
-                      if (paletteCacheRef.current.size >= 32) {
-                        const oldest = paletteCacheRef.current.keys().next().value;
-                        if (oldest !== undefined) paletteCacheRef.current.delete(oldest);
-                      }
-                      paletteCacheRef.current.set(targetRecordId, colors);
-                      setImagePalette(colors);
-                    }, 0);
-                  }}
-                />
-                <ClipboardImagePalette colors={imagePalette} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
-                {current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} t={t} />}
-                {current.files.length > 0 && <ClipboardFilesCard entries={current.files} compact canCopy={canCopyDerived} onCopy={copyDerivedText}
-                  onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
-                  revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
-              </>
+              ? renderImagePreviewContent()
               : <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
                 onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
                 revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
@@ -620,9 +817,9 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">
         <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
-        {!ocrActive && current.width != null && current.height != null && <div><span>{t('clipboardDetailDimensions')}</span><span>{current.width} × {current.height}</span></div>}
-        {!ocrActive && current.size != null && <div><span>{t('clipboardDetailSize')}</span><span>{formatSize(current.size)}</span></div>}
-        {(current.kind === 'text' || ocrActive) && <div><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : ocrText ? Array.from(ocrText).length : null)?.toLocaleString('en')}</span></div>}
+        {!showingImageText && current.width != null && current.height != null && <div><span>{t('clipboardDetailDimensions')}</span><span>{current.width} × {current.height}</span></div>}
+        {!showingImageText && current.size != null && <div><span>{t('clipboardDetailSize')}</span><span>{formatSize(current.size)}</span></div>}
+        {(current.kind === 'text' || showingImageText) && <div><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : Array.from(ocrText).length)?.toLocaleString('en')}</span></div>}
         {detailFormatLabel !== null && <div data-meta="format"><span>{t('clipboardDetailFormat')}</span><span title={detailFormatLabel}>{detailFormatLabel}</span></div>}
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /></footer> : null}
     </>}
@@ -630,7 +827,17 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       if (saved.kind === 'text') translationSession.invalidateIfTextChanged(editing.id, saved.text);
       setDetail((value) => {
         if (!value || value.id !== editing.id) return value;
-        const next = { ...value, title: saved.title, ...(saved.kind === 'text' ? { text: saved.text, characterCount: Array.from(saved.text).length } : {}) };
+        const next = {
+          ...value,
+          title: saved.title,
+          ...(saved.kind === 'text'
+            ? {
+              text: saved.text,
+              characterCount: Array.from(saved.text).length,
+              ...(saved.text !== value.text ? { speechLanguage: undefined } : {}),
+            }
+            : {}),
+        };
         cachePut(next);
         return next;
       });

@@ -44,6 +44,14 @@ beforeEach(() => {
       if (action === 'favorite') record.isFavorite = !record.isFavorite;
       if (action === 'pin') record.isPinned = !record.isPinned;
       if (action === 'delete') records = records.filter((record) => record.id !== id);
+      if (action === 'edit') {
+        const payload = args as { title?: string; text?: string };
+        if (payload.title !== undefined) record.title = payload.title || undefined;
+        if (payload.text !== undefined) {
+          record.text = payload.text;
+          record.characterCount = Array.from(payload.text).length;
+        }
+      }
       bridge.listeners.get('clipboard_changed')?.forEach((callback) => callback({ payload: { revision: 1, immediate: true } }));
     }
     return original(name, args);
@@ -63,32 +71,38 @@ function direct() {
 }
 
 describe('clipboard details', () => {
-  it('never renders image index status or inline index prompts while keeping OCR visibility aligned with index status', async () => {
+  it('never renders image index status or inline index prompts while keeping Translate and Image/Text mode aligned with index status', async () => {
     records[1] = { ...first(), kind: 'image', imageIndexStatus: 'unindexed' };
     direct();
-    expect(await within(pane()).findByRole('button', { name: 'Extract text' })).toBeTruthy();
+    expect(await within(pane()).findByRole('button', { name: 'Translate' })).toBeTruthy();
+    expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
+    expect(within(pane()).queryByRole('group', { name: 'Image view' })).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Index image text' })).toBeNull();
     expect(within(pane()).queryByText('Image text not indexed')).toBeNull();
     first().imageIndexStatus = 'failed';
     await emit('clipboard_changed', 30);
-    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Extract text' })).toBeTruthy());
+    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Translate' })).toBeTruthy());
+    expect(within(pane()).queryByRole('group', { name: 'Image view' })).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(within(pane()).queryByText('Could not index image text')).toBeNull();
     first().imageIndexStatus = 'empty';
     await emit('clipboard_changed', 31);
-    await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull());
+    await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull());
+    expect(within(pane()).queryByRole('group', { name: 'Image view' })).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(within(pane()).queryByText('No text recognized')).toBeNull();
     first().imageIndexStatus = 'indexed';
+    first().ocrText = 'Recognized text';
     await emit('clipboard_changed', 32);
-    expect(await within(pane()).findByRole('button', { name: 'Extract text' })).toBeTruthy();
+    expect(await within(pane()).findByRole('button', { name: 'Translate' })).toBeTruthy();
+    expect(within(pane()).getByRole('group', { name: 'Image view' })).toBeTruthy();
     expect(within(pane()).queryByText('Image text is searchable')).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
-  it('retains an OCR result during pointer movement and automatic focus until explicit keyboard browsing', async () => {
+  it('retains an image detail during pointer movement and automatic focus until explicit keyboard browsing', async () => {
     await open();
     await windowState({ recordsBrowsing: false });
     const selections = calls('clipboard_details_select').length;
@@ -103,8 +117,8 @@ describe('clipboard details', () => {
     await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('first'));
   });
 
-  it('keeps OCR image details unchanged on pointer entry and follows actual movement', async () => {
-    records[2] = { ...records[2], id: 'image-text', kind: 'image', text: 'Synthetic OCR image' };
+  it('keeps image details unchanged on pointer entry and follows actual movement', async () => {
+    records[2] = { ...records[2], id: 'image-text', kind: 'image', text: 'Synthetic OCR image', ocrText: 'Synthetic OCR image' };
     await open();
     const selections = calls('clipboard_details_select').length;
     fireEvent.mouseEnter(row('image-text'));
@@ -112,8 +126,8 @@ describe('clipboard details', () => {
     expect(bridge.snapshot.window.clipboardDetailId).toBe('first');
     fireEvent.mouseMove(row('image-text'));
     await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('image-text'));
-    fireEvent.click(await within(pane()).findByRole('button', { name: 'Extract text' }));
-    await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'image-text', action: 'ocr' }));
+    fireEvent.click(await within(pane()).findByRole('button', { name: 'Translate' }));
+    await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'image-text', action: 'translate' }));
     fireEvent.focus(row('first').querySelector('button')!);
     await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('first'));
   });
@@ -250,17 +264,20 @@ describe('clipboard details', () => {
     fireEvent.mouseMove(row('second'));
     await waitFor(() => expect(within(pane()).getByText('a.txt')).toBeTruthy());
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+    expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Show QR Code' })).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Show in Finder' })).toBeNull();
     expect(within(pane()).getByRole('button', { name: 'Show in Finder: a.txt' })).toBeTruthy();
     expect(pane().querySelectorAll('[data-action="delete"]')).toHaveLength(1);
-    expect(pane().querySelectorAll('.history-action')).toHaveLength(4);
+    expect(pane().querySelectorAll('.history-action:not([aria-hidden="true"])')).toHaveLength(4);
+    await waitFor(() => expect(pane().querySelectorAll('.history-action')).toHaveLength(4));
   });
 
   it('disables every retained detail action while a new record loads and delays the shared activity beam', async () => {
     let resolve!: (value: ClipboardDetailData) => void;
     fetchDetail = (id) => id === 'second' ? new Promise((done) => { resolve = done; }) : Promise.resolve(structuredClone(records.find((record) => record.id === id)!));
     await open();
+    const speakBeforeSwitch = await within(pane()).findByRole('button', { name: 'Speak text' });
     const stable = ['Note', 'Favorite', 'Pin record', 'Delete clipboard record'].map((name) => within(pane()).getByRole('button', { name }));
     const viewport = pane().querySelector('.history-viewport');
     fireEvent.mouseMove(row('second'));
@@ -268,6 +285,9 @@ describe('clipboard details', () => {
     expect(pane().getAttribute('data-switching')).toBe('true');
     const beam = within(pane()).getByRole('progressbar', { name: 'Working' });
     expect(beam.getAttribute('data-visible')).toBe('false');
+    // Conditional actions from the previous record stay retained and disabled during cold switch (no exit-then-reenter twitch).
+    expect(speakBeforeSwitch.isConnected).toBe(true);
+    expect(speakBeforeSwitch).toHaveProperty('disabled', true);
     for (const button of within(pane()).getAllByRole('button')) expect(button).toHaveProperty('disabled', true);
     await waitFor(() => expect(beam.getAttribute('data-visible')).toBe('true'));
     expect(pane().querySelector('.history-viewport')).toBe(viewport);
@@ -341,13 +361,13 @@ describe('clipboard details', () => {
     await act(async () => {});
     expect(calls('clipboard_record_has_text')).toHaveLength(0);
     expect(calls('clipboard_record_process')).toHaveLength(0);
-    expect(!!within(pane()).queryByRole('button', { name: 'Extract text' })).toBe(text);
+    expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
     expect(!!within(pane()).queryByRole('button', { name: 'Translate' })).toBe(text);
     expect(within(pane()).queryByText('Characters')).toBeNull();
     expect(within(pane()).getByText('Size')).toBeTruthy();
     expect(within(pane()).getByText('1.5 MB')).toBeTruthy();
     const actions = [...pane().querySelectorAll('[data-action]')].map((element) => (element as HTMLElement).dataset.action);
-    if (text) expect(actions.indexOf('note')).toBe(actions.indexOf('ocr') + 1);
+    if (text) expect(actions.indexOf('note')).toBe(actions.indexOf('translate') + 1);
   });
 
   it('hides image text actions when recognition finds nothing and shows no empty hint', async () => {
@@ -633,11 +653,23 @@ it('renders L2 color, JSON, and timestamp views in details without modifying the
   expect(json.getByRole('button', { name: 'Format' }).getAttribute('aria-pressed')).toBe('true');
   const detailText = () => pane().querySelector('.clipboard-detail-text')?.textContent;
   expect(detailText()).toBe(formattedJson);
-  for (const [mode, text] of [['Minify', '{"b":2,"a":1}'], ['Original', originalJson], ['Format', formattedJson]]) {
+  for (const [mode, text, hasDerivedActions] of [['Minify', '{"b":2,"a":1}', true], ['Original', originalJson, false], ['Format', formattedJson, true]] as const) {
     fireEvent.click(json.getByRole('button', { name: mode }));
     expect(json.getByRole('button', { name: mode }).getAttribute('aria-pressed')).toBe('true');
     expect(detailText()).toBe(text);
-    expectNoCopyButtons();
+    if (hasDerivedActions) {
+      const copyBtn = within(pane()).getByRole('button', { name: 'Copy' });
+      const pasteBtn = within(pane()).getByRole('button', { name: 'Paste' });
+      expect(copyBtn.dataset.tooltip).toBe('Copy');
+      expect(pasteBtn.dataset.tooltip).toBe('Paste');
+      fireEvent.click(copyBtn);
+      await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text }));
+      fireEvent.click(pasteBtn);
+      await waitFor(() => expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text, sourceRecordId: 'first' }));
+    } else {
+      expectNoCopyButtons();
+      expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
+    }
   }
   // Switching to another JSON record resets the view back to Format and mounts a fresh mode toggle.
   const firstJsonFormatBtn = json.getByRole('button', { name: 'Format' });
@@ -1110,14 +1142,20 @@ it('merges Rich Text with JSON and inline SVG modes into a single top-left toolb
   expect(within(jsonGroup).getAllByRole('button').map((button) => button.textContent)).toEqual(['Rich', 'Format', 'Minify', 'Original']);
   expect(within(jsonGroup).getByRole('button', { name: 'Rich' }).getAttribute('aria-pressed')).toBe('true');
   expect(pane().querySelector('.clipboard-detail-rich')).not.toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
 
   fireEvent.click(within(jsonGroup).getByRole('button', { name: 'Format' }));
   expect(within(jsonGroup).getByRole('button', { name: 'Format' }).getAttribute('aria-pressed')).toBe('true');
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "a": 1\n}');
+  expect(within(pane()).getByRole('button', { name: 'Copy' })).toBeTruthy();
+  expect(within(pane()).getByRole('button', { name: 'Paste' })).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toBe('Rich Text (HTML)');
 
   fireEvent.click(within(jsonGroup).getByRole('button', { name: 'Rich' }));
   expect(pane().querySelector('.clipboard-detail-rich')).not.toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
 
   // Rich Text + inline SVG merges into [Rich, Preview, Source] and updates the footer Format row.
   payload = {
@@ -1454,16 +1492,16 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
     fireEvent.mouseOut(swatch, { relatedTarget: revealButton });
     expect(screen.getByRole('tooltip').textContent).toBe('Show in Finder');
 
-    // OCR and Delete buttons show concise single-line tooltips ("提取文本" / "删除" in zh-CN).
-    const ocrButton = within(pane()).getByRole('button', { name: 'Extract text' });
-    fireEvent.mouseOver(ocrButton);
-    expect(screen.getByRole('tooltip').textContent).toBe('Extract Text');
+    // Translate and Delete buttons show concise single-line tooltips ("翻译" / "删除" in zh-CN).
+    const translateButton = within(pane()).getByRole('button', { name: 'Translate' });
+    fireEvent.mouseOver(translateButton);
+    expect(screen.getByRole('tooltip').textContent).toBe('Translate');
     await emit('locale_changed', 'zh-CN');
     const zhPane = () => screen.getByRole('region', { name: '剪贴板详情' });
-    await waitFor(() => expect(within(zhPane()).getByRole('button', { name: '提取文本' }).dataset.tooltip).toBe('提取文本'));
+    await waitFor(() => expect(within(zhPane()).getByRole('button', { name: '翻译' }).dataset.tooltip).toBe('翻译'));
     expect(within(zhPane()).getByRole('button', { name: '删除这条剪贴板记录' }).dataset.tooltip).toBe('删除');
     await emit('locale_changed', 'en');
-    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Extract text' }).dataset.tooltip).toBe('Extract Text'));
+    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Translate' }).dataset.tooltip).toBe('Translate'));
 
     await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Open Link' })).toBeTruthy(), { timeout: 1000 });
     const allImageButtons = Array.from(pane().querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
@@ -1549,7 +1587,7 @@ it('leaves the detail pane blank without placeholder copy when no record is sele
   expect(pane().querySelector('.history-empty')).toBeNull();
 });
 
-it('toggles image OCR text in detail, copies without leaving the view, exits on record switch, and preserves Escape dismissal', async () => {
+it('switches image detail between Image and Text tabs with Copy/Paste actions, resets on record switch, and lets Escape dismiss directly', async () => {
   records[1] = {
     ...first(),
     kind: 'image',
@@ -1561,26 +1599,9 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
     imageIndexStatus: 'indexed',
     ocrText: 'Recognized line 1\nRecognized line 2',
   };
-  const deliver = (event: string, payload: unknown) => {
-    bridge.listeners.get(event)?.forEach((callback) => callback({ payload }));
-  };
   let pasteOutcome: { status: 'dispatched' | 'failed'; copyStatus: 'not_written' | 'current' | 'superseded'; code: string | null } = { status: 'dispatched', copyStatus: 'current', code: null };
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name, args) => {
-    if (name === 'clipboard_record_process' && (args as { action?: string })?.action === 'ocr') {
-      const targetId = (args as { recordId?: string })?.recordId ?? 'first';
-      bridge.detailModes.delete(targetId);
-      bridge.detailModes.set(targetId, 'ocr');
-      bridge.snapshot.window = {
-        ...bridge.snapshot.window,
-        clipboardDetailVisible: true,
-        clipboardDetailOcr: true,
-        clipboardDetailTranslate: false,
-        clipboardDetailId: targetId,
-      };
-      deliver('window_state', structuredClone(bridge.snapshot.window));
-      return;
-    }
     if (name === 'clipboard_text_copy') return null;
     if (name === 'clipboard_text_paste') return pasteOutcome;
     return baseInvoke(name, args);
@@ -1590,36 +1611,42 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
 
-  const ocrBtn = within(pane()).getByRole('button', { name: 'Extract text' });
-  expect(ocrBtn.getAttribute('aria-pressed')).toBeNull();
+  // Default Image tab: no standalone Extract text button, no Copy/Paste buttons, Image/Text tabs shown with Image pressed.
+  expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
+  expect(within(row('first')).queryByRole('button', { name: 'Extract text' })).toBeNull();
+  const modeGroup = within(pane()).getByRole('group', { name: 'Image view' });
+  const modeButtons = within(modeGroup).getAllByRole('button');
+  expect(modeButtons.map((btn) => btn.textContent)).toEqual(['Image', 'Text']);
+  const [imageTab, textTab] = modeButtons;
+  expect(imageTab.getAttribute('aria-pressed')).toBe('true');
+  expect(textTab.getAttribute('aria-pressed')).toBe('false');
+  expect(imageTab.dataset.tooltip).toBeUndefined();
+  expect(textTab.dataset.tooltip).toBeUndefined();
   expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
+  expect(within(pane()).getByText('Dimensions')).toBeTruthy();
+  expect(within(pane()).getByText('640 × 480')).toBeTruthy();
+  expect(within(pane()).getByText('Size')).toBeTruthy();
+  expect(within(pane()).queryByText('Characters')).toBeNull();
 
-  // Click OCR: enter detail OCR view with clean freshly-mounted Back icon (never reusing the clicked OCR button DOM node) and Copy + Paste before Translate.
-  fireEvent.click(ocrBtn);
+  // Switch to Text tab: renders OCR text, adds Copy + Paste + Speak before Translate (no Back button), switches metadata to Characters.
+  fireEvent.click(textTab);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
   expect(pane().querySelector('.clipboard-image-preview')).toBeNull();
-  const activeOcrBtn = within(pane()).getByRole('button', { name: 'Back' });
-  expect(activeOcrBtn).not.toBe(ocrBtn);
-  expect(ocrBtn.isConnected).toBe(false);
-  expect(activeOcrBtn.dataset.tooltip).toBe('Back');
-  expect(activeOcrBtn.getAttribute('aria-pressed')).toBeNull();
-  expect(activeOcrBtn.classList.contains('record-active')).toBe(false);
-  expect(activeOcrBtn.classList.contains('record-copied')).toBe(false);
-  expect(activeOcrBtn.querySelector('.lucide-undo-2')).toBeTruthy();
-  expect(row('first').dataset.ocrActive).toBeUndefined();
-  const rowOcrBtn = within(row('first')).getByRole('button', { name: 'Extract text' });
-  expect(rowOcrBtn.getAttribute('aria-pressed')).toBeNull();
-  expect(rowOcrBtn.classList.contains('record-active')).toBe(false);
+  expect(imageTab.getAttribute('aria-pressed')).toBe('false');
+  expect(textTab.getAttribute('aria-pressed')).toBe('true');
+  expect(within(pane()).queryByRole('button', { name: 'Back' })).toBeNull();
+  await within(pane()).findByRole('button', { name: 'Speak text' });
   const actions = [...pane().querySelectorAll('[data-action]')].map((el) => (el as HTMLElement).dataset.action);
-  expect(actions.slice(0, 4)).toEqual(['ocr', 'copy', 'paste', 'translate']);
+  expect(actions.slice(0, 4)).toEqual(['copy', 'paste', 'speak', 'translate']);
   expect(within(pane()).queryByText('Dimensions')).toBeNull();
   expect(within(pane()).queryByText('640 × 480')).toBeNull();
   expect(within(pane()).queryByText('Size')).toBeNull();
   expect(within(pane()).getByText('Characters')).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('35');
+  expect(calls('clipboard_record_process')).toHaveLength(0);
 
-  // Click Copy in toolbar: copies text, passes sourceRecordId to inherit image source app, shows green checkmark, keeps OCR view active.
+  // Click Copy in toolbar: copies text with sourceRecordId, shows green checkmark, keeps Text tab active.
   const copyBtn = within(pane()).getByRole('button', { name: 'Copy' });
   fireEvent.click(copyBtn);
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'Recognized line 1\nRecognized line 2', sourceRecordId: 'first' }));
@@ -1642,60 +1669,37 @@ it('toggles image OCR text in detail, copies without leaving the view, exits on 
   await waitFor(() => expect(pasteBtn.classList.contains('record-copied')).toBe(true));
   expect(pasteBtn.querySelector('.copy-success')).toBeTruthy();
 
-  // First Escape exits OCR back to image preview without hiding clipboard; second Escape hides clipboard.
+  // Escape in Text tab hides clipboard directly (does not consume Escape as a detail sub-mode).
   const hidesBefore = calls('window_hide').length;
   fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+  await waitFor(() => expect(calls('window_hide')).toHaveLength(hidesBefore + 1));
+  expect(calls('clipboard_detail_mode_exit')).toHaveLength(0);
+  expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' });
+
+  // Switch back to Image tab: restores preview and image metadata, hides Copy/Paste.
+  fireEvent.click(imageTab);
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
-  expect(calls('clipboard_detail_mode_exit')).toHaveLength(1);
-  expect(calls('window_hide')).toHaveLength(hidesBefore);
   expect(within(pane()).getByText('Dimensions')).toBeTruthy();
   expect(within(pane()).getByText('640 × 480')).toBeTruthy();
   expect(within(pane()).getByText('Size')).toBeTruthy();
   expect(within(pane()).queryByText('Characters')).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
-  expect(within(pane()).getByRole('button', { name: 'Extract text' }).getAttribute('aria-pressed')).toBeNull();
 
-  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-  await waitFor(() => expect(calls('window_hide')).toHaveLength(hidesBefore + 1));
-  expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' });
-
-  // Re-enter OCR; clicking list OCR again keeps OCR view active, while Detail Back exits via clipboard_detail_mode_exit.
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Extract text' }));
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
-  const ocrProcessCount = calls('clipboard_record_process').length;
-  fireEvent.click(within(row('first')).getByRole('button', { name: 'Extract text' }));
-  await waitFor(() => expect(calls('clipboard_record_process')).toHaveLength(ocrProcessCount + 1));
-  expect(bridge.snapshot.window.clipboardDetailOcr).toBe(true);
-  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2');
-  const exitsBeforeBack = calls('clipboard_detail_mode_exit').length;
-  const backBtnBeforeExit = within(pane()).getByRole('button', { name: 'Back' });
-  fireEvent.click(backBtnBeforeExit);
-  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
-  expect(calls('clipboard_detail_mode_exit')).toHaveLength(exitsBeforeBack + 1);
-  const restoredOcrBtn = within(pane()).getByRole('button', { name: 'Extract text' });
-  expect(restoredOcrBtn).not.toBe(backBtnBeforeExit);
-  expect(backBtnBeforeExit.isConnected).toBe(false);
-  expect(row('first').dataset.ocrActive).toBeUndefined();
-
-  // Switching to another record shows that record's own view and preserves first record's OCR across round-trip switches.
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Extract text' }));
+  // Switching to another record and returning resets image view back to default Image tab.
+  fireEvent.click(textTab);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
   fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Second text'));
-  expect(bridge.snapshot.window.clipboardDetailOcr).toBe(false);
-
-  // Returning to first record restores its remembered OCR view without re-running OCR!
-  const ocrCallsBeforeReturn = calls('clipboard_record_process').length;
   fireEvent.mouseMove(row('first'), { clientX: 40, clientY: 40 });
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
-  expect(bridge.snapshot.window.clipboardDetailOcr).toBe(true);
-  expect(calls('clipboard_record_process')).toHaveLength(ocrCallsBeforeReturn);
-
-  // Hiding clipboard clears all remembered sub-views.
-  await windowState({ clipboardVisible: false, clipboardDetailVisible: false, clipboardDetailOcr: false, clipboardDetailId: null, recordsSession: 1 });
-  await windowState({ clipboardVisible: true, clipboardDetailVisible: true, clipboardDetailId: 'first', recordsSession: 1 });
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
+  expect(within(within(pane()).getByRole('group', { name: 'Image view' })).getByRole('button', { name: 'Image' }).getAttribute('aria-pressed')).toBe('true');
+
+  // Localized Chinese labels ("图片" / "文本").
+  await emit('locale_changed', 'zh-CN');
+  const zhPane = () => screen.getByRole('region', { name: '剪贴板详情' });
+  const zhButtons = within(within(zhPane()).getByRole('group', { name: '图片视图' })).getAllByRole('button');
+  expect(zhButtons.map((btn) => btn.textContent)).toEqual(['图片', '文本']);
 });
 
 it('enlarges detail image records and single image files on click without adding copy/save actions or affecting list rows', async () => {
@@ -2486,4 +2490,237 @@ it('suppresses detail toolbar and smart-card hover tooltips during window drag, 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('speaks natural text and rich-text detail records, stops on context changes, and caches resolved languages', async () => {
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    text: 'Hello Nami detail speech.',
+    richTextFormat: 'html',
+    richTextHtml: '<p><strong>Hello Nami</strong> detail speech.</p>',
+    characterCount: 25,
+  };
+  records[2] = {
+    ...records[2],
+    id: 'second',
+    kind: 'text',
+    text: '今天在 Rust 中使用语音朗读。',
+    characterCount: 16,
+  };
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')).toBeTruthy());
+  const speakBtn = await within(pane()).findByRole('button', { name: 'Speak text' });
+  expect(within(row('first')).queryByRole('button', { name: 'Speak text' })).toBeNull();
+  const actionIds = [...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((el) => (el as HTMLElement).dataset.action);
+  expect(actionIds.slice(0, 2)).toEqual(['speak', 'translate']);
+  expect(speakBtn.getAttribute('aria-pressed')).toBe('false');
+  expect(calls('speech_resolve_language')).toHaveLength(1);
+
+  // Clicking Speak speaks plain text (not HTML tags) and switches to pressed Stop speaking state.
+  fireEvent.click(speakBtn);
+  await waitFor(() => expect(calls('speech_speak')).toHaveLength(1));
+  expect(calls('speech_speak').at(-1)?.[1]).toEqual({
+    text: 'Hello Nami detail speech.',
+    language: 'en',
+    scope: 'clipboard',
+    recordId: 'first',
+    tab: 'detail',
+  });
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Stop speaking' }).getAttribute('aria-pressed')).toBe('true'));
+  expect(within(pane()).getByRole('button', { name: 'Stop speaking' }).classList.contains('speech-active')).toBe(true);
+
+  // Switching between Rich and Plain preview keeps speech playing uninterrupted.
+  const stopsBeforeViewSwitch = calls('speech_stop').length;
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Plain' }));
+  expect(calls('speech_stop')).toHaveLength(stopsBeforeViewSwitch);
+  expect(within(pane()).getByRole('button', { name: 'Stop speaking' }).getAttribute('aria-pressed')).toBe('true');
+
+  // Switching to another record automatically stops speech and resolves the new record's language.
+  fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
+  await waitFor(() => expect(calls('speech_stop').length).toBeGreaterThan(stopsBeforeViewSwitch));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('今天在 Rust 中使用语音朗读。'));
+  const secondSpeakBtn = await within(pane()).findByRole('button', { name: 'Speak text' });
+  fireEvent.click(secondSpeakBtn);
+  await waitFor(() => expect(calls('speech_speak').at(-1)?.[1]).toEqual({
+    text: '今天在 Rust 中使用语音朗读。',
+    language: 'zh-CN',
+    scope: 'clipboard',
+    recordId: 'second',
+    tab: 'detail',
+  }));
+
+  // Clicking Stop speaking stops playback cleanly.
+  const stopsBeforeToggle = calls('speech_stop').length;
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Stop speaking' }));
+  await waitFor(() => expect(calls('speech_stop').length).toBeGreaterThan(stopsBeforeToggle));
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Speak text' }).getAttribute('aria-pressed')).toBe('false'));
+
+  // Returning to the first record hits the language cache without extra speech_resolve_language calls.
+  const resolvesBeforeRevisit = calls('speech_resolve_language').length;
+  fireEvent.mouseMove(row('first'), { clientX: 40, clientY: 40 });
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')).toBeTruthy());
+  expect(within(pane()).getByRole('button', { name: 'Speak text' })).toBeTruthy();
+  expect(calls('speech_resolve_language')).toHaveLength(resolvesBeforeRevisit);
+
+  // Editing text via Note editor stops active speech and re-resolves language for the updated text.
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Speak text' }));
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Stop speaking' })).toBeTruthy());
+  const stopsBeforeEdit = calls('speech_stop').length;
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Note' }));
+  const textArea = await screen.findByLabelText('Content');
+  fireEvent.change(textArea, { target: { value: '编辑后的中文文本。' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(calls('speech_stop').length).toBeGreaterThan(stopsBeforeEdit));
+  await waitFor(() => expect(calls('speech_resolve_language').length).toBeGreaterThan(resolvesBeforeRevisit));
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Speak text' })).toBeTruthy());
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Speak text' }));
+  await waitFor(() => expect(calls('speech_speak').at(-1)?.[1]).toEqual({
+    text: '编辑后的中文文本。',
+    language: 'zh-CN',
+    scope: 'clipboard',
+    recordId: 'first',
+    tab: 'detail',
+  }));
+
+  // Launching Translate stops detail speech immediately.
+  const stopsBeforeTranslate = calls('speech_stop').length;
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Translate' }));
+  await waitFor(() => expect(calls('speech_stop').length).toBeGreaterThan(stopsBeforeTranslate));
+  await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'translate' }));
+});
+
+it('speaks image OCR text in Text mode and stops automatically when switching back to Image mode', async () => {
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'image',
+    text: '',
+    width: 640,
+    height: 480,
+    size: 4096,
+    characterCount: null,
+    imageIndexStatus: 'indexed',
+    ocrText: 'Captured screenshot sentence.',
+  };
+  // Image mode hides Speak while pre-resolving OCR speech language so Text mode has zero stagger.
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).toBeTruthy());
+  expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
+  await waitFor(() => expect(calls('speech_resolve_language')).toHaveLength(1));
+  expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
+
+  // Text mode shows Copy, Paste, and Speak together on the exact same click with zero extra IPC.
+  const modeGroup = within(pane()).getByRole('group', { name: 'Image view' });
+  fireEvent.click(within(modeGroup).getByRole('button', { name: 'Text' }));
+  expect(within(pane()).getByRole('button', { name: 'Copy' })).toBeTruthy();
+  expect(within(pane()).getByRole('button', { name: 'Paste' })).toBeTruthy();
+  const speakBtn = within(pane()).getByRole('button', { name: 'Speak text' });
+  expect(calls('speech_resolve_language')).toHaveLength(1);
+  fireEvent.click(speakBtn);
+  await waitFor(() => expect(calls('speech_speak').at(-1)?.[1]).toEqual({
+    text: 'Captured screenshot sentence.',
+    language: 'en',
+    scope: 'clipboard',
+    recordId: 'first',
+    tab: 'detail',
+  }));
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Stop speaking' })).toBeTruthy());
+
+  // Switching back to Image mode stops speech and hides the button.
+  const stopsBeforeImage = calls('speech_stop').length;
+  fireEvent.click(within(modeGroup).getByRole('button', { name: 'Image' }));
+  await waitFor(() => expect(calls('speech_stop').length).toBeGreaterThan(stopsBeforeImage));
+  expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
+});
+
+it('uses bundled detail speechLanguage synchronously on frame 0 without secondary speech_resolve_language IPC', async () => {
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'image',
+    text: '',
+    width: 640,
+    height: 480,
+    size: 4096,
+    characterCount: null,
+    imageIndexStatus: 'indexed',
+    ocrText: 'Bundled OCR sentence.',
+    speechLanguage: 'en',
+  };
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).toBeTruthy());
+  expect(calls('speech_resolve_language')).toHaveLength(0);
+
+  const modeGroup = within(pane()).getByRole('group', { name: 'Image view' });
+  fireEvent.click(within(modeGroup).getByRole('button', { name: 'Text' }));
+  expect(within(pane()).getByRole('button', { name: 'Copy' })).toBeTruthy();
+  expect(within(pane()).getByRole('button', { name: 'Paste' })).toBeTruthy();
+  expect(within(pane()).getByRole('button', { name: 'Speak text' })).toBeTruthy();
+  expect(calls('speech_resolve_language')).toHaveLength(0);
+});
+
+it('hides detail Speak for structured/machine text, unsupported voices, oversized text, or disabled speech capability', async () => {
+  const nonNaturalSamples = [
+    '{"hello":"world"}',
+    'https://example.com/docs',
+    '#ff00aa',
+    '1700000000',
+    'const value = items.map((x) => x + 1);',
+    'data:image/png;base64,iVBORw0KGgo=',
+    '0 9 * * 1-5',
+    '42 + 58',
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature',
+  ];
+  records[1] = { ...first(), id: 'first', kind: 'text', text: nonNaturalSamples[0] };
+  const rendered = await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-content')).toBeTruthy());
+
+  for (const sample of nonNaturalSamples) {
+    records[1] = { ...records[1], text: sample };
+    await emit('clipboard_changed', 10);
+    await waitFor(() => expect(pane().querySelector('.clipboard-detail-content')).toBeTruthy());
+    expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
+  }
+  expect(calls('speech_resolve_language')).toHaveLength(0);
+
+  // Single local file path (openTargetKind: 'file') also hides Speak without probing.
+  records[1] = { ...records[1], text: '/Users/demo/notes.txt', openTargetKind: 'file' };
+  await emit('clipboard_changed', 11);
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Show in Finder' })).toBeTruthy());
+  expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
+  expect(calls('speech_resolve_language')).toHaveLength(0);
+
+  // Oversized text (>100k UTF-16 code units) hides Speak without probing or toast.
+  records[1] = { ...records[1], text: 'Hello world. '.repeat(9000), openTargetKind: null };
+  await emit('clipboard_changed', 12);
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')).toBeTruthy());
+  expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
+  expect(calls('speech_resolve_language')).toHaveLength(0);
+  expect(pane().querySelector('.record-feedback')).toBeNull();
+
+  // Unsupported language (resolver returns null) silently hides Speak without toast.
+  records[1] = { ...records[1], text: '--- === ***', openTargetKind: null };
+  await emit('clipboard_changed', 13);
+  await waitFor(() => expect(calls('speech_resolve_language')).toHaveLength(1));
+  expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
+  expect(pane().querySelector('.record-feedback')).toBeNull();
+
+  // Disabled speech capability hides Speak even for plain English prose without probing.
+  rendered.unmount();
+  bridge.snapshot.capabilities.speech = false;
+  records[1] = { ...records[1], text: 'Normal English prose.', openTargetKind: null };
+  direct();
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Normal English prose.'));
+  expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
+  expect(calls('speech_resolve_language')).toHaveLength(1);
 });

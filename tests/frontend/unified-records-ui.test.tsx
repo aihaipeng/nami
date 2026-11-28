@@ -171,8 +171,8 @@ describe('unified records workspace', () => {
   });
 
   it('blocks conflicting deletion during processing while keeping independent actions available', () => {
-    render(<RecordActions t={translator('en')} native favorite={false} pinned={false} deleteLabel="Delete" onUpdate={vi.fn()} onNote={vi.fn()} onTranslate={vi.fn()} onOcr={vi.fn()} busy />);
-    for (const label of ['Delete', 'Translate', 'Extract text']) expect((screen.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(true);
+    render(<RecordActions t={translator('en')} native favorite={false} pinned={false} deleteLabel="Delete" onUpdate={vi.fn()} onNote={vi.fn()} onTranslate={vi.fn()} busy />);
+    for (const label of ['Delete', 'Translate']) expect((screen.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(true);
     for (const label of ['Note', 'Favorite', 'Pin record']) expect((screen.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(false);
   });
 

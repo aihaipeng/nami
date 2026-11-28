@@ -2497,7 +2497,6 @@ fn begin_enlarged_preview_ticket(
         || regions.standalone_translation_visible
         || regions.records_editor_open
         || regions.clipboard_detail_translate
-        || regions.clipboard_detail_ocr
     {
         return None;
     }
@@ -2526,7 +2525,6 @@ fn is_enlarged_preview_ticket_current(app: &AppHandle, ticket: &EnlargedPreviewT
         && !regions.standalone_translation_visible
         && !regions.records_editor_open
         && !regions.clipboard_detail_translate
-        && !regions.clipboard_detail_ocr
         && regions.records_session == ticket.session
         && regions.clipboard_detail_id == ticket.record_id
 }
@@ -2947,7 +2945,7 @@ pub async fn clipboard_record_process(
     app.state::<AppState>()
         .operation
         .fetch_add(1, Ordering::SeqCst);
-    if action == "ocr" || action == "translate" {
+    if action == "translate" {
         platform::speech_stop();
         app.state::<AppState>()
             .enlarged_preview_operation
