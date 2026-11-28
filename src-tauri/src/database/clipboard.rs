@@ -1714,6 +1714,7 @@ impl HistoryDatabase {
                 image_index_status: None,
                 ocr_text: None,
                 open_target_kind: None,
+                speech_language: None,
                 id: record.id,
                 date: record.date,
                 is_favorite: record.is_favorite,

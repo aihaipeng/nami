@@ -1605,6 +1605,7 @@ pub fn translation_language_settings_open(window: Webview) -> Result<(), String>
 pub async fn speech_supported_languages(
     window: Webview,
     languages: Vec<String>,
+    refresh: Option<bool>,
 ) -> Result<Vec<String>, String> {
     authorize(&window, &["translation"])?;
     if languages.len() > 32 || languages.iter().any(|code| code.len() > 32) {
@@ -1613,7 +1614,29 @@ pub async fn speech_supported_languages(
     if !platform::capabilities().speech || languages.is_empty() {
         return Ok(Vec::new());
     }
-    tokio::task::spawn_blocking(move || platform::speech_supported_languages(&languages))
+    let force_refresh = refresh.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        platform::speech_supported_languages(&languages, force_refresh)
+    })
+    .await
+    .map_err(|_| "speech_unavailable".to_string())
+}
+
+#[tauri::command]
+pub async fn speech_resolve_language(
+    window: Webview,
+    text: String,
+    refresh: Option<bool>,
+) -> Result<Option<String>, String> {
+    authorize(&window, &["translation"])?;
+    if !platform::capabilities().speech
+        || text.trim().is_empty()
+        || text.encode_utf16().count() > nami::speech::MAX_SPEECH_UTF16_LEN
+    {
+        return Ok(None);
+    }
+    let force_refresh = refresh.unwrap_or(false);
+    tokio::task::spawn_blocking(move || platform::speech_resolve_language(&text, force_refresh))
         .await
         .map_err(|_| "speech_unavailable".to_string())
 }
@@ -1646,7 +1669,7 @@ pub async fn speech_speak(
     }
     if tab
         .as_deref()
-        .is_some_and(|value| !matches!(value, "source" | "primary" | "secondary"))
+        .is_some_and(|value| !matches!(value, "source" | "primary" | "secondary" | "detail"))
     {
         return Err("invalid_argument".into());
     }
@@ -2350,6 +2373,24 @@ pub async fn clipboard_record_detail(
                 }
             }
         }
+        if platform::capabilities().speech {
+            let speech_source =
+                if detail.kind == "text" && !matches!(detail.open_target_kind, Some(Some(_))) {
+                    Some(detail.text.as_str())
+                } else if detail.kind == "image" {
+                    detail.ocr_text.as_deref()
+                } else {
+                    None
+                };
+            detail.speech_language = Some(
+                speech_source
+                    .filter(|text| {
+                        !text.trim().is_empty()
+                            && text.encode_utf16().count() <= nami::speech::MAX_SPEECH_UTF16_LEN
+                    })
+                    .and_then(|text| platform::speech_resolve_language(text, false)),
+            );
+        }
         Ok::<_, String>((detail, updated_dirs))
     })
     .await
@@ -2973,12 +3014,18 @@ pub async fn clipboard_record_update(
         })
         .await?;
     if let Some(invalidated_id) = invalidated_id {
-        let (active_changed, exited_translate) = {
+        let (is_current_detail, active_changed, exited_translate) = {
             let mut regions = state.windows.lock().unwrap();
-            regions.forget_clipboard_detail_mode(&invalidated_id)
+            let is_current_detail =
+                regions.clipboard_detail_id.as_deref() == Some(invalidated_id.as_str());
+            let (active_changed, exited_translate) =
+                regions.forget_clipboard_detail_mode(&invalidated_id);
+            (is_current_detail, active_changed, exited_translate)
         };
-        if exited_translate {
+        if exited_translate || is_current_detail {
             platform::speech_stop();
+        }
+        if exited_translate {
             state.clipboard_side_translation.clear();
             state.clipboard_translation.lock().unwrap().take();
         } else {

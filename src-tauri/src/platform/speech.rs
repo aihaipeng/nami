@@ -1,6 +1,7 @@
 use nami::speech::{
-    av_speech_rate, select_best_voice, split_speech_chunks, SpeechState, SpeechTarget,
-    VoiceCandidate,
+    av_speech_rate, resolve_text_speech_language, select_best_voice, speech_language_sample,
+    split_speech_chunks, LanguageHypothesis, SpeechState, SpeechTarget, VoiceCandidate,
+    MAX_SPEECH_UTF16_LEN,
 };
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, Bool, NSObject, Sel};
@@ -10,10 +11,12 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const AV_SPEECH_BOUNDARY_IMMEDIATE: isize = 0;
 const AV_VOICE_TRAIT_NOVELTY: usize = 1 << 0;
 const AV_VOICE_TRAIT_PERSONAL: usize = 1 << 1;
+const VOICE_CACHE_TTL: Duration = Duration::from_secs(30);
 
 unsafe extern "C" {
     static AVSpeechUtteranceMinimumSpeechRate: f32;
@@ -22,10 +25,13 @@ unsafe extern "C" {
 }
 
 type StateCallback = Arc<dyn Fn(SpeechState) + Send + Sync>;
+type VoiceCacheSlot = Mutex<Option<(Instant, Vec<VoiceCandidate>)>>;
 
 static SPEAKING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SPEECH_SESSION: AtomicU64 = AtomicU64::new(0);
 static STATE_CALLBACK: OnceLock<Mutex<Option<StateCallback>>> = OnceLock::new();
+static VOICE_CACHE: OnceLock<VoiceCacheSlot> = OnceLock::new();
+static VOICE_WARMING: AtomicBool = AtomicBool::new(false);
 
 pub struct PreparedSpeech {
     pub chunks: VecDeque<String>,
@@ -255,11 +261,46 @@ pub fn speech_available_voices() -> Vec<VoiceCandidate> {
     })
 }
 
-pub fn speech_supported_languages(languages: &[String]) -> Vec<String> {
+fn speech_available_voices_cached(force_refresh: bool) -> Vec<VoiceCandidate> {
+    let cache = VOICE_CACHE.get_or_init(|| Mutex::new(None));
+    if !force_refresh {
+        let guard = cache.lock().unwrap();
+        if let Some((fetched_at, voices)) = guard.as_ref() {
+            if fetched_at.elapsed() < VOICE_CACHE_TTL {
+                return voices.clone();
+            }
+        }
+    }
+    let voices = speech_available_voices();
+    let mut guard = cache.lock().unwrap();
+    *guard = Some((Instant::now(), voices.clone()));
+    voices
+}
+
+pub fn speech_warm_voices() {
+    let cache = VOICE_CACHE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = cache.lock().unwrap();
+        if let Some((fetched_at, _)) = guard.as_ref() {
+            if fetched_at.elapsed() < VOICE_CACHE_TTL {
+                return;
+            }
+        }
+    }
+    if VOICE_WARMING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let _ = speech_available_voices_cached(true);
+        VOICE_WARMING.store(false, Ordering::SeqCst);
+    });
+}
+
+pub fn speech_supported_languages(languages: &[String], refresh: bool) -> Vec<String> {
     if languages.is_empty() {
         return Vec::new();
     }
-    let voices = speech_available_voices();
+    let voices = speech_available_voices_cached(refresh);
     let mut supported = Vec::new();
     for code in languages {
         if !supported.contains(code) && select_best_voice(code, &voices).is_some() {
@@ -267,6 +308,64 @@ pub fn speech_supported_languages(languages: &[String]) -> Vec<String> {
         }
     }
     supported
+}
+
+fn detect_language_hypotheses(sample: &str) -> Vec<LanguageHypothesis> {
+    if sample.is_empty() {
+        return Vec::new();
+    }
+    autoreleasepool(|_| unsafe {
+        let recognizer: Option<Retained<AnyObject>> = msg_send![class!(NLLanguageRecognizer), new];
+        let Some(recognizer) = recognizer else {
+            return Vec::new();
+        };
+        let ns_sample = NSString::from_str(sample);
+        let _: () = msg_send![&*recognizer, processString: &*ns_sample];
+        let hypotheses: Option<Retained<AnyObject>> =
+            msg_send![&*recognizer, languageHypothesesWithMaximum: 3usize];
+        let Some(hypotheses) = hypotheses else {
+            return Vec::new();
+        };
+        let keys: Option<Retained<AnyObject>> = msg_send![&*hypotheses, allKeys];
+        let Some(keys) = keys else {
+            return Vec::new();
+        };
+        let count: usize = msg_send![&*keys, count];
+        let mut results = Vec::with_capacity(count);
+        for index in 0..count {
+            let key: *mut AnyObject = msg_send![&*keys, objectAtIndex: index];
+            if key.is_null() {
+                continue;
+            }
+            let language = ns_string_to_rust(key);
+            if language.is_empty() {
+                continue;
+            }
+            let value: *mut AnyObject = msg_send![&*hypotheses, objectForKey: key];
+            if value.is_null() {
+                continue;
+            }
+            let confidence: f64 = msg_send![value, doubleValue];
+            results.push(LanguageHypothesis {
+                language,
+                confidence,
+            });
+        }
+        results
+    })
+}
+
+pub fn speech_resolve_language(text: &str, refresh: bool) -> Option<String> {
+    if text.trim().is_empty() || text.encode_utf16().count() > MAX_SPEECH_UTF16_LEN {
+        return None;
+    }
+    let sample = speech_language_sample(text);
+    if sample.is_empty() {
+        return None;
+    }
+    let hypotheses = detect_language_hypotheses(&sample);
+    let voices = speech_available_voices_cached(refresh);
+    resolve_text_speech_language(&sample, &hypotheses, &voices)
 }
 
 pub fn speech_prepare(
@@ -279,12 +378,19 @@ pub fn speech_prepare(
     if chunks.is_empty() {
         return Err("invalid_argument".into());
     }
-    let voices = speech_available_voices();
-    let voice =
-        select_best_voice(language, &voices).ok_or_else(|| "speech_unavailable".to_string())?;
+    let cached_voices = speech_available_voices_cached(false);
+    let voice_identifier = if let Some(voice) = select_best_voice(language, &cached_voices) {
+        voice.identifier.clone()
+    } else {
+        let fresh_voices = speech_available_voices_cached(true);
+        select_best_voice(language, &fresh_voices)
+            .ok_or_else(|| "speech_unavailable".to_string())?
+            .identifier
+            .clone()
+    };
     Ok(PreparedSpeech {
         chunks,
-        voice_identifier: voice.identifier.clone(),
+        voice_identifier,
         rate_key,
         target,
     })

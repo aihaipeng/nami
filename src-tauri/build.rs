@@ -3,6 +3,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=ServiceManagement");
         if std::env::var_os("CARGO_FEATURE_PORTABLE_UI").is_none() {
             println!("cargo:rustc-link-lib=framework=AVFAudio");
+            println!("cargo:rustc-link-lib=framework=NaturalLanguage");
             build_apple_translation_bridge();
         }
     }
@@ -16,6 +17,7 @@ fn main() {
             "translation_engine_set",
             "translation_language_settings_open",
             "speech_supported_languages",
+            "speech_resolve_language",
             "speech_speak",
             "speech_stop",
             "speech_settings_open",
