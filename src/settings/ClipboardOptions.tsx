@@ -4,7 +4,7 @@ import { AppWindow, Plus, X } from 'lucide-react';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { DEFAULT_HOVER_PREVIEW_DELAY_MS, MAX_HOVER_PREVIEW_DELAY_MS } from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
-import { SETTINGS_AUTO_SAVE_DELAY_MS } from './autoSave';
+import { SETTINGS_AUTO_SAVE_DELAY_MS, registerSettingsFlush } from './autoSave';
 import { SettingHintTip } from './SettingHintTip';
 import { errorCode } from './ShortcutCapture';
 
@@ -53,7 +53,7 @@ function ruleErrorMessage(error: unknown, kind: 'type' | 'regex'): MessageKey {
   return kind === 'type' ? 'clipboardSettingsSaveFailed' : 'clipboardSettingsSaveFailed';
 }
 
-export function ClipboardIgnoreRules({ t, state, available }: { t: Translate; state: OptionsState; available: boolean }) {
+export function ClipboardIgnoreRules({ t, state, available, storageUnavailable = false }: { t: Translate; state: OptionsState; available: boolean; storageUnavailable?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [savingPreset, setSavingPreset] = useState<'universal' | 'secrets' | null>(null);
   const pending = useRef(false);
@@ -93,9 +93,9 @@ export function ClipboardIgnoreRules({ t, state, available }: { t: Translate; st
   }
 
   async function submitType() {
-    if (pending.current || !state.options) return;
+    if (pending.current || !state.options) return false;
     const value = typeDraft.trim();
-    if (!value) { setTypeError('clipboardInvalidType'); return; }
+    if (!value) { setTypeError('clipboardInvalidType'); return false; }
     pending.current = true;
     setBusy(true);
     setTypeError(null);
@@ -103,7 +103,8 @@ export function ClipboardIgnoreRules({ t, state, available }: { t: Translate; st
       const next = await invoke<string[]>('clipboard_ignored_type_add', { pasteboardType: value });
       state.setOptions((previous) => previous && { ...previous, ignoredPasteboardTypes: next });
       setTypeDraft('');
-    } catch (err) { setTypeError(ruleErrorMessage(err, 'type')); }
+      return true;
+    } catch (err) { setTypeError(ruleErrorMessage(err, 'type')); return false; }
     finally { pending.current = false; setBusy(false); }
   }
 
@@ -163,8 +164,8 @@ export function ClipboardIgnoreRules({ t, state, available }: { t: Translate; st
   }
 
   async function submitRegex() {
-    if (pending.current || !state.options) return;
-    if (!regexDraft.trim()) { setRegexError('clipboardInvalidRegex'); return; }
+    if (pending.current || !state.options) return false;
+    if (!regexDraft.trim()) { setRegexError('clipboardInvalidRegex'); return false; }
     pending.current = true;
     setBusy(true);
     setRegexError(null);
@@ -172,7 +173,8 @@ export function ClipboardIgnoreRules({ t, state, available }: { t: Translate; st
       const next = await invoke<string[]>('clipboard_ignored_regex_add', { pattern: regexDraft });
       state.setOptions((previous) => previous && { ...previous, ignoredRegexps: next });
       setRegexDraft('');
-    } catch (err) { setRegexError(ruleErrorMessage(err, 'regex')); }
+      return true;
+    } catch (err) { setRegexError(ruleErrorMessage(err, 'regex')); return false; }
     finally { pending.current = false; setBusy(false); }
   }
 
@@ -192,7 +194,7 @@ export function ClipboardIgnoreRules({ t, state, available }: { t: Translate; st
   return <section aria-labelledby="clipboard-ignore-rules-heading">
     <div className="settings-section-heading clipboard-section-heading">
       <h2 id="clipboard-ignore-rules-heading">{t('clipboardIgnoreRulesHeading')}</h2>
-      {!available && <span className="settings-badge">{t('platformUnavailable')}</span>}
+      {!available && <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
     </div>
     {available && <div className="settings-group clipboard-ignore-group">
       <div className="clipboard-ignore-block">
@@ -238,6 +240,7 @@ export function ClipboardIgnoreRules({ t, state, available }: { t: Translate; st
         draft={typeDraft}
         onDraftChange={(value) => { setTypeDraft(value); setTypeError(null); }}
         error={typeError ? t(typeError) : null}
+        onClearError={() => setTypeError(null)}
         ready={Boolean(state.options)}
         busy={busy}
         onSubmit={submitType}
@@ -295,16 +298,18 @@ export function ClipboardIgnoreRules({ t, state, available }: { t: Translate; st
 
 function IgnoreRuleBlock({
   headingId, heading, note, tipLabel, addLabel, submitLabel, placeholder, items, removeLabel, editLabel,
-  open, onOpenChange, draft, onDraftChange, error, ready, busy, onSubmit, onEdit, onRemove,
+  open, onOpenChange, draft, onDraftChange, error, onClearError, ready, busy, onSubmit, onEdit, onRemove,
 }: {
   headingId: string; heading: string; note: string; tipLabel: string; addLabel: string; submitLabel: string; placeholder: string;
   items: string[]; removeLabel: (value: string) => string; editLabel?: (value: string) => string; open: boolean; onOpenChange: (open: boolean) => void;
-  draft: string; onDraftChange: (value: string) => void; error: string | null; ready: boolean; busy: boolean;
-  onSubmit: () => Promise<void>; onEdit?: (oldValue: string, nextValue: string) => Promise<boolean>; onRemove: (value: string, trigger?: HTMLButtonElement, fallback?: HTMLButtonElement | null) => Promise<void>;
+  draft: string; onDraftChange: (value: string) => void; error: string | null; onClearError?: () => void; ready: boolean; busy: boolean;
+  onSubmit: () => Promise<boolean>; onEdit?: (oldValue: string, nextValue: string) => Promise<boolean>; onRemove: (value: string, trigger?: HTMLButtonElement, fallback?: HTMLButtonElement | null) => Promise<void>;
 }) {
   const addButton = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
+  const chipListRef = useRef<HTMLUListElement>(null);
+  const restoreEditFocus = useRef<string | null>(null);
   const editAutoSaveTimer = useRef<number | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -325,6 +330,12 @@ function IgnoreRuleBlock({
     if (editing !== null) {
       editInputRef.current?.focus({ preventScroll: true });
       editInputRef.current?.select();
+    } else if (restoreEditFocus.current) {
+      const targetValue = restoreEditFocus.current;
+      restoreEditFocus.current = null;
+      const buttons = chipListRef.current?.querySelectorAll<HTMLButtonElement>('.clipboard-rule-edit-trigger');
+      const match = buttons ? Array.from(buttons).find((btn) => btn.dataset.ruleValue === targetValue) : null;
+      (match ?? addButton.current)?.focus({ preventScroll: true });
     }
   }, [editing]);
   useEffect(() => {
@@ -336,26 +347,64 @@ function IgnoreRuleBlock({
     if (restoreFocus) addButton.current?.focus({ preventScroll: true });
   }
 
-  async function saveEdit() {
+  const inFlightEdit = useRef<Promise<boolean> | null>(null);
+
+  async function saveEdit(restoreFocus = true): Promise<boolean> {
     clearEditAutoSave();
-    if (editing === null || !onEdit) return;
-    if (editDraft.trim() === editing) { setEditing(null); setEditDraft(''); return; }
-    const saved = await onEdit(editing, editDraft);
-    if (saved) { setEditing(null); setEditDraft(''); }
+    const target = editing;
+    if (target === null || !onEdit) return false;
+    const shouldRestoreFocus = restoreFocus && document.activeElement === editInputRef.current;
+    const trimmed = editDraft.trim();
+    if (trimmed === target) {
+      onClearError?.();
+      if (shouldRestoreFocus) restoreEditFocus.current = target;
+      setEditing((current) => current === target ? null : current);
+      setEditDraft('');
+      return true;
+    }
+    let task!: Promise<boolean>;
+    task = (async () => {
+      const saved = await onEdit(target, editDraft);
+      if (saved) {
+        if (shouldRestoreFocus) restoreEditFocus.current = trimmed;
+        setEditing((current) => current === target ? null : current);
+        setEditDraft('');
+      }
+      return saved;
+    })();
+    inFlightEdit.current = task;
+    try { return await task; }
+    finally { if (inFlightEdit.current === task) inFlightEdit.current = null; }
   }
 
   const latestSaveEditRef = useRef(saveEdit);
   latestSaveEditRef.current = saveEdit;
+  const editFlushRef = useRef<() => 'ok' | Promise<'ok'>>(() => {
+    if (inFlightEdit.current) return inFlightEdit.current.then(() => 'ok');
+    if (editing !== null && editDraft.trim() && editDraft.trim() !== editing) {
+      return saveEdit(false).then(() => 'ok');
+    }
+    return 'ok';
+  });
+  editFlushRef.current = () => {
+    if (inFlightEdit.current) return inFlightEdit.current.then(() => 'ok');
+    if (editing !== null && editDraft.trim() && editDraft.trim() !== editing) {
+      return saveEdit(false).then(() => 'ok');
+    }
+    return 'ok';
+  };
+  useEffect(() => registerSettingsFlush(() => editFlushRef.current()), []);
 
   function handleEditChange(nextValue: string) {
     setEditDraft(nextValue);
+    onClearError?.();
     clearEditAutoSave();
     if (editing === null || !onEdit) return;
     const trimmed = nextValue.trim();
     if (!trimmed || trimmed === editing) return;
     editAutoSaveTimer.current = window.setTimeout(() => {
       editAutoSaveTimer.current = null;
-      void latestSaveEditRef.current();
+      void latestSaveEditRef.current(true);
     }, SETTINGS_AUTO_SAVE_DELAY_MS);
   }
 
@@ -368,23 +417,49 @@ function IgnoreRuleBlock({
       <button type="button" ref={addButton} className="settings-action clipboard-icon-button clipboard-ignore-add"
         title={addLabel} aria-label={addLabel} aria-description={note} aria-expanded={open}
         disabled={!ready} aria-disabled={busy || undefined}
-        onClick={() => { clearEditAutoSave(); setEditing(null); onOpenChange(!open); }}><Plus aria-hidden="true" /></button>
+        onMouseDown={(event) => { event.preventDefault(); }}
+        onClick={() => {
+          if (busy) return;
+          clearEditAutoSave();
+          if (editing !== null && editDraft.trim() && editDraft.trim() !== editing) {
+            void saveEdit(false).then((saved) => { if (saved) onOpenChange(!open); });
+            return;
+          }
+          setEditing(null);
+          setEditDraft('');
+          onOpenChange(!open);
+        }}><Plus aria-hidden="true" /></button>
     </div>
-    {!!items.length && <ul className="clipboard-ignore-chips clipboard-rule-list" role="list" aria-labelledby={headingId}>
+    {!!items.length && <ul ref={chipListRef} className="clipboard-ignore-chips clipboard-rule-list" role="list" aria-labelledby={headingId}>
       {items.map((value) => {
         const remove = removeLabel(value);
         if (onEdit && editing === value) {
           return <li className="clipboard-ignore-chip clipboard-ignore-chip-editing" key={value}>
-            <form className="clipboard-rule-inline-editor" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}>
+            <form className="clipboard-rule-inline-editor" onSubmit={(event) => { event.preventDefault(); void saveEdit(true); }}>
               <input ref={editInputRef} type="text" className="settings-text-input clipboard-rule-input" value={editDraft}
+                style={{ width: `${Math.min(48, Math.max(16, editDraft.length + 2))}ch`, maxWidth: '100%' }}
                 disabled={!ready} readOnly={busy} spellCheck={false} autoComplete="off"
                 aria-label={editLabel ? editLabel(value) : heading} aria-invalid={error ? true : undefined}
                 onChange={(event) => handleEditChange(event.target.value)}
+                onBlur={() => {
+                  if (busy) return;
+                  const trimmed = editDraft.trim();
+                  if (!trimmed || trimmed === editing) {
+                    clearEditAutoSave();
+                    onClearError?.();
+                    setEditing(null);
+                    setEditDraft('');
+                  } else {
+                    void saveEdit(false);
+                  }
+                }}
                 onKeyDown={(event) => {
                   if (event.key === 'Escape') {
                     event.preventDefault();
                     event.stopPropagation();
                     clearEditAutoSave();
+                    onClearError?.();
+                    restoreEditFocus.current = value;
                     setEditing(null);
                     setEditDraft('');
                   }
@@ -393,18 +468,46 @@ function IgnoreRuleBlock({
           </li>;
         }
         return <li className="clipboard-ignore-chip" key={value}>
-          {onEdit ? <button type="button" className="clipboard-rule-edit-trigger" title={editLabel ? editLabel(value) : value}
+          {onEdit ? <button type="button" data-rule-value={value} className="clipboard-rule-edit-trigger" title={editLabel ? editLabel(value) : value}
             aria-label={editLabel ? editLabel(value) : value} disabled={!ready} aria-disabled={busy || undefined}
-            onClick={() => { if (busy) return; onOpenChange(false); setEditing(value); setEditDraft(value); }}>
+            onMouseDown={(event) => { if (editing !== null) event.preventDefault(); }}
+            onClick={() => {
+              if (busy) return;
+              if (editing !== null && editing !== value && editDraft.trim() && editDraft.trim() !== editing) {
+                void saveEdit(false).then((saved) => {
+                  if (saved) { onOpenChange(false); onClearError?.(); setEditing(value); setEditDraft(value); }
+                });
+                return;
+              }
+              clearEditAutoSave();
+              onOpenChange(false); onClearError?.(); setEditing(value); setEditDraft(value);
+            }}>
             <code className="clipboard-rule-value">{value}</code>
           </button> : <code className="clipboard-rule-value" title={value}>{value}</code>}
           <button type="button" aria-disabled={busy || undefined} className="settings-action clipboard-icon-button clipboard-chip-remove" title={remove}
-            aria-label={remove} onClick={(event) => void onRemove(value, event.currentTarget, addButton.current)}><X aria-hidden="true" /></button>
+            aria-label={remove}
+            onMouseDown={(event) => { if (editing !== null) event.preventDefault(); }}
+            onClick={(event) => {
+              if (busy) return;
+              const trigger = event.currentTarget;
+              if (editing !== null && editDraft.trim() && editDraft.trim() !== editing) {
+                void saveEdit(false).then((saved) => {
+                  if (saved) void onRemove(value, trigger, addButton.current);
+                });
+                return;
+              }
+              clearEditAutoSave();
+              if (editing !== null) { setEditing(null); setEditDraft(''); }
+              void onRemove(value, trigger, addButton.current);
+            }}><X aria-hidden="true" /></button>
         </li>;
       })}
     </ul>}
     {open && <form className="clipboard-rule-composer"
-      onSubmit={(event) => { event.preventDefault(); void onSubmit(); }}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void onSubmit().then((added) => { if (added) inputRef.current?.focus({ preventScroll: true }); });
+      }}
       onBlur={(event) => {
         if (busy || draft.trim() || error) return;
         const next = event.relatedTarget as Node | null;
@@ -438,8 +541,8 @@ export function ClipboardSettingTip({ label, text }: { label: string; text: stri
   return <SettingHintTip label={label} text={text} className="clipboard-tip-trigger" width={220} />;
 }
 
-export function ClipboardReuseSettings({ t, state, available, platformAvailable, locale }: {
-  t: Translate; state: OptionsState; available?: boolean; platformAvailable: boolean; locale: string;
+export function ClipboardReuseSettings({ t, state, available, platformAvailable, storageUnavailable = false, locale }: {
+  t: Translate; state: OptionsState; available?: boolean; platformAvailable: boolean; storageUnavailable?: boolean; locale: string;
 }) {
   const [open, setOpen] = useState(false);
   const [savingField, setSavingField] = useState<'pasteFormat' | 'autoPreview' | null>(null);
@@ -447,6 +550,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
   const [delayDraft, setDelayDraft] = useState<string | null>(null);
   const behaviorPending = useRef(false);
   const delaySaving = useRef(false);
+  const inFlightDelay = useRef<Promise<void> | null>(null);
   const pendingDelay = useRef<number | null>(null);
   const delayAutoSaveTimer = useRef<number | null>(null);
   const id = useId();
@@ -471,27 +575,60 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
   useEffect(() => () => clearDelayAutoSave(), []);
   useEffect(() => { setOpen(false); }, [locale]);
 
-  async function flushDelay() {
-    if (delaySaving.current) return;
-    delaySaving.current = true;
-    try {
-      while (pendingDelay.current !== null) {
-        const value = pendingDelay.current;
-        pendingDelay.current = null;
-        if (value === savedDelayRef.current) continue;
-        await invoke('clipboard_behavior_set', { hoverPreviewDelayMs: value });
-        savedDelayRef.current = value;
-        state.setOptions((previous) => previous && { ...previous, hoverPreviewDelayMs: value });
-      }
-      if (pendingDelay.current === null && delayAutoSaveTimer.current === null) {
-        setDelayDraft(null);
-      }
-    } catch {
-      setBehaviorError(true);
-    } finally {
-      delaySaving.current = false;
-      if (pendingDelay.current !== null) void flushDelay();
+  const delayFlushRef = useRef<() => 'ok' | Promise<'ok'>>(() => {
+    if (delayDraft !== null && delayValid && parsedDelay !== savedDelayRef.current) {
+      clearDelayAutoSave();
+      pendingDelay.current = parsedDelay;
+      return flushDelay().then(() => 'ok');
     }
+    if (inFlightDelay.current) {
+      return inFlightDelay.current.then(() => 'ok');
+    }
+    return 'ok';
+  });
+  delayFlushRef.current = () => {
+    if (delayDraft !== null && delayValid && parsedDelay !== savedDelayRef.current) {
+      clearDelayAutoSave();
+      pendingDelay.current = parsedDelay;
+      return flushDelay().then(() => 'ok');
+    }
+    if (inFlightDelay.current) {
+      return inFlightDelay.current.then(() => 'ok');
+    }
+    return 'ok';
+  };
+  useEffect(() => registerSettingsFlush(() => delayFlushRef.current()), []);
+
+  async function flushDelay() {
+    if (delaySaving.current) {
+      if (inFlightDelay.current) await inFlightDelay.current;
+      return;
+    }
+    let task!: Promise<void>;
+    task = (async () => {
+      delaySaving.current = true;
+      try {
+        while (pendingDelay.current !== null) {
+          const value = pendingDelay.current;
+          pendingDelay.current = null;
+          if (value === savedDelayRef.current) continue;
+          await invoke('clipboard_behavior_set', { hoverPreviewDelayMs: value });
+          savedDelayRef.current = value;
+          state.setOptions((previous) => previous && { ...previous, hoverPreviewDelayMs: value });
+        }
+        if (pendingDelay.current === null && delayAutoSaveTimer.current === null) {
+          setDelayDraft(null);
+        }
+      } catch {
+        setBehaviorError(true);
+      } finally {
+        delaySaving.current = false;
+        if (inFlightDelay.current === task) inFlightDelay.current = null;
+      }
+    })();
+    inFlightDelay.current = task;
+    await task;
+    if (pendingDelay.current !== null) await flushDelay();
   }
 
   function editDelay(raw: string) {
@@ -532,7 +669,8 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
   }
 
   const pasteFormats = [{ code: 'original', name: t('clipboardPasteOriginal') }, { code: 'plain', name: t('clipboardPastePlain') }];
-  const unavailable = <span className="settings-badge">{platformAvailable ? '—' : t('platformUnavailable')}</span>;
+  const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
+  const unavailable = <span className="settings-badge">{platformAvailable ? '—' : unavailableLabel}</span>;
 
   return <section aria-labelledby="clipboard-behavior-heading">
       <h2 id="clipboard-behavior-heading">{t('clipboardBehavior')}</h2>
@@ -550,7 +688,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
             ? <input id={`${id}-auto-preview`} type="checkbox" className="settings-checkbox clipboard-behavior-checkbox" aria-labelledby={`${id}-auto-preview-label`}
               aria-description={t('clipboardAutoPreviewHelp')} checked={hoverPreviewEnabled} aria-disabled={savingField === 'autoPreview' || undefined}
               onChange={(event) => { if (!behaviorPending.current) void changeBehavior('autoPreview', { hoverPreviewEnabled: event.target.checked }); }} />
-            : <span className="settings-badge">{canConfigurePreview ? '—' : t('platformUnavailable')}</span>}
+            : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
         </div>
         <div className="settings-field settings-preview-delay" data-disabled={canConfigurePreview && options && !hoverPreviewEnabled || undefined}>
           <div className="settings-shortcut-name">
@@ -563,9 +701,13 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
               aria-invalid={delayInvalid || undefined} aria-description={t('clipboardPreviewDelayHelp')}
               onChange={(event) => editDelay(event.target.value)}
               onBlur={() => {
-                if (delayDraft !== null && (!delayValid || parsedDelay === savedDelayRef.current)) {
-                  clearDelayAutoSave();
+                if (delayDraft === null) return;
+                clearDelayAutoSave();
+                if (!delayValid || parsedDelay === savedDelayRef.current) {
                   setDelayDraft(null);
+                } else {
+                  pendingDelay.current = parsedDelay;
+                  void flushDelay();
                 }
               }}
               onKeyDown={(event) => {
@@ -581,7 +723,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
                 }
               }} />
             <span className="settings-input-unit">ms</span>
-          </div> : <span className="settings-badge">{canConfigurePreview ? '—' : t('platformUnavailable')}</span>}
+          </div> : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
         </div>
         {behaviorError && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
       </div>

@@ -13,6 +13,7 @@ import { ClipboardSettings } from './ClipboardSettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { SettingHintTip } from './SettingHintTip';
 import { TranslationSettings } from './TranslationSettings';
+import { flushSettingsBeforeClose } from './autoSave';
 
 const pages = [
   { value: 'general', icon: Settings2 },
@@ -29,23 +30,47 @@ function resolveSettingsPage(candidate?: string): SettingsPage {
   return pages.some(({ value }) => value === candidate) ? (candidate as SettingsPage) : 'general';
 }
 
-export function Settings({ t, snapshot, command, native }: ViewProps) {
+export function Settings({ t, snapshot, command, native, activity }: ViewProps) {
   const [page, setPage] = useState<SettingsPage>(() => resolveSettingsPage(snapshot.initialSettingsPage));
   const [openDropdown, setOpenDropdown] = useState<'language' | 'windowPosition' | 'recordsFocus' | 'clipboardPreviewLines' | null>(null);
   const [savingLaunch, setSavingLaunch] = useState(false);
   const [launchError, setLaunchError] = useState(false);
   const [previewSaveFailed, setPreviewSaveFailed] = useState(false);
   const savingPreview = useRef(false);
+  const switchingPage = useRef(false);
+  const pageRef = useRef(page);
+  pageRef.current = page;
   const canManageRecords = native && !snapshot.storageError;
+  function switchPage(next: SettingsPage) {
+    if (next === pageRef.current || switchingPage.current) return;
+    const result = flushSettingsBeforeClose();
+    if (result === 'ok') { setPage(next); return; }
+    if (result === 'blocked') return;
+    switchingPage.current = true;
+    void result.then((outcome) => {
+      if (outcome === 'ok') setPage(next);
+    }).finally(() => {
+      switchingPage.current = false;
+    });
+  }
+  const switchPageRef = useRef(switchPage);
+  switchPageRef.current = switchPage;
   useEffect(() => { setOpenDropdown(null); setLaunchError(false); setPreviewSaveFailed(false); }, [page, snapshot.locale]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
     let remove: (() => void) | undefined;
+    let removeClose: (() => void) | undefined;
     void listen<string>('settings_page_requested', ({ payload }) => {
-      if (!disposed) setPage(resolveSettingsPage(payload));
+      if (!disposed) switchPageRef.current(resolveSettingsPage(payload));
     }).then((unlisten) => { if (disposed) unlisten(); else remove = unlisten; }).catch(() => {});
-    return () => { disposed = true; remove?.(); };
+    void listen('settings_before_close', () => {
+      if (disposed) return;
+      void Promise.resolve(flushSettingsBeforeClose()).then((outcome) => {
+        void invoke('settings_close_complete', { allowClose: outcome === 'ok' }).catch(() => {});
+      });
+    }).then((unlisten) => { if (disposed) unlisten(); else removeClose = unlisten; }).catch(() => {});
+    return () => { disposed = true; remove?.(); removeClose?.(); };
   }, [native]);
 
   async function saveLaunchAtLogin(enabled: boolean) {
@@ -73,7 +98,7 @@ export function Settings({ t, snapshot, command, native }: ViewProps) {
       <nav aria-label={t('settings')}>
         {pages.map(({ value, icon: Icon }) => {
           const label = t(value === 'storage' ? 'storagePage' : value);
-          return <button type="button" key={value} aria-label={label} title={label} aria-current={page === value ? 'page' : undefined} onClick={() => setPage(value)}><Icon aria-hidden="true" /><span>{label}</span></button>;
+          return <button type="button" key={value} aria-label={label} title={label} aria-current={page === value ? 'page' : undefined} onClick={() => void switchPage(value)}><Icon aria-hidden="true" /><span>{label}</span></button>;
         })}
       </nav>
     </aside>
@@ -85,9 +110,9 @@ export function Settings({ t, snapshot, command, native }: ViewProps) {
           <div className="settings-group">
             <div className="settings-field">
               <label className="settings-field-content" htmlFor="interface-language">{t('interfaceLanguage')}</label>
-              {native && snapshot.storageError ? <span className="settings-badge">{t('platformUnavailable')}</span> :
+              {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
                 <SearchableDropdown id="interface-language" value={snapshot.locale} onChange={(locale) => void command('locale_set', { locale: locale as Locale })}
-                  label={t('interfaceLanguage')} items={[{ code: 'system', name: t('followSystem') }, { code: 'zh-CN', name: 'Chinese (Simplified)' }, { code: 'en', name: 'English' }]}
+                  label={t('interfaceLanguage')} items={[{ code: 'system', name: t('followSystem') }, { code: 'zh-CN', name: '简体中文' }, { code: 'en', name: 'English' }]}
                   open={openDropdown === 'language'} onOpenChange={(open) => setOpenDropdown(open ? 'language' : null)} t={t} side="bottom" searchable={false} settings />}
             </div>
             <div className="settings-field">
@@ -99,7 +124,7 @@ export function Settings({ t, snapshot, command, native }: ViewProps) {
             {launchError && <p className="settings-field-note" role="alert">{t('launchAtLoginFailed')}</p>}
             <div className="settings-field">
               <label className="settings-field-content" htmlFor="window-position-mode">{t('windowPosition')}</label>
-              {native && snapshot.storageError ? <span className="settings-badge">{t('platformUnavailable')}</span> :
+              {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
                 <SearchableDropdown id="window-position-mode" value={snapshot.windowPositionMode ?? 'lastPosition'}
                   onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
                   label={t('windowPosition')} items={[
@@ -112,7 +137,7 @@ export function Settings({ t, snapshot, command, native }: ViewProps) {
             </div>
             <div className="settings-field">
               <label className="settings-field-content" htmlFor="records-open-focus">{t('recordsOpenFocus')}</label>
-              {native && snapshot.storageError ? <span className="settings-badge">{t('platformUnavailable')}</span> :
+              {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
                 <SearchableDropdown id="records-open-focus" value={snapshot.clipboardControls.recordsOpenFocus ?? 'list'}
                   onChange={(focus) => void command('records_open_focus_set', { focus: focus as RecordsOpenFocus })}
                   label={t('recordsOpenFocus')} items={[{ code: 'search', name: t('recordsFocusSearch') }, { code: 'list', name: t('recordsFocusList') }]}
@@ -130,7 +155,7 @@ export function Settings({ t, snapshot, command, native }: ViewProps) {
         </section>}
         {page === 'translationPage' && <TranslationSettings t={t} snapshot={snapshot} command={command} native={native} />}
         {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} native={native} />}
-        {page === 'storage' && <HistoryStorageSettings t={t} available={canManageRecords} locationsAvailable={native && !snapshot.storageError && snapshot.capabilities.storageLocations} backupAvailable={native && !snapshot.storageError && snapshot.capabilities.localBackup} locale={resolveLanguage(snapshot.locale)} />}
+        {page === 'storage' && <HistoryStorageSettings t={t} available={canManageRecords} storageUnavailable={Boolean(snapshot.storageError)} locationsAvailable={native && snapshot.capabilities.storageLocations} locationsWritable={native && !snapshot.storageError && snapshot.capabilities.storageLocations} backupAvailable={native && !snapshot.storageError && snapshot.capabilities.localBackup} locale={resolveLanguage(snapshot.locale)} activity={activity} />}
         {page === 'hotKey' && <HotKeySettings t={t} snapshot={snapshot} native={native} />}
         {page === 'privacy' && <div className="settings-sections">
           <section aria-labelledby="settings-permission">
@@ -152,7 +177,7 @@ export function Settings({ t, snapshot, command, native }: ViewProps) {
               {(['settingsDataTranslation', 'settingsDataSelection', 'settingsDataHistory'] as const).map((key) => <div className="settings-field" key={key}><div className="settings-field-content"><span>{t(key)}</span><p>{t(`${key}Detail`)}</p></div></div>)}
             </div>
           </section>
-          <div className="version-row"><span>{t('version')}</span><span>0.1.0 · P0</span></div>
+          <div className="version-row"><span>{t('version')}</span><span>0.1.0</span></div>
         </div>}
         {page === 'hotKey' && snapshot.shortcutErrors.length > 0 && <p className="settings-callout settings-error" role="alert">{t('shortcutFailed')}</p>}
       </div>
