@@ -2721,8 +2721,11 @@ window.clipboardSettingsProbe={done:false,stage:"shortcut"};
   if((await invoke('app_snapshot')).clipboardBinding.code!=='F6')throw Error('clipboard did not save a plain function key');
   const selection=binding=>invoke('translation_shortcut_set',{action:'selection',binding});
   await selection({code:'F7',modifiers:[]});
+  let bareGlobal;
+  try {await selection({code:'Escape',modifiers:[]});} catch(error) {bareGlobal=String(error);}
+  if(bareGlobal!=='shortcut_global_modifier')throw Error('global shortcut accepted bare Escape: '+bareGlobal);
   let registration;
-  try {await selection({code:'ShiftLeft',modifiers:[]});} catch(error) {registration=String(error);}
+  try {await selection({code:'ShiftLeft',modifiers:['meta']});} catch(error) {registration=String(error);}
   const keys=(await invoke('app_snapshot')).translationPreferences.shortcuts, selected=keys.selection;
   if(keys.openTranslation?.code!=='KeyT')throw Error('remapping Autofill Input also changed Open Translation');
   if(registration!=='shortcut_registration'||selected.code!=='F7')throw Error('global registration did not preserve the previous binding: '+JSON.stringify({registration,selected}));
@@ -8554,7 +8557,7 @@ const expected=getComputedStyle(probe).color;probe.remove();if(button.disabled||
                     database.clipboard_edit(record_id, title, None)?;
                 }
             }
-            crate::clipboard_runtime::changed(app);
+            let _ = crate::clipboard_runtime::changed(app);
             for (record_id, query, expected_open_label) in [
                 ("menu-open-url", "Menu open url", Some("Open Link")),
                 ("menu-open-mail", "Menu open mail", Some("Open Email")),
@@ -10633,6 +10636,16 @@ return {attachedCopyShortcutUnhandled:true};
             app,
             r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),src=pane?.querySelector('[data-tab="source"]');if(src&&src.getAttribute('aria-pressed')!=='true'){src.click();return {ready:false};}const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')??[])].map(el=>el.dataset.action);const paste=pane?.querySelector('[data-action="paste"] button');return {ready:!!paste&&!paste.disabled&&actions.join(',')==='copy,paste,translate,language,engine',actions};"#,
         )?);
+        // Native resize/move notifications arrive asynchronously in WebKit; wait for them to settle
+        // past WINDOW_MOVE_SETTLE_MS before dispatching synthetic mouseover without pointermove.
+        evaluate_dom(
+            app,
+            r#"window.__namiTestDetailQuietSince=performance.now();if(!window.__namiTestDetailObserved){window.__namiTestDetailObserved=true;for(const ev of ['resize','nami:window-moving','nami:window-moved','nami:window-resized']){window.addEventListener(ev,()=>{window.__namiTestDetailQuietSince=performance.now();});}}return true;"#,
+        )?;
+        wait_dom(
+            app,
+            r#"return {ready:performance.now()-window.__namiTestDetailQuietSince>=100};"#,
+        )?;
         evaluate_dom(
             app,
             r#"
