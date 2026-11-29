@@ -1,8 +1,42 @@
 use reqwest::{Client, RequestBuilder};
 use serde_json::Value;
+use tokio::time::Instant;
 
-use super::{Language, SegmentResult};
+use super::text::{self, ChunkBudget, ProtectionMode};
+use super::{
+    collect_columns, context_groups, network_error, response_bytes, run_target_pipeline,
+    translate_targets, with_translation_retries, BatchError, EngineId, EngineProfile, Language,
+    SegmentResult, TranslationResult, CONTEXT_REFINEMENT_BUDGET, TRANSLATION_BUDGET,
+    TRANSLATION_RETRY_DELAY,
+};
 use crate::model::LanguageDetection;
+
+pub(super) const PROFILE: EngineProfile = EngineProfile {
+    protection: ProtectionMode::PlainText,
+    timeout_budget: TRANSLATION_BUDGET,
+    cloud_fallback: Some(EngineId::Google),
+    uses_http_client: true,
+};
+
+// Measured hard protocol bounds on edge.microsoft.com/translate/translatetext:
+// 50,000 UTF-16 code units shared across all targets (sum(chars) * targets <= 50,000) and 1,000 items.
+const SINGLE_BUDGET: ChunkBudget = ChunkBudget {
+    max_units_per_batch: 256,
+    max_utf16_per_segment: 10_000,
+    max_utf16_per_batch: 30_000,
+    max_utf8_bytes_per_segment: None,
+    max_utf8_bytes_per_batch: None,
+    max_cjk_per_segment: None,
+};
+
+const MULTI_BUDGET: ChunkBudget = ChunkBudget {
+    max_units_per_batch: 256,
+    max_utf16_per_segment: 10_000,
+    max_utf16_per_batch: 20_000,
+    max_utf8_bytes_per_segment: None,
+    max_utf8_bytes_per_batch: None,
+    max_cjk_per_segment: None,
+};
 
 // Edge accepted all source/target codes in the 2026-11-17 synthetic protocol probe.
 const LANGUAGES: &[Language] = &[
@@ -1008,20 +1042,112 @@ pub(super) fn normalize_language(code: &str) -> String {
     trimmed.to_string()
 }
 
+pub(super) struct MultiBatchResult {
+    pub columns: Vec<Vec<String>>,
+    pub detections: Vec<Option<LanguageDetection>>,
+}
+
+pub(super) fn request_multi(
+    client: &Client,
+    texts: &[&str],
+    source: &str,
+    targets: &[&str],
+) -> RequestBuilder {
+    let mut query = Vec::with_capacity(targets.len() + 2);
+    query.push(("from", language_code(source)));
+    for target in targets {
+        query.push(("to", language_code(target)));
+    }
+    query.push(("isEnterpriseClient", "false"));
+    client
+        .post("https://edge.microsoft.com/translate/translatetext")
+        .query(&query)
+        .json(&texts)
+}
+
+#[cfg(test)]
 pub(super) fn request(
     client: &Client,
     texts: &[&str],
     source: &str,
     target: &str,
 ) -> RequestBuilder {
-    client
-        .post("https://edge.microsoft.com/translate/translatetext")
-        .query(&[
-            ("from", language_code(source)),
-            ("to", language_code(target)),
-            ("isEnterpriseClient", "false"),
-        ])
-        .json(&texts)
+    request_multi(client, texts, source, &[target])
+}
+
+fn parse_detection(
+    row: &Value,
+    malformed: impl Fn() -> String,
+) -> Result<LanguageDetection, String> {
+    let detected = &row["detectedLanguage"];
+    let raw = detected["language"]
+        .as_str()
+        .filter(|code| {
+            !code.is_empty()
+                && code.len() <= 64
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        .ok_or_else(&malformed)?;
+    let score = match detected.get("score") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_f64()
+                .filter(|score| (0.0..=1.0).contains(score))
+                .ok_or_else(&malformed)?,
+        ),
+    };
+    Ok(LanguageDetection {
+        raw_language: raw.to_string(),
+        language: normalize_language(raw),
+        score,
+    })
+}
+
+pub(super) fn parse_multi(
+    data: &[u8],
+    count: usize,
+    source: &str,
+    targets: &[&str],
+) -> Result<MultiBatchResult, String> {
+    let malformed = || "The translation service returned an invalid response.".to_string();
+    let root: Value = serde_json::from_slice(data).map_err(|_| malformed())?;
+    let rows = root
+        .as_array()
+        .filter(|rows| rows.len() == count)
+        .ok_or_else(malformed)?;
+    let mut columns = vec![Vec::with_capacity(count); targets.len()];
+    let mut detections = Vec::with_capacity(count);
+    for row in rows {
+        let detection = if source == "auto" {
+            Some(parse_detection(row, malformed)?)
+        } else {
+            None
+        };
+        let translations = row["translations"]
+            .as_array()
+            .filter(|items| items.len() == targets.len())
+            .ok_or_else(malformed)?;
+        for (slot, (entry, target)) in translations.iter().zip(targets.iter()).enumerate() {
+            if let Some(reported_to) = entry.get("to").and_then(Value::as_str) {
+                let expected = language_code(target);
+                if !reported_to.eq_ignore_ascii_case(expected)
+                    && normalize_language(reported_to) != *target
+                {
+                    return Err(malformed());
+                }
+            }
+            let text = entry["text"].as_str().ok_or_else(malformed)?.to_string();
+            columns[slot].push(text);
+        }
+        detections.push(detection);
+    }
+    Ok(MultiBatchResult {
+        columns,
+        detections,
+    })
 }
 
 pub(super) fn parse(data: &[u8], count: usize, source: &str) -> Result<Vec<SegmentResult>, String> {
@@ -1034,31 +1160,7 @@ pub(super) fn parse(data: &[u8], count: usize, source: &str) -> Result<Vec<Segme
     rows.iter()
         .map(|row| {
             let detection = if source == "auto" {
-                let detected = &row["detectedLanguage"];
-                let raw = detected["language"]
-                    .as_str()
-                    .filter(|code| {
-                        !code.is_empty()
-                            && code.len() <= 64
-                            && code
-                                .bytes()
-                                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                    })
-                    .ok_or_else(malformed)?;
-                let score = match detected.get("score") {
-                    None | Some(Value::Null) => None,
-                    Some(value) => Some(
-                        value
-                            .as_f64()
-                            .filter(|score| (0.0..=1.0).contains(score))
-                            .ok_or_else(malformed)?,
-                    ),
-                };
-                Some(LanguageDetection {
-                    raw_language: raw.to_string(),
-                    language: normalize_language(raw),
-                    score,
-                })
+                Some(parse_detection(row, malformed)?)
             } else {
                 None
             };
@@ -1073,6 +1175,206 @@ pub(super) fn parse(data: &[u8], count: usize, source: &str) -> Result<Vec<Segme
             Ok(SegmentResult { text, detection })
         })
         .collect()
+}
+
+async fn fetch_single_batch(
+    client: &Client,
+    active: &[&str],
+    source: &str,
+    target: &str,
+) -> Result<Vec<SegmentResult>, BatchError> {
+    let response = request_multi(client, active, source, &[target])
+        .send()
+        .await
+        .map_err(network_error)?;
+    let data = response_bytes(response).await?;
+    parse(&data, active.len(), source).map_err(BatchError::permanent)
+}
+
+async fn fetch_multi_batch(
+    client: &Client,
+    active: &[&str],
+    source: &str,
+    targets: &[&str],
+) -> Result<MultiBatchResult, BatchError> {
+    let response = request_multi(client, active, source, targets)
+        .send()
+        .await
+        .map_err(network_error)?;
+    let data = response_bytes(response).await?;
+    parse_multi(&data, active.len(), source, targets).map_err(BatchError::permanent)
+}
+
+async fn translate_merged_pair(
+    client: &Client,
+    input: &str,
+    source: &str,
+    targets: &[String],
+    deadline: Instant,
+) -> Result<TranslationResult, (String, bool)> {
+    let target_refs: Vec<&str> = targets.iter().map(String::as_str).collect();
+    let units = text::units_for_budget(input, source == "auto", PROFILE.protection, MULTI_BUDGET);
+    let prepared: Vec<&str> = units
+        .iter()
+        .map(|unit| {
+            if unit.translate {
+                unit.prepared.as_str()
+            } else {
+                ""
+            }
+        })
+        .collect();
+    let batch_plan = text::plan_batches(&prepared, MULTI_BUDGET, 0);
+    if batch_plan.is_empty() {
+        return Ok(super::passthrough_result(input, source, targets.len()));
+    }
+    let mut detections = vec![None; units.len()];
+    let mut column_units: Vec<Vec<String>> = (0..targets.len())
+        .map(|_| units.iter().map(|unit| unit.original.to_string()).collect())
+        .collect();
+
+    for batch in &batch_plan {
+        let active: Vec<&str> = batch.iter().map(|&index| prepared[index]).collect();
+        let stop_split = std::sync::atomic::AtomicBool::new(false);
+        let result = with_translation_retries(deadline, TRANSLATION_RETRY_DELAY, || {
+            let active = &active;
+            let target_refs = &target_refs;
+            let stop_split = &stop_split;
+            async move {
+                fetch_multi_batch(client, active, source, target_refs)
+                    .await
+                    .inspect_err(|err| {
+                        if err.stop_fallback_split {
+                            stop_split.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    })
+            }
+        })
+        .await
+        .map_err(|message| {
+            (
+                message,
+                stop_split.load(std::sync::atomic::Ordering::Relaxed) || Instant::now() >= deadline,
+            )
+        })?;
+        for (offset, &unit_index) in batch.iter().enumerate() {
+            for slot in 0..targets.len() {
+                let restored = units[unit_index]
+                    .restore(&result.columns[slot][offset])
+                    .map_err(|message| (message, false))?;
+                column_units[slot][unit_index] = restored;
+            }
+            detections[unit_index] = result.detections[offset].clone();
+        }
+    }
+
+    'context: {
+        if source != "auto" {
+            break 'context;
+        }
+        let groups = context_groups(input, &units, &detections, PROFILE.protection, MULTI_BUDGET);
+        let group_prepared: Vec<&str> = groups
+            .iter()
+            .map(|(unit, _)| unit.prepared.as_str())
+            .collect();
+        let context_deadline = deadline.min(Instant::now() + CONTEXT_REFINEMENT_BUDGET);
+        let mut replacements: Vec<(
+            &std::ops::Range<usize>,
+            Vec<String>,
+            Option<LanguageDetection>,
+        )> = Vec::with_capacity(groups.len());
+        for batch in text::plan_batches(&group_prepared, MULTI_BUDGET, 0) {
+            let active: Vec<&str> = batch.iter().map(|&index| group_prepared[index]).collect();
+            let Ok(contextual) =
+                with_translation_retries(context_deadline, TRANSLATION_RETRY_DELAY, || {
+                    fetch_multi_batch(client, &active, source, &target_refs)
+                })
+                .await
+            else {
+                break 'context;
+            };
+            for (offset, &group_index) in batch.iter().enumerate() {
+                let (unit, range) = &groups[group_index];
+                let mut restored_cols = Vec::with_capacity(targets.len());
+                for column in contextual.columns.iter().take(targets.len()) {
+                    let Ok(restored) = unit.restore(&column[offset]) else {
+                        break 'context;
+                    };
+                    restored_cols.push(restored);
+                }
+                replacements.push((range, restored_cols, contextual.detections[offset].clone()));
+            }
+        }
+        for (range, restored_cols, detection) in replacements {
+            for index in range.clone() {
+                for column in &mut column_units {
+                    column[index].clear();
+                }
+                detections[index] = None;
+            }
+            for (slot, restored) in restored_cols.into_iter().enumerate() {
+                column_units[slot][range.start] = restored;
+            }
+            detections[range.start] = detection;
+        }
+    }
+
+    let flat_detections: Vec<LanguageDetection> = detections.into_iter().flatten().collect();
+    let columns = column_units
+        .into_iter()
+        .map(|parts| Ok((parts.concat(), flat_detections.clone())))
+        .collect();
+    Ok(collect_columns(source, columns))
+}
+
+async fn translate_per_target(
+    client: &Client,
+    input: &str,
+    source: &str,
+    targets: &[String],
+    deadline: Instant,
+) -> TranslationResult {
+    translate_targets(source, targets.len(), |index| {
+        let ctx = (client, source, targets[index].as_str());
+        async move {
+            run_target_pipeline(
+                input,
+                source,
+                PROFILE.protection,
+                SINGLE_BUDGET,
+                0,
+                deadline,
+                &ctx,
+                |&(client, source, target), active| {
+                    Box::pin(fetch_single_batch(client, active, source, target))
+                },
+            )
+            .await
+        }
+    })
+    .await
+}
+
+pub(super) async fn translate(
+    client: &Client,
+    input: &str,
+    source: &str,
+    targets: &[String],
+    deadline: Instant,
+) -> TranslationResult {
+    if targets.len() == 2 {
+        match translate_merged_pair(client, input, source, targets, deadline).await {
+            Ok(result) => return result,
+            Err((message, true)) => {
+                return collect_columns(source, vec![Err(message.clone()), Err(message)]);
+            }
+            Err((_, false)) => {
+                // Non-network / malformed merged failure: degrade to per-target requests so one
+                // healthy column can still succeed independently.
+            }
+        }
+    }
+    translate_per_target(client, input, source, targets, deadline).await
 }
 
 #[cfg(test)]
@@ -1217,5 +1519,61 @@ mod tests {
         assert!(languages()
             .iter()
             .any(|item| item.code == "lzh" && item.source && item.target));
+    }
+
+    #[test]
+    fn multi_target_request_encodes_both_targets_and_parses_aligned_columns() {
+        let built = request_multi(
+            &Client::new(),
+            &["Hello", "World"],
+            "auto",
+            &["zh-CN", "ja"],
+        )
+        .build()
+        .unwrap();
+        let to_values: Vec<String> = built
+            .url()
+            .query_pairs()
+            .filter_map(|(k, v)| (k == "to").then(|| v.into_owned()))
+            .collect();
+        assert_eq!(to_values, ["zh-Hans", "ja"]);
+
+        let payload = serde_json::to_vec(&json!([
+            {
+                "detectedLanguage": {"language": "en", "score": 0.95},
+                "translations": [
+                    {"text": "你好", "to": "zh-Hans"},
+                    {"text": "こんにちは", "to": "ja"}
+                ]
+            },
+            {
+                "detectedLanguage": {"language": "en", "score": 1.0},
+                "translations": [
+                    {"text": "世界", "to": "zh-Hans"},
+                    {"text": "世界", "to": "ja"}
+                ]
+            }
+        ]))
+        .unwrap();
+        let parsed = parse_multi(&payload, 2, "auto", &["zh-CN", "ja"]).unwrap();
+        assert_eq!(
+            parsed.columns,
+            vec![vec!["你好", "世界"], vec!["こんにちは", "世界"]]
+        );
+        assert_eq!(parsed.detections.len(), 2);
+        assert_eq!(parsed.detections[0].as_ref().unwrap().language, "en");
+
+        // Reject swapped target ordering.
+        let swapped = serde_json::to_vec(&json!([
+            {
+                "detectedLanguage": {"language": "en", "score": 0.95},
+                "translations": [
+                    {"text": "こんにちは", "to": "ja"},
+                    {"text": "你好", "to": "zh-Hans"}
+                ]
+            }
+        ]))
+        .unwrap();
+        assert!(parse_multi(&swapped, 1, "auto", &["zh-CN", "ja"]).is_err());
     }
 }

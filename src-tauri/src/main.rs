@@ -614,6 +614,7 @@ fn main() {
             let default_directory = app.path().app_data_dir()?;
             let directory = storage_location::resolve_startup_data_dir(&default_directory);
             *app.state::<AppState>().data_dir.lock().unwrap() = Some(directory.clone());
+            translation::warm_runtime_capabilities();
             let loaded = std::thread::spawn(move || -> Result<_, String> {
                 std::fs::create_dir_all(&directory).map_err(|_| "storage_unavailable")?;
                 #[cfg(unix)]

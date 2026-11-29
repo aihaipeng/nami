@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { inputWithinLimits } from './input';
 
 describe('translation input limits', () => {
-  it('counts UTF-16 units, accepts the boundary, and never truncates input', () => {
+  it('counts total UTF-16 units, allows long single lines up to 100,000, and never truncates input', () => {
     expect(inputWithinLimits('🌊'.repeat(2_500))).toBe(true);
-    expect(inputWithinLimits('🌊'.repeat(2_501))).toBe(false);
+    expect(inputWithinLimits('🌊'.repeat(2_501))).toBe(true);
+    expect(inputWithinLimits('a'.repeat(12_000))).toBe(true);
+    expect(inputWithinLimits('🌊'.repeat(50_000))).toBe(true);
+    expect(inputWithinLimits('🌊'.repeat(50_001))).toBe(false);
     expect(inputWithinLimits(Array(20).fill('a'.repeat(4_999)).join('\n'))).toBe(true);
     expect(inputWithinLimits(Array(21).fill('a'.repeat(4_999)).join('\n'))).toBe(false);
   });
