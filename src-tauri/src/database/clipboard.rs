@@ -1160,6 +1160,7 @@ impl HistoryDatabase {
             formatting,
             directory_paths,
             true,
+            false,
             None,
         )
     }
@@ -1264,7 +1265,7 @@ impl HistoryDatabase {
         if record.kind != "text" || record.text.trim().is_empty() || record.text.contains('\0') {
             return Err("invalid_argument".into());
         }
-        self.insert_clipboard_record(record, None, None, None, true, Some(source_id))
+        self.insert_clipboard_record(record, None, None, None, true, false, Some(source_id))
     }
 
     pub fn clipboard_insert_text_copy(&mut self, text: String) -> Result<ClipboardRecord, String> {
@@ -1279,6 +1280,7 @@ impl HistoryDatabase {
         if text.is_empty() || text.contains('\0') || text.len() > MAX_TEXT_BYTES {
             return Err("invalid_argument".into());
         }
+        let has_explicit_source = source_app.is_some();
         let record = ClipboardRecord {
             id: uuid::Uuid::new_v4().to_string(),
             kind: "text".into(),
@@ -1290,7 +1292,7 @@ impl HistoryDatabase {
             source_app: Some(source_app.unwrap_or_else(|| serde_json::json!({"name":"Nami"}))),
             image_path: None,
         };
-        self.insert_clipboard_record(&record, None, None, None, false, None)
+        self.insert_clipboard_record(&record, None, None, None, true, !has_explicit_source, None)
     }
 
     pub fn clipboard_insert_translation_copy(&mut self, text: String) -> Result<(), String> {
@@ -1316,7 +1318,7 @@ impl HistoryDatabase {
             image_path: Some(image_path),
             fingerprint,
         };
-        self.insert_clipboard_record(&record, None, None, None, false, None)
+        self.insert_clipboard_record(&record, None, None, None, true, true, None)
     }
 
     pub fn clipboard_duplicate(&mut self, id: &str) -> Result<(), String> {
@@ -1361,11 +1363,13 @@ impl HistoryDatabase {
             formatting.as_ref(),
             directory_paths.as_deref(),
             false,
+            false,
             None,
         )?;
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_clipboard_record(
         &mut self,
         record: &ClipboardRecord,
@@ -1373,6 +1377,7 @@ impl HistoryDatabase {
         formatting: Option<&ClipboardTextFormatting>,
         directory_paths: Option<&[String]>,
         deduplicate: bool,
+        preserve_duplicate_source: bool,
         ocr_source_id: Option<&str>,
     ) -> Result<ClipboardRecord, String> {
         if record.id.is_empty()
@@ -1478,11 +1483,13 @@ impl HistoryDatabase {
         let has_dir_paths = has_column(&transaction, "clipboard_contents", "directory_paths")?;
         let inserted = duplicate.is_none();
         let id = if let Some(id) = duplicate {
+            let update_sql = if preserve_duplicate_source {
+                "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(source_app_id,?2),created_at=CASE WHEN is_pinned THEN MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=1 AND id<>?3),0)+1) ELSE MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=0 AND id<>?3),0)+1) END WHERE id=?3"
+            } else {
+                "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(?2,source_app_id),created_at=CASE WHEN is_pinned THEN MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=1 AND id<>?3),0)+1) ELSE MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=0 AND id<>?3),0)+1) END WHERE id=?3"
+            };
             transaction
-                .execute(
-                    "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(?2,source_app_id),created_at=CASE WHEN is_pinned THEN MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=1),0)+1) ELSE ?4 END WHERE id=?3",
-                    params![record.date, source_id, id, created],
-                )
+                .execute(update_sql, params![record.date, source_id, id, created])
                 .map_err(storage_error)?;
             if record.kind == "image" {
                 transaction.execute("UPDATE clipboard_contents SET search_folded=?2 WHERE sequence=(SELECT sequence FROM clipboard_records WHERE id=?1) AND search_folded<>?2", params![id,search_text.to_lowercase()]).map_err(storage_error)?;
@@ -3714,11 +3721,23 @@ mod tests {
     }
 
     #[test]
-    fn translation_copies_append_full_text_without_replacing_old_clipboard_records() {
+    fn translation_copies_deduplicate_promote_and_preserve_existing_metadata_and_source() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         let full_text = "Long translation\n".repeat(400);
-        let old = record("existing", &full_text);
+        let safari = serde_json::json!({"bundleId": "com.apple.Safari", "name": "Safari"});
+        let mut old = record("existing", &full_text);
+        old.date = "2026-11-15T00:00:00.000Z".into();
+        old.is_favorite = true;
+        old.source_app = Some(safari.clone());
         db.clipboard_insert(&old).unwrap();
+        db.clipboard_edit("existing", "Saved note", None).unwrap();
+
+        let mut newer = record("newer", "Another entry");
+        newer.date = "2026-11-16T00:00:00.000Z".into();
+        db.clipboard_insert(&newer).unwrap();
+
+        // Copying the same full text from translation reuses & promotes the existing record,
+        // without creating duplicates or overwriting its external source app or favorite/note metadata.
         db.clipboard_insert_translation_copy(full_text.clone())
             .unwrap();
         db.clipboard_insert_translation_copy(full_text.clone())
@@ -3726,18 +3745,37 @@ mod tests {
         let page = db
             .clipboard_page("Long translation", false, None, 100)
             .unwrap();
-        assert_eq!(page.total_records, 3);
-        assert!(db.clipboard_record("existing").is_ok());
-        for copy in &page.records[..2] {
-            let details = db.clipboard_record(&copy.id).unwrap();
-            assert_eq!(details.text, full_text);
-            assert_eq!(details.source_app.unwrap()["name"], "Nami");
-            assert!(!details.is_favorite && !details.is_pinned);
-        }
+        assert_eq!(page.total_records, 1);
+        assert_eq!(page.records[0].id, "existing");
+        let details = db.clipboard_record("existing").unwrap();
+        assert_eq!(details.text, full_text);
+        assert_eq!(details.source_app, Some(safari));
+        assert!(details.is_favorite);
+        assert_eq!(
+            db.clipboard_page("", false, None, 10).unwrap().records[0].id,
+            "existing"
+        );
+
+        // Copying brand-new text inserts once with Nami source; repeating it deduplicates cleanly.
+        db.clipboard_insert_translation_copy("Fresh translation".into())
+            .unwrap();
+        db.clipboard_insert_translation_copy("Fresh translation".into())
+            .unwrap();
+        let fresh = db
+            .clipboard_page("Fresh translation", false, None, 10)
+            .unwrap();
+        assert_eq!(fresh.total_records, 1);
+        assert_eq!(
+            db.clipboard_record(&fresh.records[0].id)
+                .unwrap()
+                .source_app
+                .unwrap()["name"],
+            "Nami"
+        );
     }
 
     #[test]
-    fn text_copies_append_new_records_and_reject_invalid_payloads() {
+    fn text_copies_deduplicate_strictly_by_content_and_format_and_reject_invalid_payloads() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         assert_eq!(
             db.clipboard_insert_text_copy(String::new()).unwrap_err(),
@@ -3748,16 +3786,46 @@ mod tests {
                 .unwrap_err(),
             "invalid_argument"
         );
-        let original = record("existing", "/Users/apple/demo.txt");
+        let chrome = serde_json::json!({"bundleId": "com.google.Chrome", "name": "Chrome"});
+        let mut original = record("existing", "/Users/apple/demo.txt");
+        original.source_app = Some(chrome.clone());
         db.clipboard_insert(&original).unwrap();
+
+        // Plain copy matching existing plain record reuses its ID and keeps Chrome source app.
         let first_copy = db
             .clipboard_insert_text_copy("/Users/apple/demo.txt".into())
             .unwrap();
+        assert_eq!(first_copy.id, original.id);
+        assert_eq!(first_copy.source_app, Some(chrome));
+
+        // Distinct text inserts a new record with fallback Nami source; repeating it reuses it.
         let second_copy = db.clipboard_insert_text_copy("#38BDF8".into()).unwrap();
-        assert_ne!(first_copy.id, original.id);
-        assert_ne!(second_copy.id, first_copy.id);
-        assert_eq!(first_copy.source_app.unwrap()["name"], "Nami");
-        assert_eq!(second_copy.text, "#38BDF8");
+        assert_ne!(second_copy.id, original.id);
+        assert_eq!(second_copy.source_app.unwrap()["name"], "Nami");
+        assert_eq!(
+            db.clipboard_insert_text_copy("#38BDF8".into()).unwrap().id,
+            second_copy.id
+        );
+
+        // Rich-text record stays distinct from plain-text copy with identical plain text (strict format match).
+        let formatting = ClipboardTextFormatting {
+            html: Some(b"<b>Rich body</b>".to_vec()),
+            rtf: None,
+        };
+        let mut rich = record("rich-item", "Rich body");
+        rich.fingerprint = formatting.fingerprint(&rich.text);
+        db.clipboard_insert_capture(&rich, None, Some(&formatting))
+            .unwrap();
+        let plain_same_text = db.clipboard_insert_text_copy("Rich body".into()).unwrap();
+        assert_ne!(plain_same_text.id, rich.id);
+        // Repeating the plain copy deduplicates against the plain record without touching the rich record.
+        assert_eq!(
+            db.clipboard_insert_text_copy("Rich body".into())
+                .unwrap()
+                .id,
+            plain_same_text.id
+        );
+
         let inherited = serde_json::json!({
             "bundleId": "com.tencent.xinWeChat",
             "name": "WeChat",
@@ -3775,7 +3843,7 @@ mod tests {
             Some(inherited)
         );
         let page = db.clipboard_page("", false, None, 100).unwrap();
-        assert_eq!(page.total_records, 4);
+        assert_eq!(page.total_records, 5);
         assert!(db.clipboard_record("existing").is_ok());
     }
 
@@ -5628,7 +5696,7 @@ mod tests {
     }
 
     #[test]
-    fn image_copy_insert_creates_new_history_record_each_time() {
+    fn image_copy_insert_deduplicates_promotes_and_preserves_existing_source() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         let fp = fingerprint("image", b"synthetic-qr-png");
         let first = db
@@ -5637,18 +5705,36 @@ mod tests {
         assert_eq!(first.kind, "image");
         assert!(!first.is_favorite);
         assert_eq!(first.image_path.as_deref(), Some("qr-copy.png"));
+        assert_eq!(first.source_app.unwrap()["name"], "Nami");
 
-        let second = db
-            .clipboard_insert_image_copy("qr-copy.png".into(), fp)
-            .unwrap();
-        assert_ne!(second.id, first.id);
+        let other = db.clipboard_insert_text_copy("intervening".into()).unwrap();
         assert_eq!(
-            db.clipboard_page("", false, None, 10)
-                .unwrap()
-                .records
-                .len(),
-            2
+            db.clipboard_page("", false, None, 10).unwrap().records[0].id,
+            other.id
         );
+
+        // Copying the same QR PNG again reuses & promotes the existing image record instead of duplicating.
+        let second = db
+            .clipboard_insert_image_copy("qr-copy.png".into(), fp.clone())
+            .unwrap();
+        assert_eq!(second.id, first.id);
+        let page = db.clipboard_page("", false, None, 10).unwrap();
+        assert_eq!(page.total_records, 2);
+        assert_eq!(page.records[0].id, first.id);
+
+        // Matching an external image preserves its external source app instead of overwriting with Nami.
+        let preview_app = serde_json::json!({"bundleId": "com.apple.Preview", "name": "Preview"});
+        let ext_fp = fingerprint("image", b"external-png");
+        let mut ext = image_record("ext-img");
+        ext.image_path = Some("ext.png".into());
+        ext.fingerprint = ext_fp.clone();
+        ext.source_app = Some(preview_app.clone());
+        db.clipboard_insert(&ext).unwrap();
+        let reused = db
+            .clipboard_insert_image_copy("ext.png".into(), ext_fp)
+            .unwrap();
+        assert_eq!(reused.id, "ext-img");
+        assert_eq!(reused.source_app, Some(preview_app));
     }
 
     use std::path::Path;
