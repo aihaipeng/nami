@@ -2067,6 +2067,45 @@ return {centeredWhileEditing:true};
             "settings",
             r#"return {ready:!document.querySelector('#translation-proxy-enabled').checked&&!document.querySelector('#translation-proxy-url').readOnly};"#,
         )?;
+        // Verify Speech section renders with default rate, persists changes, and exposes system voice settings.
+        samples.push(wait_view_dom(
+            app,
+            "settings",
+            r#"const heading=document.querySelector('#translation-speech-heading');const section=heading?.closest('section');const rate=section?.querySelector('button[aria-label^="Speech Speed"]');const voices=section?.querySelector('button.settings-action');return {ready:!!heading&&!!rate&&!!voices&&rate.textContent.includes('1.0×'),rateLabel:rate?.textContent??''};"#,
+        )?);
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('#translation-speech-heading').closest('section').querySelector('button[aria-label^="Speech Speed"]').click();return true;"#,
+        )?;
+        wait_view_dom(
+            app,
+            "settings",
+            r#"const opt=[...document.querySelectorAll('[role=option]')].find(el=>el.textContent.trim()==='1.3×');if(!opt)return {ready:false};opt.click();return {ready:true};"#,
+        )?;
+        samples.push(wait_view_dom(
+            app,
+            "settings",
+            r#"const rate=document.querySelector('#translation-speech-heading')?.closest('section')?.querySelector('button[aria-label^="Speech Speed"]');return {ready:!!rate&&rate.textContent.includes('1.3×'),updatedRate:rate?.textContent??''};"#,
+        )?);
+        if state.translation_preferences.lock().unwrap().speech_rate != "1.3" {
+            return Err("speech rate preference did not persist to AppState".into());
+        }
+        evaluate_view_dom(
+            app,
+            "settings",
+            r#"document.querySelector('#translation-speech-heading').closest('section').querySelector('button[aria-label^="Speech Speed"]').click();return true;"#,
+        )?;
+        wait_view_dom(
+            app,
+            "settings",
+            r#"const opt=[...document.querySelectorAll('[role=option]')].find(el=>el.textContent.includes('1.0×'));if(!opt)return {ready:false};opt.click();return {ready:true};"#,
+        )?;
+        wait_view_dom(
+            app,
+            "settings",
+            r#"const rate=document.querySelector('#translation-speech-heading')?.closest('section')?.querySelector('button[aria-label^="Speech Speed"]');return {ready:!!rate&&rate.textContent.includes('1.0×')};"#,
+        )?;
         let styles = evaluate_view_dom(
             app,
             "settings",
@@ -2089,7 +2128,7 @@ if(row!==proxy.closest('.settings-field')||toggle.checked||proxy.readOnly||getCo
 if(checkbox.width!==16||checkbox.height!==16||Math.abs(checkbox.right-box(row).right)>.1||box(label).right>=address.left||address.right>=checkbox.left||Math.abs(checkbox.top+checkbox.height/2-address.top-address.height/2)>.1)throw Error('proxy label, address and checkbox do not align in one row');
 if(address.width>240||address.width<200||Math.abs(address.left+address.width/2-box(row).left-box(row).width/2)>.5||getComputedStyle(proxy).textAlign!=='center')throw Error('proxy input and its text must be centered in the row');
 const sectionHeadings=[...document.querySelectorAll('.settings-section-heading')];
-if(sectionHeadings.length!==2||sectionHeadings.some(heading=>box(heading).height!==28))throw Error('translation must use the shared settings section heading');
+if(sectionHeadings.length!==3||sectionHeadings.some(heading=>box(heading).height!==28))throw Error('translation must use the shared settings section heading');
 proxy.blur();
 const idleProxyBackground=getComputedStyle(proxy).backgroundColor;
 proxy.focus({preventScroll:true});
@@ -2217,14 +2256,14 @@ return {ready:true,anchored,idleWidth:before.width,recordingWidth:after.width};
             r#"
 const nav=document.querySelector('button[aria-label="HotKey"]');if(!nav)return {ready:false};
 if(!nav.hasAttribute('aria-current'))nav.click();
-return {ready:document.hasFocus()&&!!document.querySelector('[aria-label="Copy shortcut"]')};
+return {ready:document.hasFocus()&&!!document.querySelector('[aria-label="Copy Primary Translation shortcut"]')};
 "#,
         )?;
         evaluate_view_dom(
             app,
             "settings",
             r#"
-const recorder=document.querySelector('[aria-label="Copy shortcut"]');recorder.scrollIntoView();recorder.click();
+const recorder=document.querySelector('[aria-label="Copy Primary Translation shortcut"]');recorder.scrollIntoView();recorder.click();
 recorder.dispatchEvent(new KeyboardEvent('keydown',{key:'Meta',code:'MetaLeft',bubbles:true,cancelable:true}));
 return true;
 "#,
@@ -2232,11 +2271,11 @@ return true;
         wait_view_dom(
             app,
             "settings",
-            r#"return {ready:document.querySelector('[aria-label="Copy shortcut"]')?.getAttribute('aria-pressed')==='true'};"#,
+            r#"return {ready:document.querySelector('[aria-label="Copy Primary Translation shortcut"]')?.getAttribute('aria-pressed')==='true'};"#,
         )?;
         post_window_key(app, "settings", 8, 1 << 20, "c", "c", false)?;
         samples.push(wait_view_dom(app,"settings", r#"
-const recorder=document.querySelector('[aria-label="Copy shortcut"]');return {ready:recorder?.textContent==='⌘C',recorded:recorder?.textContent};
+const recorder=document.querySelector('[aria-label="Copy Primary Translation shortcut"]');return {ready:recorder?.textContent==='⌘C',recorded:recorder?.textContent};
 "#)?);
         Ok::<(), String>(())
     })();
@@ -10442,6 +10481,29 @@ return true;
             return Err(format!("detail translate tooltip audit failed: {error}"));
         }
         samples.push(tooltip_audit);
+        // Verify offline incomplete translation hides the Speak button, while macOS AVSpeechSynthesisVoice
+        // resolves native system voices and rejects mul/und/unsupported codes.
+        samples.push(evaluate_dom(
+            app,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');if(pane.querySelector('[data-action="speak"]'))throw Error('speak button must stay hidden before translation completes');return {speakHiddenBeforeCompletion:true};"#,
+        )?);
+        let speech_supported = crate::platform::speech_supported_languages(&[
+            "en".into(),
+            "zh-CN".into(),
+            "mul".into(),
+            "und".into(),
+            "la".into(),
+        ]);
+        if !speech_supported.iter().any(|code| code == "en")
+            || speech_supported
+                .iter()
+                .any(|code| matches!(code.as_str(), "mul" | "und" | "la"))
+        {
+            return Err(format!(
+                "unexpected macOS speech supported languages: {speech_supported:?}"
+            ));
+        }
+        samples.push(serde_json::json!({ "speechSupported": speech_supported }));
         evaluate_dom(
             app,
             r#"document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action="paste"] button').click();return true;"#,

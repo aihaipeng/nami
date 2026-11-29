@@ -72,9 +72,9 @@ beforeEach(() => {
   bridge.label = 'translation';
   bridge.snapshot = structuredClone(initialSnapshot);
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
-  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, accessibilityPermission: true, primaryModifier: 'meta' };
+  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, appleTranslation: false, speech: true, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, accessibilityPermission: true, primaryModifier: 'meta' };
   bridge.snapshot.translationEngine = 'edge';
-  bridge.snapshot.translationPreferences = { engine: 'edge', sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, selectionEnabled: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
+  bridge.snapshot.translationPreferences = { engine: 'edge', sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, selectionEnabled: true, speechRate: '1.0', disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
   bridge.detailModes.clear();
   bridge.snapshot.window.standaloneTranslationVisible = true;
@@ -223,6 +223,21 @@ beforeEach(() => {
       if (returnFocus && !state.clipboardDetailVisible) deliver('clipboard_focus_requested', state.clipboardDetailId ?? null);
     }
     if (name === 'clipboard_text_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
+    if (name === 'speech_supported_languages') {
+      const languages = ((args as { languages?: string[] } | undefined)?.languages ?? []);
+      return bridge.snapshot.capabilities.speech ? languages.filter((code) => !['auto', 'mul', 'und', 'none', 'la', 'eo'].includes(code)) : [];
+    }
+    if (name === 'speech_speak') {
+      const request = args as { scope?: TranslationScope; recordId?: string | null; tab?: 'source' | 'primary' | 'secondary' | null };
+      const state = { speaking: true, scope: request.scope ?? 'clipboard', recordId: request.recordId ?? null, tab: request.tab ?? null };
+      deliver('speech_state_changed', state);
+      return state;
+    }
+    if (name === 'speech_stop') {
+      deliver('speech_state_changed', { speaking: false, scope: null, recordId: null, tab: null });
+      return undefined;
+    }
+    if (name === 'speech_settings_open') return undefined;
     if (name === 'clipboard_width_set') return undefined;
     if (name === 'settings_close_complete') return undefined;
     if (name === 'translation_preferences_set') {
