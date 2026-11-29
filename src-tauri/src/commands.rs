@@ -2154,10 +2154,7 @@ pub async fn clipboard_query(
             search,
         )?;
         crate::media::rewrite_page_source_icons(&mut page);
-        let alternate = if cursor.is_none()
-            && (query.trim().is_empty()
-                || search.mode == nami::clipboard::ClipboardSearchMode::Exact)
-        {
+        let alternate = if cursor.is_none() && query.trim().is_empty() {
             let mut alternate = database.clipboard_page_with_search(
                 &query,
                 !favorites_only,

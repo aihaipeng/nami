@@ -217,7 +217,16 @@ function ActionTooltipPortal() {
         setTarget(null);
       }
     });
-    removalObserver.observe(target.container, { childList: true, subtree: true, attributes: true, attributeFilter: ['inert', 'hidden'] });
+    // Observe only the ancestor chain (no whole-document subtree) plus direct container children for popovers/modals.
+    let node: HTMLElement | null = element.parentElement;
+    while (node) {
+      removalObserver.observe(node, { childList: true, attributes: true, attributeFilter: ['inert', 'hidden'] });
+      if (node === target.container) break;
+      node = node.parentElement;
+    }
+    if (target.container !== element.parentElement) {
+      removalObserver.observe(target.container, { childList: true });
+    }
     return () => {
       observer.disconnect();
       removalObserver.disconnect();

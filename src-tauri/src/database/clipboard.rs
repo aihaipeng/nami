@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn has_table(connection: &Connection, name: &str) -> Result<bool, String> {
+pub(super) fn has_table(connection: &Connection, name: &str) -> Result<bool, String> {
     connection
         .prepare_cached("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1")
         .map_err(storage_error)?
@@ -959,17 +959,18 @@ impl HistoryDatabase {
         } else {
             ""
         };
-        let has_file_paths = if has_table(&self.connection, "clipboard_file_representations")? {
+        let schema = self.schema_flags()?;
+        let has_file_paths = if schema.has_file_representations {
             "r.kind='image' AND EXISTS (SELECT 1 FROM clipboard_file_representations f WHERE f.sequence=r.sequence)"
         } else {
             "0"
         };
-        let has_rich_text = if has_table(&self.connection, "clipboard_text_formatting")? {
+        let has_rich_text = if schema.has_text_formatting {
             "r.kind='text' AND EXISTS (SELECT 1 FROM clipboard_text_formatting t WHERE t.sequence=r.sequence)"
         } else {
             "0"
         };
-        let image_text_empty = if has_column(&self.connection, "clipboard_ocr", "original_text")? {
+        let image_text_empty = if schema.has_ocr_original {
             "r.kind='image' AND EXISTS (SELECT 1 FROM clipboard_ocr o WHERE o.sequence=r.sequence AND o.original_text IS NOT NULL AND trim(o.original_text)='')"
         } else {
             "0"
@@ -1072,17 +1073,42 @@ impl HistoryDatabase {
             records.push(record);
         }
         let mut sources = std::collections::BTreeMap::new();
-        for record in &records {
-            if let Some(id) = record.source_app_id {
-                if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(id) {
-                    let json: String = self
-                        .connection
-                        .query_row("SELECT payload FROM source_apps WHERE id=?1", [id], |row| {
-                            row.get(0)
-                        })
-                        .map_err(storage_error)?;
-                    entry.insert(serde_json::from_str(&json).map_err(|_| "storage_corrupt")?);
-                }
+        let mut source_ids: Vec<i64> = records
+            .iter()
+            .filter_map(|record| record.source_app_id)
+            .collect();
+        source_ids.sort_unstable();
+        source_ids.dedup();
+        if source_ids.len() == 1 {
+            let id = source_ids[0];
+            let json: String = self
+                .connection
+                .prepare_cached("SELECT payload FROM source_apps WHERE id=?1")
+                .map_err(storage_error)?
+                .query_row([id], |row| row.get(0))
+                .map_err(storage_error)?;
+            sources.insert(
+                id,
+                serde_json::from_str(&json).map_err(|_| "storage_corrupt")?,
+            );
+        } else if !source_ids.is_empty() {
+            let placeholders = vec!["?"; source_ids.len()].join(",");
+            let sql = format!("SELECT id, payload FROM source_apps WHERE id IN ({placeholders})");
+            let mut stmt = self.connection.prepare(&sql).map_err(storage_error)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(source_ids.iter()), |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(storage_error)?;
+            for row in rows {
+                let (id, json) = row.map_err(storage_error)?;
+                sources.insert(
+                    id,
+                    serde_json::from_str(&json).map_err(|_| "storage_corrupt")?,
+                );
+            }
+            if sources.len() != source_ids.len() {
+                return Err("storage_corrupt".into());
             }
         }
         let mut keys = self
@@ -1166,7 +1192,7 @@ impl HistoryDatabase {
     }
 
     pub fn clipboard_directory_paths(&self, id: &str) -> Result<Vec<String>, String> {
-        if !has_column(&self.connection, "clipboard_contents", "directory_paths")? {
+        if !self.schema_flags()?.has_directory_paths {
             return Ok(Vec::new());
         }
         let stored: Option<Option<String>> = self
@@ -1619,7 +1645,7 @@ impl HistoryDatabase {
     }
 
     pub fn referenced_clipboard_images(&self) -> Result<std::collections::HashSet<String>, String> {
-        let has_files = has_table(&self.connection, "clipboard_file_representations")?;
+        let has_files = self.schema_flags()?.has_file_representations;
         let sql = if has_files {
             "SELECT DISTINCT image_path FROM clipboard_records WHERE image_path IS NOT NULL
              UNION
@@ -2050,10 +2076,11 @@ impl HistoryDatabase {
     }
 
     pub fn clipboard_storage_breakdown(&self) -> Result<ClipboardStorageBreakdown, String> {
-        let has_files = has_table(&self.connection, "clipboard_file_representations")?;
-        let has_formatting = has_table(&self.connection, "clipboard_text_formatting")?;
-        let has_ocr_original = has_column(&self.connection, "clipboard_ocr", "original_text")?;
-        let has_dir_paths = has_column(&self.connection, "clipboard_contents", "directory_paths")?;
+        let schema = self.schema_flags()?;
+        let has_files = schema.has_file_representations;
+        let has_formatting = schema.has_text_formatting;
+        let has_ocr_original = schema.has_ocr_original;
+        let has_dir_paths = schema.has_directory_paths;
         let dir_paths_expr = if has_dir_paths {
             "COALESCE(octet_length(c.directory_paths), 0)"
         } else {
@@ -5805,6 +5832,27 @@ mod tests {
             .unwrap();
         assert_eq!(removed, 1);
         assert!(removed_files);
+    }
+
+    #[test]
+    fn schema_flags_react_to_ddl_and_source_apps_load_in_batch() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        for (i, app) in ["Safari", "Notes", "Terminal"].iter().enumerate() {
+            let mut rec = record(&format!("src-{i}"), &format!("body {i}"));
+            rec.source_app = Some(serde_json::json!({"name": app}));
+            db.clipboard_insert(&rec).unwrap();
+        }
+        let page = db.clipboard_page("", false, None, 10).unwrap();
+        assert_eq!(page.records.len(), 3);
+        assert_eq!(page.sources.len(), 3);
+        assert!(db.schema_flags().unwrap().has_file_representations);
+
+        db.connection
+            .execute_batch("DROP TABLE clipboard_file_representations")
+            .unwrap();
+        assert!(!db.schema_flags().unwrap().has_file_representations);
+        let page_after_drop = db.clipboard_page("", false, None, 10).unwrap();
+        assert_eq!(page_after_drop.records.len(), 3);
     }
 
     use std::path::Path;

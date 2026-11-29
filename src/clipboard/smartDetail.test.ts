@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { encodeQrCode, MAX_QR_ECC_M_BYTES, MAX_QR_UTF8_BYTES, packQrModules } from './qrEncoder';
 import {
   analyzeSmartDetail,
@@ -602,5 +602,25 @@ describe('smartDetail', () => {
 
     // Valid JSON containing escapes stays classified as JSON, not Unescaped.
     expect(analyzeSmartDetail('{"msg":"line1\\nline2"}')?.kind).toBe('json');
+  });
+
+  it('computes SmartJson pretty and minified lazily on first property access', () => {
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const smart = analyzeSmartDetail('{"a":1,"b":[2,3]}');
+      expect(smart?.kind).toBe('json');
+      expect(stringifySpy).toHaveBeenCalledTimes(0);
+      if (smart?.kind === 'json') {
+        expect(smart.pretty).toBe('{\n  "a": 1,\n  "b": [\n    2,\n    3\n  ]\n}');
+        expect(stringifySpy).toHaveBeenCalledTimes(1);
+        // Memoized on subsequent reads.
+        expect(smart.pretty).toContain('"a": 1');
+        expect(stringifySpy).toHaveBeenCalledTimes(1);
+        expect(smart.minified).toBe('{"a":1,"b":[2,3]}');
+        expect(stringifySpy).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      stringifySpy.mockRestore();
+    }
   });
 });
