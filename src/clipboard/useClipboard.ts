@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { clearNotePreviewCache } from './ClipboardNotePreview';
 
 export interface ClipboardRecord {
   title?: string;
@@ -238,6 +239,7 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
         () => listen<ClipboardChangedPayload>('clipboard_changed', ({ payload }) => {
           if (disposed) return;
           const immediate = isImmediateChange(payload);
+          if (immediate && !localWrites.current) clearNotePreviewCache();
           ++defaultRevision.current;
           setCaptureError(false);
           if (!panelActiveRef.current) {

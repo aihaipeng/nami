@@ -335,8 +335,13 @@ describe('translation reliability', () => {
     expect(calls('translation_columns_set')).toHaveLength(colsWhileHidden);
     await act(async () => pending.resolve(result('Slow standalone request')));
 
-    // Reopen standalone translation and verify T9: delayed broadcast for earlier local change does not revert newer selection.
+    // Reopen standalone translation: syncs secondaryEnabled=false once (changed while hidden), then skips redundant calls when unchanged.
     await windowState({ standaloneTranslationVisible: true, clipboardVisible: false, clipboardDetailVisible: false, clipboardExtent: 0, rightExtent: 920 });
+    await waitFor(() => expect(calls('translation_columns_set').at(-1)?.[1]).toEqual({ secondaryEnabled: false }));
+    const colsAfterSync = calls('translation_columns_set').length;
+    await windowState({ standaloneTranslationVisible: false, secondaryEnabled: false });
+    await windowState({ standaloneTranslationVisible: true, secondaryEnabled: false });
+    expect(calls('translation_columns_set')).toHaveLength(colsAfterSync);
     let finishFirstPref!: () => void;
     let prefCalls = 0;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {

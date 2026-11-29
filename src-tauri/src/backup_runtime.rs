@@ -324,18 +324,12 @@ pub async fn backup_import_apply(
     }
 
     let _task_guard = crate::StorageTaskGuard::new(&app);
-    let image_root = clipboard_runtime::image_root(&app)?;
     let import_path = pending.path.clone();
-    let image_root_for_prepare = image_root.clone();
 
-    // Run PBKDF2/AES decryption, PRAGMA quick_check, and image restoration completely outside
-    // clipboard_writes, shortcut_writes, and the live SQLite mutex.
+    // Run PBKDF2/AES decryption, PRAGMA quick_check, and SHA-256 image validation completely
+    // outside clipboard_writes, shortcut_writes, and the live SQLite mutex without touching disk.
     let prepared = tauri::async_runtime::spawn_blocking(move || {
-        database::prepare_backup_import(
-            &import_path,
-            &image_root_for_prepare,
-            password.as_deref().map(String::as_str),
-        )
+        database::prepare_backup_import(&import_path, password.as_deref().map(String::as_str))
     })
     .await
     .map_err(|_| "storage_worker")??;
@@ -343,6 +337,18 @@ pub async fn backup_import_apply(
     let state = app.state::<AppState>();
     let _clipboard_lock = state.clipboard_writes.lock().await;
     let _shortcut_lock = state.shortcut_writes.lock().await;
+
+    // Resolve image_root AFTER acquiring clipboard_writes so a concurrent storage migration
+    // cannot redirect the active image directory underneath image restoration.
+    let image_root = clipboard_runtime::image_root(&app)?;
+    let image_root_for_restore = image_root.clone();
+    let prepared = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let mut prepared = prepared;
+        prepared.restore_images(&image_root_for_restore)?;
+        Ok(prepared)
+    })
+    .await
+    .map_err(|_| "storage_worker")??;
 
     let primary_modifier = platform::capabilities().primary_modifier;
 

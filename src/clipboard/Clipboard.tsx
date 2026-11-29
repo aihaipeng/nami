@@ -24,7 +24,7 @@ import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
 import { clearMediaSessionCache, ClipboardMedia } from './ClipboardMedia';
-import { clearNotePreviewCache, ClipboardNotePreview } from './ClipboardNotePreview';
+import { clearNotePreviewCache, ClipboardNotePreview, invalidateNotePreview } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardEditor } from './ClipboardEditor';
@@ -564,7 +564,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (!id) return;
     if (!active || !visibleIds.has(id)) { pendingFocus.current = null; return; }
     const button = rowRefs.current.get(id);
-    if (button) { pendingFocus.current = null; button.focus(); }
+    if (button) { pendingFocus.current = null; button.focus({ preventScroll: true }); }
   });
   useLayoutEffect(() => {
     const pending = pendingCategoryFocus.current;
@@ -575,6 +575,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (!clipboard.displayReady || clipboard.loading) return;
     pendingCategoryFocus.current = null;
     if (!first) {
+      pendingFocus.current = null;
       setSelected(null);
       if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.clipboard-panel .history-row')) {
         document.activeElement.blur();
@@ -589,10 +590,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (pending.scrollToFirst && list.current) {
       list.current.scrollTo({ top: 0 });
     } else if (!pending.scrollToFirst && list.current && list.current.scrollTop > 0) {
-      const scrollTop = list.current.scrollTop;
-      const mountedRows = [...list.current.querySelectorAll<HTMLElement>('.history-row:not([hidden])')];
-      const visibleRow = mountedRows.find((el) => el.offsetTop + el.offsetHeight > scrollTop) ?? mountedRows[0];
-      const visibleId = visibleRow?.dataset.recordId;
+      const visibleId = listHandle.current?.visibleStartId() ?? null;
       const visibleMatch = visibleId ? records.find((record) => record.id === visibleId) : undefined;
       if (visibleMatch) targetRecord = visibleMatch;
     }
@@ -619,7 +617,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       pendingFocus.current = targetRecord.id;
       return;
     }
-    pendingFocus.current = pending.scrollToFirst ? targetRecord.id : null;
+    pendingFocus.current = targetRecord.id;
   });
   useLayoutEffect(() => {
     const pending = refocus.current;
@@ -1070,7 +1068,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       else if (action === 'note') setEditing({ id: menuRecord.id });
       else updateRecord(menuRecord, action, rowRefs.current.get(menuRecord.id));
     }} />}
-    {editing && <ClipboardEditor recordId={editing.id} t={t} saveRecord={(payload) => clipboard.saveEdit(editing.id, payload)} onClose={() => setEditing(null)} onSaved={(detail) => clipboard.applyEdit(editing.id, detail)} onReturnFocus={() => { editorReturn.current = { kind: 'row', id: editing.id }; }} />}
+    {editing && <ClipboardEditor recordId={editing.id} t={t} saveRecord={(payload) => clipboard.saveEdit(editing.id, payload)} onClose={() => setEditing(null)} onSaved={(detail) => { invalidateNotePreview(editing.id); clipboard.applyEdit(editing.id, detail); }} onReturnFocus={() => { editorReturn.current = { kind: 'row', id: editing.id }; }} />}
     {pendingDelete && <ClipboardDeleteConfirm t={t} native={native} description={markedDeleteDescription(t, pendingDelete.record)} onCancel={() => { const pending = pendingDelete; setPendingDelete(null); editorReturn.current = pending.returnToSearch ? { kind: 'search' } : { kind: 'row', id: pending.record.id }; }} onConfirm={() => { const pending = pendingDelete; setPendingDelete(null); if (pending.returnToSearch) editorReturn.current = { kind: 'search' }; commitDelete(pending.record, pending.source); }} />}
     <ActionTooltipHost />
   </section>;
