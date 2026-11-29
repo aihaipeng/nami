@@ -452,6 +452,7 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
   }
 
   const activePickerLabel = t(currentTab === 'source' ? 'sourceLanguage' : currentTab === 'primary' ? 'primaryLanguage' : 'secondaryLanguage');
+  const activePickerTooltip = t(currentTab === 'source' ? 'switchSourceLanguage' : currentTab === 'primary' ? 'switchPrimaryLanguage' : 'switchSecondaryLanguage');
   const activePickerValue = currentTab === 'source' ? source : currentTab === 'primary' ? primary : secondary;
   const activePickerValueLabel = currentTab === 'source' ? sourceLabel : currentTab === 'primary' ? primaryLabel : secondaryLabel;
   const activePickerItems = [
@@ -473,17 +474,18 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
   const engineItems = availableTranslationServices(capabilities.appleTranslation);
   const displayedText = currentTab === 'source' ? draft : activeResult;
   const characterCount = Array.from(displayedText).length;
+  const sourceDisplayLabel = source === 'auto'
+    ? (detectedSource ? `${t('autoDetect')} · ${languageName(detectedSource, t)}` : t('autoDetect'))
+    : sourceLabel;
   const activeMetaRoleLabel = t(currentTab === 'source' ? 'translateTabSource' : currentTab === 'secondary' ? 'translateTabSecondary' : 'translateTabPrimary');
   const activeMetaLanguageLabel = currentTab === 'source'
-    ? (source === 'auto'
-      ? (detectedSource ? `${t('autoDetect')} · ${languageName(detectedSource, t)}` : t('autoDetect'))
-      : sourceLabel)
+    ? sourceDisplayLabel
     : currentTab === 'secondary'
       ? secondaryLabel
       : primaryLabel;
-  const sourceTabTooltip = source !== 'auto' || detectedSource
-    ? `${t('translateTabSource')} · ${sourceLabel}`
-    : t('translateTabSource');
+  const sourceTabTooltip = `${t('translateTabSource')} · ${sourceDisplayLabel}`;
+  const primaryTabTooltip = `${t('translateTabPrimary')} · ${primaryLabel}`;
+  const secondaryTabTooltip = `${t('translateTabSecondary')} · ${secondaryLabel}`;
 
   return <section ref={paneRef} inert={Boolean(snapshot.window.recordsEditorOpen)} className="history-panel clipboard-translate-pane" aria-label={t('translatePane')} aria-busy={translating} tabIndex={-1} onMouseDownCapture={(event) => {
     const target = event.target;
@@ -500,8 +502,8 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       <div className="clipboard-detail-mode clipboard-translate-tabs" role="group" aria-label={t('translateViewTabs')} data-tauri-drag-region="false">
         <button type="button" data-tab="source" aria-pressed={currentTab === 'source'} data-tooltip={sourceTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
-        <button type="button" data-tab="primary" aria-pressed={currentTab === 'primary'} data-tooltip={t('translateTabPrimary')} data-tooltip-side="bottom" onClick={() => selectTab('primary')}>{primaryLabel}</button>
-        {secondary !== 'none' && <button type="button" data-tab="secondary" aria-pressed={currentTab === 'secondary'} data-tooltip={t('translateTabSecondary')} data-tooltip-side="bottom" onClick={() => selectTab('secondary')}>{secondaryLabel}</button>}
+        <button type="button" data-tab="primary" aria-pressed={currentTab === 'primary'} data-tooltip={primaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
+        {secondary !== 'none' && <button type="button" data-tab="secondary" aria-pressed={currentTab === 'secondary'} data-tooltip={secondaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>}
       </div>
       <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
         <span className="history-action" data-action="language">
@@ -513,7 +515,7 @@ export function ClipboardTranslatePane({ t, snapshot, command, native }: ViewPro
             t={t}
             valueLabel={activePickerValueLabel}
             description={activePickerDescription}
-            triggerTitle={t('switchLanguage')}
+            triggerTitle={activePickerTooltip}
             iconTrigger={<Globe aria-hidden="true" />}
             side="bottom"
             open={popup === 'language'}

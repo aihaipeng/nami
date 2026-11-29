@@ -162,7 +162,7 @@ describe('clipboard attached translate pane', () => {
     expect(within(detailPane()).getByRole('button', { name: 'Translate' }).getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('shows Original for the source tab with detected language in tooltip, full language names for targets, switches languages with targeted retranslation, and keeps source read-only', async () => {
+  it('shows Original/Primary/Secondary in top tabs with language in tooltip, switches languages with targeted retranslation, and keeps source read-only', async () => {
     const user = userEvent.setup();
     await mount('translation');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
@@ -186,26 +186,29 @@ describe('clipboard attached translate pane', () => {
     expect(within(metadata).getByText('English')).toBeTruthy();
     expect(within(metadata).queryByText('Retranslate')).toBeNull();
 
-    // Top tabs show Original for source (with detected language in tooltip) and full language names for targets
+    // Top tabs show Original/Primary/Secondary with language in tooltip
     const tabs = within(translatePane()).getByRole('group', { name: 'Translation view' });
     const sourceTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     const primaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
     expect(sourceTab().textContent).toBe('Original');
-    expect(sourceTab().dataset.tooltip).toBe('Original · English');
-    expect(primaryTab().textContent).toBe('English');
+    expect(sourceTab().dataset.tooltip).toBe('Original · Auto-Detect · English');
+    expect(primaryTab().textContent).toBe('Primary');
+    expect(primaryTab().dataset.tooltip).toBe('Primary · English');
     expect(primaryTab().getAttribute('aria-pressed')).toBe('true');
-    expect(secondaryTab().textContent).toBe('Chinese (Simplified)');
+    expect(secondaryTab().textContent).toBe('Secondary');
+    expect(secondaryTab().dataset.tooltip).toBe('Secondary · Chinese (Simplified)');
 
     const actionItems = Array.from(translatePane().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action'));
     expect(actionItems.map((el) => el.dataset.action)).toEqual(['language', 'engine']);
 
-    // Switch Primary language -> updates Primary tab & metadata row immediately, retranslates only Primary (reuseTargetIndex: 0)
+    // Switch Primary language -> updates Primary tab tooltip & metadata row immediately, retranslates only Primary (reuseTargetIndex: 0)
     await user.click(within(translatePane()).getByRole('button', { name: 'Primary language: English' }));
     expect(screen.getByRole('dialog', { name: 'Primary language' })).toBeTruthy();
     await user.click(screen.getByRole('option', { name: 'Japanese' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
-    expect(primaryTab().textContent).toBe('Japanese');
+    expect(primaryTab().textContent).toBe('Primary');
+    expect(primaryTab().dataset.tooltip).toBe('Primary · Japanese');
     expect(within(metadata).getByText('Primary')).toBeTruthy();
     expect(within(metadata).getByText('Japanese')).toBeTruthy();
     expect(calls('translation_run')[1][1]).toEqual({
@@ -225,7 +228,8 @@ describe('clipboard attached translate pane', () => {
     await user.click(within(translatePane()).getByRole('button', { name: 'Secondary language: Chinese (Simplified)' }));
     await user.click(screen.getByRole('option', { name: 'French' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
-    expect(secondaryTab().textContent).toBe('French');
+    expect(secondaryTab().textContent).toBe('Secondary');
+    expect(secondaryTab().dataset.tooltip).toBe('Secondary · French');
     expect(within(metadata).getByText('Secondary')).toBeTruthy();
     expect(within(metadata).getByText('French')).toBeTruthy();
     expect(calls('translation_run')[2][1]).toEqual({
@@ -270,7 +274,8 @@ describe('clipboard attached translate pane', () => {
     await user.click(screen.getByRole('option', { name: 'None' }));
     await waitFor(() => expect(tabs.querySelector('[data-tab="secondary"]')).toBeNull());
     expect(primaryTab().getAttribute('aria-pressed')).toBe('true');
-    expect(primaryTab().textContent).toBe('Japanese');
+    expect(primaryTab().textContent).toBe('Primary');
+    expect(primaryTab().dataset.tooltip).toBe('Primary · Japanese');
     expect(within(metadata).getByText('Primary')).toBeTruthy();
     expect(within(metadata).getByText('Japanese')).toBeTruthy();
   });
@@ -494,7 +499,9 @@ describe('clipboard attached translate pane', () => {
     const appleServiceIcon = appleMetadata.querySelector('.history-origin');
     expect(appleServiceIcon?.classList.contains('history-symbol')).toBe(true);
     expect(appleServiceIcon?.getAttribute('style')).toContain('url(');
-    await user.click(within(translatePane()).getByRole('button', { name: 'Esperanto (unavailable)' }));
+    const appleSecondaryTab = within(translatePane()).getByRole('button', { name: 'Secondary' });
+    expect(appleSecondaryTab.dataset.tooltip).toBe('Secondary · Esperanto (unavailable)');
+    await user.click(appleSecondaryTab);
     expect(within(translatePane()).getByText(/not supported/)).toBeTruthy();
     expect(calls('translation_preferences_set')).toHaveLength(0);
   });
@@ -527,7 +534,9 @@ describe('clipboard attached translate pane', () => {
     expect(within(translatePane()).queryByText(/not supported/)).toBeNull();
 
     // Unsupported secondary tab shows languageNotSupported; switching it to an Edge-only language works locally without persisting invalid global preference
-    await user.click(within(translatePane()).getByRole('button', { name: /Esperanto/ }));
+    const edgeSecondaryTab = within(translatePane()).getByRole('button', { name: 'Secondary' });
+    expect(edgeSecondaryTab.dataset.tooltip).toBe('Secondary · Esperanto (unavailable)');
+    await user.click(edgeSecondaryTab);
     expect(within(translatePane()).getByText(/not supported/)).toBeTruthy();
     await user.click(within(translatePane()).getByRole('button', { name: /Secondary language:/ }));
     await user.click(screen.getByRole('option', { name: 'Chinese (Literary)' }));
@@ -567,7 +576,7 @@ describe('clipboard attached translate pane', () => {
     await waitFor(() => expect(translatePane()).toBeTruthy());
     const sourceTab = translatePane().querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     expect(sourceTab.textContent).toBe('Original');
-    expect(sourceTab.dataset.tooltip).toBe('Original');
+    expect(sourceTab.dataset.tooltip).toBe('Original · Auto-Detect');
     const before = calls('translation_cancel').length;
     await windowState({ clipboardTranslationVisible: false, clipboardTranslationRecordId: null, recordsSession: 1 });
     expect(calls('translation_cancel').length).toBeGreaterThan(before);
@@ -588,7 +597,50 @@ describe('clipboard attached translate pane', () => {
       expect(button.dataset.tooltip).not.toContain('\n');
       expect(button.getAttribute('title')).toBeNull();
     }
-    expect(within(pane).getByRole('button', { name: /Primary language:/ }).dataset.tooltip).toBe('Switch language');
+    const sourceTab = pane.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
+    const primaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
+    const secondaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
+    expect(sourceTab.textContent).toBe('Original');
+    expect(primaryTab.textContent).toBe('Primary');
+    expect(secondaryTab.textContent).toBe('Secondary');
+    fireEvent.mouseOver(sourceTab);
+    expect(screen.getByRole('tooltip').textContent).toBe('Original · Auto-Detect · English');
+    fireEvent.mouseOver(primaryTab);
+    expect(screen.getByRole('tooltip').textContent).toBe('Primary · English');
+    fireEvent.mouseOver(secondaryTab);
+    expect(screen.getByRole('tooltip').textContent).toBe('Secondary · Chinese (Simplified)');
+
+    const primaryLangButton = within(pane).getByRole('button', { name: /Primary language:/ });
+    expect(primaryLangButton.dataset.tooltip).toBe('Switch primary language');
+    fireEvent.mouseOver(primaryLangButton);
+    expect(screen.getByRole('tooltip').textContent).toBe('Switch primary language');
+
+    fireEvent.click(sourceTab);
+    const sourceLangButton = within(pane).getByRole('button', { name: /Source language:/ });
+    expect(sourceLangButton.dataset.tooltip).toBe('Switch source language');
+    fireEvent.mouseOver(sourceLangButton);
+    expect(screen.getByRole('tooltip').textContent).toBe('Switch source language');
+
+    fireEvent.click(secondaryTab);
+    const secondaryLangButton = within(pane).getByRole('button', { name: /Secondary language:/ });
+    expect(secondaryLangButton.dataset.tooltip).toBe('Switch secondary language');
+    fireEvent.mouseOver(secondaryLangButton);
+    expect(screen.getByRole('tooltip').textContent).toBe('Switch secondary language');
+
+    await emit('locale_changed', 'zh-CN');
+    expect(sourceTab.textContent).toBe('原文');
+    expect(sourceTab.dataset.tooltip).toBe('原文 · 自动检测 · English');
+    expect(primaryTab.textContent).toBe('首选译文');
+    expect(primaryTab.dataset.tooltip).toBe('首选译文 · English');
+    expect(secondaryTab.textContent).toBe('次选译文');
+    expect(secondaryTab.dataset.tooltip).toBe('次选译文 · Chinese (Simplified)');
+    expect(within(pane).getByRole('button', { name: /次选语言:/ }).dataset.tooltip).toBe('切换次选语言');
+    fireEvent.click(primaryTab);
+    expect(within(pane).getByRole('button', { name: /首选语言:/ }).dataset.tooltip).toBe('切换首选语言');
+    fireEvent.click(sourceTab);
+    expect(within(pane).getByRole('button', { name: /源语言:/ }).dataset.tooltip).toBe('切换源语言');
+    await emit('locale_changed', 'en');
+    fireEvent.click(primaryTab);
 
     const engineButton = within(pane).getByRole('button', { name: /Translation Service:/ });
     fireEvent.mouseOver(engineButton);
