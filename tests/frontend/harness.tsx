@@ -4,6 +4,7 @@ import { initialSnapshot, type AppSnapshot, type TranslationOutput, type Transla
 import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, sameClipboardBinding, sharedRecordActions, type ClipboardRecordAction } from '../../src/shared/clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
 import { resetWindowMoveGuard } from '../../src/shared/windowMoveGuard';
+import { resetRuntimeProviderLanguages } from '../../src/shared/languages';
 
 const bridge = vi.hoisted(() => ({
   label: 'translation',
@@ -72,6 +73,7 @@ beforeAll(() => {
 beforeEach(() => {
   cleanup();
   resetWindowMoveGuard();
+  resetRuntimeProviderLanguages();
   delete document.documentElement.dataset.appearance;
   bridge.label = 'translation';
   bridge.snapshot = structuredClone(initialSnapshot);

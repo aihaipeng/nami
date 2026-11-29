@@ -61,5 +61,33 @@ describe('provider-specific language catalogs', () => {
     expect(languageName('und')).toBe('Unknown language');
     expect(languageName('unknown-provider-code')).toBe('unknown-provider-code');
     expect(languageName('pt')).toBe('Portuguese (Brazil)');
+    expect(languageName('zh-HK')).toBe('Chinese (Hong Kong)');
+  });
+
+  it('supports runtime provider language overrides for Apple Translate and resets cleanly', async () => {
+    const {
+      providerLanguages,
+      supportsLanguage,
+      setRuntimeProviderLanguages,
+      resetRuntimeProviderLanguages,
+    } = await import('./languages');
+    try {
+      expect(providerLanguages('apple', 'target')).toHaveLength(21);
+      expect(supportsLanguage('apple', 'target', 'da')).toBe(false);
+      expect(supportsLanguage('apple', 'target', 'zh-HK')).toBe(false);
+
+      setRuntimeProviderLanguages('apple', [
+        { code: 'en', name: 'English', source: true, target: true },
+        { code: 'da', name: 'Danish', source: true, target: true },
+        { code: 'zh-HK', name: 'Chinese (Hong Kong)', source: true, target: true },
+      ]);
+      expect(providerLanguages('apple', 'target').map((l) => l.code)).toEqual(['en', 'da', 'zh-HK']);
+      expect(supportsLanguage('apple', 'target', 'da')).toBe(true);
+      expect(supportsLanguage('apple', 'source', 'zh-HK')).toBe(true);
+    } finally {
+      resetRuntimeProviderLanguages();
+    }
+    expect(providerLanguages('apple', 'target')).toHaveLength(21);
+    expect(supportsLanguage('apple', 'target', 'da')).toBe(false);
   });
 });

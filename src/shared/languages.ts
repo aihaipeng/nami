@@ -3,7 +3,15 @@ import edge from './languages/edge.json';
 import apple from './languages/apple.json';
 import type { Translate } from './i18n';
 
-const catalog = { google, edge, apple };
+export interface CatalogLanguage {
+  code: string;
+  name: string;
+  source: boolean;
+  target: boolean;
+}
+
+const staticCatalog: Record<TranslationEngine, readonly CatalogLanguage[]> = { google, edge, apple };
+const runtimeCatalog: Partial<Record<TranslationEngine, readonly CatalogLanguage[]>> = {};
 
 export const languages = [
   ['ar', 'Arabic'], ['zh-CN', 'Chinese (Simplified)'], ['zh-TW', 'Chinese (Traditional)'],
@@ -13,18 +21,51 @@ export const languages = [
   ['es', 'Spanish'], ['tr', 'Turkish'], ['vi', 'Vietnamese'],
 ] as const;
 
-const names = new Map<string, string>([...catalog.apple.map(({ code, name }) => [code, name] as const), ...catalog.edge.map(({ code, name }) => [code, name] as const), ...catalog.google.map(({ code, name }) => [code, name] as const), ...languages]);
+const names = new Map<string, string>([
+  ...apple.map(({ code, name }) => [code, name] as const),
+  ...edge.map(({ code, name }) => [code, name] as const),
+  ...google.map(({ code, name }) => [code, name] as const),
+  ...languages,
+  ['zh-HK', 'Chinese (Hong Kong)'],
+]);
 
-export type TranslationEngine = keyof typeof catalog;
+export type TranslationEngine = 'google' | 'edge' | 'apple';
 export type LanguageSide = 'source' | 'target';
 
 const providerLanguageCache = new Map<string, readonly { code: string; name: string }[]>();
+
+function activeCatalog(engine: TranslationEngine): readonly CatalogLanguage[] {
+  return runtimeCatalog[engine] ?? staticCatalog[engine];
+}
+
+export function setRuntimeProviderLanguages(
+  engine: TranslationEngine,
+  items: readonly CatalogLanguage[] | undefined,
+) {
+  if (items && items.length > 0) {
+    runtimeCatalog[engine] = items;
+    for (const item of items) {
+      if (!names.has(item.code)) names.set(item.code, item.name);
+    }
+  } else {
+    delete runtimeCatalog[engine];
+  }
+  providerLanguageCache.delete(`${engine}:source`);
+  providerLanguageCache.delete(`${engine}:target`);
+}
+
+export function resetRuntimeProviderLanguages() {
+  for (const engine of ['google', 'edge', 'apple'] as const) {
+    delete runtimeCatalog[engine];
+  }
+  providerLanguageCache.clear();
+}
 
 export function providerLanguages(engine: TranslationEngine, side: LanguageSide) {
   const key = `${engine}:${side}`;
   let cached = providerLanguageCache.get(key);
   if (!cached) {
-    cached = catalog[engine]
+    cached = activeCatalog(engine)
       .filter((language) => language[side])
       .map(({ code, name }) => ({ code, name: engine === 'apple' ? name : languageName(code) }));
     providerLanguageCache.set(key, cached);
@@ -40,7 +81,7 @@ export function languageName(code: string, t?: Translate) {
 }
 
 export function supportsLanguage(engine: TranslationEngine, side: LanguageSide, code: string) {
-  return side === 'source' && code === 'auto' || catalog[engine].some((language) => language.code === code && language[side]);
+  return side === 'source' && code === 'auto' || activeCatalog(engine).some((language) => language.code === code && language[side]);
 }
 
 export function supportsTranslation(engine: TranslationEngine, source: string, targets: string[]) {

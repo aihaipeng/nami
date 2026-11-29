@@ -1,4 +1,10 @@
-use super::Language;
+use tokio::time::Instant;
+
+use super::text::{self, ChunkBudget, ProtectionMode};
+use super::{
+    run_target_pipeline, translate_targets, EngineProfile, Language, TranslationResult,
+    APPLE_TRANSLATION_BUDGET,
+};
 
 #[cfg(any(test, all(target_os = "macos", not(feature = "portable-ui"))))]
 use super::{BatchError, SegmentResult};
@@ -8,8 +14,16 @@ use crate::model::LanguageDetection;
 use serde::Deserialize;
 
 pub(super) const UNAVAILABLE: &str = "Apple Translate is available on macOS 15 or later.";
-// Verified against macOS Translation.framework LanguageAvailability().supportedLanguages (21 languages).
-const LANGUAGES: &[Language] = &[
+
+pub(super) const PROFILE: EngineProfile = EngineProfile {
+    protection: ProtectionMode::PlainText,
+    timeout_budget: APPLE_TRANSLATION_BUDGET,
+    cloud_fallback: None,
+    uses_http_client: false,
+};
+
+// Baseline 21 languages supported by macOS 15+ and the `lowLatency` on-device NMT strategy.
+const BASELINE_LANGUAGES: &[Language] = &[
     Language {
         code: "ar",
         name: "Arabic",
@@ -138,8 +152,292 @@ const LANGUAGES: &[Language] = &[
     },
 ];
 
+// Curated 31-entry catalog covering all 25 base languages and materially distinct regional
+// variants supported by macOS 26.4+ `highFidelity` (dynamically filtered by runtime availability).
+const ALL_LANGUAGES: &[Language] = &[
+    Language {
+        code: "ar",
+        name: "Arabic",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "zh-HK",
+        name: "Chinese (Hong Kong)",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "zh-CN",
+        name: "Chinese (Simplified)",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "zh-TW",
+        name: "Chinese (Traditional)",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "da",
+        name: "Danish",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "nl",
+        name: "Dutch",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "en",
+        name: "English",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "en-GB",
+        name: "English (UK)",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "fi",
+        name: "Finnish",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "fr",
+        name: "French",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "fr-CA",
+        name: "French (Canada)",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "de",
+        name: "German",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "he",
+        name: "Hebrew",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "hi",
+        name: "Hindi",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "id",
+        name: "Indonesian",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "it",
+        name: "Italian",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "ja",
+        name: "Japanese",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "ko",
+        name: "Korean",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "ms",
+        name: "Malay",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "nb",
+        name: "Norwegian",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "pl",
+        name: "Polish",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "pt",
+        name: "Portuguese (Brazil)",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "pt-PT",
+        name: "Portuguese (Portugal)",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "ru",
+        name: "Russian",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "es",
+        name: "Spanish",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "es-MX",
+        name: "Spanish (Mexico)",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "sv",
+        name: "Swedish",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "th",
+        name: "Thai",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "tr",
+        name: "Turkish",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "uk",
+        name: "Ukrainian",
+        source: true,
+        target: true,
+    },
+    Language {
+        code: "vi",
+        name: "Vietnamese",
+        source: true,
+        target: true,
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AppleStrategy {
+    HighFidelity,
+    LowLatency,
+}
+
+impl AppleStrategy {
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::HighFidelity => "high_fidelity",
+            Self::LowLatency => "low_latency",
+        }
+    }
+
+    pub(super) const fn chunk_budget(self) -> ChunkBudget {
+        match self {
+            // Keep highFidelity (Apple Intelligence) chunks short so output never hits silent
+            // middle-content compression (~2,000 CJK output cap) or exceeds local latency targets.
+            Self::HighFidelity => ChunkBudget {
+                max_units_per_batch: 16,
+                max_utf16_per_segment: 1_500,
+                max_utf16_per_batch: 3_000,
+                max_utf8_bytes_per_segment: None,
+                max_utf8_bytes_per_batch: None,
+                max_cjk_per_segment: Some(600),
+            },
+            // lowLatency (Core ML NMT) scales linearly past 100,000 chars with ~10x throughput.
+            Self::LowLatency => ChunkBudget {
+                max_units_per_batch: 64,
+                max_utf16_per_segment: 5_000,
+                max_utf16_per_batch: 20_000,
+                max_utf8_bytes_per_segment: None,
+                max_utf8_bytes_per_batch: None,
+                max_cjk_per_segment: None,
+            },
+        }
+    }
+}
+
+pub fn baseline_languages() -> &'static [Language] {
+    BASELINE_LANGUAGES
+}
+
+pub fn all_known_languages() -> &'static [Language] {
+    ALL_LANGUAGES
+}
+
+fn is_baseline_language(code: &str) -> bool {
+    BASELINE_LANGUAGES.iter().any(|lang| lang.code == code)
+}
+
+pub(super) fn choose_strategy(
+    source: &str,
+    target: &str,
+    total_utf16: usize,
+    cjk_chars: usize,
+    translatable_units: usize,
+) -> AppleStrategy {
+    let in_low_latency_set =
+        (source == "auto" || is_baseline_language(source)) && is_baseline_language(target);
+    if in_low_latency_set && (total_utf16 > 1_800 || cjk_chars > 800 || translatable_units > 20) {
+        AppleStrategy::LowLatency
+    } else {
+        AppleStrategy::HighFidelity
+    }
+}
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "portable-ui"))))]
+pub(super) fn filter_supported_languages(raw_identifiers: &[String]) -> Vec<Language> {
+    let normalized: std::collections::HashSet<String> = raw_identifiers
+        .iter()
+        .map(|code| normalize_language(code))
+        .collect();
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+    ALL_LANGUAGES
+        .iter()
+        .filter(|lang| normalized.contains(lang.code))
+        .map(|lang| Language {
+            code: lang.code,
+            name: lang.name,
+            source: lang.source,
+            target: lang.target,
+        })
+        .collect()
+}
+
 pub fn languages() -> &'static [Language] {
-    LANGUAGES
+    native::languages()
+}
+
+pub fn warm_runtime_languages() {
+    native::warm_runtime_languages();
 }
 
 #[cfg(any(test, all(target_os = "macos", not(feature = "portable-ui"))))]
@@ -148,6 +446,7 @@ pub(super) fn language_code(code: &str) -> &str {
         "auto" => "auto",
         "zh-CN" => "zh-Hans",
         "zh-TW" => "zh-Hant",
+        "zh-HK" => "zh-HK",
         "ar" => "ar-AE",
         other => other,
     }
@@ -158,22 +457,28 @@ pub(super) fn normalize_language(code: &str) -> String {
     let trimmed = code.trim();
     let lower = trimmed.to_ascii_lowercase();
     let canonical = match lower.as_str() {
-        "zh" | "zh-hans" | "zh-cn" | "zh-chs" => "zh-CN",
-        "zh-hant" | "zh-tw" | "zh-hk" | "zh-mo" | "zh-cht" => "zh-TW",
+        "zh" | "zh-hans" | "zh-cn" | "zh-chs" | "zh-hans-cn" => "zh-CN",
+        "zh-hk" | "zh-hant-hk" | "zh-mo" | "zh-hant-mo" => "zh-HK",
+        "zh-hant" | "zh-tw" | "zh-hant-tw" | "zh-cht" => "zh-TW",
         "ar" | "ar-ae" => "ar",
         "en-gb" => "en-GB",
         "en" | "en-us" => "en",
         "pt" | "pt-br" => "pt",
+        "pt-pt" => "pt-PT",
+        "fr-ca" => "fr-CA",
+        "es-mx" => "es-MX",
+        "iw" | "he" => "he",
+        "no" | "nb" => "nb",
         other => other,
     };
-    if let Some(language) = LANGUAGES
+    if let Some(language) = ALL_LANGUAGES
         .iter()
         .find(|language| language.code.eq_ignore_ascii_case(canonical))
     {
         return language.code.to_string();
     }
     if let Some((primary, _)) = canonical.split_once('-') {
-        if let Some(language) = LANGUAGES
+        if let Some(language) = ALL_LANGUAGES
             .iter()
             .find(|language| language.code.eq_ignore_ascii_case(primary))
         {
@@ -259,25 +564,52 @@ pub(super) fn parse(
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod native {
     use std::ffi::{c_char, c_void, CStr, CString};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{mpsc, Condvar, Mutex, OnceLock};
+    use std::time::Duration;
     use tokio::sync::oneshot;
 
-    use super::{language_code, parse};
-    use crate::translation::{BatchError, SegmentResult};
+    use super::{
+        filter_supported_languages, language_code, parse, AppleStrategy, BASELINE_LANGUAGES,
+    };
+    use crate::translation::{BatchError, Language, SegmentResult};
 
     static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+    static RUNTIME_LANGUAGES: OnceLock<&'static [Language]> = OnceLock::new();
+    static WARM_STARTED: AtomicBool = AtomicBool::new(false);
+    static WARM_DONE: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
 
     extern "C" {
         fn nami_apple_translation_available() -> bool;
         fn nami_apple_translation_cancel(request_id: u64);
+        fn nami_apple_translation_supported_languages(
+            callback: extern "C" fn(*mut c_void, *const c_char),
+            context: *mut c_void,
+        );
         fn nami_apple_translation_translate(
             request_id: u64,
             texts_json: *const c_char,
             source: *const c_char,
             target: *const c_char,
+            strategy: *const c_char,
             callback: extern "C" fn(*mut c_void, *const c_char),
             context: *mut c_void,
         );
+    }
+
+    extern "C" fn supported_languages_callback(context: *mut c_void, response_json: *const c_char) {
+        if context.is_null() {
+            return;
+        }
+        let sender = unsafe { Box::from_raw(context as *mut mpsc::Sender<String>) };
+        let payload = if response_json.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(response_json) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        let _ = sender.send(payload);
     }
 
     extern "C" fn translate_callback(context: *mut c_void, response_json: *const c_char) {
@@ -314,10 +646,70 @@ mod native {
         unsafe { nami_apple_translation_available() }
     }
 
+    pub fn warm_runtime_languages() {
+        if !is_available() || RUNTIME_LANGUAGES.get().is_some() {
+            return;
+        }
+        if WARM_STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let state = WARM_DONE.get_or_init(|| (Mutex::new(false), Condvar::new()));
+        let _ = std::thread::Builder::new()
+            .name("nami-apple-langs".into())
+            .spawn(move || {
+                let (tx, rx) = mpsc::channel::<String>();
+                let context = Box::into_raw(Box::new(tx)) as *mut c_void;
+                unsafe {
+                    nami_apple_translation_supported_languages(
+                        supported_languages_callback,
+                        context,
+                    );
+                }
+                if let Ok(json) = rx.recv_timeout(Duration::from_secs(2)) {
+                    if let Ok(raw_codes) = serde_json::from_str::<Vec<String>>(&json) {
+                        let filtered = filter_supported_languages(&raw_codes);
+                        if !filtered.is_empty() {
+                            let leaked: &'static [Language] =
+                                Box::leak(filtered.into_boxed_slice());
+                            let _ = RUNTIME_LANGUAGES.set(leaked);
+                        }
+                    }
+                }
+                let (lock, condvar) = state;
+                if let Ok(mut done) = lock.lock() {
+                    *done = true;
+                    condvar.notify_all();
+                }
+            });
+    }
+
+    pub fn languages() -> &'static [Language] {
+        if let Some(langs) = RUNTIME_LANGUAGES.get() {
+            return langs;
+        }
+        if !is_available() {
+            return BASELINE_LANGUAGES;
+        }
+        warm_runtime_languages();
+        if let Some((lock, condvar)) = WARM_DONE.get() {
+            if let Ok(guard) = lock.lock() {
+                if !*guard {
+                    let _ = condvar
+                        .wait_timeout_while(guard, Duration::from_millis(100), |done| !*done);
+                }
+            }
+        }
+        RUNTIME_LANGUAGES
+            .get()
+            .copied()
+            .unwrap_or(BASELINE_LANGUAGES)
+    }
+
     pub async fn translate_batch(
         texts: &[&str],
         source: &str,
         target: &str,
+        strategy: AppleStrategy,
     ) -> Result<Vec<SegmentResult>, BatchError> {
         if !is_available() {
             return Err(BatchError::permanent(super::UNAVAILABLE));
@@ -330,6 +722,8 @@ mod native {
             .map_err(|_| BatchError::permanent("Invalid source language for Apple Translate."))?;
         let target_c = CString::new(language_code(target))
             .map_err(|_| BatchError::permanent("Invalid target language for Apple Translate."))?;
+        let strategy_c = CString::new(strategy.as_str())
+            .map_err(|_| BatchError::permanent("Invalid Apple Translate strategy."))?;
 
         let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel::<String>();
@@ -345,6 +739,7 @@ mod native {
                 texts_c.as_ptr(),
                 source_c.as_ptr(),
                 target_c.as_ptr(),
+                strategy_c.as_ptr(),
                 translate_callback,
                 context,
             );
@@ -360,16 +755,24 @@ mod native {
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 mod native {
-    use crate::translation::{BatchError, SegmentResult};
+    use super::{AppleStrategy, BASELINE_LANGUAGES};
+    use crate::translation::{BatchError, Language, SegmentResult};
 
     pub fn is_available() -> bool {
         false
+    }
+
+    pub fn warm_runtime_languages() {}
+
+    pub fn languages() -> &'static [Language] {
+        BASELINE_LANGUAGES
     }
 
     pub async fn translate_batch(
         _texts: &[&str],
         _source: &str,
         _target: &str,
+        _strategy: AppleStrategy,
     ) -> Result<Vec<SegmentResult>, BatchError> {
         Err(BatchError::permanent(super::UNAVAILABLE))
     }
@@ -379,12 +782,47 @@ pub fn is_available() -> bool {
     native::is_available()
 }
 
-pub(super) async fn translate_batch(
-    texts: &[&str],
+pub(super) async fn translate(
+    input: &str,
     source: &str,
-    target: &str,
-) -> Result<Vec<super::SegmentResult>, super::BatchError> {
-    native::translate_batch(texts, source, target).await
+    targets: &[String],
+    deadline: Instant,
+) -> TranslationResult {
+    let base_units = text::units_with_mode(input, source == "auto", PROFILE.protection);
+    let translatable_units = base_units.iter().filter(|unit| unit.translate).count();
+    let total_utf16: usize = base_units
+        .iter()
+        .filter(|unit| unit.translate)
+        .map(|unit| unit.prepared.encode_utf16().count())
+        .sum();
+    let cjk_chars: usize = base_units
+        .iter()
+        .filter(|unit| unit.translate)
+        .map(|unit| text::count_cjk_chars(unit.original))
+        .sum();
+
+    translate_targets(source, targets.len(), |index| {
+        let target = targets[index].as_str();
+        let strategy = choose_strategy(source, target, total_utf16, cjk_chars, translatable_units);
+        let budget = strategy.chunk_budget();
+        let ctx = (source, target, strategy);
+        async move {
+            run_target_pipeline(
+                input,
+                source,
+                PROFILE.protection,
+                budget,
+                0,
+                deadline,
+                &ctx,
+                |&(source, target, strategy), active| {
+                    Box::pin(native::translate_batch(active, source, target, strategy))
+                },
+            )
+            .await
+        }
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -393,11 +831,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn catalog_contains_unique_round_trippable_apple_languages() {
-        assert_eq!(languages().len(), 21);
+    fn catalogs_contain_unique_round_trippable_apple_languages() {
+        assert_eq!(baseline_languages().len(), 21);
+        assert_eq!(all_known_languages().len(), 31);
         let mut codes = std::collections::HashSet::new();
-        for language in languages() {
-            assert!(codes.insert(language.code));
+        for language in all_known_languages() {
+            assert!(codes.insert(language.code), "duplicate {}", language.code);
             assert!(language.source && language.target);
             assert!(!language.name.is_empty());
             assert_eq!(
@@ -405,16 +844,101 @@ mod tests {
                 language.code
             );
         }
+        for baseline in baseline_languages() {
+            assert!(
+                codes.contains(baseline.code),
+                "missing baseline {}",
+                baseline.code
+            );
+        }
         assert_eq!(language_code("auto"), "auto");
         assert_eq!(language_code("zh-CN"), "zh-Hans");
         assert_eq!(language_code("zh-TW"), "zh-Hant");
+        assert_eq!(language_code("zh-HK"), "zh-HK");
         assert_eq!(language_code("ar"), "ar-AE");
         assert_eq!(normalize_language("zh"), "zh-CN");
         assert_eq!(normalize_language("zh-TW"), "zh-TW");
+        assert_eq!(normalize_language("zh-HK"), "zh-HK");
+        assert_eq!(normalize_language("zh-Hant-HK"), "zh-HK");
         assert_eq!(normalize_language("ar-AE"), "ar");
         assert_eq!(normalize_language("en-GB"), "en-GB");
         assert_eq!(normalize_language("en-US"), "en");
         assert_eq!(normalize_language("pt-BR"), "pt");
+        assert_eq!(normalize_language("pt-PT"), "pt-PT");
+        assert_eq!(normalize_language("fr-CA"), "fr-CA");
+        assert_eq!(normalize_language("es-MX"), "es-MX");
+        assert_eq!(normalize_language("iw"), "he");
+        assert_eq!(normalize_language("no"), "nb");
+    }
+
+    #[test]
+    fn runtime_language_filtering_matches_baseline_and_extended_os_sets() {
+        let legacy_os: Vec<String> = [
+            "ar-AE", "de", "en", "en-GB", "es", "fr", "hi", "id", "it", "ja", "ko", "nl", "pl",
+            "pt", "ru", "th", "tr", "uk", "vi", "zh", "zh-TW",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let legacy_filtered = filter_supported_languages(&legacy_os);
+        assert_eq!(legacy_filtered.len(), 21);
+
+        let modern_os: Vec<String> = [
+            "ar-AE", "ar-SA", "da", "de", "de-AT", "de-CH", "en", "en-AU", "en-CA", "en-GB",
+            "en-IE", "en-IN", "en-NZ", "en-SG", "en-ZA", "es", "es-CL", "es-MX", "es-US", "fi",
+            "fr", "fr-BE", "fr-CA", "fr-CH", "he", "hi", "id", "it", "it-CH", "ja", "ko", "ms",
+            "nb", "nl", "nl-BE", "pl", "pt", "pt-PT", "ru", "sv", "th", "tr", "uk", "vi", "zh",
+            "zh-HK", "zh-TW",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let modern_filtered = filter_supported_languages(&modern_os);
+        assert_eq!(modern_filtered.len(), 31);
+        for extra in [
+            "da", "fi", "he", "ms", "nb", "sv", "zh-HK", "pt-PT", "fr-CA", "es-MX",
+        ] {
+            assert!(
+                modern_filtered.iter().any(|lang| lang.code == extra),
+                "missing {extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn adaptive_strategy_routes_long_baseline_pairs_to_low_latency_and_new_langs_to_high_fidelity()
+    {
+        // Daily short text -> HighFidelity
+        assert_eq!(
+            choose_strategy("auto", "zh-CN", 200, 0, 2),
+            AppleStrategy::HighFidelity
+        );
+        // Long text in 21 baseline languages -> LowLatency
+        assert_eq!(
+            choose_strategy("en", "zh-CN", 2_500, 0, 5),
+            AppleStrategy::LowLatency
+        );
+        assert_eq!(
+            choose_strategy("zh-CN", "en", 1_000, 900, 4),
+            AppleStrategy::LowLatency
+        );
+        assert_eq!(
+            choose_strategy("auto", "ja", 800, 0, 25),
+            AppleStrategy::LowLatency
+        );
+        // Extended language (da, zh-HK, pt-PT) -> ALWAYS HighFidelity even for long text
+        assert_eq!(
+            choose_strategy("en", "da", 5_000, 0, 40),
+            AppleStrategy::HighFidelity
+        );
+        assert_eq!(
+            choose_strategy("da", "zh-CN", 5_000, 0, 40),
+            AppleStrategy::HighFidelity
+        );
+        assert_eq!(
+            choose_strategy("en", "zh-HK", 5_000, 0, 40),
+            AppleStrategy::HighFidelity
+        );
     }
 
     #[test]

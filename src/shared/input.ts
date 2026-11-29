@@ -1,7 +1,7 @@
 export function inputWithinLimits(text: string): boolean {
   if (text.length > 100_000) return false;
   const lines = text.split(/\r\n|\n|\r/);
-  return lines.length <= 2_000 && lines.every((line) => line.length <= 5_000);
+  return lines.length <= 2_000;
 }
 
 export const clipboardSamples = [

@@ -33,28 +33,16 @@ private struct BridgeResponse: Encodable {
     let code: String?
 }
 
-private let supportedNLLanguages: [NLLanguage] = [
-    .arabic,
-    .simplifiedChinese,
-    .traditionalChinese,
-    .dutch,
-    .english,
-    .french,
-    .german,
-    .hindi,
-    .indonesian,
-    .italian,
-    .japanese,
-    .korean,
-    .polish,
-    .portuguese,
-    .russian,
-    .spanish,
-    .thai,
-    .turkish,
-    .ukrainian,
-    .vietnamese,
-]
+private enum RequestedStrategy {
+    case highFidelity
+    case lowLatency
+
+    init(raw: String) {
+        self = raw == "low_latency" ? .lowLatency : .highFidelity
+    }
+}
+
+private let placeholderRegex = try! NSRegularExpression(pattern: #"\[NAMIX*[0-9]+\]"#)
 
 private func encodeResponse(_ response: BridgeResponse) -> String {
     let encoder = JSONEncoder()
@@ -71,19 +59,25 @@ private func nlLanguageToAppleIdentifier(_ language: NLLanguage) -> String? {
     case .arabic: return "ar-AE"
     case .simplifiedChinese: return "zh-Hans"
     case .traditionalChinese: return "zh-Hant"
+    case .danish: return "da"
     case .dutch: return "nl"
     case .english: return "en"
+    case .finnish: return "fi"
     case .french: return "fr"
     case .german: return "de"
+    case .hebrew: return "he"
     case .hindi: return "hi"
     case .indonesian: return "id"
     case .italian: return "it"
     case .japanese: return "ja"
     case .korean: return "ko"
+    case .malay: return "ms"
+    case .norwegian: return "nb"
     case .polish: return "pl"
     case .portuguese: return "pt"
     case .russian: return "ru"
     case .spanish: return "es"
+    case .swedish: return "sv"
     case .thai: return "th"
     case .turkish: return "tr"
     case .ukrainian: return "uk"
@@ -95,9 +89,11 @@ private func nlLanguageToAppleIdentifier(_ language: NLLanguage) -> String? {
 private func canonicalLanguageGroup(_ identifier: String) -> String {
     let normalized = identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     switch normalized {
-    case "zh", "zh-cn", "zh-hans", "zh-chs":
+    case "zh", "zh-cn", "zh-hans", "zh-hans-cn", "zh-chs":
         return "zh-hans"
-    case "zh-tw", "zh-hant", "zh-hk", "zh-mo", "zh-cht":
+    case "zh-hk", "zh-hant-hk", "zh-mo", "zh-hant-mo":
+        return "zh-hk"
+    case "zh-tw", "zh-hant", "zh-hant-tw", "zh-cht":
         return "zh-hant"
     case "ar", "ar-ae":
         return "ar"
@@ -107,24 +103,275 @@ private func canonicalLanguageGroup(_ identifier: String) -> String {
         return "en-gb"
     case "pt", "pt-br":
         return "pt"
+    case "pt-pt":
+        return "pt-pt"
+    case "fr-ca":
+        return "fr-ca"
+    case "es-mx":
+        return "es-mx"
+    case "iw", "he":
+        return "he"
+    case "no", "nb":
+        return "nb"
     default:
         return normalized
     }
 }
 
-private func sameLanguage(_ lhs: String, _ rhs: String) -> Bool {
-    canonicalLanguageGroup(lhs) == canonicalLanguageGroup(rhs)
+private func baseLanguage(_ identifier: String) -> String {
+    let group = canonicalLanguageGroup(identifier)
+    return group.split(separator: "-").first.map(String.init) ?? group
+}
+
+private enum LanguageRelation {
+    case identical
+    case chineseScriptConvert(toTraditional: Bool)
+    case unsupportedRegionalVariant
+    case crossLanguage
+}
+
+private func languageRelation(_ source: String, _ target: String) -> LanguageRelation {
+    let srcGroup = canonicalLanguageGroup(source)
+    let tgtGroup = canonicalLanguageGroup(target)
+    if srcGroup == tgtGroup {
+        return .identical
+    }
+    let srcBase = baseLanguage(srcGroup)
+    let tgtBase = baseLanguage(tgtGroup)
+    if srcBase != tgtBase {
+        return .crossLanguage
+    }
+    if srcBase == "zh" {
+        let srcIsSimp = srcGroup == "zh-hans"
+        let tgtIsSimp = tgtGroup == "zh-hans"
+        if srcIsSimp != tgtIsSimp {
+            return .chineseScriptConvert(toTraditional: srcIsSimp)
+        }
+    }
+    return .unsupportedRegionalVariant
+}
+
+private func convertChineseScriptOffline(_ text: String, toTraditional: Bool) -> String {
+    let transform = StringTransform(toTraditional ? "Hans-Hant" : "Hant-Hans")
+    let ns = text as NSString
+    let matches = placeholderRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+    if matches.isEmpty {
+        return text.applyingTransform(transform, reverse: false) ?? text
+    }
+    var output = ""
+    var cursor = 0
+    for match in matches {
+        if match.range.location > cursor {
+            let chunk = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            output += chunk.applyingTransform(transform, reverse: false) ?? chunk
+        }
+        output += ns.substring(with: match.range)
+        cursor = match.range.location + match.range.length
+    }
+    if cursor < ns.length {
+        let tail = ns.substring(from: cursor)
+        output += tail.applyingTransform(transform, reverse: false) ?? tail
+    }
+    return output
+}
+
+private struct ScriptCounts {
+    var han = 0
+    var kana = 0
+    var hangul = 0
+    var latin = 0
+    var latinNonAscii = 0
+    var cyrillic = 0
+    var arabic = 0
+    var hebrew = 0
+    var thai = 0
+    var devanagari = 0
+    var totalLetters = 0
+    var hanBuffer = ""
+}
+
+private func analyzeScripts(_ text: String) -> ScriptCounts {
+    var counts = ScriptCounts()
+    for scalar in text.unicodeScalars {
+        let v = scalar.value
+        let isHan = (0x3400...0x4DBF).contains(v)
+            || (0x4E00...0x9FFF).contains(v)
+            || (0xF900...0xFAFF).contains(v)
+            || (0x20000...0x2EBEF).contains(v)
+            || (0x30000...0x323AF).contains(v)
+        let isKana = (0x3040...0x309F).contains(v)
+            || (0x30A0...0x30FF).contains(v)
+            || (0x31F0...0x31FF).contains(v)
+            || (0xFF66...0xFF9F).contains(v)
+        let isHangul = (0x1100...0x11FF).contains(v)
+            || (0x3130...0x318F).contains(v)
+            || (0xA960...0xA97F).contains(v)
+            || (0xAC00...0xD7AF).contains(v)
+            || (0xD7B0...0xD7FF).contains(v)
+        let isLatin = (0x0041...0x005A).contains(v)
+            || (0x0061...0x007A).contains(v)
+            || (0x00C0...0x024F).contains(v)
+            || (0x1E00...0x1EFF).contains(v)
+
+        if isHan {
+            counts.han += 1
+            counts.totalLetters += 1
+            if counts.hanBuffer.count < 256 {
+                counts.hanBuffer.unicodeScalars.append(scalar)
+            }
+        } else if isKana {
+            counts.kana += 1
+            counts.totalLetters += 1
+        } else if isHangul {
+            counts.hangul += 1
+            counts.totalLetters += 1
+        } else if isLatin {
+            counts.latin += 1
+            counts.totalLetters += 1
+            if v > 0x7F {
+                counts.latinNonAscii += 1
+            }
+        } else if (0x0400...0x052F).contains(v) {
+            counts.cyrillic += 1
+            counts.totalLetters += 1
+        } else if (0x0600...0x06FF).contains(v) || (0x0750...0x077F).contains(v) || (0x08A0...0x08FF).contains(v) {
+            counts.arabic += 1
+            counts.totalLetters += 1
+        } else if (0x0590...0x05FF).contains(v) {
+            counts.hebrew += 1
+            counts.totalLetters += 1
+        } else if (0x0E00...0x0E7F).contains(v) {
+            counts.thai += 1
+            counts.totalLetters += 1
+        } else if (0x0900...0x097F).contains(v) {
+            counts.devanagari += 1
+            counts.totalLetters += 1
+        } else if CharacterSet.letters.contains(scalar) {
+            counts.totalLetters += 1
+        }
+    }
+    return counts
+}
+
+private func classifyHanScript(_ hanSample: String) -> String {
+    guard !hanSample.isEmpty else { return "zh-Hans" }
+    let toHans = hanSample.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? hanSample
+    let toHant = hanSample.applyingTransform(StringTransform("Hans-Hant"), reverse: false) ?? hanSample
+    let origChars = Array(hanSample)
+    let hansChars = Array(toHans)
+    let hantChars = Array(toHant)
+    let diffToHans = zip(origChars, hansChars).filter { $0 != $1 }.count
+    let diffToHant = zip(origChars, hantChars).filter { $0 != $1 }.count
+    if diffToHans > diffToHant {
+        return "zh-Hant"
+    }
+    return "zh-Hans"
 }
 
 private func detectLanguage(for text: String) -> (identifier: String, score: Double?)? {
+    let cleaned = text.replacingOccurrences(of: #"\[NAMIX*[0-9]+\]"#, with: " ", options: .regularExpression)
+    let counts = analyzeScripts(cleaned)
+    guard counts.totalLetters > 0 else { return nil }
+
+    // Unconstrained recognizer avoids forcing unsupported languages or short English words into
+    // arbitrary supported buckets with inflated probabilities.
     let recognizer = NLLanguageRecognizer()
-    recognizer.languageConstraints = supportedNLLanguages
-    recognizer.processString(text.replacingOccurrences(of: #"\[NAMIX*[0-9]+\]"#, with: " ", options: .regularExpression))
-    let hypotheses = recognizer.languageHypotheses(withMaximum: 3)
-    if let best = hypotheses.max(by: { $0.value < $1.value }),
-       let id = nlLanguageToAppleIdentifier(best.key),
-       best.value >= 0.25 {
-        return (id, min(1.0, max(0.0, best.value)))
+    recognizer.processString(cleaned)
+    let ranked = recognizer.languageHypotheses(withMaximum: 5).sorted { $0.value > $1.value }
+
+    // Distinctive non-Latin scripts first.
+    if counts.kana > 0 && (counts.kana >= 2 || counts.kana * 5 >= counts.totalLetters) {
+        let score = ranked.first(where: { $0.key == .japanese })?.value
+        return ("ja", score.map { min(1.0, max(0.0, $0)) })
+    }
+    if counts.hangul > 0 && (counts.hangul >= 2 || counts.hangul * 5 >= counts.totalLetters) {
+        let score = ranked.first(where: { $0.key == .korean })?.value
+        return ("ko", score.map { min(1.0, max(0.0, $0)) })
+    }
+    if counts.han > 0 && counts.kana == 0 && counts.hangul == 0
+        && (counts.han >= 4 || counts.han * 5 >= counts.totalLetters)
+    {
+        let scriptId = classifyHanScript(counts.hanBuffer)
+        let targetNL: NLLanguage = scriptId == "zh-Hant" ? .traditionalChinese : .simplifiedChinese
+        let score = ranked.first(where: { $0.key == targetNL })?.value
+            ?? ranked.first(where: { $0.key == .simplifiedChinese || $0.key == .traditionalChinese })?.value
+        return (scriptId, score.map { min(1.0, max(0.0, $0)) })
+    }
+    if counts.hebrew > 0 && counts.hebrew * 2 >= counts.totalLetters {
+        let score = ranked.first(where: { $0.key == .hebrew })?.value
+        return ("he", score.map { min(1.0, max(0.0, $0)) })
+    }
+    if counts.arabic > 0 && counts.arabic * 2 >= counts.totalLetters {
+        let score = ranked.first(where: { $0.key == .arabic })?.value
+        return ("ar-AE", score.map { min(1.0, max(0.0, $0)) })
+    }
+    if counts.thai > 0 && counts.thai * 2 >= counts.totalLetters {
+        let score = ranked.first(where: { $0.key == .thai })?.value
+        return ("th", score.map { min(1.0, max(0.0, $0)) })
+    }
+    if counts.devanagari > 0 && counts.devanagari * 2 >= counts.totalLetters {
+        let score = ranked.first(where: { $0.key == .hindi })?.value
+        return ("hi", score.map { min(1.0, max(0.0, $0)) })
+    }
+    if counts.cyrillic > 0 && counts.cyrillic * 2 >= counts.totalLetters {
+        if let best = ranked.first(where: { $0.key == .russian || $0.key == .ukrainian }),
+           let id = nlLanguageToAppleIdentifier(best.key)
+        {
+            return (id, min(1.0, max(0.0, best.value)))
+        }
+        return ("ru", nil)
+    }
+
+    let pureAsciiLatin = counts.latin > 0
+        && counts.latinNonAscii == 0
+        && counts.latin == counts.totalLetters
+
+    if pureAsciiLatin {
+        if let top = ranked.first {
+            if top.key == .english && top.value >= 0.20 {
+                return ("en", min(1.0, max(0.0, top.value)))
+            }
+            let nonEnglishThreshold: Double
+            if counts.latin <= 10 {
+                nonEnglishThreshold = 0.92
+            } else if counts.latin < 30 {
+                nonEnglishThreshold = 0.80
+            } else {
+                nonEnglishThreshold = 0.50
+            }
+            if top.value >= nonEnglishThreshold {
+                if let id = nlLanguageToAppleIdentifier(top.key) {
+                    return (id, min(1.0, max(0.0, top.value)))
+                }
+                // High-confidence unsupported language (e.g. long Esperanto/Latin prose):
+                // hand off to system framework rather than forcing a wrong supported language.
+                if counts.latin >= 20 && top.value >= 0.85 {
+                    return nil
+                }
+            }
+        }
+        if let en = ranked.first(where: { $0.key == .english }) {
+            return ("en", min(1.0, max(0.0, en.value)))
+        }
+        // Very short ASCII tokens like "Hi" or "OK" where NLLanguageRecognizer guesses Catalan/Polish.
+        if counts.latin <= 10 {
+            return ("en", nil)
+        }
+    }
+
+    if let top = ranked.first {
+        if let id = nlLanguageToAppleIdentifier(top.key), top.value >= 0.25 {
+            return (id, min(1.0, max(0.0, top.value)))
+        }
+        // If top hypothesis is confidently an unsupported language, do not coerce into a weaker supported guess.
+        if nlLanguageToAppleIdentifier(top.key) == nil && top.value >= 0.70 {
+            return nil
+        }
+    }
+    if let bestSupported = ranked.first(where: { nlLanguageToAppleIdentifier($0.key) != nil && $0.value >= 0.25 }),
+       let id = nlLanguageToAppleIdentifier(bestSupported.key)
+    {
+        return (id, min(1.0, max(0.0, bestSupported.value)))
     }
     return nil
 }
@@ -188,6 +435,7 @@ private enum AppleBridgeError: Error {
     case cancelled
     case notInstalled
     case unsupportedPair
+    case unsupportedVariant
     case unableToIdentify
     case failed(String)
 
@@ -208,6 +456,13 @@ private enum AppleBridgeError: Error {
                 items: nil,
                 error: "This language pair is not supported by Apple Translate.",
                 code: "unsupported"
+            )
+        case .unsupportedVariant:
+            return BridgeResponse(
+                ok: false,
+                items: nil,
+                error: "Apple Translate does not support translating between regional variants of the same language.",
+                code: "unsupported_variant"
             )
         case .unableToIdentify:
             return BridgeResponse(
@@ -275,6 +530,7 @@ private struct HostedJob {
     let source: Locale.Language?
     let target: Locale.Language
     let texts: [String]
+    let useSkipAttributes: Bool
     let completion: (Result<[(text: String, detectedLanguage: String)], AppleBridgeError>) -> Void
 }
 
@@ -346,7 +602,11 @@ private final class AppleTranslationHostModel: ObservableObject {
     func executeActive(requestId: UInt64?, with session: TranslationSession) async {
         guard let job = activeJob, requestId == job.requestId else { return }
         do {
-            let translated = try await translateTexts(job.texts, with: session)
+            let translated = try await translateTexts(
+                job.texts,
+                with: session,
+                useSkipAttributes: job.useSkipAttributes
+            )
             finishActive(requestId: job.requestId, result: .success(translated))
         } catch {
             finishActive(requestId: job.requestId, result: .failure(classifyError(error)))
@@ -392,7 +652,8 @@ private func runHostedBatch(
     requestId: UInt64,
     source: Locale.Language?,
     target: Locale.Language,
-    texts: [String]
+    texts: [String],
+    useSkipAttributes: Bool
 ) async throws -> [(text: String, detectedLanguage: String)] {
     try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
@@ -412,6 +673,7 @@ private func runHostedBatch(
                         source: source,
                         target: target,
                         texts: texts,
+                        useSkipAttributes: useSkipAttributes,
                         completion: { result in
                             switch result {
                             case .success(let items):
@@ -431,21 +693,96 @@ private func runHostedBatch(
     }
 }
 
+#if compiler(>=6.2)
+@available(macOS 26.4, *)
+private func makeSkipProtectedAttributedString(_ text: String) -> AttributedString? {
+    let ns = text as NSString
+    let matches = placeholderRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+    guard !matches.isEmpty else { return nil }
+    var result = AttributedString()
+    var cursor = 0
+    for match in matches {
+        if match.range.location > cursor {
+            let chunk = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            result.append(AttributedString(chunk))
+        }
+        var token = AttributedString(ns.substring(with: match.range))
+        token.translation.skipsTranslation = true
+        result.append(token)
+        cursor = match.range.location + match.range.length
+    }
+    if cursor < ns.length {
+        result.append(AttributedString(ns.substring(from: cursor)))
+    }
+    return result
+}
+#endif
+
 @available(macOS 15.0, *)
 private func translateGroup(
     requestId: UInt64,
     sourceIdentifier: String?,
     targetIdentifier: String,
-    texts: [String]
+    texts: [String],
+    strategy: RequestedStrategy
 ) async throws -> [(text: String, detectedLanguage: String)] {
     if Task.isCancelled {
         throw AppleBridgeError.cancelled
     }
-    if let sourceIdentifier, sameLanguage(sourceIdentifier, targetIdentifier) {
-        return texts.map { (text: $0, detectedLanguage: sourceIdentifier) }
+    if let sourceIdentifier {
+        switch languageRelation(sourceIdentifier, targetIdentifier) {
+        case .identical:
+            return texts.map { (text: $0, detectedLanguage: sourceIdentifier) }
+        case .chineseScriptConvert(let toTraditional):
+            return texts.map {
+                (
+                    text: convertChineseScriptOffline($0, toTraditional: toTraditional),
+                    detectedLanguage: sourceIdentifier
+                )
+            }
+        case .unsupportedRegionalVariant:
+            throw AppleBridgeError.unsupportedVariant
+        case .crossLanguage:
+            break
+        }
     }
     let targetLanguage = Locale.Language(identifier: targetIdentifier)
     let sourceLanguage = sourceIdentifier.map { Locale.Language(identifier: $0) }
+
+    #if compiler(>=6.2)
+    if let sourceLanguage, #available(macOS 26.4, *) {
+        let preferred: TranslationSession.Strategy = strategy == .lowLatency ? .lowLatency : .highFidelity
+        var effectiveStrategy = preferred
+        var status = await LanguageAvailability(preferredStrategy: preferred)
+            .status(from: sourceLanguage, to: targetLanguage)
+        // If auto-detect produced one of the 6 extended languages while lowLatency was requested,
+        // seamlessly fall back to highFidelity before declaring the pair unsupported.
+        if status == .unsupported && preferred == .lowLatency {
+            let highStatus = await LanguageAvailability(preferredStrategy: .highFidelity)
+                .status(from: sourceLanguage, to: targetLanguage)
+            if highStatus != .unsupported {
+                effectiveStrategy = .highFidelity
+                status = highStatus
+            }
+        }
+        try requireInstalled(status)
+        try Task.checkCancellation()
+        let session = TranslationSession(
+            installedSource: sourceLanguage,
+            target: targetLanguage,
+            preferredStrategy: effectiveStrategy
+        )
+        AppleTranslationRegistry.shared.setCancelHandler(requestId: requestId) {
+            session.cancel()
+        }
+        return try await translateTexts(
+            texts,
+            with: session,
+            useSkipAttributes: effectiveStrategy == .highFidelity
+        )
+    }
+    #endif
+
     let availability = LanguageAvailability()
     if let sourceLanguage {
         try requireInstalled(await availability.status(from: sourceLanguage, to: targetLanguage))
@@ -462,10 +799,16 @@ private func translateGroup(
         AppleTranslationRegistry.shared.setCancelHandler(requestId: requestId) {
             session.cancel()
         }
-        return try await translateTexts(texts, with: session)
+        return try await translateTexts(texts, with: session, useSkipAttributes: false)
     }
     #endif
-    return try await runHostedBatch(requestId: requestId, source: sourceLanguage, target: targetLanguage, texts: texts)
+    return try await runHostedBatch(
+        requestId: requestId,
+        source: sourceLanguage,
+        target: targetLanguage,
+        texts: texts,
+        useSkipAttributes: false
+    )
 }
 
 @available(macOS 15.0, *)
@@ -480,10 +823,19 @@ private func requireInstalled(_ status: LanguageAvailability.Status) throws {
 
 @available(macOS 15.0, *)
 private func translateTexts(
-    _ texts: [String], with session: TranslationSession
+    _ texts: [String],
+    with session: TranslationSession,
+    useSkipAttributes: Bool
 ) async throws -> [(text: String, detectedLanguage: String)] {
-    let requests = texts.enumerated().map { index, text in
-        TranslationSession.Request(sourceText: text, clientIdentifier: String(index))
+    let requests: [TranslationSession.Request] = texts.enumerated().map { index, text in
+        #if compiler(>=6.2)
+        if useSkipAttributes, #available(macOS 26.4, *),
+           let protected = makeSkipProtectedAttributedString(text)
+        {
+            return TranslationSession.Request(sourceText: protected, clientIdentifier: String(index))
+        }
+        #endif
+        return TranslationSession.Request(sourceText: text, clientIdentifier: String(index))
     }
     let responses = try await session.translations(from: requests)
     let malformed = AppleBridgeError.failed("Apple Translate returned an incomplete result. Try again.")
@@ -502,7 +854,8 @@ private func executeTranslation(
     requestId: UInt64,
     texts: [String],
     source: String,
-    target: String
+    target: String,
+    strategy: RequestedStrategy
 ) async -> BridgeResponse {
     do {
         if texts.isEmpty {
@@ -513,7 +866,8 @@ private func executeTranslation(
                 requestId: requestId,
                 sourceIdentifier: source,
                 targetIdentifier: target,
-                texts: texts
+                texts: texts,
+                strategy: strategy
             )
             let items = results.map { item in
                 BridgeItem(text: item.text, detectedLanguage: nil, score: nil)
@@ -551,7 +905,8 @@ private func executeTranslation(
                 requestId: requestId,
                 sourceIdentifier: groupSource,
                 targetIdentifier: target,
-                texts: groupTexts
+                texts: groupTexts,
+                strategy: strategy
             )
             for (offset, originalIndex) in indices.enumerated() {
                 let row = translated[offset]
@@ -583,6 +938,31 @@ public func namiAppleTranslationAvailable() -> Bool {
     return false
 }
 
+@_cdecl("nami_apple_translation_supported_languages")
+public func namiAppleTranslationSupportedLanguages(
+    _ callback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void,
+    _ context: UnsafeMutableRawPointer?
+) {
+    let box = CallbackBox(callback: callback, context: context)
+    guard #available(macOS 15.0, *) else {
+        box.invoke(json: "[]")
+        return
+    }
+    Task.detached(priority: .userInitiated) {
+        let supported = await LanguageAvailability().supportedLanguages
+        let ids = supported.map { $0.minimalIdentifier }.sorted()
+        let encoded: String
+        if let data = try? JSONEncoder().encode(ids),
+           let string = String(data: data, encoding: .utf8)
+        {
+            encoded = string
+        } else {
+            encoded = "[]"
+        }
+        box.invoke(json: encoded)
+    }
+}
+
 @_cdecl("nami_apple_translation_cancel")
 public func namiAppleTranslationCancel(_ requestId: UInt64) {
     AppleTranslationRegistry.shared.cancel(requestId: requestId)
@@ -594,6 +974,7 @@ public func namiAppleTranslationTranslate(
     _ textsJson: UnsafePointer<CChar>,
     _ source: UnsafePointer<CChar>,
     _ target: UnsafePointer<CChar>,
+    _ strategy: UnsafePointer<CChar>,
     _ callback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void,
     _ context: UnsafeMutableRawPointer?
 ) {
@@ -611,6 +992,7 @@ public func namiAppleTranslationTranslate(
     let rawJson = String(cString: textsJson)
     let sourceCode = String(cString: source)
     let targetCode = String(cString: target)
+    let requestedStrategy = RequestedStrategy(raw: String(cString: strategy))
 
     guard let jsonData = rawJson.data(using: .utf8),
           let texts = try? JSONDecoder().decode([String].self, from: jsonData)
@@ -629,10 +1011,10 @@ public func namiAppleTranslationTranslate(
             requestId: requestId,
             texts: texts,
             source: sourceCode,
-            target: targetCode
+            target: targetCode,
+            strategy: requestedStrategy
         )
         AppleTranslationRegistry.shared.finish(requestId: requestId)
         box.invoke(json: encodeResponse(response))
     }
-
 }

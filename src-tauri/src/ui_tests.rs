@@ -1138,8 +1138,17 @@ fn wait_view_dom(
     label: &'static str,
     script: &str,
 ) -> Result<serde_json::Value, String> {
+    wait_view_dom_attempts(app, label, script, 80)
+}
+
+fn wait_view_dom_attempts(
+    app: &AppHandle,
+    label: &'static str,
+    script: &str,
+    attempts: usize,
+) -> Result<serde_json::Value, String> {
     let mut last = serde_json::Value::Null;
-    for _ in 0..80 {
+    for _ in 0..attempts {
         let value = match evaluate_view_dom(app, label, script) {
             Ok(value) => value,
             Err(error) if error == "missing_test_webview" => {
@@ -1191,31 +1200,59 @@ window.__appleResult = null;
   try {
     const snapshot = await invoke('app_snapshot');
     if (!snapshot.capabilities.appleTranslation) throw 'Apple Translate unavailable';
+    const appleLangs = Array.isArray(snapshot.appleLanguages) ? snapshot.appleLanguages : [];
     const args = { text, source: 'en', targets: ['en', 'zh-CN'], scope: 'standalone' };
     const cloudRejected = await invoke('translation_run', {...args, retryEngine: 'edge'})
       .then(() => false, error => error === 'translation_network_disabled_in_tests');
     const output = await invoke('translation_run', {...args, retryEngine: 'apple'});
     const values = (output.partial ?? output).translations;
+    // Offline Simplified <-> Traditional Chinese conversion preserves inline code.
+    const zhSimp = '请使用软件和鼠标运行 `npm run build`。';
+    const zhTradOut = await invoke('translation_run', { text: zhSimp, source: 'zh-CN', targets: ['zh-TW'], scope: 'standalone', retryEngine: 'apple' });
+    const zhTradText = (zhTradOut.partial ?? zhTradOut).translations[0] ?? '';
+    const offlineScriptOk = zhTradOut.translation?.engine === 'apple'
+      && zhTradText.includes('`npm run build`')
+      && zhTradText.includes('軟')
+      && zhTradText !== zhSimp;
+    // Short English "Hi" must not be misclassified as Turkish/Catalan under auto-detect.
+    const shortAuto = await invoke('translation_run', { text: 'Hi', source: 'auto', targets: ['zh-CN'], scope: 'standalone', retryEngine: 'apple' });
+    const shortAutoSource = shortAuto.sourceLanguage ?? shortAuto.partial?.sourceLanguage ?? null;
+    // Long single line (> 5,000 UTF-16) is accepted and soft-chunked automatically.
+    const longSingleLine = 'The quick brown fox jumps over the lazy dog near the river. '.repeat(95);
+    const longOut = await invoke('translation_run', { text: longSingleLine, source: 'en', targets: ['zh-CN'], scope: 'standalone', retryEngine: 'apple' });
+    const longText = (longOut.partial ?? longOut).translations[0] ?? '';
+    const longLineOk = longOut.translation?.engine === 'apple' && longText.length > 500;
     window.__appleResult = {
-      cloudRejected, protectedPrimary: values[0] === text,
+      cloudRejected,
+      appleLanguageCount: appleLangs.length,
+      hasExtendedDanish: appleLangs.some(l => l.code === 'da'),
+      protectedPrimary: values[0] === text,
       translated: output.translation?.engine === 'apple' && values[1] !== text && values[1].includes('`git status`'),
       missingPack: output.partial?.errors[1]?.startsWith('Apple Translate language pack is not downloaded.') ?? false,
       secondaryError: output.partial?.errors[1] ?? null,
+      offlineScriptOk,
+      shortAutoSource,
+      longLineOk,
     };
   } catch (error) { window.__appleResult = {error:String(error)}; }
 })();return true;
 "#,
         )?;
-        let output = wait_dom(
+        let output = wait_view_dom_attempts(
             app,
+            "translation",
             "return {ready:!!window.__appleResult,...window.__appleResult};",
+            600,
         )?;
         if output["cloudRejected"] != true
             || output["protectedPrimary"] != true
+            || output["offlineScriptOk"] != true
             || (output["translated"] != true && output["missingPack"] != true)
+            || (output["translated"] == true
+                && (output["shortAutoSource"] != "en" || output["longLineOk"] != true))
         {
             return Err(format!(
-                "Apple Translate did not translate or report missing packs: {output}"
+                "Apple Translate did not pass expanded native assertions: {output}"
             ));
         }
         samples.push(output);
@@ -1628,7 +1665,7 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
         )?;
         // Auto-translate after 450ms pause validates over-limit input automatically.
         on_main(app, |app| show(app, "translation"))?;
-        evaluate_dom(app, "const input = document.querySelector('.source-input'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'x'.repeat(5001)); input.dispatchEvent(new Event('input', {bubbles:true})); return true;")?;
+        evaluate_dom(app, "const input = document.querySelector('.source-input'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'x'.repeat(100001)); input.dispatchEvent(new Event('input', {bubbles:true})); return true;")?;
         samples.push(wait_dom(app, "const status = document.querySelector('.translation-status'); return { ready: !!status, translatedNotice: status?.textContent }; ")?);
         if !samples.last().unwrap()["translatedNotice"]
             .as_str()

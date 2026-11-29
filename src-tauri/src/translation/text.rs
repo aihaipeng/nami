@@ -7,13 +7,58 @@ pub(super) enum ProtectionMode {
     PlainText,
 }
 
-impl ProtectionMode {
-    pub(super) fn for_engine(engine: &str) -> Self {
-        match engine {
-            "edge" | "apple" => Self::PlainText,
-            _ => Self::Html,
-        }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ChunkBudget {
+    pub max_units_per_batch: usize,
+    pub max_utf16_per_segment: usize,
+    pub max_utf16_per_batch: usize,
+    pub max_utf8_bytes_per_segment: Option<usize>,
+    pub max_utf8_bytes_per_batch: Option<usize>,
+    pub max_cjk_per_segment: Option<usize>,
+}
+
+impl ChunkBudget {
+    #[cfg(test)]
+    pub(super) const LEGACY: Self = Self {
+        max_units_per_batch: 64,
+        max_utf16_per_segment: 5_000,
+        max_utf16_per_batch: 12_000,
+        max_utf8_bytes_per_segment: None,
+        max_utf8_bytes_per_batch: None,
+        max_cjk_per_segment: None,
+    };
+}
+
+pub(super) fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3040..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFF66..=0xFF9F
+            | 0x20000..=0x2EBEF
+            | 0x30000..=0x323AF
+    )
+}
+
+pub(super) fn count_cjk_chars(text: &str) -> usize {
+    text.chars().filter(|&ch| is_cjk_char(ch)).count()
+}
+
+fn json_char_utf8_len(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\x08' | '\x0c' | '\n' | '\r' | '\t' => 2,
+        c if (c as u32) < 0x20 => 6,
+        c => c.len_utf8(),
     }
+}
+
+/// Exact serialized UTF-8 byte length of a JSON string literal (`"..."`) produced by `serde_json`.
+pub(super) fn json_string_utf8_bytes(text: &str) -> usize {
+    2 + text.chars().map(json_char_utf8_len).sum::<usize>()
 }
 
 pub(super) struct Unit<'a> {
@@ -73,6 +118,253 @@ pub(super) fn units_with_mode(text: &str, auto: bool, mode: ProtectionMode) -> V
             return units_with_mode(text, false, mode);
         }
         start = next;
+    }
+    result
+}
+
+pub(super) fn unit_within_budget(unit: &Unit<'_>, budget: ChunkBudget) -> bool {
+    if !unit.translate {
+        return true;
+    }
+    if unit.prepared.encode_utf16().count() > budget.max_utf16_per_segment {
+        return false;
+    }
+    if budget
+        .max_utf8_bytes_per_segment
+        .is_some_and(|max_bytes| json_string_utf8_bytes(&unit.prepared) > max_bytes)
+    {
+        return false;
+    }
+    if budget
+        .max_cjk_per_segment
+        .is_some_and(|max_cjk| count_cjk_chars(unit.original) > max_cjk)
+    {
+        return false;
+    }
+    true
+}
+
+pub(super) fn units_for_budget(
+    text: &str,
+    auto: bool,
+    mode: ProtectionMode,
+    budget: ChunkBudget,
+) -> Vec<Unit<'_>> {
+    let base = units_with_mode(text, auto, mode);
+    if base.iter().all(|unit| unit_within_budget(unit, budget)) {
+        return base;
+    }
+    let mut output = Vec::with_capacity(base.len());
+    for unit in base {
+        if unit_within_budget(&unit, budget) {
+            output.push(unit);
+        } else {
+            split_oversized_segment(&mut output, unit.original, mode, budget);
+        }
+    }
+    output
+}
+
+fn decimal_digits(mut value: usize) -> usize {
+    let mut digits = 1;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+fn html_escaped_metrics(text: &str) -> (usize, usize) {
+    let mut utf16 = 0;
+    let mut json_bytes = 0;
+    for ch in text.chars() {
+        match ch {
+            '&' => {
+                utf16 += 5;
+                json_bytes += 5;
+            }
+            '<' | '>' => {
+                utf16 += 4;
+                json_bytes += 4;
+            }
+            _ => {
+                utf16 += ch.len_utf16();
+                json_bytes += json_char_utf8_len(ch);
+            }
+        }
+    }
+    (utf16, json_bytes)
+}
+
+fn split_oversized_segment<'a>(
+    output: &mut Vec<Unit<'a>>,
+    text: &'a str,
+    mode: ProtectionMode,
+    budget: ChunkBudget,
+) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut trial = Vec::new();
+        push_unit(&mut trial, rest, mode);
+        if trial.iter().all(|unit| unit_within_budget(unit, budget)) {
+            output.extend(trial);
+            break;
+        }
+        let cut = choose_segment_cut(rest, mode, budget);
+        debug_assert!(cut > 0 && cut <= rest.len());
+        push_unit(output, &rest[..cut], mode);
+        rest = &rest[cut..];
+    }
+}
+
+fn choose_segment_cut(slice: &str, mode: ProtectionMode, budget: ChunkBudget) -> usize {
+    let ranges = protected_ranges(slice);
+    let prefix_len = if mode == ProtectionMode::PlainText && !ranges.is_empty() {
+        plain_placeholder_prefix(slice).len()
+    } else {
+        4
+    };
+    let mut index = 0;
+    let mut protection = 0;
+    let mut utf16 = 0usize;
+    // Account for surrounding JSON quotes `""`.
+    let mut json_bytes = 2usize;
+    let mut cjk = 0usize;
+
+    let mut best_sentence = 0usize;
+    let mut best_clause = 0usize;
+    let mut best_space = 0usize;
+    let mut best_char = 0usize;
+
+    let fits = |next_utf16: usize, next_bytes: usize, next_cjk: usize| -> bool {
+        next_utf16 <= budget.max_utf16_per_segment
+            && budget
+                .max_utf8_bytes_per_segment
+                .is_none_or(|limit| next_bytes <= limit)
+            && budget
+                .max_cjk_per_segment
+                .is_none_or(|limit| next_cjk <= limit)
+    };
+
+    while index < slice.len() {
+        if let Some(range) = ranges.get(protection) {
+            if index == range.start {
+                let raw = &slice[range.clone()];
+                let digits = decimal_digits(protection);
+                let (add_utf16, add_bytes, add_cjk) = match mode {
+                    ProtectionMode::Html => {
+                        let (esc_u16, esc_bytes) = html_escaped_metrics(raw);
+                        // `<span translate="no" id="nami-code-{n}">` (39 + digits UTF-16; +4 JSON quote escapes) + `</span>` (7)
+                        (
+                            46 + digits + esc_u16,
+                            50 + digits + esc_bytes,
+                            count_cjk_chars(raw),
+                        )
+                    }
+                    ProtectionMode::PlainText => {
+                        let token_len = prefix_len + 2 + digits;
+                        (token_len, token_len, 0)
+                    }
+                };
+                if !fits(utf16 + add_utf16, json_bytes + add_bytes, cjk + add_cjk) {
+                    if best_sentence > 0 {
+                        return best_sentence;
+                    }
+                    if best_clause > 0 {
+                        return best_clause;
+                    }
+                    if best_space > 0 {
+                        return best_space;
+                    }
+                    if best_char > 0 {
+                        return best_char;
+                    }
+                    return range.end;
+                }
+                utf16 += add_utf16;
+                json_bytes += add_bytes;
+                cjk += add_cjk;
+                index = range.end;
+                protection += 1;
+                best_char = index;
+                continue;
+            }
+        }
+        let ch = slice[index..].chars().next().unwrap();
+        let next_index = index + ch.len_utf8();
+        let (add_utf16, add_bytes) = match (mode, ch) {
+            (ProtectionMode::Html, '&') => (5, 5),
+            (ProtectionMode::Html, '<' | '>') => (4, 4),
+            _ => (ch.len_utf16(), json_char_utf8_len(ch)),
+        };
+        let add_cjk = usize::from(is_cjk_char(ch));
+        if !fits(utf16 + add_utf16, json_bytes + add_bytes, cjk + add_cjk) {
+            if best_sentence > 0 {
+                return best_sentence;
+            }
+            if best_clause > 0 {
+                return best_clause;
+            }
+            if best_space > 0 {
+                return best_space;
+            }
+            if best_char > 0 {
+                return best_char;
+            }
+            return next_index;
+        }
+        utf16 += add_utf16;
+        json_bytes += add_bytes;
+        cjk += add_cjk;
+        index = next_index;
+        best_char = index;
+        let sentence_end = matches!(ch, '。' | '！' | '？' | '!' | '?')
+            || ch == '.'
+                && (index == slice.len() || slice[index..].starts_with(char::is_whitespace))
+                && !abbreviation(&slice[..index]);
+        if sentence_end {
+            best_sentence = index;
+        } else if matches!(ch, '，' | ',' | '；' | ';' | '：' | ':' | '、' | '—' | '–') {
+            best_clause = index;
+        } else if ch.is_whitespace() {
+            best_space = index;
+        }
+    }
+    slice.len()
+}
+
+pub(super) fn plan_batches(
+    prepared: &[&str],
+    budget: ChunkBudget,
+    envelope_overhead_bytes: usize,
+) -> Vec<Vec<usize>> {
+    let mut result = Vec::new();
+    let mut batch = Vec::new();
+    let mut utf16 = 0usize;
+    let mut utf8_bytes = envelope_overhead_bytes;
+    for (index, item) in prepared.iter().enumerate() {
+        if item.trim().is_empty() {
+            continue;
+        }
+        let next_utf16 = item.encode_utf16().count();
+        // +1 accounts for the comma separating elements in the JSON array.
+        let next_bytes = json_string_utf8_bytes(item) + 1;
+        let exceeds_count = batch.len() >= budget.max_units_per_batch;
+        let exceeds_utf16 = utf16 + next_utf16 > budget.max_utf16_per_batch;
+        let exceeds_bytes = budget
+            .max_utf8_bytes_per_batch
+            .is_some_and(|limit| utf8_bytes + next_bytes > limit);
+        if !batch.is_empty() && (exceeds_count || exceeds_utf16 || exceeds_bytes) {
+            result.push(std::mem::take(&mut batch));
+            utf16 = 0;
+            utf8_bytes = envelope_overhead_bytes;
+        }
+        batch.push(index);
+        utf16 += next_utf16;
+        utf8_bytes += next_bytes;
+    }
+    if !batch.is_empty() {
+        result.push(batch);
     }
     result
 }
@@ -876,5 +1168,98 @@ mod tests {
             unit.restore("保留 [NAMI0] 并保护 [NAMIX0]。").unwrap(),
             "保留 [NAMI0] 并保护 `git status`。"
         );
+    }
+
+    #[test]
+    fn json_string_utf8_bytes_matches_serde_json_exactly() {
+        for sample in [
+            "",
+            "hello world",
+            "中文😀\n\r\t\"\\\x07",
+            "<span translate=\"no\" id=\"nami-code-0\">npm run build</span>",
+        ] {
+            assert_eq!(
+                json_string_utf8_bytes(sample),
+                serde_json::to_string(sample).unwrap().len(),
+                "{sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn units_for_budget_soft_splits_long_single_lines_without_breaking_protections() {
+        let input = format!(
+            "First clause with `npm run build` and https://example.com/a?x=1&y=2, {}",
+            "word ".repeat(1_400)
+        );
+        assert!(input.encode_utf16().count() > 6_000);
+        let budget = ChunkBudget {
+            max_units_per_batch: 64,
+            max_utf16_per_segment: 1_500,
+            max_utf16_per_batch: 12_000,
+            max_utf8_bytes_per_segment: None,
+            max_utf8_bytes_per_batch: None,
+            max_cjk_per_segment: None,
+        };
+        let split = units_for_budget(&input, false, ProtectionMode::PlainText, budget);
+        assert_eq!(split.iter().map(|u| u.original).collect::<String>(), input);
+        let translatable: Vec<_> = split.iter().filter(|u| u.translate).collect();
+        assert!(translatable.len() >= 5);
+        for unit in translatable {
+            assert!(unit_within_budget(unit, budget));
+            assert_eq!(unit.restore(&unit.prepared).unwrap(), unit.original);
+        }
+    }
+
+    #[test]
+    fn units_for_budget_enforces_cjk_and_utf8_byte_segment_limits() {
+        let dense_code = "请执行 `a` 测试，".repeat(400);
+        let google_budget = ChunkBudget {
+            max_units_per_batch: 256,
+            max_utf16_per_segment: 12_000,
+            max_utf16_per_batch: 32_000,
+            max_utf8_bytes_per_segment: Some(12_000),
+            max_utf8_bytes_per_batch: Some(32_000),
+            max_cjk_per_segment: None,
+        };
+        let google_units =
+            units_for_budget(&dense_code, false, ProtectionMode::Html, google_budget);
+        assert_eq!(
+            google_units.iter().map(|u| u.original).collect::<String>(),
+            dense_code
+        );
+        let prepared: Vec<&str> = google_units
+            .iter()
+            .map(|u| if u.translate { u.prepared.as_str() } else { "" })
+            .collect();
+        let batches = plan_batches(&prepared, google_budget, 64);
+        assert!(!batches.is_empty());
+        for batch in batches {
+            let active: Vec<&str> = batch.iter().map(|&i| prepared[i]).collect();
+            let serialized = serde_json::json!([[active, "auto", "en"], "te_lib"]).to_string();
+            assert!(
+                serialized.len() < 40_000,
+                "Google batch serialized {} bytes >= 40,000",
+                serialized.len()
+            );
+        }
+
+        let zh_long = "今天天气很好，我们去公园散步。".repeat(120);
+        let apple_high = ChunkBudget {
+            max_units_per_batch: 16,
+            max_utf16_per_segment: 1_500,
+            max_utf16_per_batch: 3_000,
+            max_utf8_bytes_per_segment: None,
+            max_utf8_bytes_per_batch: None,
+            max_cjk_per_segment: Some(600),
+        };
+        let apple_units = units_for_budget(&zh_long, false, ProtectionMode::PlainText, apple_high);
+        assert_eq!(
+            apple_units.iter().map(|u| u.original).collect::<String>(),
+            zh_long
+        );
+        for unit in apple_units.iter().filter(|u| u.translate) {
+            assert!(count_cjk_chars(unit.original) <= 600);
+        }
     }
 }

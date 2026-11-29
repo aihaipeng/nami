@@ -487,16 +487,18 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     }
   });
 
-  it('starts empty without preset text or placeholder and reports over-limit input automatically', async () => {
+  it('starts empty without preset text or placeholder, accepts long single lines, and reports over-limit input automatically', async () => {
     await mount();
     vi.useFakeTimers();
     try {
       expect(source().value).toBe('');
       expect(source().hasAttribute('placeholder')).toBe(false);
-      await triggerAutoTranslate('x'.repeat(5001));
+      await triggerAutoTranslate('x'.repeat(6000));
+      expect(calls('translation_run')).toHaveLength(1);
+      await triggerAutoTranslate('x'.repeat(100_001));
       expect(screen.getAllByRole('status')[0].textContent).toContain('Input limit:');
-      expect(calls('translation_run')).toHaveLength(0);
-      expect(source().value).toHaveLength(5001);
+      expect(calls('translation_run')).toHaveLength(1);
+      expect(source().value).toHaveLength(100_001);
     } finally {
       vi.useRealTimers();
     }

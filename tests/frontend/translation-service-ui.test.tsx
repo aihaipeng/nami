@@ -472,4 +472,21 @@ describe('translation engine settings', () => {
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation' }));
   });
+
+  it('hydrates Apple Translate language pickers from runtime app_snapshot appleLanguages', async () => {
+    bridge.snapshot.capabilities.appleTranslation = true;
+    bridge.snapshot.translationEngine = 'apple';
+    bridge.snapshot.translationPreferences.engine = 'apple';
+    bridge.snapshot.appleLanguages = [
+      { code: 'en', name: 'English', source: true, target: true },
+      { code: 'zh-CN', name: 'Chinese (Simplified)', source: true, target: true },
+      { code: 'da', name: 'Danish', source: true, target: true },
+      { code: 'zh-HK', name: 'Chinese (Hong Kong)', source: true, target: true },
+    ];
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Source language' });
+    expect(within(dialog).getByRole('option', { name: 'Danish' })).toBeTruthy();
+    expect(within(dialog).getByRole('option', { name: 'Chinese (Hong Kong)' })).toBeTruthy();
+  });
 });

@@ -178,7 +178,7 @@ export const messages = {
   shortcutKey: ['请选择支持的按键。', 'Choose a supported key.'],
   shortcutClipboard: ['已经分配给打开剪贴板。', 'Already assigned to Open Clipboard.'],
   shortcutConflict: ['已分配给 {title}。', 'Already assigned to {title}.'],
-  inputLimit: ['输入超出限制：最多 2,000 行、100,000 个 UTF-16 单元，每行最多 5,000 个单元。', 'Input limit: 2,000 lines, 100,000 UTF-16 units total, and 5,000 units per line.'],
+  inputLimit: ['输入超出限制：最多 2,000 行、100,000 个 UTF-16 单元。', 'Input limit: up to 2,000 lines and 100,000 UTF-16 units.'],
   nativeError: ['操作未完成，请重试。', 'The operation did not complete. Please try again.'],
   preview: ['浏览器布局预览 · 原生操作不可用', 'Browser layout preview · native actions unavailable'],
   p0: ['P0 技术验证', 'P0 technical validation'],

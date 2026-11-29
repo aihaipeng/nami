@@ -1,4 +1,4 @@
-import type { TranslationEngine } from './languages';
+import type { CatalogLanguage, TranslationEngine } from './languages';
 import { defaultClipboardShortcuts, type ClipboardControls } from './clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from './shortcuts';
 
@@ -108,6 +108,7 @@ export interface AppSnapshot {
   launchAtLogin: boolean;
   translationEngine: TranslationEngine;
   translationPreferences: TranslationPreferences;
+  appleLanguages?: CatalogLanguage[];
   storageError: string | null;
   clipboardCaptureEnabled: boolean;
   clipboardRecordingTypes: { text: boolean; image: boolean; files: boolean };
