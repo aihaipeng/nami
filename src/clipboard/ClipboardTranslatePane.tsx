@@ -8,8 +8,8 @@ import { HistoryList } from '../shared/HistoryList';
 import { AnimatedDetailAction } from '../shared/RecordActions';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
 import type { ClipboardResult } from '../shared/contracts';
-import { languageName, providerLanguages, supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
-import { appleLanguagePackMissing, availableTranslationServices, translationRetryServices, translationServices } from '../shared/translationServices';
+import { autoDetectOption, languageName, providerLanguages, supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
+import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, translationRetryServices, translationServices } from '../shared/translationServices';
 import { useActionDone } from '../shared/useActionDone';
 import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
 import { HistoryIcon } from '../translation/HistoryIcon';
@@ -166,8 +166,8 @@ export function ClipboardDetailTranslate({
   const activePickerValue = currentTab === 'source' ? source : currentTab === 'primary' ? primary : secondary;
   const activePickerValueLabel = currentTab === 'source' ? sourceLabel : currentTab === 'primary' ? primaryLabel : secondaryLabel;
   const activePickerItems = [
-    ...(currentTab === 'source' ? [{ code: 'auto', name: t('autoDetect') }] : []),
-    ...providerLanguages(effectiveEngine, currentTab === 'source' ? 'source' : 'target'),
+    ...(currentTab === 'source' ? [autoDetectOption(t)] : []),
+    ...providerLanguages(effectiveEngine, currentTab === 'source' ? 'source' : 'target', t),
   ];
   const activePickerDescription = currentTab === 'source' && source === 'auto' && detectedSource
     ? `${t('detectedLanguage')}: ${languageName(detectedSource, t)}`
@@ -176,7 +176,9 @@ export function ClipboardDetailTranslate({
   const activeIndex = currentTab === 'secondary' ? 1 : 0;
   const activeResult = currentTab === 'source' ? '' : (notice ? '' : cachedResults[activeIndex] ?? '');
   const activePartialError = currentTab === 'source' ? null : partial?.errors[activeIndex] ?? null;
-  const taskStatus = serviceError ?? (notice ? t(notice) : !activeTabSupported ? t('languageNotSupported') : null);
+  const displayedPartialError = localizeTranslationError(activePartialError, t);
+  const displayedServiceError = localizeTranslationError(serviceError, t);
+  const taskStatus = displayedServiceError ?? (notice ? t(notice) : !activeTabSupported ? t('languageNotSupported') : null);
   const activeEngine: Engine = (currentTab !== 'source'
     ? (completedOutput?.translation.targetEngines?.[activeIndex] ?? completedOutput?.translation.engine ?? partialEngine ?? failedRequest?.engine)
     : (completedOutput?.translation.engine ?? partialEngine ?? failedRequest?.engine)) ?? effectiveEngine;
@@ -362,7 +364,7 @@ export function ClipboardDetailTranslate({
         : <div className="clipboard-translate-result" role="region" aria-label={currentTab === 'secondary' ? t('secondaryLanguage') : t('primaryLanguage')}>
           {activeResult && <div className="clipboard-detail-text">{activeResult}</div>}
           {activePartialError && <div className="result-error">
-            <span role="alert">{activePartialError}</span>
+            <span role="alert">{displayedPartialError}</span>
             {languagePackAction(activePartialError)}
             <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId); }}>{t(retrying ? 'translationRetrying' : 'retry')}</button>
             {retryElsewhere}

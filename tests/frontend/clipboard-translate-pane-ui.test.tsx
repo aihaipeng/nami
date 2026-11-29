@@ -834,11 +834,12 @@ describe('clipboard detail translate view', () => {
     expect(within(pane).getByRole('button', { name: '朗读次选译文' }).dataset.tooltip).toBe('朗读次选译文');
     expect(Array.from(pane.querySelectorAll<HTMLButtonElement>('.clipboard-translate-tabs button'), (button) => button.textContent)).toEqual(['首选译文', '次选译文', '原文']);
     expect(sourceTab.textContent).toBe('原文');
-    expect(sourceTab.dataset.tooltip).toBe('自动检测 · English');
+    expect(sourceTab.dataset.tooltip).toBe('自动检测 · 英语');
     expect(primaryTab.textContent).toBe('首选译文');
-    expect(primaryTab.dataset.tooltip).toBe('English');
+    expect(primaryTab.dataset.tooltip).toBe('英语');
     expect(secondaryTab.textContent).toBe('次选译文');
-    expect(secondaryTab.dataset.tooltip).toBe('Chinese (Simplified)');
+    expect(secondaryTab.dataset.tooltip).toBe('简体中文');
+    expect(pane.querySelector('.clipboard-detail-metadata')?.textContent).toContain('简体中文');
     expect(within(pane).getByRole('button', { name: '拷贝次选译文' }).dataset.tooltip).toBe('拷贝次选译文');
     expect(within(pane).getByRole('button', { name: '粘贴次选译文' }).dataset.tooltip).toBe('粘贴次选译文');
     expect(within(pane).getByRole('button', { name: /次选语言:/ }).dataset.tooltip).toBe('切换次选语言');
