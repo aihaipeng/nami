@@ -43,7 +43,10 @@ export function useRecordBrowser(session: number | undefined, active: boolean, l
     restoring.current = saved;
     list.current?.scrollTo({ top: saved.top });
   }
+  function clearPosition(nextFavorites: boolean, nextFilterKey: string | null) {
+    positions.current.delete(`${nextFilterKey ?? ''}:${nextFavorites}`);
+  }
   function changeQuery(value: string) { remember(); setQuery(value); }
   function toggleFavorites() { remember(); setFavoritesOnly((value) => !value); }
-  return { query, setQuery: changeQuery, favoritesOnly, setFavoritesOnly, toggleFavorites, remember, restoreScroll };
+  return { query, setQuery: changeQuery, favoritesOnly, setFavoritesOnly, toggleFavorites, remember, restoreScroll, clearPosition };
 }

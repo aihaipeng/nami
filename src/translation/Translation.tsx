@@ -14,6 +14,7 @@ import { cn } from '../lib/utils';
 import { ClipboardDetail } from '../clipboard/ClipboardDetail';
 import { ClipboardTranslatePane } from '../clipboard/ClipboardTranslatePane';
 import { RecordsWorkspace } from '../shared/RecordsWorkspace';
+import { useClipboardRightKeyBridge } from '../shared/clipboardRightKeys';
 import { useRecordsPreviewShortcut } from '../shared/recordPreviewShortcut';
 import { RecordFeedback } from '../shared/RecordFeedback';
 import { HistoryDivider } from './HistoryDivider';
@@ -138,6 +139,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         void command('records_details_toggle', { recordId: state.clipboardTranslationRecordId ?? null });
       }
     },
+  });
+  useClipboardRightKeyBridge({
+    active: clipboardRightVisible,
+    snapshot,
+    native,
   });
   const committedClipboardWidth = useRef(state.clipboardWidth);
   const clipboardWidthChanged = committedClipboardWidth.current !== state.clipboardWidth;

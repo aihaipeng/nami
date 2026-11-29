@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type MouseEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type MouseEvent, type RefObject } from 'react';
 
 const rowSelector = '.history-row:not([hidden]) .history-row-select';
 // Pinned records render above the ordinary list; opening starts at the first ordinary record.
@@ -12,12 +12,32 @@ export function focusRecordList(panel: HTMLElement | null | undefined) {
   return Boolean(button);
 }
 
+export function shouldConsumeRearmedPointer(event: { isTrusted?: boolean }) {
+  return Boolean(event.isTrusted);
+}
+
 export function useRecordPointer() {
   const position = useRef<{ x: number; y: number } | null>(null);
+  const rearm = useRef(false);
+  useEffect(() => {
+    const onBlur = () => { rearm.current = true; };
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, []);
   return (event: MouseEvent<HTMLElement>, onTarget: () => void) => {
     const { clientX: x, clientY: y, buttons, currentTarget } = event;
+    if (buttons) return false;
+    // After window blur/re-reveal (e.g. dismissing an enlarged preview), WebKit dispatches
+    // a trusted mousemove at the stationary resting cursor; seed coordinates without switching rows.
+    if (rearm.current) {
+      rearm.current = false;
+      if (shouldConsumeRearmedPointer(event)) {
+        position.current = { x, y };
+        return false;
+      }
+    }
     // A list update may retarget a mouse event without moving the pointer.
-    if (buttons || (position.current?.x === x && position.current?.y === y)) return false;
+    if (position.current?.x === x && position.current?.y === y) return false;
     position.current = { x, y };
     const focusedRow = document.activeElement?.closest('.history-row');
     if (focusedRow && focusedRow !== currentTarget && focusedRow.closest('.history-panel') === currentTarget.closest('.history-panel')) {

@@ -1,5 +1,5 @@
 import { clipboardOpenError, clipboardOpenTarget } from './openTarget';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ViewProps } from '../App';
@@ -9,6 +9,7 @@ import { ActivityBeam } from '../shared/ActivityBeam';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { RecordFeedback } from '../shared/RecordFeedback';
 import { HistoryList } from '../shared/HistoryList';
+import { CLIPBOARD_DETAIL_ACTION_EVENT } from '../shared/clipboardRightKeys';
 import { matchesBinding } from '../shared/shortcuts';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardEditor } from './ClipboardEditor';
@@ -36,11 +37,12 @@ import {
 } from './ClipboardSmartDetail';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { extractImagePalette } from './imagePalette';
+import { prepareSmartImageForEnlarge } from './imageDataExport';
 import { packQrModules, type QrMatrix } from './qrEncoder';
-import { analyzeSmartDetail, canEncodeQr, normalizeQrPayload } from './smartDetail';
+import { analyzeSmartDetail, canEncodeQr, normalizeQrPayload, type SmartImageData } from './smartDetail';
 import { resolveLanguage } from '../shared/i18n';
 import type { ClipboardRecord } from './useClipboard';
-import { clipboardProcessError, clipboardUseError } from './feedback';
+import { clipboardImageEnlargeError, clipboardProcessError, clipboardUseError } from './feedback';
 import './clipboard.css';
 
 export interface ClipboardDetailData extends ClipboardRecord {
@@ -74,6 +76,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const [attempt, setAttempt] = useState(0);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [enlarging, setEnlarging] = useState(false);
   const [textViewMode, setTextViewMode] = useState<'rich' | 'plain'>('rich');
   const [jsonMode, setJsonMode] = useState<JsonViewMode>('original');
   const [imageDataMode, setImageDataMode] = useState<ImageDataViewMode>('preview');
@@ -88,6 +91,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const operation = useRef(0);
   const feedbackOperation = useRef(0);
   const processing = useRef(false);
+  const enlargingRef = useRef(false);
   const paletteRecord = useRef<string | null>(null);
   const panel = useRef<HTMLElement>(null);
   const editorReturn = useRef(false);
@@ -96,6 +100,11 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   useEffect(() => {
     setEditing(null);
   }, [active, snapshot.window.recordsSession]);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
   useLayoutEffect(() => {
     if (editing !== null || snapshot.window.recordsEditorOpen || !editorReturn.current) return;
     editorReturn.current = false;
@@ -103,7 +112,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     target?.focus({ preventScroll: true });
   });
   useEffect(() => {
-    ++operation.current; processing.current = false; paletteRecord.current = null; setBusy(false); setFeedback(null); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setShowQr(false); setQrCodes([]); setImagePalette([]); setOpenTargetKind(null);
+    ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; setBusy(false); setEnlarging(false); setFeedback(null); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setShowQr(false); setQrCodes([]); setImagePalette([]); setOpenTargetKind(null);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { setDetail(null); setLoading(false); return; }
     let disposed = false;
@@ -176,13 +185,13 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       return false;
     }
   }
-  async function copyDerivedText(text: string) {
+  async function copyDerivedText(text: string, sourceRecordId?: string) {
     if (!native || !current || !snapshot.capabilities.clipboardWrite) return false;
     const revision = operation.current;
     const feedbackRevision = ++feedbackOperation.current;
     setFeedback(null);
     try {
-      await invoke('clipboard_text_copy', { text });
+      await invoke('clipboard_text_copy', sourceRecordId ? { text, sourceRecordId } : { text });
       return operation.current === revision;
     } catch (error) {
       if (operation.current === revision && feedbackOperation.current === feedbackRevision) setFeedback(t(clipboardUseError(error)));
@@ -225,8 +234,65 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     return result.ok && result.value !== false;
   }
   async function enlargeQrImage(matrix: QrMatrix): Promise<boolean> {
-    if (!snapshot.capabilities.nativeChrome) return false;
-    return (await runQrCommand('clipboard_qr_enlarge', matrix)).ok;
+    if (!native || !current || loading || enlargingRef.current || !snapshot.capabilities.nativeChrome) return false;
+    const revision = operation.current;
+    enlargingRef.current = true;
+    setEnlarging(true);
+    try {
+      return (await runQrCommand('clipboard_qr_enlarge', matrix)).ok;
+    } finally {
+      if (operation.current === revision) {
+        enlargingRef.current = false;
+        setEnlarging(false);
+      }
+    }
+  }
+  async function enlargeRecordImage(recordId: string): Promise<boolean> {
+    if (!native || !current || loading || enlargingRef.current || !snapshot.capabilities.nativeChrome) return false;
+    const revision = operation.current;
+    const feedbackRevision = ++feedbackOperation.current;
+    enlargingRef.current = true;
+    setEnlarging(true);
+    setFeedback(null);
+    try {
+      await invoke('clipboard_image_enlarge', { recordId });
+      return operation.current === revision;
+    } catch (error) {
+      if (operation.current === revision && feedbackOperation.current === feedbackRevision) setFeedback(t(clipboardImageEnlargeError(error)));
+      return false;
+    } finally {
+      if (operation.current === revision) {
+        enlargingRef.current = false;
+        setEnlarging(false);
+      }
+    }
+  }
+  async function enlargeSmartImage(imageData: SmartImageData, img: HTMLImageElement | null): Promise<boolean> {
+    if (!native || !current || loading || enlargingRef.current || !snapshot.capabilities.nativeChrome) return false;
+    const revision = operation.current;
+    const feedbackRevision = ++feedbackOperation.current;
+    enlargingRef.current = true;
+    setEnlarging(true);
+    setFeedback(null);
+    try {
+      const prepared = await prepareSmartImageForEnlarge(imageData, img);
+      if (operation.current !== revision) return false;
+      await invoke('clipboard_data_image_enlarge', {
+        imageBase64: prepared.imageBase64,
+        naturalWidth: prepared.naturalWidth ?? null,
+        naturalHeight: prepared.naturalHeight ?? null,
+        vector: prepared.vector,
+      });
+      return operation.current === revision;
+    } catch (error) {
+      if (operation.current === revision && feedbackOperation.current === feedbackRevision) setFeedback(t(clipboardImageEnlargeError(error)));
+      return false;
+    } finally {
+      if (operation.current === revision) {
+        enlargingRef.current = false;
+        setEnlarging(false);
+      }
+    }
   }
   async function revealFile(index: number): Promise<boolean> {
     if (!current || loading) return false;
@@ -268,6 +334,25 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     if (current.isFavorite || current.isPinned) setConfirmDelete(true);
     else void action('delete');
   }
+  const handleDetailAction = useEffectEvent((event: Event) => {
+    const actionType = (event as CustomEvent<'note' | 'delete'>).detail;
+    if (!active || !current || loading || editing !== null || confirmDelete || snapshot.window.recordsEditorOpen) return;
+    if (actionType === 'note') {
+      event.preventDefault();
+      setConfirmDelete(false);
+      setEditing({ id: current.id });
+    } else if (actionType === 'delete') {
+      if (processing.current) return;
+      event.preventDefault();
+      requestDelete();
+    }
+  });
+  useEffect(() => {
+    if (!active) return;
+    const listener = (event: Event) => handleDetailAction(event);
+    window.addEventListener(CLIPBOARD_DETAIL_ACTION_EVENT, listener);
+    return () => window.removeEventListener(CLIPBOARD_DETAIL_ACTION_EVENT, listener);
+  }, [active]);
   useEffect(() => {
     if (!active || editing !== null || snapshot.window.recordsEditorOpen) return;
     const dismiss = (event: KeyboardEvent) => {
@@ -307,15 +392,22 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     label: t(showQr ? 'clipboardQrHide' : 'clipboardQrGenerate'),
     onClick: () => { setShowQr((value) => !value); return true; },
   } : undefined;
-  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null} className="history-panel clipboard-detail" data-qr-view={(showQr && canShowQr) || undefined} data-switching={!current || loading || undefined} aria-label="Clipboard details" aria-busy={loading}>
-    <ActivityBeam label={t('working')} active={active && (loading || (ocrActive && !ocrText))} />
+  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null} className="history-panel clipboard-detail" data-qr-view={(showQr && canShowQr) || undefined} data-switching={!current || loading || undefined} aria-label="Clipboard details" aria-busy={loading} onMouseDown={(event) => {
+    const target = event.target;
+    if (target instanceof HTMLElement
+      && target.closest('button:not([aria-haspopup=dialog])')
+      && !target.closest('.clipboard-editor-layer, .clipboard-delete-confirm, [role=dialog], [role=menu]')) {
+      event.preventDefault();
+    }
+  }}>
+    <ActivityBeam label={t('working')} active={active && (loading || enlarging || (ocrActive && !ocrText))} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       {hasRichPreview && <div className="clipboard-detail-mode" role="group" aria-label={t('clipboardRichPreviewMode')} data-tauri-drag-region="false">
         <button type="button" aria-pressed={!showQr && showingRich} data-tooltip={t('clipboardRichView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('rich'); setShowQr(false); }}>{t('clipboardRichView')}</button>
         <button type="button" aria-pressed={!showQr && !showingRich} data-tooltip={t('clipboardPlainView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('plain'); setShowQr(false); }}>{t('clipboardPlainView')}</button>
       </div>}
       {shown && <RecordActions recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} deleteLabel={t('deleteClipboard')}
-        tooltipSide="bottom" onOpenTarget={openTargetAction} onCopy={ocrActive && ocrText && canCopyDerived ? () => copyDerivedText(ocrText) : undefined} onQrCode={qrAction}
+        tooltipSide="bottom" onOpenTarget={openTargetAction} onCopy={ocrActive && ocrText && canCopyDerived ? () => copyDerivedText(ocrText, current.id) : undefined} onQrCode={qrAction}
         translateActive={snapshot.window.clipboardTranslationVisible && snapshot.window.clipboardTranslationRecordId === shown.id}
         ocrActive={ocrActive}
         onTranslate={canTranslate ? () => action('translate') : undefined} onOcr={canOcr ? () => action('ocr') : undefined}
@@ -342,7 +434,13 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
                 {smart?.kind === 'json' && <ClipboardJsonBar mode={jsonMode} onModeChange={setJsonMode} t={t} />}
                 {smart?.kind === 'imageData' && <ClipboardImageDataBar imageData={smart} mode={imageDataMode} onModeChange={setImageDataMode} dimensions={imageDataDims} t={t} />}
                 {smart?.kind === 'imageData' && imageDataMode === 'preview'
-                  ? <ClipboardImageDataPreview imageData={smart} onDimensions={setImageDataDims} t={t} />
+                  ? <ClipboardImageDataPreview
+                    imageData={smart}
+                    canEnlarge={qrInteractive && snapshot.capabilities.nativeChrome}
+                    onEnlarge={(img) => enlargeSmartImage(smart, img)}
+                    onDimensions={setImageDataDims}
+                    t={t}
+                  />
                   : <ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
                 {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
                 {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
@@ -358,11 +456,19 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
             ? (ocrText ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div> : null)
             : singleImage
             ? <>
-              <ImagePreview key={current.id} recordId={current.id} native={native} active={active} onImageLoad={(img) => {
-                if (paletteRecord.current === current.id) return;
-                paletteRecord.current = current.id;
-                setImagePalette(extractImagePalette(img));
-              }} />
+              <ImagePreview
+                key={current.id}
+                recordId={current.id}
+                native={native}
+                active={active}
+                enlargeLabel={t('clipboardImageEnlarge')}
+                onEnlarge={qrInteractive && snapshot.capabilities.nativeChrome ? () => enlargeRecordImage(current.id) : undefined}
+                onImageLoad={(img) => {
+                  if (paletteRecord.current === current.id) return;
+                  paletteRecord.current = current.id;
+                  setImagePalette(extractImagePalette(img));
+                }}
+              />
               <ClipboardImagePalette colors={imagePalette} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
               {current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} t={t} />}
               {current.files.length > 0 && <ClipboardFilesCard entries={current.files} compact canCopy={canCopyDerived} onCopy={copyDerivedText}
