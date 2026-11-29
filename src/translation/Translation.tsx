@@ -17,6 +17,7 @@ import { RecordsWorkspace } from '../shared/RecordsWorkspace';
 import { useClipboardRightKeyBridge } from '../shared/clipboardRightKeys';
 import { useRecordsPreviewShortcut } from '../shared/recordPreviewShortcut';
 import { HistoryDivider } from './HistoryDivider';
+import { HistoryIcon } from './HistoryIcon';
 import { useNativeChrome } from './useNativeChrome';
 
 type Popup = 'source' | 'primary' | 'secondary';
@@ -24,13 +25,13 @@ type TranslationRequest = { text: string; source: string; targets: string[] };
 type PartialTranslation = { id: string; translations: string[]; sourceLanguage: string; errors: (string | null)[] };
 
 const TRANSLATION_STRATEGY_VERSION = 1;
+const SOURCE_DRAG_MOVE_THRESHOLD = 3;
 let sourceMeasure: CanvasRenderingContext2D | null | undefined;
 
-function sourcePrefixWidth(field: HTMLTextAreaElement, prefix: string) {
+function sourcePrefixWidth(font: string, prefix: string) {
   sourceMeasure ??= document.createElement('canvas').getContext('2d');
   if (!sourceMeasure) return prefix.length;
-  const style = getComputedStyle(field);
-  sourceMeasure.font = style.font || `${style.fontSize} ${style.fontFamily}`;
+  sourceMeasure.font = font;
   return sourceMeasure.measureText(prefix).width;
 }
 
@@ -63,7 +64,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const input = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const normalizedCaret = useRef<number | null>(null);
-  const sourceDrag = useRef({ active: false, taken: false, anchor: 0, pointer: 0, frame: 0 });
+  const sourceDrag = useRef({ active: false, moved: false, taken: false, anchor: 0, startPointer: 0, pointer: 0, frame: 0 });
   const sourceRef = useRef(source);
   const primaryRef = useRef(primary);
   const secondaryRef = useRef(secondary);
@@ -116,12 +117,12 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   };
   const primaryPressed = (event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>) => capabilities.primaryModifier === 'meta' ? event.metaKey : event.ctrlKey;
   const sourceLabel = `${languageName(source === 'auto' && detectedSource ? detectedSource : source, t)}${supportsLanguage(snapshot.translationEngine, 'source', source) ? '' : ` (${t('languageUnavailable')})`}`;
-  const nativeChrome = useNativeChrome(native && capabilities.nativeChrome && standaloneVisible, { sourceLabel, sourceWidth }, () => {
+  const nativeChrome = useNativeChrome(native && capabilities.nativeChrome, standaloneVisible, { sourceLabel, sourceWidth }, () => {
     setPopup((current) => current === 'source' ? null : 'source');
   });
 
   useEffect(() => {
-    if (!native || !capabilities.selection) return;
+    if (!native) return;
     let disposed = false;
     let latestPresentation = 0;
     const take = async () => {
@@ -135,7 +136,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       if (context.presentationId !== undefined) await invoke('selection_present', { presentationId: context.presentationId });
     };
     const remove = listen('selection_ready', () => { void take().catch(() => setServiceError(t('selectionReadError'))); });
-    void remove.then(take).catch(() => { if (!disposed) setServiceError(t('selectionReadError')); });
+    // Always keep selection_ready active so tray Open Translation handoff works on all platforms,
+    // while only probing eagerly on mount when native selection capture is supported.
+    if (capabilities.selection) {
+      void remove.then(take).catch(() => { if (!disposed) setServiceError(t('selectionReadError')); });
+    }
     return () => { disposed = true; void remove.then((unlisten) => unlisten()); };
   }, [native, capabilities.selection]);
 
@@ -167,7 +172,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   useEffect(() => {
     if (standaloneVisible) input.current?.focus({ preventScroll: true });
-  }, [standaloneVisible]);
+  }, [standaloneVisible, state.standaloneFocus]);
 
   useEffect(() => {
     if (!standaloneVisible || secondary !== 'none') return;
@@ -213,15 +218,17 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const drag = sourceDrag.current;
     if (!drag.active || !field) return;
     const rect = field.getBoundingClientRect();
-    if (!drag.taken && sourceDragDelta(drag.pointer, rect.left, rect.right) !== 0) {
+    if (!drag.taken && drag.moved && sourceDragDelta(drag.pointer, rect.left, rect.right) !== 0) {
       drag.taken = true;
       drag.anchor = field.selectionDirection === 'backward' ? field.selectionEnd : field.selectionStart;
     }
     if (drag.taken) {
+      const style = getComputedStyle(field);
+      const font = style.font || `${style.fontSize} ${style.fontFamily}`;
       dragSourceSelection(field, {
         pointerX: drag.pointer, left: rect.left, right: rect.right,
-        paddingLeft: Number.parseFloat(getComputedStyle(field).paddingLeft) || 0,
-        anchor: drag.anchor, width: (prefix) => sourcePrefixWidth(field, prefix),
+        paddingLeft: Number.parseFloat(style.paddingLeft) || 0,
+        anchor: drag.anchor, width: (prefix) => sourcePrefixWidth(font, prefix),
       });
     }
     drag.frame = requestAnimationFrame(stepSourceDrag);
@@ -230,7 +237,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   function beginSourceDrag(event: PointerEvent<HTMLTextAreaElement>) {
     if (event.button !== 0 || event.detail > 1 || composing.current) return;
     const drag = sourceDrag.current;
-    drag.active = true; drag.taken = false; drag.pointer = event.clientX;
+    drag.active = true; drag.moved = false; drag.taken = false; drag.startPointer = event.clientX; drag.pointer = event.clientX;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     cancelAnimationFrame(drag.frame);
     drag.frame = requestAnimationFrame(stepSourceDrag);
@@ -240,13 +247,16 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const drag = sourceDrag.current;
     if (!drag.active) return;
     drag.pointer = event.clientX;
+    if (!drag.moved && Math.abs(event.clientX - drag.startPointer) >= SOURCE_DRAG_MOVE_THRESHOLD) {
+      drag.moved = true;
+    }
     if (drag.taken) event.preventDefault();
   }
 
   function stopSourceDrag(field?: HTMLTextAreaElement, pointerId?: number) {
     const drag = sourceDrag.current;
     if (!drag.active) return;
-    drag.active = false;
+    drag.active = false; drag.moved = false;
     cancelAnimationFrame(drag.frame);
     if (pointerId !== undefined) field?.releasePointerCapture?.(pointerId);
   }
@@ -414,6 +424,18 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     input.current?.focus({ preventScroll: true });
   }
 
+  function clearDraft() {
+    setPopup(null);
+    completedOutput.current = null;
+    cancelRequest();
+    setDraft('');
+    setCachedResults([]);
+    setServiceError(null);
+    setNotice(null);
+    setDetectedSource(null);
+    input.current?.focus({ preventScroll: true });
+  }
+
   function handleStandaloneKeydown(event: globalThis.KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || composing.current || event.keyCode === 229) return;
     if (editsText(event)) return;
@@ -421,6 +443,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       event.preventDefault(); setPopup(null); input.current?.focus({ preventScroll: true });
     } else if (matchesBinding(shortcutBinding('focusSearch'), event)) {
       event.preventDefault(); if (!event.repeat) focusInput();
+    } else if (matchesBinding({ code: 'KeyK', modifiers: [capabilities.primaryModifier] }, event)) {
+      event.preventDefault(); if (!event.repeat) clearDraft();
     } else if (matchesBinding(shortcutBinding('translate'), event)) {
       event.preventDefault();
       if (!event.repeat) submit();
@@ -529,7 +553,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           <ClipboardDetail t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
         </div>
       </div>
-      <section hidden={!standaloneVisible} className={cn('translation-panel', nativeChrome && 'native-chrome')} data-native-chrome={nativeChrome} data-tauri-drag-region="deep" aria-label={t('translation')} tabIndex={-1}
+      <section hidden={!standaloneVisible} className={cn('translation-panel', nativeChrome && 'native-chrome')} data-native-chrome={nativeChrome} data-pinned={state.translationPinned || undefined} data-tauri-drag-region="deep" aria-label={t('translation')} tabIndex={-1}
         onKeyDown={keydown}
         onKeyDownCapture={(event) => {
           if (primaryPressed(event)) { keydown(event); if (event.defaultPrevented) event.stopPropagation(); }
@@ -537,6 +561,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         <ActivityBeam label={t('working')} active={standaloneVisible && standalonePending > 0} />
         <div className="drag-strip" data-tauri-drag-region />
         <header ref={sourceBar} className="source-bar" data-detected-language={detectedSource ?? undefined}>
+          {state.translationPinned && <button
+            type="button"
+            className="icon-button translation-pin"
+            aria-label={t('unpinTranslation')}
+            aria-pressed={true}
+            title={t('unpinTranslation')}
+            onClick={togglePin}
+          ><HistoryIcon name="pin.fill" /></button>}
           <textarea ref={input} className="source-input" aria-label={t('sourceLabel')} rows={1} wrap="off" spellCheck={false} value={displaySource(draft)}
             onChange={(event) => {
               completedOutput.current = null;

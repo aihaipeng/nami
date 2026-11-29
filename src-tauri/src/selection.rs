@@ -315,11 +315,13 @@ impl Drop for RestoreGuard {
 
 /// Snapshots the pasteboard, activates the captured application, sends the
 /// layout-aware copy shortcut, waits for the copied payload to settle, then
-/// restores the snapshot.
+/// restores the snapshot. Reuses a verified unmodified snapshot from round 1
+/// on retry to avoid double deep-copying large pasteboards.
 async fn copy_capture(
     app: &AppHandle,
     target: Option<platform::Target>,
     revision: u64,
+    reusable_snapshot: &mut Option<Arc<platform::CopySnapshot>>,
 ) -> Result<String, &'static str> {
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
@@ -327,18 +329,23 @@ async fn copy_capture(
         return Err("translation_cancelled");
     }
     let _guard = CopyGuard::new(app);
-    let saved = Arc::new(
-        crate::commands::on_main(app, move |app| {
-            if !selection_is_current(&app.state::<AppState>(), revision) {
-                return Err("translation_cancelled");
-            }
-            let saved = platform::begin_selection_copy(target)?;
-            crate::record_lifecycle(&app, "selection_copy_sent", None);
-            Ok(saved)
-        })
-        .await
-        .map_err(|_| "main_thread_unavailable")??,
-    );
+    let previous = reusable_snapshot.take();
+    let saved = crate::commands::on_main(app, move |app| {
+        if !selection_is_current(&app.state::<AppState>(), revision) {
+            return Err("translation_cancelled");
+        }
+        let saved =
+            if let Some(prev) = previous.filter(|s| platform::clipboard_version() == s.version) {
+                platform::resend_selection_copy(target)?;
+                prev
+            } else {
+                Arc::new(platform::begin_selection_copy(target)?)
+            };
+        crate::record_lifecycle(&app, "selection_copy_sent", None);
+        Ok(saved)
+    })
+    .await
+    .map_err(|_| "main_thread_unavailable")??;
     let mut restore_guard = RestoreGuard::new(app, Arc::clone(&saved));
     let outcome = async {
         let observed = wait_for_copy(
@@ -386,6 +393,18 @@ async fn copy_capture(
         Err("selection_copy_changed")
     }
     .await;
+    if outcome == Err("selection_copy_no_change") && restore_guard.expected_version.is_none() {
+        let expected = saved.version;
+        let unchanged =
+            crate::commands::on_main(app, move |_| platform::clipboard_version() == expected)
+                .await
+                .unwrap_or(false);
+        if unchanged {
+            restore_guard.disarm();
+            *reusable_snapshot = Some(saved);
+            return outcome;
+        }
+    }
     if outcome.is_err() {
         restore_guard.restore_now().await;
     }
@@ -402,6 +421,7 @@ async fn capture_text(
     revision: u64,
 ) -> Result<String, &'static str> {
     let mut last_error = "selection_unavailable";
+    let mut reusable_snapshot: Option<Arc<platform::CopySnapshot>> = None;
     for attempt in 0..CAPTURE_ATTEMPTS {
         let mut ax_error = None;
         match ax_capture(app, target, revision).await {
@@ -410,7 +430,7 @@ async fn capture_text(
             Err(code) if should_abort_capture(code) => return Err(code),
             Err(code) => ax_error = Some(code),
         }
-        match copy_capture(app, target, revision).await {
+        match copy_capture(app, target, revision, &mut reusable_snapshot).await {
             Ok(text) => return Ok(text),
             Err(code) if should_abort_capture(code) => return Err(code),
             Err("selection_copy_no_change") => {

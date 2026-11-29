@@ -2,6 +2,21 @@ use super::*;
 use std::cell::RefCell;
 
 const SOURCE_TAG: isize = 101;
+const MAX_SOURCE_BUTTON_WIDTH: f64 = 200.0;
+
+fn source_accessibility_label_for_locale(locale: &str, source_label: &str) -> String {
+    if crate::tray_menu::is_zh_locale(locale) {
+        format!("源语言：{source_label}")
+    } else {
+        format!("Source language: {source_label}")
+    }
+}
+
+fn clamped_source_button_width(requested_width: f64, measured_text_width: f64) -> f64 {
+    requested_width
+        .max(measured_text_width.ceil() + 42.0)
+        .clamp(32.0, MAX_SOURCE_BUTTON_WIDTH)
+}
 
 struct ButtonState {
     app: AppHandle,
@@ -101,10 +116,21 @@ unsafe fn fill_round(rect: objc2_foundation::NSRect, radius: f64, dark: bool, al
     let _: () = objc2::msg_send![path, fill];
 }
 
-unsafe fn draw_text(text: &str, x: f64, y: f64, size: f64, dark: bool, alpha: f64) {
+unsafe fn draw_text_in_rect(
+    text: &str,
+    rect: objc2_foundation::NSRect,
+    size: f64,
+    dark: bool,
+    alpha: f64,
+) {
     let text = objc2_foundation::NSString::from_str(text);
     let attrs = attributes(dark, alpha, size);
-    let _: () = objc2::msg_send![&*text, drawAtPoint: objc2_foundation::NSPoint::new(x, y), withAttributes: &*attrs];
+    let paragraph: Retained<AnyObject> =
+        objc2::msg_send![objc2::class!(NSMutableParagraphStyle), new];
+    // NSLineBreakByTruncatingTail = 4
+    let _: () = objc2::msg_send![&*paragraph, setLineBreakMode: 4usize];
+    let _: () = objc2::msg_send![&*attrs, setObject: &*paragraph, forKey: objc2_foundation::ns_string!("NSParagraphStyle")];
+    let _: () = objc2::msg_send![&*text, drawInRect: rect, withAttributes: &*attrs];
 }
 
 unsafe fn draw_button(button: &ChromeButton) {
@@ -118,16 +144,11 @@ unsafe fn draw_button(button: &ChromeButton) {
     }
     let label = button.ivars().label.borrow();
     let text_height = text_size(&label, 13.0).height;
-    let _: () = objc2::msg_send![objc2::class!(NSGraphicsContext), saveGraphicsState];
-    let clip = objc2_foundation::NSRect::new(
-        objc2_foundation::NSPoint::new(12.0, 0.0),
-        objc2_foundation::NSSize::new((bounds.size.width - 42.0).max(0.0), 32.0),
+    let text_rect = objc2_foundation::NSRect::new(
+        objc2_foundation::NSPoint::new(12.0, (32.0 - text_height) / 2.0),
+        objc2_foundation::NSSize::new((bounds.size.width - 42.0).max(0.0), text_height.ceil()),
     );
-    let path: *mut AnyObject =
-        objc2::msg_send![objc2::class!(NSBezierPath), bezierPathWithRect: clip];
-    let _: () = objc2::msg_send![path, addClip];
-    draw_text(&label, 12.0, (32.0 - text_height) / 2.0, 13.0, dark, alpha);
-    let _: () = objc2::msg_send![objc2::class!(NSGraphicsContext), restoreGraphicsState];
+    draw_text_in_rect(&label, text_rect, 13.0, dark, alpha);
     let path: *mut AnyObject = objc2::msg_send![objc2::class!(NSBezierPath), bezierPath];
     let x = bounds.size.width - 17.0;
     let _: () = objc2::msg_send![path, moveToPoint: objc2_foundation::NSPoint::new(x - 3.0, 14.5)];
@@ -182,7 +203,11 @@ pub(super) fn layout(
     let Some(source) = button(stage) else {
         return;
     };
-    let width = source.ivars().width.get();
+    let width = source
+        .ivars()
+        .width
+        .get()
+        .min((translation.width - 120.0).max(32.0));
     let hidden = !translation_visible || translation.width < 1.0 || !source.ivars().visible.get();
     let rect = objc2_foundation::NSRect::new(
         objc2_foundation::NSPoint::new(
@@ -203,16 +228,34 @@ pub(super) fn layout(
     }
 }
 
+pub(super) fn sync_accessibility_label(app: &AppHandle, stage: &TranslationStage) {
+    let Some(button) = button(stage) else {
+        return;
+    };
+    let locale = app.state::<AppState>().locale.lock().unwrap().clone();
+    let label = button.ivars().label.borrow();
+    let accessible = objc2_foundation::NSString::from_str(&source_accessibility_label_for_locale(
+        &locale, &label,
+    ));
+    unsafe {
+        let _: () = objc2::msg_send![&*button, setAccessibilityLabel: &*accessible];
+    }
+}
+
 pub fn update(app: &AppHandle, source_label: String, source_width: f64) -> Result<(), String> {
     let window = app.get_window("translation").ok_or("window_unavailable")?;
     let stage = translation_stage(&window)?;
     let button = button(&stage).ok_or("window_geometry")?;
-    let width = source_width.max(unsafe { text_size(&source_label, 13.0).width.ceil() + 42.0 });
+    let measured = unsafe { text_size(&source_label, 13.0).width };
+    let width = clamped_source_button_width(source_width, measured);
     button.ivars().width.set(width);
     button.ivars().visible.set(true);
+    let locale = app.state::<AppState>().locale.lock().unwrap().clone();
     let title = objc2_foundation::NSString::from_str(&source_label);
-    let accessible =
-        objc2_foundation::NSString::from_str(&format!("Source language: {source_label}"));
+    let accessible = objc2_foundation::NSString::from_str(&source_accessibility_label_for_locale(
+        &locale,
+        &source_label,
+    ));
     *button.ivars().label.borrow_mut() = source_label;
     unsafe {
         let _: () = objc2::msg_send![&*button, setTitle: &*title];
@@ -222,4 +265,27 @@ pub fn update(app: &AppHandle, source_label: String, source_width: f64) -> Resul
     stage.invalidate_layout();
     stage.finish_layout();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_source_button_clamps_width_and_localizes_accessibility_label() {
+        assert_eq!(clamped_source_button_width(140.0, 60.0), 140.0);
+        assert_eq!(
+            clamped_source_button_width(360.0, 280.0),
+            MAX_SOURCE_BUTTON_WIDTH
+        );
+        assert_eq!(clamped_source_button_width(10.0, 0.0), 42.0);
+        assert_eq!(
+            source_accessibility_label_for_locale("zh-CN", "自动检测"),
+            "源语言：自动检测"
+        );
+        assert_eq!(
+            source_accessibility_label_for_locale("en", "Auto-Detect"),
+            "Source language: Auto-Detect"
+        );
+    }
 }

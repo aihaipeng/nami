@@ -110,12 +110,16 @@ unsafe fn read_text(board: *mut AnyObject) -> Option<String> {
     text.map(|text| text.to_string().trim().to_owned())
 }
 
-pub fn begin_selection_copy(target: Option<super::Target>) -> Result<CopySnapshot, &'static str> {
-    let saved = unsafe { snapshot(super::runtime_pasteboard())? };
+pub fn resend_selection_copy(target: Option<super::Target>) -> Result<(), &'static str> {
     if let Some(target) = target {
         let _ = super::activate(target);
     }
-    super::send_copy(target)?;
+    super::send_copy(target)
+}
+
+pub fn begin_selection_copy(target: Option<super::Target>) -> Result<CopySnapshot, &'static str> {
+    let saved = unsafe { snapshot(super::runtime_pasteboard())? };
+    resend_selection_copy(target)?;
     Ok(saved)
 }
 

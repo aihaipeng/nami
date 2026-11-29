@@ -32,6 +32,7 @@ export const messages = {
   clipboardFilterAll: ['全部', 'All'],
   clipboardAllRecords: ['全部记录', 'All records'],
   pinTranslation: ['固定翻译区域', 'Pin translation region'],
+  unpinTranslation: ['取消固定翻译窗口', 'Unpin translation window'],
   pinHistory: ['固定历史区域', 'Pin history region'],
   searchHistory: ['搜索原文或译文', 'Search source or translation'],
   searchClipboard: ['搜索剪贴板', 'Search clipboard'],
