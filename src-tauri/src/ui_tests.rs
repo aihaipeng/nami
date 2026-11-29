@@ -6404,6 +6404,49 @@ window.__previewPreferences='pending';
                     "return {ready:!!document.querySelector('.settings-content')};",
                 )?;
                 samples.push(serde_json::json!({"action":"Command-comma from Translation"}));
+                // Rapid Stage-0 reopen: cancel in-flight graceful close (⌘W -> immediate ⌘,) before JS replies.
+                on_main(app, |app| {
+                    request_settings_close(app)?;
+                    resume_navigation(app, "settings")
+                })?;
+                std::thread::sleep(Duration::from_millis(250));
+                wait_visible("settings", true)?;
+                wait_view_dom(
+                    app,
+                    "settings",
+                    "return {ready:!!document.querySelector('.settings-content')};",
+                )?;
+                samples.push(
+                    serde_json::json!({"action":"Rapid reopen cancels graceful Settings close"}),
+                );
+                // Rapid Stage-1 reopen: reopen immediately after hide("settings") queues async destroy.
+                on_main(app, |app| {
+                    hide(app, "settings")?;
+                    resume_navigation(app, "settings")
+                })?;
+                std::thread::sleep(Duration::from_millis(150));
+                wait_visible("settings", true)?;
+                wait_view_dom(
+                    app,
+                    "settings",
+                    "return {ready:!!document.querySelector('.settings-content')};",
+                )?;
+                samples.push(
+                    serde_json::json!({"action":"Rapid reopen survives async Settings destroy"}),
+                );
+                // Rapid Stage-1 storage deep-link: tray Storage click right after hide("settings") lands on Storage page.
+                on_main(app, |app| {
+                    hide(app, "settings")?;
+                    crate::tray_menu::open_storage_settings(app)
+                })?;
+                std::thread::sleep(Duration::from_millis(150));
+                wait_visible("settings", true)?;
+                wait_view_dom(
+                    app,
+                    "settings",
+                    r#"const active=document.querySelector('.settings-sidebar nav button[aria-current="page"]')?.textContent?.trim()??'';return {ready:active==='Storage'||active==='存储',active};"#,
+                )?;
+                samples.push(serde_json::json!({"action":"Rapid Storage settings open during teardown lands on Storage"}));
                 press("settings", 13, "w")?;
                 wait_visible("settings", false)?;
                 on_main(app, |app| resume_navigation(app, "translation"))?;

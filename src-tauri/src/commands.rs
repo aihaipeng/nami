@@ -181,11 +181,11 @@ pub fn settings_close_complete(
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
     let state = app.state::<AppState>();
+    let was_closing = state.settings_closing.swap(false, Ordering::SeqCst);
     state
         .settings_close_generation
         .fetch_add(1, Ordering::SeqCst);
-    state.settings_closing.store(false, Ordering::SeqCst);
-    if allow_close {
+    if allow_close && was_closing {
         windows::hide(&app, "settings")?;
     }
     Ok(())

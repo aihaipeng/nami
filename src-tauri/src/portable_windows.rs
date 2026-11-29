@@ -26,8 +26,14 @@ pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
 }
 
 pub fn sync_settings_title(app: &AppHandle) {
-    if let Some(window) = app.get_window("settings") {
-        let _ = window.set_title(settings_title(app));
+    if !app
+        .state::<AppState>()
+        .settings_destroying
+        .load(Ordering::SeqCst)
+    {
+        if let Some(window) = app.get_window("settings") {
+            let _ = window.set_title(settings_title(app));
+        }
     }
 }
 
@@ -73,6 +79,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             }
             WindowEvent::Destroyed if label == "settings" => {
                 let state = handle.state::<AppState>();
+                state.settings_destroying.store(false, Ordering::SeqCst);
                 state
                     .settings_close_generation
                     .fetch_add(1, Ordering::SeqCst);
@@ -82,8 +89,11 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 }
                 if state.settings_reopen_pending.swap(false, Ordering::SeqCst) {
                     let reopen_app = handle.clone();
-                    let _ = handle.run_on_main_thread(move || {
-                        let _ = resume_navigation(&reopen_app, "settings");
+                    tauri::async_runtime::spawn(async move {
+                        let target_app = reopen_app.clone();
+                        let _ = reopen_app.run_on_main_thread(move || {
+                            let _ = resume_navigation(&target_app, "settings");
+                        });
                     });
                 }
                 Ok(())
@@ -329,17 +339,20 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         *state.target.lock().unwrap() = paste_target;
     }
     if target == "settings" {
+        let state = app.state::<AppState>();
         if let Some(existing) = app.get_window("settings") {
-            if existing.is_visible().is_err() {
-                app.state::<AppState>()
-                    .settings_reopen_pending
-                    .store(true, Ordering::SeqCst);
+            if state.settings_destroying.load(Ordering::SeqCst) || existing.is_visible().is_err() {
+                state.settings_reopen_pending.store(true, Ordering::SeqCst);
                 return Ok(());
             }
+            state
+                .settings_close_generation
+                .fetch_add(1, Ordering::SeqCst);
+            state.settings_closing.store(false, Ordering::SeqCst);
+        } else {
+            state.settings_destroying.store(false, Ordering::SeqCst);
         }
-        app.state::<AppState>()
-            .settings_reopen_pending
-            .store(false, Ordering::SeqCst);
+        state.settings_reopen_pending.store(false, Ordering::SeqCst);
     }
     let window = create(app, target)?;
     let was_hidden = window.is_visible().ok() != Some(true);
@@ -465,14 +478,21 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                 .settings_close_generation
                 .fetch_add(1, Ordering::SeqCst);
             state.settings_closing.store(false, Ordering::SeqCst);
-            state.settings_reopen_pending.store(false, Ordering::SeqCst);
             if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(app);
             }
             if let Some(window) = app.get_window("settings") {
-                if window.is_visible().is_ok() {
-                    window.destroy().map_err(|_| "window_hide")?;
+                if state.settings_destroying.swap(true, Ordering::SeqCst) {
+                    return Ok(());
                 }
+                state.settings_reopen_pending.store(false, Ordering::SeqCst);
+                if window.is_visible().is_ok() && window.destroy().is_err() {
+                    state.settings_destroying.store(false, Ordering::SeqCst);
+                    return Err("window_hide".into());
+                }
+            } else {
+                state.settings_destroying.store(false, Ordering::SeqCst);
+                state.settings_reopen_pending.store(false, Ordering::SeqCst);
             }
             Ok(())
         }
@@ -481,10 +501,10 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
 }
 
 pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
-    if app.get_window("settings").is_none() {
+    let state = app.state::<AppState>();
+    if app.get_window("settings").is_none() || state.settings_destroying.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let state = app.state::<AppState>();
     if state.settings_closing.swap(true, Ordering::SeqCst) {
         if state.storage_task_active.load(Ordering::SeqCst) > 0 {
             return Ok(());

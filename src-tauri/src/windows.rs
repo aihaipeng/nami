@@ -835,8 +835,14 @@ pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
 }
 
 pub fn sync_settings_title(app: &AppHandle) {
-    if let Some(window) = app.get_window("settings") {
-        let _ = window.set_title(settings_title(app));
+    if !app
+        .state::<AppState>()
+        .settings_destroying
+        .load(Ordering::SeqCst)
+    {
+        if let Some(window) = app.get_window("settings") {
+            let _ = window.set_title(settings_title(app));
+        }
     }
     if let Some(window) = app.get_window("translation") {
         if let Ok(stage) = translation_stage(&window) {
@@ -942,6 +948,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         }
         WindowEvent::Destroyed if owned_label == "settings" => {
             let state = handle.state::<AppState>();
+            state.settings_destroying.store(false, Ordering::SeqCst);
             state
                 .settings_close_generation
                 .fetch_add(1, Ordering::SeqCst);
@@ -951,9 +958,15 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 crate::sync_global_shortcuts(&handle);
             }
             if state.settings_reopen_pending.swap(false, Ordering::SeqCst) {
+                // Hop off the main thread before posting back via run_on_main_thread so the
+                // reopen executes on a subsequent event-loop turn, strictly after Tauri's
+                // WindowEvent::Destroyed cleanup (including remove_window_listeners) completes.
                 let reopen_app = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    let _ = resume_navigation(&reopen_app, "settings");
+                tauri::async_runtime::spawn(async move {
+                    let target_app = reopen_app.clone();
+                    let _ = reopen_app.run_on_main_thread(move || {
+                        let _ = resume_navigation(&target_app, "settings");
+                    });
                 });
             }
         }
@@ -1887,19 +1900,24 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         *state.target.lock().unwrap() = paste_target;
     }
     if target == "settings" {
+        let state = app.state::<AppState>();
         if let Some(existing) = app.get_window("settings") {
-            if existing.ns_window().is_err() {
-                // Wry has already torn down this settings window while tao's async close
-                // is still completing WindowEvent::Destroyed; reopen once teardown finishes.
-                app.state::<AppState>()
-                    .settings_reopen_pending
-                    .store(true, Ordering::SeqCst);
+            if state.settings_destroying.load(Ordering::SeqCst) || existing.ns_window().is_err() {
+                // Either window.destroy() is queued before WindowMessage::Destroy runs, or Wry
+                // has already torn down this settings window while tao's async close completes
+                // WindowEvent::Destroyed; reopen once teardown finishes.
+                state.settings_reopen_pending.store(true, Ordering::SeqCst);
                 return Ok(());
             }
+            // Cancel any in-flight graceful close request before bringing Settings to front.
+            state
+                .settings_close_generation
+                .fetch_add(1, Ordering::SeqCst);
+            state.settings_closing.store(false, Ordering::SeqCst);
+        } else {
+            state.settings_destroying.store(false, Ordering::SeqCst);
         }
-        app.state::<AppState>()
-            .settings_reopen_pending
-            .store(false, Ordering::SeqCst);
+        state.settings_reopen_pending.store(false, Ordering::SeqCst);
     }
     let window = create(app, target)?;
     let defer_unhide =
@@ -2020,9 +2038,16 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
         .lock()
         .unwrap()
         .show_clipboard();
-    apply_translation(app)?;
+    let defer_unhide = app
+        .get_window("translation")
+        .is_some_and(|window| !window.is_visible().unwrap_or(true));
+    layout_translation_with_visibility(app, !defer_unhide, !defer_unhide)?;
     if let Some(window) = app.get_window("translation") {
         reveal_without_focus(&window)?;
+    }
+    if defer_unhide {
+        let state = app.state::<AppState>().windows.lock().unwrap().clone();
+        sync_webview_visibility(app, &state)?;
     }
     Ok(())
 }
@@ -2069,12 +2094,15 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                 .settings_close_generation
                 .fetch_add(1, Ordering::SeqCst);
             state.settings_closing.store(false, Ordering::SeqCst);
-            state.settings_reopen_pending.store(false, Ordering::SeqCst);
             crate::shortcut_capture::set_active(app, false);
             if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(app);
             }
             if let Some(window) = app.get_window("settings") {
+                if state.settings_destroying.swap(true, Ordering::SeqCst) {
+                    return Ok(());
+                }
+                state.settings_reopen_pending.store(false, Ordering::SeqCst);
                 if let Ok(native) = window.ns_window() {
                     // Hide the NSWindow and its TaoView before tao's async close so an immediate
                     // NSApp appearance change or display pass cannot invoke -[TaoView drawRect:]
@@ -2087,8 +2115,14 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                             let _: () = objc2::msg_send![content, setHidden: true];
                         }
                     }
-                    window.destroy().map_err(|_| "window_hide")?;
+                    if window.destroy().is_err() {
+                        state.settings_destroying.store(false, Ordering::SeqCst);
+                        return Err("window_hide".into());
+                    }
                 }
+            } else {
+                state.settings_destroying.store(false, Ordering::SeqCst);
+                state.settings_reopen_pending.store(false, Ordering::SeqCst);
             }
             Ok(())
         }
@@ -2097,10 +2131,10 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
 }
 
 pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
-    if app.get_window("settings").is_none() {
+    let state = app.state::<AppState>();
+    if app.get_window("settings").is_none() || state.settings_destroying.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let state = app.state::<AppState>();
     if state.settings_closing.swap(true, Ordering::SeqCst) {
         if state.storage_task_active.load(Ordering::SeqCst) > 0 {
             return Ok(());
