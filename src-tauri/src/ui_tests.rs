@@ -1555,7 +1555,7 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
         evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, bubbles: true, cancelable: true })); return true;")?;
         wait_dom(
             app,
-            "const panel=document.querySelector('.history-shortcuts-panel'); const rect=panel?.getBoundingClientRect(); const rows=[...(panel?.querySelectorAll('.history-shortcuts-row')??[])].map(r=>({label:r.querySelector('.history-shortcut-label')?.textContent,keys:[...r.querySelectorAll('kbd')].map(k=>k.textContent).join(' ')})); const copyRow=rows.find(r=>r.label==='Copy'); const pasteRow=rows.find(r=>r.label==='Paste'); const switchRow=rows.find(r=>r.label==='Switch Result'); const hideRow=rows.find(r=>r.label==='Hide Window'); return { ready: !!panel && document.activeElement === panel && !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && copyRow?.keys === '↵' && pasteRow?.keys === '⌘ ↵' && switchRow?.keys === '↑ ↓' && !!hideRow, copyKeys: copyRow?.keys, pasteKeys: pasteRow?.keys, switchKeys: switchRow?.keys };",
+            "const panel=document.querySelector('.history-shortcuts-panel'); const rect=panel?.getBoundingClientRect(); const rows=[...(panel?.querySelectorAll('.history-shortcuts-row')??[])].map(r=>({label:r.querySelector('.history-shortcut-label')?.textContent,keys:[...r.querySelectorAll('kbd')].map(k=>k.textContent).join(' ')})); const copyRow=rows.find(r=>r.label==='Copy'); const pasteRow=rows.find(r=>r.label==='Paste'); const switchRow=rows.find(r=>r.label==='Switch Result'); const hideRow=rows.find(r=>r.label==='Hide Window'); const sep=panel?.querySelector('.history-shortcut-sep'); const sepMuted=!!sep && getComputedStyle(sep).color !== getComputedStyle(panel).color; return { ready: !!panel && document.activeElement === panel && !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && copyRow?.keys === '↵' && pasteRow?.keys === '⌘ ↵' && switchRow?.keys === '↑ ↓' && !!hideRow && sepMuted, copyKeys: copyRow?.keys, pasteKeys: pasteRow?.keys, switchKeys: switchRow?.keys, sepMuted };",
         )?;
         evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); const pin=document.querySelector('.translation-pin'); pin.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })); pin.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })); return true;")?;
         wait_dom(
@@ -1569,7 +1569,12 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
         )?;
         wait_dom(
             app,
-            "const panel=document.querySelector('.language-popover'); const rect=panel?.getBoundingClientRect(); return { ready: !!panel && !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && !!panel.querySelector('[role=option]') };",
+            "const panel=document.querySelector('.language-popover'); const rect=panel?.getBoundingClientRect(); const list=panel?.querySelector('.language-options'); const options=[...(panel?.querySelectorAll('[role=option]')??[])]; const first=options[0]; const compact=!!list && !!first && getComputedStyle(list).marginTop==='0px' && getComputedStyle(first).minHeight==='29px' && getComputedStyle(first).fontSize==='12px'; return { ready: !!panel && !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && options.length >= 2 && compact, compact };",
+        )?;
+        evaluate_dom(app, "const opts=[...document.querySelectorAll('.language-popover [role=option]')]; const second=opts[1]; second.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 60, clientY: 220 })); return true;")?;
+        wait_dom(
+            app,
+            "const opts=[...document.querySelectorAll('.language-popover [role=option]')]; const actives=opts.filter(o=>o.dataset.active==='true'); return { ready: actives.length === 1 && actives[0] === opts[1] && document.activeElement === opts[1] };",
         )?;
         evaluate_dom(app, "document.querySelector('.language-popover').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;")?;
         wait_dom(
@@ -1714,7 +1719,7 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             app,
             "document.querySelector('.source-bar-controls .language-picker').click(); return true;",
         )?;
-        samples.push(wait_dom(app, "const trigger = document.querySelector('.source-bar-controls .language-picker'); const tRect = trigger?.getBoundingClientRect(); const panel = document.querySelector('.language-popover'); const rect = panel?.getBoundingClientRect(); return { ready: !!panel && !!rect && !!tRect, sourceMenuInsideViewport: !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && rect.bottom <= innerHeight - 7, sourceMenuBelowHeader: !!rect && !!tRect && panel.dataset.side === 'bottom' && rect.top >= tRect.bottom }; ")?);
+        samples.push(wait_dom(app, "const trigger = document.querySelector('.source-bar-controls .language-picker'); const tRect = trigger?.getBoundingClientRect(); const panel = document.querySelector('.language-popover'); const rect = panel?.getBoundingClientRect(); const search = panel?.querySelector('.language-search'); const list = panel?.querySelector('.language-options'); const compactSearch = !!search && !!list && Math.abs(search.getBoundingClientRect().height - 30) <= 1 && getComputedStyle(list).marginTop === '4px' && list.dataset.scrollable === 'true'; return { ready: !!panel && !!rect && !!tRect && compactSearch, sourceMenuInsideViewport: !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && rect.bottom <= innerHeight - 7, sourceMenuBelowHeader: !!rect && !!tRect && panel.dataset.side === 'bottom' && rect.top >= tRect.bottom, compactSearch }; ")?);
         if samples.last().unwrap()["sourceMenuInsideViewport"] != true
             || samples.last().unwrap()["sourceMenuBelowHeader"] != true
         {
@@ -5769,6 +5774,27 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
              &&!row.querySelector('[data-action=translate]')",
         )?;
         samples.push(image_ready);
+        press(17, CMD, "t", "t")?;
+        std::thread::sleep(Duration::from_millis(180));
+        {
+            let state = app.state::<AppState>();
+            let windows = state.windows.lock().unwrap();
+            if !windows.clipboard_visible
+                || windows.clipboard_detail_translate
+                || windows.standalone_translation_visible
+            {
+                return Err(format!(
+                    "Cmd+T on image record must stay silent: clipboard_visible={} detail_translate={} standalone={}",
+                    windows.clipboard_visible,
+                    windows.clipboard_detail_translate,
+                    windows.standalone_translation_visible
+                ));
+            }
+        }
+        samples.push(check(
+            "Image record ignores Cmd+T",
+            "!focused&&document.hasFocus()&&document.activeElement===row?.querySelector('.history-row-select')&&row?.dataset.recordId==='smoke-ocr'",
+        )?);
         // The query is typed from the search field, as a user would after the remapped focus key (Shift-Command-F).
         press(3, CMD | SHIFT, "F", "F")?;
         search_for("smoke keep")?;
@@ -9065,36 +9091,25 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
             apply_translation(app)
         })?;
         wait_motion(app)?;
-        wait_records(
+        samples.push(wait_records(
             app,
-            r#"const item=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent?.trim()==='Translate');if(item){item.click();return {ready:true};}const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-text"]');row?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:120}));return {ready:false,hasRow:!!row,items:[...document.querySelectorAll('[role=menuitem]')].map(el=>el.textContent)};"#,
-        )?;
-        samples.push(wait_dom(app, r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),error=pane?.querySelector('[role=alert]')?.textContent,tabs=[...(pane?.querySelectorAll('.clipboard-translate-tabs button')??[])].map(b=>b.dataset.tab);return {ready:!!pane&&error==='translation_network_disabled_in_tests'&&tabs.join(',')==='primary,secondary,source',error,tabs};"#)?);
-        let source_sample = wait_dom(
+            r#"const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());if(items.length>0){const ok=items.includes('Paste as Text')&&!items.includes('Translate');document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));return {ready:ok,imageMenuItems:items};}const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-text"]');row?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:120}));return {ready:false,hasRow:!!row};"#,
+        )?);
+        evaluate_view_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),source=pane?.querySelector('[data-tab=source]');if(source&&source.getAttribute('aria-pressed')!=='true'){source.click();return {ready:false};}const text=pane?.querySelector('.clipboard-detail-text')?.textContent;return {ready:!!text,text};"#,
+            "clipboard",
+            r#"window.__TAURI_INTERNALS__.invoke('records_details_toggle',{recordId:'kind-image-text'});return true;"#,
         )?;
-        if !source_sample["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("HELLO NAMI"))
-        {
-            return Err(format!(
-                "detail translate view did not carry extracted image text: {source_sample}"
-            ));
-        }
-        samples.push(source_sample);
-        wait_motion(app)?;
-        // Hovering another clipboard record exits detail translate view and previews that record (aligned with OCR).
-        evaluate_view_dom(app, "clipboard", "document.querySelector('.clipboard-panel [data-record-id=\"kind-text-ordinary\"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:60,clientY:160}));return true;")?;
         samples.push(wait_dom(
             app,
-            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.translateView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Ordinary synthetic text',exitedTranslateOnHover:true};"#,
+            r#"const pane=document.querySelector('.clipboard-detail');return {ready:!!pane?.querySelector('.clipboard-image-preview')&&!pane.querySelector('.clipboard-detail-mode [data-tab=text]')&&!pane.querySelector('[data-action="translate"]'),unindexedImageHasNoTranslate:true};"#,
         )?);
         evaluate_view_dom(
             app,
             "clipboard",
             r#"document.querySelector('.clipboard-panel [data-record-id="kind-text-favorite"] [aria-label="Translate"]').click();return true;"#,
         )?;
+        samples.push(wait_dom(app, r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),error=pane?.querySelector('[role=alert]')?.textContent,tabs=[...(pane?.querySelectorAll('.clipboard-translate-tabs button')??[])].map(b=>b.dataset.tab);return {ready:!!pane&&error==='translation_network_disabled_in_tests'&&tabs.join(',')==='primary,secondary,source',error,tabs};"#)?);
         let translated = wait_dom(
             app,
             &format!(
@@ -9114,6 +9129,13 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
             }
         }
         samples.push(translated);
+        wait_motion(app)?;
+        // Hovering another clipboard record exits detail translate view and previews that record (aligned with OCR).
+        evaluate_view_dom(app, "clipboard", "document.querySelector('.clipboard-panel [data-record-id=\"kind-text-ordinary\"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:60,clientY:160}));return true;")?;
+        samples.push(wait_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.translateView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Ordinary synthetic text',exitedTranslateOnHover:true};"#,
+        )?);
         let file_image = root.join(format!("ocr-file-{}.png", uuid::Uuid::new_v4()));
         std::fs::write(&file_image, &text_png).map_err(|_| "fixture image file")?;
         owned_images.push(file_image.clone());
@@ -9265,14 +9287,14 @@ const panel=document.querySelector('.record-context-menu');if(!panel)return {rea
 const nodes=[...panel.querySelectorAll('[role=menuitem],[role=separator]')];
 const width=panel.getBoundingClientRect().width;
 const menu=nodes.map(el=>el.getAttribute('role')==='separator'?'/':`${el.querySelector('.record-menu-label')?.textContent.trim()} ${el.querySelector('kbd')?.textContent}`);
-const expected=['Paste ↵','Paste as Text ⌘↵','/','Favorite ⌘D','Pin ⌥⌘P','Note ⌘N','/','Translate ⌘T','/','Delete ⌘⌫'];
+const expected=['Paste ↵','Paste as Text ⌘↵','/','Favorite ⌘D','Pin ⌥⌘P','Note ⌘N','/','Delete ⌘⌫'];
 const pinned=document.querySelector('.clipboard-panel .history-pinned');
 if(!pinned)return {ready:false};
 const empty=pinned.classList.contains('empty');pinned.classList.remove('empty');
 const style=getComputedStyle(pinned,'::after'),gradient=style.backgroundImage,height=style.height;
 pinned.classList.toggle('empty',empty);
 const separators=nodes.filter(el=>el.getAttribute('role')==='separator').map(el=>{const css=getComputedStyle(el);return [css.backgroundImage,css.height]});
-return {ready:width===220&&JSON.stringify(menu)===JSON.stringify(expected)&&height==='1px'&&gradient.startsWith('linear-gradient(to right,')&&separators.length===3&&separators.every(([background,size])=>background===gradient&&size===height),imageMenu:menu,menuWidth:width,dividerGradient:gradient,separators};
+return {ready:width===220&&JSON.stringify(menu)===JSON.stringify(expected)&&height==='1px'&&gradient.startsWith('linear-gradient(to right,')&&separators.length===2&&separators.every(([background,size])=>background===gradient&&size===height),imageMenu:menu,menuWidth:width,dividerGradient:gradient,separators};
 "#)?);
         // With no external target, Paste can write only the isolated named pasteboard.
         *app.state::<AppState>().target.lock().unwrap() = None;
@@ -9360,23 +9382,14 @@ else invoke('records_details_toggle',{recordId:'kind-image-text'});
 return true;
 "#,
         )?;
-        // Returning to kind-image-text in the same clipboard session recalls its Translate view;
-        // exiting Translate view restores the default Image / Text detail preview.
-        wait_dom(
-            app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&!!pane.querySelector('[data-action="translate"] button')};"#,
-        )?;
-        evaluate_dom(
-            app,
-            r#"document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action="translate"] button').click();return true;"#,
-        )?;
+        // Indexed image opens directly into the default Image preview with Image / Text tabs and omits Translate until Text is chosen.
         let image_tabs_ready = wait_dom(
             app,
             r#"
 const pane=document.querySelector('.clipboard-detail');
 const preview=pane?.querySelector('.clipboard-image-preview');
 const tabs=[...(pane?.querySelectorAll('.clipboard-detail-mode button')??[])];
-return {ready:!!preview&&tabs.map(b=>b.dataset.tab).join(',')==='image,text'&&tabs[0]?.getAttribute('aria-pressed')==='true'&&!pane?.querySelector('[data-action=ocr]')&&!pane?.querySelector('[data-action=copy]'),tabs:tabs.map(b=>b.textContent)};
+return {ready:!!preview&&tabs.map(b=>b.dataset.tab).join(',')==='image,text'&&tabs[0]?.getAttribute('aria-pressed')==='true'&&!pane?.querySelector('[data-action=ocr]')&&!pane?.querySelector('[data-action=copy]')&&!pane?.querySelector('[data-action=translate]'),tabs:tabs.map(b=>b.textContent)};
 "#,
         )?;
         evaluate_view_dom(
@@ -10013,13 +10026,19 @@ return {ready:document.hasFocus()&&document.activeElement===search,focused:docum
             emit_state(app)
         })?;
         records_mode(app, "clipboard")?;
-        wait_records(
+        wait_dom(
             app,
             r#"
-const item=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent?.trim()==='Translate');
-if(item){item.click();return {ready:true};}
-const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-text"]');
-row?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:120}));
+const pane=document.querySelector('.clipboard-detail');
+const textTab=pane?.querySelector('.clipboard-detail-mode [data-tab=text]');
+if(!pane||!textTab)return {ready:false};
+if(textTab.getAttribute('aria-pressed')!=='true'){
+  if(pane.querySelector('[data-action="translate"]'))return {ready:false,unexpectedImageTranslate:true};
+  textTab.click();
+  return {ready:false};
+}
+const btn=pane.querySelector('[data-action="translate"] button:not(:disabled)');
+if(btn){btn.click();return {ready:true};}
 return {ready:false};
 "#,
         )?;

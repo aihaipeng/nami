@@ -8,11 +8,11 @@ import { HistoryIcon } from '../translation/HistoryIcon';
 import type { TextOpenTargetKind } from './openTarget';
 import type { ClipboardRecord } from './useClipboard';
 
-type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'translate' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
+type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
 type Item = RecordMenuItem & { action: Action };
 
-export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, canPaste, canTranslate, canOpenTarget, t, busy, deleteBusy = busy, onClose, onReturnFocus, onAction }: {
-  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; openTargetKind?: TextOpenTargetKind | null; canPaste: boolean; canTranslate: boolean; canOpenTarget: boolean; t: Translate; busy: boolean; deleteBusy?: boolean;
+export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, canPaste, canOpenTarget, t, deleteBusy = false, onClose, onReturnFocus, onAction }: {
+  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; openTargetKind?: TextOpenTargetKind | null; canPaste: boolean; canOpenTarget: boolean; t: Translate; deleteBusy?: boolean;
   onReturnFocus: () => void; onClose: () => void; onAction: (action: Action) => void;
 }) {
   const mac = snapshot.capabilities.platform === 'macos';
@@ -49,9 +49,6 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
     ],
     ...(record.hasFilePaths ? [[{ action: 'openTarget' as const, label: t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager'), icon: <FolderOpen aria-hidden="true" />, disabled: !canOpenTarget }]] : []),
     marks,
-    [
-      ...(canTranslate ? [{ action: 'translate' as const, label: t('translation'), description: t('clipboardTranslatePrivacy'), icon: <HistoryIcon name="languages" />, disabled: busy }] : []),
-    ],
     remove,
   ] : record.kind === 'files' ? [
     [paste, { action: 'pastePaths', label: t('clipboardPastePaths'), icon: pasteIcon, disabled: !canPaste }],
