@@ -37,7 +37,7 @@
 .clipboard-record-title, .clipboard-record-content { position: absolute; top: 0; left: 0; right: 0; min-width: 0; }
 .clipboard-record-title { display: block; white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 2px; font-size: 13px; line-height: normal; }
 .clipboard-record-content { display: block; }
-.clipboard-record-original { display: block; min-height: 0; overflow: hidden; }
+.clipboard-record-original { display: block; min-height: 0; max-height: 240px; overflow-y: auto; }
 .clipboard-record-body .history-preview, .clipboard-record-body .clipboard-image-preview { margin-top: 0; }
 .clipboard-record-body .history-preview { display: block; -webkit-line-clamp: unset; -webkit-box-orient: initial; overflow: visible; }
 .clipboard-record-body[data-expanded=true] .clipboard-record-title, .clipboard-record-body[data-expanded=false] .clipboard-record-content { visibility: hidden; pointer-events: none; }

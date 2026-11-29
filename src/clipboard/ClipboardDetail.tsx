@@ -74,6 +74,38 @@ function formatSize(bytes: number) {
   return bytes < 1024 * 1024 ? `${(bytes / 1024).toLocaleString('en', { maximumFractionDigits: 1 })} KB` : `${(bytes / (1024 * 1024)).toLocaleString('en', { maximumFractionDigits: 1 })} MB`;
 }
 
+function sameFileEntries(a: FileEntry[], b: FileEntry[]) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (x.path !== y.path || x.name !== y.name || x.exists !== y.exists || x.isDir !== y.isDir || x.isImage !== y.isImage || x.iconDataUrl !== y.iconDataUrl) return false;
+  }
+  return true;
+}
+
+function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
+  return a.id === b.id
+    && a.kind === b.kind
+    && a.title === b.title
+    && a.text === b.text
+    && a.date === b.date
+    && a.isFavorite === b.isFavorite
+    && a.isPinned === b.isPinned
+    && a.ocrText === b.ocrText
+    && a.imageIndexStatus === b.imageIndexStatus
+    && a.richTextFormat === b.richTextFormat
+    && a.richTextHtml === b.richTextHtml
+    && a.openTargetKind === b.openTargetKind
+    && a.characterCount === b.characterCount
+    && a.size === b.size
+    && a.width === b.width
+    && a.height === b.height
+    && a.sourceApp?.name === b.sourceApp?.name
+    && a.sourceApp?.iconDataUrl === b.sourceApp?.iconDataUrl
+    && sameFileEntries(a.files, b.files);
+}
+
 export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const id = snapshot.window.clipboardDetailId;
   const active = snapshot.window.clipboardVisible && snapshot.window.clipboardDetailVisible;
@@ -102,10 +134,36 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const returnFocusAction = useRef<'note' | 'delete' | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const pinned = useRef<HTMLDivElement>(null);
+  const detailCacheRef = useRef(new Map<string, ClipboardDetailData>());
+  const paletteCacheRef = useRef(new Map<string, string[]>());
+  const paletteTimerRef = useRef<number | null>(null);
+  const cachePut = (record: ClipboardDetailData) => {
+    const cache = detailCacheRef.current;
+    cache.delete(record.id);
+    cache.set(record.id, record);
+    if (cache.size > 32) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  };
   useEffect(() => {
     setEditing(null);
-    if (!active) returnFocusAction.current = null;
+    if (!active) {
+      returnFocusAction.current = null;
+      detailCacheRef.current.clear();
+      paletteCacheRef.current.clear();
+    }
   }, [active, snapshot.window.recordsSession]);
+  useEffect(() => {
+    detailCacheRef.current.clear();
+    paletteCacheRef.current.clear();
+  }, [snapshot.window.recordsSession]);
+  useEffect(() => () => {
+    if (paletteTimerRef.current !== null) {
+      window.clearTimeout(paletteTimerRef.current);
+      paletteTimerRef.current = null;
+    }
+  }, []);
   useLayoutEffect(() => {
     if (editing !== null || confirmDelete || snapshot.window.recordsEditorOpen || !returnFocusAction.current) return;
     const actionType = returnFocusAction.current;
@@ -130,7 +188,10 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     let disposed = false;
     subFailed.current = false;
     const subscription = listen('clipboard_changed', () => {
-      if (!disposed) void loadDetailRef.current?.(true);
+      if (!disposed) {
+        detailCacheRef.current.clear();
+        void loadDetailRef.current?.(true);
+      }
     });
     changedListenerReady.current = subscription.then(() => undefined, (error) => {
       if (!disposed) subFailed.current = true;
@@ -143,9 +204,14 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     };
   }, [active, native, subAttempt]);
   useEffect(() => {
-    ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setShowQr(Boolean(snapshot.window.clipboardDetailQr)); setQrCodes([]); setImagePalette([]); setOpenTargetKind(null);
+    ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null;
+    if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
+    setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setShowQr(Boolean(snapshot.window.clipboardDetailQr)); setQrCodes([]); setOpenTargetKind(null);
     list.current?.scrollTo(0, 0);
-    if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); return; }
+    if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
+    const cachedPalette = paletteCacheRef.current.get(id);
+    setImagePalette(cachedPalette ?? []);
+    if (cachedPalette) paletteRecord.current = id;
     let disposed = false;
     let request = 0;
     const load = async (silent = false) => {
@@ -157,21 +223,41 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       }
       try {
         const value = await invoke<ClipboardDetailData>('clipboard_record_detail', { recordId: id });
-        if (!disposed && current === request) { setDetail(value); setFailed(null); }
+        if (!disposed && current === request) {
+          cachePut(value);
+          setDetail((prev) => {
+            if (prev && sameDetail(prev, value)) return prev;
+            if (prev && (prev.kind !== value.kind || prev.size !== value.size)) {
+              paletteCacheRef.current.delete(value.id);
+              paletteRecord.current = null;
+            }
+            return value;
+          });
+          setFailed(null);
+        }
       } catch (error) {
         if (!disposed && current === request) {
+          detailCacheRef.current.delete(id);
           setDetail(null);
           setFailed((error instanceof Error ? error.message : error) === 'not_found' ? 'unavailable' : 'retry');
         }
       } finally { if (!disposed && current === request) setLoading(false); }
     };
     loadDetailRef.current = load;
-    setLoading(true);
+    const cached = attempt === 0 && !subFailed.current ? detailCacheRef.current.get(id) : undefined;
     const ready = changedListenerReady.current ?? Promise.resolve();
-    void ready.then(() => load(false)).catch(() => { if (!disposed) { setDetail(null); setFailed('retry'); setLoading(false); } });
+    if (cached) {
+      setDetail(cached);
+      setLoading(false);
+      void ready.then(() => load(true)).catch(() => {});
+    } else {
+      setLoading(true);
+      void ready.then(() => load(false)).catch(() => { if (!disposed) { setDetail(null); setFailed('retry'); setLoading(false); } });
+    }
     return () => { disposed = true; if (loadDetailRef.current === load) loadDetailRef.current = null; ++operation.current; };
   }, [id, active, native, snapshot.window.recordsSession, attempt]);
-  const shown = active && detail && !failed ? detail : null;
+  const cachedForId = active && native && id && attempt === 0 && !subFailed.current ? detailCacheRef.current.get(id) ?? null : null;
+  const shown = active && !failed ? (detail?.id === id ? detail : cachedForId ?? detail) : null;
   const current = shown?.id === id ? shown : null;
   const singleImage = shown?.kind === 'image' || shown?.kind === 'files' && isSingleImage(shown.files);
   const canTranslate = shown?.kind === 'text' ? !!shown.text.trim() : shown?.kind === 'image' && snapshot.capabilities.imageOcr && shown.imageIndexStatus !== 'empty' && !recognizedEmpty;
@@ -550,7 +636,24 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
                   onImageLoad={(img) => {
                     if (paletteRecord.current === current.id) return;
                     paletteRecord.current = current.id;
-                    setImagePalette(extractImagePalette(img));
+                    const cached = paletteCacheRef.current.get(current.id);
+                    if (cached) {
+                      setImagePalette(cached);
+                      return;
+                    }
+                    const targetRecordId = current.id;
+                    if (paletteTimerRef.current !== null) window.clearTimeout(paletteTimerRef.current);
+                    paletteTimerRef.current = window.setTimeout(() => {
+                      paletteTimerRef.current = null;
+                      if (paletteRecord.current !== targetRecordId) return;
+                      const colors = extractImagePalette(img);
+                      if (paletteCacheRef.current.size >= 32) {
+                        const oldest = paletteCacheRef.current.keys().next().value;
+                        if (oldest !== undefined) paletteCacheRef.current.delete(oldest);
+                      }
+                      paletteCacheRef.current.set(targetRecordId, colors);
+                      setImagePalette(colors);
+                    }, 0);
                   }}
                 />
                 <ClipboardImagePalette colors={imagePalette} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
@@ -564,17 +667,22 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
                 revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
         </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" data-tooltip={t('retry')} onClick={() => { if (subFailed.current) setSubAttempt((value) => value + 1); setAttempt((value) => value + 1); }}>{t('retry')}</button>}</div> : null}
       </HistoryList>
-      {current && <footer className="clipboard-detail-metadata">
+      {current ? <footer className="clipboard-detail-metadata">
         <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
         {!ocrActive && current.width != null && current.height != null && <div><span>{t('clipboardDetailDimensions')}</span><span>{current.width} × {current.height}</span></div>}
         {!ocrActive && current.size != null && <div><span>{t('clipboardDetailSize')}</span><span>{formatSize(current.size)}</span></div>}
         {(current.kind === 'text' || ocrActive) && <div><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : ocrText ? Array.from(ocrText).length : null)?.toLocaleString('en')}</span></div>}
         {current.kind === 'text' && current.richTextFormat && <div><span>{t('clipboardDetailFormat')}</span><span>{richFormatLabel(current.richTextFormat, t)}</span></div>}
-      </footer>}
+      </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /></footer> : null}
     </>}
     {editing && <ClipboardEditor recordId={editing.id} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => {
       if (saved.kind === 'text') translationSession.invalidateIfTextChanged(editing.id, saved.text);
-      setDetail((value) => value && value.id === editing.id ? { ...value, title: saved.title, ...(saved.kind === 'text' ? { text: saved.text, characterCount: Array.from(saved.text).length } : {}) } : value);
+      setDetail((value) => {
+        if (!value || value.id !== editing.id) return value;
+        const next = { ...value, title: saved.title, ...(saved.kind === 'text' ? { text: saved.text, characterCount: Array.from(saved.text).length } : {}) };
+        cachePut(next);
+        return next;
+      });
     }} onReturnFocus={() => { returnFocusAction.current = 'note'; }} />}
     {confirmDelete && current && <ClipboardDeleteConfirm t={t} native={native} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} description={markedDeleteDescription(t, current)} onCancel={() => { returnFocusAction.current = 'delete'; setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
     <ActionTooltipHost />

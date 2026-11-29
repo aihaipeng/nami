@@ -2276,3 +2276,25 @@ it('reuses a single clipboard_changed subscription across detail switches and sk
   expect(bridge.listeners.get('clipboard_changed')?.size ?? 0).toBe(listenersAfterFirst);
   expect(calls('clipboard_open_target')).toHaveLength(0);
 });
+
+it('serves revisited detail records immediately from session LRU cache without blanking the body', async () => {
+  records = [
+    { ...first(), id: 'first', text: 'First detail content', openTargetKind: null },
+    { ...first(), id: 'second', text: 'Second detail content', openTargetKind: null },
+  ];
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('First detail content'));
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Second detail content'));
+
+  let resolveRevalidate: ((value: ClipboardDetailData) => void) | null = null;
+  fetchDetail = () => new Promise((resolve) => { resolveRevalidate = resolve; });
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+  // Cached record renders immediately with zero blank flicker even while background revalidation is in flight.
+  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('First detail content');
+  expect(pane().getAttribute('aria-busy')).toBe('false');
+  await act(async () => { resolveRevalidate?.(structuredClone(records[0])); });
+  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('First detail content');
+});

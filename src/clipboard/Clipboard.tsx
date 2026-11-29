@@ -22,7 +22,7 @@ import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyA
 import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
-import { ClipboardMedia } from './ClipboardMedia';
+import { clearMediaSessionCache, ClipboardMedia } from './ClipboardMedia';
 import { ClipboardNotePreview } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
@@ -381,11 +381,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     return () => window.removeEventListener('scroll', dismiss, true);
   }, []);
   useEffect(() => {
+    clearMediaSessionCache();
     ++operation.current;
     ++processingRevision.current;
     pendingCategoryFocus.current = null;
     setKindFilter(null); setProcessing(null); setPastingOcr(false);
     setEditing(null); setMenu(null); setPendingDelete(null); setRevealed(null); setSession((value) => value + 1);
+    return () => { clearMediaSessionCache(); };
   }, [snapshot.window.recordsSession]);
   useEffect(() => { if (!active) { ++operation.current; ++processingRevision.current; pendingCategoryFocus.current = null; setEditing(null); setMenu(null); setPendingDelete(null); setRevealed(null); setProcessing(null); setPastingOcr(false); setSession((value) => value + 1); } }, [active]);
   useRecordsOpenFocus(search, active, snapshot.window.clipboardVisible, snapshot.window.recordsFocus, snapshot.clipboardControls.recordsOpenFocus === 'list',
@@ -873,7 +875,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const rowHandlersRef = useRef<ClipboardRowHandlers>(null!);
   rowHandlersRef.current = {
     onFocusRow: (id) => { setSelected(id); previewRecord(id); },
-    onMouseEnterRow: (record) => { if (record.title) setRevealed(record.id); },
+    onMouseEnterRow: (record) => {
+      if (record.title && active && !editorBlocked && !menuOpen && !pendingDelete && clipboard.displayReady && visibleIds.has(record.id)) {
+        setRevealed(record.id);
+      }
+    },
     onPointerEnterRow: pointerEnteredRow,
     onMouseDownRow: (id) => { cancelHoverPreview(); suppressedHoverRow.current = id; },
     onMouseMoveRow: (event, record) => {
@@ -913,7 +919,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       event.preventDefault();
       void dragRecord(id);
     },
-    onClickRow: (id) => { previewRecord(id, true); void useRecord(id, 'activate'); },
+    onClickRow: (id) => {
+      if (snapshot.window.clipboardPinned) previewRecord(id, true);
+      void useRecord(id, 'activate');
+    },
     onProcessRow: (id, action) => processRecord(id, action),
     onNoteRow: (id) => setEditing({ id }),
     onUpdateRow: (record, action) => updateRecord(record, action),
@@ -930,7 +939,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, [quickPaste, clipboard.displayReady, clipboard.error, quickPasteCandidates]);
   const targetId = (menuOpen ? menu?.id : undefined) ?? (snapshot.window.clipboardDetailVisible
     ? (detailLocked ? (snapshot.window.clipboardDetailId ?? selected) : (selected && visibleIds.has(selected) ? selected : snapshot.window.clipboardDetailId))
-    : selected);
+    : (selected ?? (query.trim() ? keyboardId : null)));
   const draggableRows = native && snapshot.capabilities.clipboardDrag && !editorBlocked && !menuOpen;
   const showHintsNow = active && showQuickPasteHints && !menuOpen && !editorBlocked && !pendingDelete;
 

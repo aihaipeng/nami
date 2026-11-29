@@ -870,7 +870,7 @@ pub(crate) fn handle_uri_scheme_request(
                 max_pixels,
                 max_height,
             } => match load_image_preview(&app, record_id, max_pixels, max_height).await {
-                Ok(bytes) => png_response(bytes, "no-store"),
+                Ok(bytes) => png_response(bytes, "private, max-age=15"),
                 Err(code) => empty_response(match code.as_str() {
                     "invalid_argument" => 400,
                     "not_found" | "clipboard_image_missing" | "clipboard_file_missing" => 404,
