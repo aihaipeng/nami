@@ -132,7 +132,7 @@ describe('native view connection and feedback', () => {
     await emit('locale_changed', 'zh-CN');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('textbox', { name: '原文' })).toBeTruthy();
-    expect(document.querySelector('.translation-empty-label')?.textContent).toBe('暂无结果');
+    expect(document.querySelector('.translation-empty-label')?.textContent).toBe('输入要翻译的文本');
     expect(document.documentElement.lang).toBe('zh-CN');
   });
 

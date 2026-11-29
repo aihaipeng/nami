@@ -38,15 +38,51 @@ pub(crate) fn defer_navigation_with_target(
     Ok(true)
 }
 
-pub(crate) fn open_settings_window(app: &AppHandle) -> Result<(), String> {
-    if defer_navigation(app, "settings")? {
-        return Ok(());
+pub(crate) fn normalize_settings_page(page: Option<&str>) -> Option<String> {
+    match page {
+        Some(
+            value @ ("general" | "translation" | "clipboard" | "hotkey" | "storage" | "privacy"),
+        ) => Some(value.to_owned()),
+        _ => None,
     }
+}
+
+pub(crate) fn open_settings_window(app: &AppHandle) -> Result<(), String> {
+    open_settings_page(app, None)
+}
+
+pub(crate) fn open_settings_page(app: &AppHandle, page: Option<&str>) -> Result<(), String> {
+    let requested = normalize_settings_page(page);
     *app.state::<AppState>()
         .pending_settings_page
         .lock()
-        .unwrap() = None;
-    windows::show(app, "settings")
+        .unwrap() = requested.clone();
+    if defer_navigation(app, "settings")? {
+        return Ok(());
+    }
+    finish_open_settings_page(app, requested.as_deref())
+}
+
+pub(crate) fn finish_open_settings_page(app: &AppHandle, page: Option<&str>) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let already_open = !state.settings_destroying.load(Ordering::SeqCst)
+        && app
+            .get_window("settings")
+            .is_some_and(|window| window.is_visible().is_ok());
+    if already_open {
+        *state.pending_settings_page.lock().unwrap() = None;
+    } else {
+        *state.pending_settings_page.lock().unwrap() = page.map(str::to_owned);
+    }
+    windows::resume_navigation(app, "settings")?;
+    if already_open {
+        if let Some(page) = page {
+            if let Some(view) = app.get_webview("settings") {
+                let _ = view.emit("settings_page_requested", page);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn dismiss_records_window(app: &AppHandle, region: &str) -> Result<(), String> {
@@ -82,10 +118,11 @@ pub(crate) fn resolve_navigation(app: &AppHandle, proceed: bool) -> Result<(), S
     match action {
         Some("close:records") => dismiss_records_window(app, "translation"),
         Some("settings") => {
-            if state.pending_settings_page.lock().unwrap().as_deref() == Some("storage") {
+            let requested = state.pending_settings_page.lock().unwrap().clone();
+            if requested.as_deref() == Some("storage") {
                 crate::tray_menu::finish_open_storage_settings(app)
             } else {
-                windows::resume_navigation(app, "settings")
+                finish_open_settings_page(app, requested.as_deref())
             }
         }
         Some(target) => {
@@ -101,5 +138,28 @@ pub(crate) fn resolve_navigation(app: &AppHandle, proceed: bool) -> Result<(), S
             windows::resume_navigation(app, target)
         }
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_settings_page;
+
+    #[test]
+    fn normalizes_known_settings_pages_and_rejects_unknown_values() {
+        for valid in [
+            "general",
+            "translation",
+            "clipboard",
+            "hotkey",
+            "storage",
+            "privacy",
+        ] {
+            assert_eq!(normalize_settings_page(Some(valid)).as_deref(), Some(valid));
+        }
+        assert_eq!(normalize_settings_page(None), None);
+        assert_eq!(normalize_settings_page(Some("")), None);
+        assert_eq!(normalize_settings_page(Some("unknown")), None);
+        assert_eq!(normalize_settings_page(Some("PRIVACY")), None);
     }
 }

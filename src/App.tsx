@@ -199,6 +199,10 @@ export default function App() {
       });
       if (name === 'window_show') {
         const nextTarget = args?.target as WindowTarget;
+        if (nextTarget === 'settings') {
+          const requestedPage = typeof args?.page === 'string' ? args.page : undefined;
+          setSnapshot((value) => ({ ...value, initialSettingsPage: requestedPage }));
+        }
         setTarget(nextTarget);
         if (nextTarget === 'translation') setSnapshot((value) => {
           const next: WindowState = { ...value.window, standaloneTranslationVisible: true, clipboardVisible: false, clipboardDetailVisible: false, clipboardDetailTranslate: false, clipboardExtent: 0 };

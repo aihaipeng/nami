@@ -43,6 +43,47 @@ function prefersReducedMotion() {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+export function createOutsideInteractionSwallower() {
+  let cleanup: (() => void) | undefined;
+  const clear = () => {
+    cleanup?.();
+    cleanup = undefined;
+  };
+  const swallow = () => {
+    clear();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === 'click' || event.type === 'auxclick' || event.type === 'contextmenu') clear();
+    };
+    const onPointerUp = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(clear, 0);
+    };
+    const onNextPointerDown = () => { clear(); };
+    document.addEventListener('mousedown', stop, true);
+    document.addEventListener('click', stop, true);
+    document.addEventListener('auxclick', stop, true);
+    document.addEventListener('contextmenu', stop, true);
+    document.addEventListener('pointerup', onPointerUp, true);
+    document.addEventListener('pointercancel', onPointerUp, true);
+    document.addEventListener('pointerdown', onNextPointerDown, true);
+    timer = window.setTimeout(clear, 400);
+    cleanup = () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('mousedown', stop, true);
+      document.removeEventListener('click', stop, true);
+      document.removeEventListener('auxclick', stop, true);
+      document.removeEventListener('contextmenu', stop, true);
+      document.removeEventListener('pointerup', onPointerUp, true);
+      document.removeEventListener('pointercancel', onPointerUp, true);
+      document.removeEventListener('pointerdown', onNextPointerDown, true);
+    };
+  };
+  return { swallow, clear };
+}
+
 export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, closing, groups }: {
   panelRef: RefObject<HTMLDivElement | null>; label: string; scrollLabel: string; headerKeys?: readonly string[] | null; closing: boolean; groups: readonly ShortcutGroup[];
 }) {
@@ -108,6 +149,7 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
     aria-label={closing ? undefined : label}
     aria-hidden={closing || undefined}
     inert={closing || undefined}
+    tabIndex={closing ? undefined : -1}
     data-closing={closing ? 'true' : undefined}
   >
     <header className="history-shortcuts-header">
@@ -198,43 +240,14 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const previousFocus = useRef<HTMLElement | null>(null);
   const previousFilter = useRef<{ favoritesOnly: boolean; kind: ClipboardKind | null } | null>(null);
   const filterAnnounce = useRef(false);
-  const swallowCleanup = useRef<(() => void) | undefined>(undefined);
+  const outsideSwallower = useRef<ReturnType<typeof createOutsideInteractionSwallower> | null>(null);
+  if (!outsideSwallower.current) outsideSwallower.current = createOutsideInteractionSwallower();
   const recordCountText = total === 1 ? t('recordCountOne') : t('recordCountMany').replace('{count}', String(total));
   function clearOutsideSwallow() {
-    swallowCleanup.current?.();
-    swallowCleanup.current = undefined;
+    outsideSwallower.current?.clear();
   }
   function swallowOutsideInteraction() {
-    clearOutsideSwallow();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.type === 'click' || event.type === 'auxclick' || event.type === 'contextmenu') clearOutsideSwallow();
-    };
-    const onPointerUp = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(clearOutsideSwallow, 0);
-    };
-    const onNextPointerDown = () => { clearOutsideSwallow(); };
-    document.addEventListener('mousedown', stop, true);
-    document.addEventListener('click', stop, true);
-    document.addEventListener('auxclick', stop, true);
-    document.addEventListener('contextmenu', stop, true);
-    document.addEventListener('pointerup', onPointerUp, true);
-    document.addEventListener('pointercancel', onPointerUp, true);
-    document.addEventListener('pointerdown', onNextPointerDown, true);
-    timer = window.setTimeout(clearOutsideSwallow, 400);
-    swallowCleanup.current = () => {
-      window.clearTimeout(timer);
-      document.removeEventListener('mousedown', stop, true);
-      document.removeEventListener('click', stop, true);
-      document.removeEventListener('auxclick', stop, true);
-      document.removeEventListener('contextmenu', stop, true);
-      document.removeEventListener('pointerup', onPointerUp, true);
-      document.removeEventListener('pointercancel', onPointerUp, true);
-      document.removeEventListener('pointerdown', onNextPointerDown, true);
-    };
+    outsideSwallower.current?.swallow();
   }
   function openPopover() {
     clearOutsideSwallow();

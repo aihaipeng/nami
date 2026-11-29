@@ -165,14 +165,15 @@ pub async fn launch_at_login_set(
 }
 
 #[tauri::command]
-pub fn window_show(window: Webview, app: AppHandle, target: String) -> Result<(), String> {
+pub fn window_show(
+    window: Webview,
+    app: AppHandle,
+    target: String,
+    page: Option<String>,
+) -> Result<(), String> {
     authorize(&window, &["translation", "clipboard", "settings"])?;
     if target == "settings" {
-        *app.state::<AppState>()
-            .pending_settings_page
-            .lock()
-            .unwrap() = None;
-        return crate::records_runtime::open_settings_window(&app);
+        return crate::records_runtime::open_settings_page(&app, page.as_deref());
     }
     windows::show(&app, &target)
 }
