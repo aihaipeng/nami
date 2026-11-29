@@ -253,9 +253,9 @@
   :where(.history-panel:not(:has(.history-row:focus-within))) .history-row:hover time, .history-row:focus-within time { opacity: 0; }
   :where(.history-panel:not(:has(.history-row:focus-within))) .history-row:hover .history-languages, .history-row:focus-within .history-languages { margin-right: calc(var(--history-actions-width) - 36px); -webkit-mask-image: linear-gradient(to right, black calc(100% - 8px), transparent); mask-image: linear-gradient(to right, black calc(100% - 8px), transparent); }
   /* Clipboard action buttons follow the pointer. Leaving the records hides the last row even while it keeps keyboard focus. */
-  .clipboard-panel[data-pointer-outside] .history-row:not([data-translating=true], [data-ocr-active=true]):hover .history-row-actions, .clipboard-panel[data-pointer-outside] .history-row:not([data-translating=true], [data-ocr-active=true]):focus-within .history-row-actions { opacity: 0; visibility: hidden; transform: translateX(4px); }
-  .clipboard-panel[data-pointer-outside] .history-row:not([data-translating=true], [data-ocr-active=true]):hover time, .clipboard-panel[data-pointer-outside] .history-row:not([data-translating=true], [data-ocr-active=true]):focus-within time { opacity: 1; }
-  .clipboard-panel[data-pointer-outside] .history-row:not([data-translating=true], [data-ocr-active=true]):hover .history-languages, .clipboard-panel[data-pointer-outside] .history-row:not([data-translating=true], [data-ocr-active=true]):focus-within .history-languages { margin-right: 0; -webkit-mask-image: none; mask-image: none; transition: none; }
+  .clipboard-panel[data-pointer-outside] .history-row:hover .history-row-actions, .clipboard-panel[data-pointer-outside] .history-row:focus-within .history-row-actions { opacity: 0; visibility: hidden; transform: translateX(4px); }
+  .clipboard-panel[data-pointer-outside] .history-row:hover time, .clipboard-panel[data-pointer-outside] .history-row:focus-within time { opacity: 1; }
+  .clipboard-panel[data-pointer-outside] .history-row:hover .history-languages, .clipboard-panel[data-pointer-outside] .history-row:focus-within .history-languages { margin-right: 0; -webkit-mask-image: none; mask-image: none; transition: none; }
   .history-row-actions .icon-button, .history-row-actions .icon-button[aria-pressed=true] { background: transparent; color: var(--history-label); }
   .history-row-actions .icon-button.record-active, .history-row-actions .icon-button.record-active[aria-pressed=true] { background: hsl(var(--foreground) / .12); color: var(--history-label); }
   .history-row-actions .icon-button:disabled { opacity: .4; }
@@ -400,7 +400,7 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
   position: fixed;
   z-index: 90;
   width: max-content;
-  max-width: min(240px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
   padding: 5px 8px;
   border: 1px solid hsl(var(--foreground) / .14);
   border-radius: 7px;
@@ -413,11 +413,22 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
   font-size: 11px;
   font-weight: 500;
   line-height: 1.35;
+  white-space: nowrap;
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
-  overflow-wrap: anywhere;
   opacity: 0;
+}
+.action-tooltip[data-multiline=true] {
+  max-width: min(240px, calc(100vw - 16px));
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.action-tooltip-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .action-tooltip[data-ready=true] { opacity: 1; animation: action-tooltip-in 110ms ease-out; }
 .action-tooltip::after {

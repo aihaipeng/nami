@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
   return typeof value === 'object' && value !== null && 'then' in value && typeof (value as PromiseLike<T>).then === 'function';
@@ -26,6 +26,14 @@ export function useActionDone(resetKey?: string) {
     clearTimeout(timer.current);
   }, []);
 
+  const clear = useCallback((key?: string) => {
+    setDoneKey((value) => {
+      if (key !== undefined && value !== key) return value;
+      clearTimeout(timer.current);
+      return null;
+    });
+  }, []);
+
   function finish(key: string, current: number, result: boolean | void, animate: boolean) {
     if (current !== generation.current) return;
     if (animate && result !== false) {
@@ -34,9 +42,8 @@ export function useActionDone(resetKey?: string) {
       timer.current = setTimeout(() => {
         setDoneKey((value) => (value === key ? null : value));
       }, 1000);
-    } else if (!animate && doneKey === key) {
-      clearTimeout(timer.current);
-      setDoneKey(null);
+    } else if (!animate) {
+      clear(key);
     }
   }
 
@@ -64,5 +71,5 @@ export function useActionDone(resetKey?: string) {
     });
   }
 
-  return { doneKey, run };
+  return { doneKey, run, clear };
 }

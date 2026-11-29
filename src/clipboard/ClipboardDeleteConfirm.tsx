@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 import type { Translate } from '../shared/i18n';
 
@@ -30,8 +31,14 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
 
   useEffect(() => {
     if (!native) return;
+    let disposed = false;
     void invoke('records_editor_set', { dirty: false, open: true }).catch(() => {});
+    const escapeSubscription = listen('records_escape_requested', () => {
+      if (!disposed) cancelRef.current();
+    });
     return () => {
+      disposed = true;
+      void escapeSubscription.then((remove) => remove()).catch(() => {});
       void invoke('records_editor_set', { dirty: false, open: false }).catch(() => {});
     };
   }, [native]);

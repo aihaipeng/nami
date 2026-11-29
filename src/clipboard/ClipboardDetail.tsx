@@ -9,11 +9,13 @@ import { ActivityBeam } from '../shared/ActivityBeam';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { HistoryList } from '../shared/HistoryList';
 import { CLIPBOARD_DETAIL_ACTION_EVENT } from '../shared/clipboardRightKeys';
-import { matchesBinding } from '../shared/shortcuts';
+import { useClipboardEscape } from '../shared/clipboardEscape';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardEditor } from './ClipboardEditor';
 import { ImagePreview, isSingleImage, type FileEntry } from './ClipboardMedia';
 import { ClipboardRichText } from './ClipboardRichText';
+import { ClipboardDetailTranslate } from './ClipboardTranslatePane';
+import { useClipboardTranslationSession } from './translationSession';
 import {
   ClipboardColorCard,
   ClipboardCronCard,
@@ -40,6 +42,7 @@ import { prepareSmartImageForEnlarge } from './imageDataExport';
 import { packQrModules, type QrMatrix } from './qrEncoder';
 import { analyzeSmartDetail, canEncodeQr, normalizeQrPayload, type SmartImageData } from './smartDetail';
 import { resolveLanguage } from '../shared/i18n';
+import type { ClipboardResult } from '../shared/contracts';
 import type { ClipboardRecord } from './useClipboard';
 import './clipboard.css';
 
@@ -83,7 +86,7 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const [jsonMode, setJsonMode] = useState<JsonViewMode>('original');
   const [imageDataMode, setImageDataMode] = useState<ImageDataViewMode>('preview');
   const [imageDataDims, setImageDataDims] = useState<{ width: number; height: number } | null>(null);
-  const [showQr, setShowQr] = useState(false);
+  const [showQr, setShowQr] = useState(() => Boolean(snapshot.window.clipboardDetailQr));
   const [qrCodes, setQrCodes] = useState<string[]>([]);
   const [imagePalette, setImagePalette] = useState<string[]>([]);
   const [openTargetKind, setOpenTargetKind] = useState<'file' | 'link' | 'email' | null>(null);
@@ -111,7 +114,10 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     target?.focus({ preventScroll: true });
   });
   useEffect(() => {
-    ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setShowQr(false); setQrCodes([]); setImagePalette([]); setOpenTargetKind(null);
+    setShowQr(Boolean(snapshot.window.clipboardDetailQr));
+  }, [snapshot.window.clipboardDetailQr]);
+  useEffect(() => {
+    ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setJsonMode('original'); setImageDataMode('preview'); setImageDataDims(null); setShowQr(Boolean(snapshot.window.clipboardDetailQr)); setQrCodes([]); setImagePalette([]); setOpenTargetKind(null);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { setDetail(null); setLoading(false); return; }
     let disposed = false;
@@ -190,6 +196,16 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     try {
       await invoke('clipboard_text_copy', sourceRecordId ? { text, sourceRecordId } : { text });
       return operation.current === revision;
+    } catch {
+      return false;
+    }
+  }
+  async function pasteDerivedText(text: string, sourceRecordId?: string): Promise<boolean> {
+    if (!native || !current || !snapshot.capabilities.autoPaste || !snapshot.capabilities.clipboardWrite) return false;
+    const revision = operation.current;
+    try {
+      const result = await invoke<ClipboardResult>('clipboard_text_paste', sourceRecordId ? { text, sourceRecordId } : { text });
+      return operation.current === revision && result.status === 'dispatched';
     } catch {
       return false;
     }
@@ -307,6 +323,22 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       if (process && operation.current === revision) { processing.current = false; setBusy(false); }
     }
   }
+  async function exitDetailMode(): Promise<boolean> {
+    if (!id || processing.current) return false;
+    const revision = operation.current;
+    processing.current = true;
+    setBusy(true);
+    try {
+      await command('clipboard_detail_mode_exit');
+      return operation.current === revision;
+    } finally {
+      if (operation.current === revision) { processing.current = false; setBusy(false); }
+    }
+  }
+  function setQrActive(next: boolean) {
+    setShowQr(next);
+    void command('clipboard_detail_qr_set', { active: next });
+  }
   function requestDelete() {
     if (!current || loading || processing.current) return;
     if (current.isFavorite || current.isPinned) setConfirmDelete(true);
@@ -332,28 +364,51 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
     window.addEventListener(CLIPBOARD_DETAIL_ACTION_EVENT, listener);
     return () => window.removeEventListener(CLIPBOARD_DETAIL_ACTION_EVENT, listener);
   }, [active]);
-  useEffect(() => {
-    if (!active || editing !== null || snapshot.window.recordsEditorOpen || snapshot.window.clipboardTranslationVisible) return;
-    const dismiss = (event: KeyboardEvent) => {
-      if (confirmDelete || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (matchesBinding({ code: 'Escape', modifiers: [] }, event)) {
-        event.preventDefault();
-        if (event.repeat) return;
-        void command('window_hide', { region: 'clipboard' });
-      }
-    };
-    window.addEventListener('keydown', dismiss);
-    return () => window.removeEventListener('keydown', dismiss);
-  }, [active, confirmDelete, editing, snapshot.window.recordsEditorOpen, snapshot.window.clipboardTranslationVisible, command]);
+  useClipboardEscape({
+    active,
+    windowState: snapshot.window,
+    command,
+    localModalOpen: editing !== null || confirmDelete,
+    localQr: showQr,
+    onLocalDetailModeExit: () => { setShowQr(false); },
+  });
   const canCopyDerived = native && current !== null && snapshot.capabilities.clipboardWrite;
+  const canPasteDerived = native && current !== null && snapshot.capabilities.autoPaste && snapshot.capabilities.clipboardWrite;
+  const translateActive = Boolean(
+    active
+    && snapshot.window.clipboardDetailVisible
+    && snapshot.window.clipboardDetailTranslate
+    && id !== null,
+  );
+  const translationSession = useClipboardTranslationSession({
+    snapshot,
+    command,
+    native,
+    active,
+    translateActive,
+    recordId: id ?? null,
+    openNamiToTranslate: t('openNamiToTranslate'),
+    clipboardReadError: t('clipboardReadError'),
+  });
+  const translateBusy = Boolean(translateActive && translationSession.entry?.translating);
   const ocrActive = Boolean(
     active
     && snapshot.window.clipboardDetailVisible
     && snapshot.window.clipboardDetailOcr
+    && !translateActive
     && current?.kind === 'image'
     && snapshot.window.clipboardDetailId === current.id,
   );
   const ocrText = current?.kind === 'image' ? (current.ocrText ?? '') : '';
+  useEffect(() => {
+    if (translateActive) setShowQr(false);
+  }, [translateActive]);
+  useEffect(() => {
+    if (current?.kind === 'text') translationSession.invalidateIfTextChanged(current.id, current.text);
+  }, [current?.id, current?.kind, current?.text, translationSession.invalidateIfTextChanged]);
+  useEffect(() => {
+    if (showQr && current && !canShowQr) setQrActive(false);
+  }, [showQr, current, canShowQr]);
   useEffect(() => { list.current?.scrollTo(0, 0); }, [ocrActive]);
   const qrInteractive = native && current !== null && !loading;
   const language = resolveLanguage(snapshot.locale);
@@ -367,10 +422,10 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   } : undefined;
   const qrAction = canShowQr ? {
     active: showQr,
-    label: t(showQr ? 'clipboardQrHide' : 'clipboardQrGenerate'),
-    onClick: () => { setShowQr((value) => !value); return true; },
+    label: t('clipboardQrGenerate'),
+    onClick: () => { setQrActive(!showQr); return true; },
   } : undefined;
-  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete} className="history-panel clipboard-detail" data-qr-view={(showQr && canShowQr) || undefined} data-switching={!current || loading || undefined} aria-label="Clipboard details" aria-busy={loading} onMouseDownCapture={(event) => {
+  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete} className="history-panel clipboard-detail" data-qr-view={(!translateActive && showQr && canShowQr) || undefined} data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label="Clipboard details" aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
     const target = event.target;
     if (target instanceof Element
       && target.closest('button:not([aria-haspopup=dialog])')
@@ -381,94 +436,112 @@ export function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
       }
     }
   }}>
-    <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || (ocrActive && !ocrText))} />
-    <header className="clipboard-detail-toolbar" data-tauri-drag-region>
-      {hasRichPreview && <div className="clipboard-detail-mode" role="group" aria-label={t('clipboardRichPreviewMode')} data-tauri-drag-region="false">
-        <button type="button" aria-pressed={!showQr && showingRich} data-tooltip={t('clipboardRichView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('rich'); setShowQr(false); }}>{t('clipboardRichView')}</button>
-        <button type="button" aria-pressed={!showQr && !showingRich} data-tooltip={t('clipboardPlainView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('plain'); setShowQr(false); }}>{t('clipboardPlainView')}</button>
-      </div>}
-      {shown && <RecordActions recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} deleteLabel={t('deleteClipboard')}
-        tooltipSide="bottom" onOpenTarget={openTargetAction} onCopy={ocrActive && ocrText && canCopyDerived ? () => copyDerivedText(ocrText, current.id) : undefined} onQrCode={qrAction}
-        translateActive={snapshot.window.clipboardTranslationVisible && snapshot.window.clipboardTranslationRecordId === shown.id}
-        ocrActive={ocrActive}
-        onTranslate={canTranslate ? () => action('translate') : undefined} onOcr={canOcr ? () => action('ocr') : undefined}
-        onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } return action(type); }} busy={busy} retainDelete />}
-    </header>
-    <HistoryList scrollOnly active={active} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
-      {current ? <div className="clipboard-detail-content" key={current.id}>
-        {current.kind === 'text'
-          ? (showQr && canShowQr
-            ? <ClipboardQrPreview
-              text={qrPayload}
-              recordId={current.id}
-              canCopy={qrInteractive && snapshot.capabilities.clipboardWrite}
-              canSave={qrInteractive && snapshot.capabilities.localBackup}
-              canEnlarge={qrInteractive && snapshot.capabilities.nativeChrome}
-              onCopyImage={copyQrImage}
-              onSaveImage={saveQrImage}
-              onEnlarge={enlargeQrImage}
-              t={t}
-            />
-            : showingRich && current.richTextHtml
-              ? <ClipboardRichText html={current.richTextHtml} />
-              : <>
-                {smart?.kind === 'json' && <ClipboardJsonBar mode={jsonMode} onModeChange={setJsonMode} t={t} />}
-                {smart?.kind === 'imageData' && <ClipboardImageDataBar imageData={smart} mode={imageDataMode} onModeChange={setImageDataMode} dimensions={imageDataDims} t={t} />}
-                {smart?.kind === 'imageData' && imageDataMode === 'preview'
-                  ? <ClipboardImageDataPreview
-                    imageData={smart}
-                    canEnlarge={qrInteractive && snapshot.capabilities.nativeChrome}
-                    onEnlarge={(img) => enlargeSmartImage(smart, img)}
-                    onDimensions={setImageDataDims}
-                    t={t}
-                  />
-                  : <ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
-                {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
-                {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
-                {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
-                {smart?.kind === 'url' && <ClipboardUrlCard url={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
-                {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
-                {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
-                {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
-                {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
-                {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
-              </>)
-          : current.kind === 'image' && ocrActive
-            ? (ocrText ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div> : null)
-            : singleImage
-            ? <>
-              <ImagePreview
-                key={current.id}
+    {translateActive ? <ClipboardDetailTranslate
+      t={t}
+      snapshot={snapshot}
+      command={command}
+      native={native}
+      active={translateActive}
+      recordId={id ?? null}
+      busy={busy}
+      session={translationSession}
+      onExitTranslate={exitDetailMode}
+    /> : <>
+      <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || (ocrActive && !ocrText))} />
+      <header className="clipboard-detail-toolbar" data-tauri-drag-region>
+        {hasRichPreview && <div className="clipboard-detail-mode" role="group" aria-label={t('clipboardRichPreviewMode')} data-tauri-drag-region="false">
+          <button type="button" aria-pressed={!showQr && showingRich} data-tooltip={t('clipboardRichView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('rich'); setQrActive(false); }}>{t('clipboardRichView')}</button>
+          <button type="button" aria-pressed={!showQr && !showingRich} data-tooltip={t('clipboardPlainView')} data-tooltip-side="bottom" onClick={() => { setTextViewMode('plain'); setQrActive(false); }}>{t('clipboardPlainView')}</button>
+        </div>}
+        {shown && <RecordActions detailMode recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} deleteLabel={t('deleteClipboard')}
+          tooltipSide="bottom" onOpenTarget={openTargetAction}
+          onCopy={ocrActive && ocrText && canCopyDerived ? () => copyDerivedText(ocrText, current.id) : undefined}
+          onPaste={ocrActive && ocrText && canPasteDerived ? () => pasteDerivedText(ocrText, current.id) : undefined}
+          onQrCode={qrAction}
+          translateActive={false}
+          ocrActive={ocrActive}
+          onTranslate={canTranslate ? () => action('translate') : undefined} onOcr={canOcr ? () => (ocrActive ? exitDetailMode() : action('ocr')) : undefined}
+          onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } return action(type); }} busy={busy} retainDelete />}
+      </header>
+      <HistoryList scrollOnly active={active} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
+        {current ? <div className="clipboard-detail-content" key={current.id}>
+          {current.kind === 'text'
+            ? (showQr && canShowQr
+              ? <ClipboardQrPreview
+                text={qrPayload}
                 recordId={current.id}
-                native={native}
-                active={active}
-                enlargeLabel={t('clipboardImageEnlarge')}
-                onEnlarge={qrInteractive && snapshot.capabilities.nativeChrome ? () => enlargeRecordImage(current.id) : undefined}
-                onImageLoad={(img) => {
-                  if (paletteRecord.current === current.id) return;
-                  paletteRecord.current = current.id;
-                  setImagePalette(extractImagePalette(img));
-                }}
+                canCopy={qrInteractive && snapshot.capabilities.clipboardWrite}
+                canSave={qrInteractive && snapshot.capabilities.localBackup}
+                canEnlarge={qrInteractive && snapshot.capabilities.nativeChrome}
+                onCopyImage={copyQrImage}
+                onSaveImage={saveQrImage}
+                onEnlarge={enlargeQrImage}
+                t={t}
               />
-              <ClipboardImagePalette colors={imagePalette} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
-              {current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} t={t} />}
-              {current.files.length > 0 && <ClipboardFilesCard entries={current.files} compact canCopy={canCopyDerived} onCopy={copyDerivedText}
+              : showingRich && current.richTextHtml
+                ? <ClipboardRichText html={current.richTextHtml} />
+                : <>
+                  {smart?.kind === 'json' && <ClipboardJsonBar mode={jsonMode} onModeChange={setJsonMode} t={t} />}
+                  {smart?.kind === 'imageData' && <ClipboardImageDataBar imageData={smart} mode={imageDataMode} onModeChange={setImageDataMode} dimensions={imageDataDims} t={t} />}
+                  {smart?.kind === 'imageData' && imageDataMode === 'preview'
+                    ? <ClipboardImageDataPreview
+                      imageData={smart}
+                      canEnlarge={qrInteractive && snapshot.capabilities.nativeChrome}
+                      onEnlarge={(img) => enlargeSmartImage(smart, img)}
+                      onDimensions={setImageDataDims}
+                      t={t}
+                    />
+                    : <ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                  {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
+                  {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
+                  {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
+                  {smart?.kind === 'url' && <ClipboardUrlCard url={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+                  {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
+                  {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
+                  {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
+                  {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
+                  {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
+                </>)
+            : current.kind === 'image' && ocrActive
+              ? (ocrText ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div> : null)
+              : singleImage
+              ? <>
+                <ImagePreview
+                  key={current.id}
+                  recordId={current.id}
+                  native={native}
+                  active={active}
+                  enlargeLabel={t('clipboardImageEnlarge')}
+                  onEnlarge={qrInteractive && snapshot.capabilities.nativeChrome ? () => enlargeRecordImage(current.id) : undefined}
+                  onImageLoad={(img) => {
+                    if (paletteRecord.current === current.id) return;
+                    paletteRecord.current = current.id;
+                    setImagePalette(extractImagePalette(img));
+                  }}
+                />
+                <ClipboardImagePalette colors={imagePalette} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
+                {current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} t={t} />}
+                {current.files.length > 0 && <ClipboardFilesCard entries={current.files} compact canCopy={canCopyDerived} onCopy={copyDerivedText}
+                  onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
+                  revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
+              </>
+              : <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
                 onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
                 revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
-            </>
-            : <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
-              onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
-              revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
-      </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" data-tooltip={t('retry')} onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</div> : null}
-    </HistoryList>
-    {current && <footer className="clipboard-detail-metadata">
-      <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
-      {!ocrActive && current.width != null && current.height != null && <div><span>{t('clipboardDetailDimensions')}</span><span>{current.width} × {current.height}</span></div>}
-      {!ocrActive && current.size != null && <div><span>{t('clipboardDetailSize')}</span><span>{formatSize(current.size)}</span></div>}
-      {(current.kind === 'text' || ocrActive) && <div><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : ocrText ? Array.from(ocrText).length : null)?.toLocaleString('en')}</span></div>}
-      {current.kind === 'text' && current.richTextFormat && <div><span>{t('clipboardDetailFormat')}</span><span>{richFormatLabel(current.richTextFormat, t)}</span></div>}
-    </footer>}
-    {editing && <ClipboardEditor recordId={editing.id} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => setDetail((value) => value && value.id === editing.id ? { ...value, title: saved.title, ...(saved.kind === 'text' ? { text: saved.text, characterCount: Array.from(saved.text).length } : {}) } : value)} onReturnFocus={() => { returnFocusAction.current = 'note'; }} />}
+        </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" data-tooltip={t('retry')} onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</div> : null}
+      </HistoryList>
+      {current && <footer className="clipboard-detail-metadata">
+        <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
+        {!ocrActive && current.width != null && current.height != null && <div><span>{t('clipboardDetailDimensions')}</span><span>{current.width} × {current.height}</span></div>}
+        {!ocrActive && current.size != null && <div><span>{t('clipboardDetailSize')}</span><span>{formatSize(current.size)}</span></div>}
+        {(current.kind === 'text' || ocrActive) && <div><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : ocrText ? Array.from(ocrText).length : null)?.toLocaleString('en')}</span></div>}
+        {current.kind === 'text' && current.richTextFormat && <div><span>{t('clipboardDetailFormat')}</span><span>{richFormatLabel(current.richTextFormat, t)}</span></div>}
+      </footer>}
+    </>}
+    {editing && <ClipboardEditor recordId={editing.id} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => {
+      if (saved.kind === 'text') translationSession.invalidateIfTextChanged(editing.id, saved.text);
+      setDetail((value) => value && value.id === editing.id ? { ...value, title: saved.title, ...(saved.kind === 'text' ? { text: saved.text, characterCount: Array.from(saved.text).length } : {}) } : value);
+    }} onReturnFocus={() => { returnFocusAction.current = 'note'; }} />}
     {confirmDelete && current && <ClipboardDeleteConfirm t={t} native={native} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} description={markedDeleteDescription(t, current)} onCancel={() => { returnFocusAction.current = 'delete'; setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
     <ActionTooltipHost />
   </section>;
