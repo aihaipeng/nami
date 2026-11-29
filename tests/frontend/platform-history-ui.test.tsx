@@ -2,7 +2,7 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { bridge, calls, mount, windowState } from './harness';
+import { bridge, calls, emit, mount, windowState } from './harness';
 import { defaultTranslationShortcuts } from '../../src/shared/shortcuts';
 
 function portable(platform: 'windows' | 'linux' = 'windows') {
@@ -104,5 +104,23 @@ describe('shared clipboard host and platform capabilities', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Request permission' })).toBeNull());
     expect(document.documentElement.dataset.nativeMaterial).toBe('false');
     expect(document.documentElement.dataset.nativeHistory).toBe('false');
+  });
+
+  it('completes tray Open Translation selection_ready handshake even when native selection capture is unavailable (T13)', async () => {
+    portable('windows');
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'selection_take') {
+        return Promise.resolve({ text: '', error: null, presentationId: 7 });
+      }
+      return baseInvoke(name, args);
+    });
+    await mount();
+    expect(calls('selection_take')).toHaveLength(0);
+
+    // Tray "Open Translation" emits selection_ready; frontend must take and acknowledge selection_present.
+    await emit('selection_ready', null);
+    await waitFor(() => expect(calls('selection_take')).toHaveLength(1));
+    await waitFor(() => expect(calls('selection_present').at(-1)?.[1]).toEqual({ presentationId: 7 }));
   });
 });

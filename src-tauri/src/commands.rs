@@ -1950,6 +1950,7 @@ pub(crate) async fn run_translation(
         let text_ref = &text;
         let source_ref = &source;
         let proxy_url_ref = &proxy_url;
+        let batch_deadline = tokio::time::Instant::now() + crate::translation::TRANSLATION_BUDGET;
         translate_with_google_fallback(&engine, source_ref, &missing, |run_engine, run_targets| {
             let run_engine = run_engine.to_string();
             let run_targets = run_targets.to_vec();
@@ -1963,13 +1964,14 @@ pub(crate) async fn run_translation(
                         return partial_translation_fixture(&run_engine, &text_owned, &run_targets)
                             .await;
                     }
-                    crate::translation::translate(
+                    crate::translation::translate_with_deadline(
                         &run_engine,
                         &text_owned,
                         &source_owned,
                         &run_targets,
                         &proxy_url_owned,
                         proxy_enabled,
+                        batch_deadline,
                     )
                     .await
                 };

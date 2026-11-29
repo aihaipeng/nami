@@ -163,10 +163,11 @@
   html:not([data-native-history=true]) .history-clip { transition: width .28s cubic-bezier(.33, 0, .67, 1); }
   .translation-panel { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; height: 100%; background: transparent; user-select: none; -webkit-user-select: none; }
   .source-bar { display: flex; align-items: center; gap: 0; padding: 8px 24px 0 14px; height: 40px; flex-shrink: 0; }
+  .translation-pin { margin-left: 6px; margin-right: -4px; }
   .icon-button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex: 0 0 24px; padding: 4px; border-radius: 7px; color: hsl(var(--muted-foreground)); }
   .icon-button[aria-pressed=true] { color: hsl(var(--foreground)); background: hsl(var(--foreground) / .1); }
   .history-trigger, .history-trigger:hover, .history-trigger:active, .history-trigger[aria-pressed=true] { background: transparent; }
-  .source-input { flex: 1; height: 32px; min-height: 32px; padding: 3px 0; margin-left: 10px; margin-right: 2px; border: 0; border-radius: 0; background: transparent; font-size: 18px; line-height: 26px; resize: none; overflow-x: auto; overflow-y: hidden; white-space: pre; scrollbar-width: none; user-select: text; -webkit-user-select: text; -webkit-mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); }
+  .source-input { flex: 1; height: 32px; min-height: 32px; padding: 3px 8px; margin-left: 6px; margin-right: 2px; border: 0; border-radius: 0; background: transparent; font-size: 18px; line-height: 26px; resize: none; overflow-x: auto; overflow-y: hidden; white-space: pre; scrollbar-width: none; user-select: text; -webkit-user-select: text; -webkit-mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); }
   .source-input::-webkit-scrollbar { display: none; }
   .source-bar > .language-picker { flex-shrink: 0; max-width: 360px; }
   /* Viewport anchors avoid parent reflow moving right-edge controls during native left resize. */

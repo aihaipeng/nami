@@ -3,8 +3,40 @@ use super::{
     CGEventSourceCreate, Target,
 };
 use objc2_foundation::{ns_string, NSString};
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+const AX_MANUAL_CACHE_TTL: Duration = Duration::from_secs(60);
+const AX_MANUAL_CACHE_MAX_ENTRIES: usize = 32;
+
+fn ax_manual_cache() -> &'static Mutex<HashMap<i32, Instant>> {
+    static CACHE: OnceLock<Mutex<HashMap<i32, Instant>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn ax_manual_recently_enabled(pid: i32, now: Instant) -> bool {
+    let mut cache = ax_manual_cache().lock().unwrap();
+    if let Some(&recorded) = cache.get(&pid) {
+        if now.duration_since(recorded) < AX_MANUAL_CACHE_TTL {
+            return true;
+        }
+        cache.remove(&pid);
+    }
+    false
+}
+
+fn record_ax_manual_enabled(pid: i32, now: Instant) {
+    let mut cache = ax_manual_cache().lock().unwrap();
+    cache.retain(|_, recorded| now.duration_since(*recorded) < AX_MANUAL_CACHE_TTL);
+    if cache.len() >= AX_MANUAL_CACHE_MAX_ENTRIES && !cache.contains_key(&pid) {
+        if let Some((&oldest_pid, _)) = cache.iter().min_by_key(|(_, ts)| *ts) {
+            cache.remove(&oldest_pid);
+        }
+    }
+    cache.insert(pid, now);
+}
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -169,12 +201,17 @@ pub fn selected_text(target: Option<Target>) -> Result<String, &'static str> {
 /// already woken, and `Unsupported` when the application does not expose the
 /// attribute or rejects the write.
 pub fn enable_selection_accessibility(target: Target) -> Result<ManualAccessibility, &'static str> {
+    let now = Instant::now();
+    if ax_manual_recently_enabled(target.pid, now) {
+        return Ok(ManualAccessibility::AlreadyEnabled);
+    }
     unsafe {
         let application = application_element(target)?;
         let attribute = ns_string!("AXManualAccessibility");
         if ax_attribute(application.0, attribute).is_some_and(|current| {
             CFGetTypeID(current.0) == CFBooleanGetTypeID() && current.0 == kCFBooleanTrue
         }) {
+            record_ax_manual_enabled(target.pid, now);
             return Ok(ManualAccessibility::AlreadyEnabled);
         }
         // A missing attribute is also attempted: some Chromium-family
@@ -185,6 +222,7 @@ pub fn enable_selection_accessibility(target: Target) -> Result<ManualAccessibil
             kCFBooleanTrue,
         ) == 0
         {
+            record_ax_manual_enabled(target.pid, now);
             Ok(ManualAccessibility::Enabled)
         } else {
             Ok(ManualAccessibility::Unsupported)
@@ -328,5 +366,20 @@ mod tests {
                 assert_eq!(super::copy_keycode(source), Some(expected), "{id}");
             }
         }
+    }
+
+    #[test]
+    fn ax_manual_accessibility_cache_remembers_recent_pids_and_expires_after_ttl() {
+        let base = std::time::Instant::now();
+        let pid = 990_001;
+        super::record_ax_manual_enabled(pid, base);
+        assert!(super::ax_manual_recently_enabled(
+            pid,
+            base + std::time::Duration::from_secs(10)
+        ));
+        assert!(!super::ax_manual_recently_enabled(
+            pid,
+            base + super::AX_MANUAL_CACHE_TTL + std::time::Duration::from_secs(1)
+        ));
     }
 }

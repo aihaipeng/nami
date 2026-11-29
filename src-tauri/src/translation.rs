@@ -4,11 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
 
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
-const TRANSLATION_BUDGET: Duration = Duration::from_secs(20);
+pub const TRANSLATION_BUDGET: Duration = Duration::from_secs(20);
+const CONTEXT_REFINEMENT_BUDGET: Duration = Duration::from_secs(4);
+const MAX_CACHED_CLIENTS: usize = 8;
 const TRANSLATION_TIMEOUT: &str = "The translation request timed out. Try again.";
 const TRANSLATION_RETRY_LIMIT: usize = 3;
 const TRANSLATION_RETRY_DELAY: Duration = Duration::from_millis(300);
@@ -629,7 +632,31 @@ pub fn configured_proxy(url: &str, enabled: bool) -> Result<Option<reqwest::Prox
         .map_err(|_| "Enter a valid HTTP or HTTPS proxy URL.".into())
 }
 
+type ClientCacheEntry = ((bool, String), Client);
+
+fn translation_client_cache() -> &'static Mutex<Vec<ClientCacheEntry>> {
+    static CACHE: OnceLock<Mutex<Vec<ClientCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, String> {
+    let key = (
+        proxy_enabled,
+        if proxy_enabled {
+            proxy_url.trim().to_string()
+        } else {
+            String::new()
+        },
+    );
+    {
+        let mut cache = translation_client_cache().lock().unwrap();
+        if let Some(pos) = cache.iter().position(|(cached_key, _)| *cached_key == key) {
+            let entry = cache.remove(pos);
+            let client = entry.1.clone();
+            cache.push(entry);
+            return Ok(client);
+        }
+    }
     let mut builder = Client::builder()
         .user_agent("Nami/0.1")
         .timeout(Duration::from_secs(8))
@@ -637,9 +664,21 @@ fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, St
     if let Some(proxy) = configured_proxy(proxy_url, proxy_enabled)? {
         builder = builder.proxy(proxy);
     }
-    builder
+    let client = builder
         .build()
-        .map_err(|_| "Unable to initialize the translation service.".into())
+        .map_err(|_| "Unable to initialize the translation service.".to_owned())?;
+    let mut cache = translation_client_cache().lock().unwrap();
+    if let Some(pos) = cache.iter().position(|(cached_key, _)| *cached_key == key) {
+        let entry = cache.remove(pos);
+        let existing = entry.1.clone();
+        cache.push(entry);
+        return Ok(existing);
+    }
+    if cache.len() >= MAX_CACHED_CLIENTS {
+        cache.remove(0);
+    }
+    cache.push((key, client.clone()));
+    Ok(client)
 }
 
 fn context_groups<'a>(
@@ -702,7 +741,27 @@ pub async fn translate(
     proxy_url: &str,
     proxy_enabled: bool,
 ) -> Result<TranslationResult, String> {
-    let deadline = Instant::now() + TRANSLATION_BUDGET;
+    translate_with_deadline(
+        engine,
+        input,
+        source,
+        targets,
+        proxy_url,
+        proxy_enabled,
+        Instant::now() + TRANSLATION_BUDGET,
+    )
+    .await
+}
+
+pub async fn translate_with_deadline(
+    engine: &str,
+    input: &str,
+    source: &str,
+    targets: &[String],
+    proxy_url: &str,
+    proxy_enabled: bool,
+    deadline: Instant,
+) -> Result<TranslationResult, String> {
     validate_text(input)?;
     validate_options(engine, source, targets)?;
     let mode = text::ProtectionMode::for_engine(engine);
@@ -811,12 +870,14 @@ async fn translate_target(
             .iter()
             .map(|(unit, _)| unit.prepared.as_str())
             .collect();
-        // Keep validated first-round results until the whole optional pass succeeds.
+        // Keep validated first-round results until the whole optional pass succeeds,
+        // and cap optional context refinement to a short soft budget so Pass 1 returns promptly.
+        let context_deadline = deadline.min(Instant::now() + CONTEXT_REFINEMENT_BUDGET);
         let mut replacements = Vec::with_capacity(groups.len());
         for batch in batches(&prepared) {
             let active: Vec<&str> = batch.iter().map(|index| prepared[*index]).collect();
             let Ok(contextual) =
-                with_translation_retries(deadline, TRANSLATION_RETRY_DELAY, || {
+                with_translation_retries(context_deadline, TRANSLATION_RETRY_DELAY, || {
                     fetch(client, engine, &active, source, target)
                 })
                 .await
@@ -1838,5 +1899,19 @@ mod tests {
             outputs[range.start] = unit.restore(&unit.prepared).unwrap();
         }
         assert_eq!(outputs.concat(), input);
+    }
+
+    #[test]
+    fn translation_client_caches_by_proxy_key_with_bounded_capacity() {
+        let _c1 = translation_client("", false).unwrap();
+        let _c2 = translation_client("http://127.0.0.1:8080", false).unwrap();
+        let _c3 = translation_client("http://127.0.0.1:8080", true).unwrap();
+        let _c4 = translation_client("http://127.0.0.1:8080", true).unwrap();
+        let cache = translation_client_cache().lock().unwrap();
+        assert!(cache.iter().any(|(key, _)| *key == (false, String::new())));
+        assert!(cache
+            .iter()
+            .any(|(key, _)| *key == (true, "http://127.0.0.1:8080".to_string())));
+        assert!(cache.len() <= MAX_CACHED_CLIENTS);
     }
 }

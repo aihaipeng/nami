@@ -27,6 +27,9 @@ pub enum ManualAccessibility {
     Unsupported,
 }
 
+pub fn resend_selection_copy(_: Option<Target>) -> Result<(), &'static str> {
+    Err(UNAVAILABLE)
+}
 pub fn begin_selection_copy(_: Option<Target>) -> Result<CopySnapshot, &'static str> {
     Err(UNAVAILABLE)
 }

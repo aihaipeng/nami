@@ -373,4 +373,61 @@ describe('language dropdown and menu keyboard behavior', () => {
     expect(screen.getByRole('button', { name: 'Primary language: English' })).toBeTruthy();
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
   });
+
+  it('keeps native chrome listener stable across hide/show (T8), guards source click edge drag (T11), and supports pin indicator, Cmd+K clear, and re-summon refocus (T12)', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => (
+      name === 'translation_chrome_update' ? Promise.resolve(true) : baseInvoke(name, args)
+    ));
+    await mount();
+    await waitFor(() => expect(document.querySelector('.translation-panel')?.getAttribute('data-native-chrome')).toBe('true'));
+
+    // T8: hiding and re-showing standalone translation keeps translation_chrome_action active without missing clicks,
+    // and ignores actions while hidden.
+    expect(bridge.listeners.get('translation_chrome_action')?.size).toBe(1);
+    await windowState({ standaloneTranslationVisible: false });
+    expect(bridge.listeners.get('translation_chrome_action')?.size).toBe(1);
+    await emit('translation_chrome_action', 'source');
+    expect(screen.queryByRole('dialog', { name: 'Source language' })).toBeNull();
+    await windowState({ standaloneTranslationVisible: true, standaloneFocus: 1 });
+    expect(bridge.listeners.get('translation_chrome_action')?.size).toBe(1);
+    await emit('translation_chrome_action', 'source');
+    expect(screen.getByRole('dialog', { name: 'Source language' })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Source language' }), { key: 'Escape' });
+
+    // T11: CSS .source-input pads horizontally by 8px to match its 8px horizontal fade mask,
+    // and pointerdown inside the left 24px edge without pointer movement does not hijack selection.
+    const styles = readFileSync('src/styles.css', 'utf8');
+    expect(styles).toMatch(/\.source-input\s*\{[^}]*padding:\s*3px\s+8px/);
+    const input = source();
+    fireEvent.change(input, { target: { value: 'Hello world sample' } });
+    input.setSelectionRange(5, 5);
+    fireEvent.pointerDown(input, { button: 0, detail: 1, clientX: 4, pointerId: 1 });
+    fireEvent.pointerUp(input, { button: 0, detail: 1, clientX: 4, pointerId: 1 });
+    expect(input.selectionStart).toBe(5);
+    expect(input.selectionEnd).toBe(5);
+
+    // T12: Pinning displays an accessible unpin button in the header and clicking it unpins.
+    expect(screen.queryByRole('button', { name: 'Unpin translation window' })).toBeNull();
+    await windowState({ translationPinned: true });
+    const pinBtn = screen.getByRole('button', { name: 'Unpin translation window' });
+    expect(pinBtn.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(pinBtn);
+    expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'translation', pinned: false });
+
+    // T12: Re-summoning while already visible with incremented standaloneFocus refocuses source input.
+    const primaryBtn = screen.getByRole('button', { name: 'Primary language: English' });
+    primaryBtn.focus();
+    expect(document.activeElement).toBe(primaryBtn);
+    await windowState({ standaloneTranslationVisible: true, standaloneFocus: 2 });
+    expect(document.activeElement).toBe(input);
+
+    // T12: Cmd+K clears draft and results and keeps focus in source input.
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1'));
+    fireEvent.keyDown(input, { key: 'k', code: 'KeyK', metaKey: true });
+    expect(input.value).toBe('');
+    expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('');
+    expect(document.activeElement).toBe(input);
+  });
 });
