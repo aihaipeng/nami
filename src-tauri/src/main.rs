@@ -517,8 +517,6 @@ fn main() {
             commands::clipboard_detail_mode_exit,
             commands::clipboard_detail_mode_forget,
             commands::clipboard_width_set,
-            commands::translation_chrome_update,
-            commands::translation_columns_set,
             commands::clipboard_record_use,
             commands::clipboard_query,
             commands::clipboard_record_detail,

@@ -41,8 +41,6 @@ fn main() {
             "clipboard_detail_mode_exit",
             "clipboard_detail_mode_forget",
             "clipboard_width_set",
-            "translation_chrome_update",
-            "translation_columns_set",
             "clipboard_record_use",
             "clipboard_query",
             "clipboard_record_detail",

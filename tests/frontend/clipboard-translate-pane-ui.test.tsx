@@ -342,10 +342,10 @@ describe('clipboard detail translate view', () => {
     fireEvent.click(within(listRow('first')).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
 
-    // Metadata shows Characters, active tab language, then Service with its icon
+    // Metadata shows Target/Source, Characters, then Service with its icon
     const metadata = translateView().querySelector<HTMLElement>('.clipboard-detail-metadata')!;
     const metadataLabels = () => Array.from(metadata.children, (row) => row.firstElementChild?.textContent);
-    expect(metadataLabels()).toEqual(['Characters', 'Primary', 'Service']);
+    expect(metadataLabels()).toEqual(['Target', 'Characters', 'Service']);
     expect(within(metadata).getByText('Microsoft Edge Translate')).toBeTruthy();
     expect(metadata.querySelector<HTMLImageElement>('img.history-origin')?.getAttribute('src')).toBeTruthy();
     expect(within(metadata).getByText('23')).toBeTruthy();
@@ -390,7 +390,7 @@ describe('clipboard detail translate view', () => {
     // Switch to Secondary -> switch Secondary language (reuseTargetIndex: 1)
     await user.click(secondaryTab());
     expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy();
-    expect(metadataLabels()).toEqual(['Characters', 'Secondary', 'Service']);
+    expect(metadataLabels()).toEqual(['Target', 'Characters', 'Service']);
     await user.click(within(translateView()).getByRole('button', { name: 'Secondary language: Chinese (Simplified)' }));
     await user.click(screen.getByRole('option', { name: 'French' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
@@ -407,6 +407,7 @@ describe('clipboard detail translate view', () => {
     await user.click(sourceTab());
     expect(translateView().querySelector('textarea')).toBeNull();
     expect(within(translateView()).getByText('Hello world')).toBeTruthy();
+    expect(metadataLabels()).toEqual(['Source', 'Characters', 'Service']);
     expect(within(metadata).getByText('11')).toBeTruthy();
     expect(within(metadata).getByText('Auto-Detect · English')).toBeTruthy();
 
@@ -427,15 +428,15 @@ describe('clipboard detail translate view', () => {
       scope: 'clipboard',
     });
 
-    // Disable secondary language -> Secondary tab disappears, order becomes Primary/Original, and falls back to Primary
+    // Secondary language cannot be disabled (no None option), and picking the primary language swaps them.
     await user.click(secondaryTab());
     await user.click(within(translateView()).getByRole('button', { name: 'Secondary language: French' }));
-    await user.click(screen.getByRole('option', { name: 'None' }));
-    await waitFor(() => expect(tabs.querySelector('[data-tab="secondary"]')).toBeNull());
-    expect(within(tabs).getAllByRole('button').map((button) => button.dataset.tab)).toEqual(['primary', 'source']);
-    expect(within(tabs).getAllByRole('button').map((button) => button.textContent)).toEqual(['Primary', 'Original']);
-    expect(primaryTab().getAttribute('aria-pressed')).toBe('true');
-    expect(primaryTab().dataset.tooltip).toBe('Japanese');
+    expect(screen.queryByRole('option', { name: 'None' })).toBeNull();
+    await user.click(screen.getByRole('option', { name: 'Japanese' }));
+    await waitFor(() => expect(calls('translation_run')).toHaveLength(5));
+    expect(within(tabs).getAllByRole('button').map((button) => button.dataset.tab)).toEqual(['primary', 'secondary', 'source']);
+    expect(primaryTab().dataset.tooltip).toBe('French');
+    expect(secondaryTab().dataset.tooltip).toBe('Japanese');
   });
 
   it('supports Copy and Paste buttons in translate view with disabled loading state, silent failure, tab reset, and keeps Return/⌘C/⌘1–2 behavior', async () => {

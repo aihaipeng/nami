@@ -148,6 +148,14 @@ pub struct Preferences {
     pub shortcuts: TranslationShortcuts,
 }
 
+fn fallback_secondary_language(primary: &str) -> &'static str {
+    if primary == "zh-CN" {
+        "en"
+    } else {
+        "zh-CN"
+    }
+}
+
 impl Preferences {
     pub fn defaults(primary: &str) -> Self {
         Self {
@@ -182,9 +190,13 @@ impl Preferences {
             }
         }
         if let Some(secondary) = read("translation_secondary") {
-            if secondary == "none" || known_language(&secondary, false) {
+            if known_language(&secondary, false) {
                 preferences.secondary_language = secondary;
             }
+        }
+        if preferences.secondary_language == preferences.primary_language {
+            preferences.secondary_language =
+                fallback_secondary_language(&preferences.primary_language).into();
         }
         let stored_proxy = read("translation_proxy_url").unwrap_or_default();
         let stored_proxy = stored_proxy.trim();
@@ -237,17 +249,40 @@ impl Preferences {
             }
             self.source_language = source;
         }
-        if let Some(primary) = patch.primary_language {
-            if !supports_language(&self.engine, &primary, false) {
-                return Err("invalid_argument".into());
+        match (patch.primary_language, patch.secondary_language) {
+            (Some(primary), Some(secondary)) => {
+                if primary == secondary
+                    || !supports_language(&self.engine, &primary, false)
+                    || !supports_language(&self.engine, &secondary, false)
+                {
+                    return Err("invalid_argument".into());
+                }
+                self.primary_language = primary;
+                self.secondary_language = secondary;
             }
-            self.primary_language = primary;
-        }
-        if let Some(secondary) = patch.secondary_language {
-            if secondary != "none" && !supports_language(&self.engine, &secondary, false) {
-                return Err("invalid_argument".into());
+            (Some(primary), None) => {
+                if !supports_language(&self.engine, &primary, false) {
+                    return Err("invalid_argument".into());
+                }
+                if primary == self.secondary_language {
+                    self.secondary_language =
+                        std::mem::replace(&mut self.primary_language, primary);
+                } else {
+                    self.primary_language = primary;
+                }
             }
-            self.secondary_language = secondary;
+            (None, Some(secondary)) => {
+                if !supports_language(&self.engine, &secondary, false) {
+                    return Err("invalid_argument".into());
+                }
+                if secondary == self.primary_language {
+                    self.primary_language =
+                        std::mem::replace(&mut self.secondary_language, secondary);
+                } else {
+                    self.secondary_language = secondary;
+                }
+            }
+            (None, None) => {}
         }
         if patch.proxy_url.is_some() || patch.proxy_enabled.is_some() {
             let url = patch
@@ -961,7 +996,9 @@ mod tests {
             |key| match key {
                 "translation_shortcuts" => Some(legacy.to_string()),
                 "translation_selection_enabled" => Some("false".into()),
-                "translation_disabled_shortcuts" => Some(r#"["actions","copyPrimary"]"#.into()),
+                "translation_disabled_shortcuts" => {
+                    Some(r#"["actions","copyPrimary","pin"]"#.into())
+                }
                 _ => None,
             },
             "meta",
@@ -973,7 +1010,7 @@ mod tests {
         assert_eq!(preferences.global_binding(OpenTranslation), None);
         assert_eq!(
             preferences.disabled_shortcuts,
-            [shortcuts::ShortcutAction::CopyPrimary, OpenTranslation]
+            [shortcuts::ShortcutAction::Pin, OpenTranslation]
         );
         assert_eq!(preferences.global_binding(Selection), None);
         preferences
@@ -1045,9 +1082,7 @@ mod tests {
     fn disabled_shortcuts_round_trip_without_changing_bindings() {
         let mut preferences = Preferences::defaults("meta");
         let bindings = preferences.shortcuts.clone();
-        preferences
-            .set_shortcut_enabled("translate", false)
-            .unwrap();
+        preferences.set_shortcut_enabled("pin", false).unwrap();
         preferences
             .set_shortcut_enabled("selection", false)
             .unwrap();
@@ -1064,12 +1099,72 @@ mod tests {
         assert_eq!(loaded, preferences);
         assert_eq!(
             loaded.disabled_shortcuts,
-            vec![shortcuts::ShortcutAction::Translate]
+            vec![shortcuts::ShortcutAction::Pin]
         );
         assert!(!loaded.selection_enabled);
-        loaded.set_shortcut_enabled("translate", true).unwrap();
+        loaded.set_shortcut_enabled("pin", true).unwrap();
         assert!(loaded.disabled_shortcuts.is_empty());
         assert_eq!(loaded.shortcuts, bindings);
+    }
+
+    #[test]
+    fn secondary_language_rejects_none_recovers_legacy_none_and_swaps_on_duplicate() {
+        let legacy_en = Preferences::from_store(
+            |key| match key {
+                "translation_primary" => Some("en".into()),
+                "translation_secondary" => Some("none".into()),
+                _ => None,
+            },
+            "meta",
+        );
+        assert_eq!(legacy_en.primary_language, "en");
+        assert_eq!(legacy_en.secondary_language, "zh-CN");
+
+        let legacy_zh = Preferences::from_store(
+            |key| match key {
+                "translation_primary" => Some("zh-CN".into()),
+                "translation_secondary" => Some("none".into()),
+                _ => None,
+            },
+            "meta",
+        );
+        assert_eq!(legacy_zh.primary_language, "zh-CN");
+        assert_eq!(legacy_zh.secondary_language, "en");
+
+        let mut prefs = Preferences::defaults("meta");
+        assert!(prefs
+            .apply(PreferencePatch {
+                secondary_language: Some("none".into()),
+                ..Default::default()
+            })
+            .is_err());
+
+        // Choosing primary == secondary swaps them automatically.
+        prefs
+            .apply(PreferencePatch {
+                primary_language: Some("zh-CN".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(prefs.primary_language, "zh-CN");
+        assert_eq!(prefs.secondary_language, "en");
+
+        prefs
+            .apply(PreferencePatch {
+                secondary_language: Some("zh-CN".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(prefs.primary_language, "en");
+        assert_eq!(prefs.secondary_language, "zh-CN");
+
+        assert!(prefs
+            .apply(PreferencePatch {
+                primary_language: Some("ja".into()),
+                secondary_language: Some("ja".into()),
+                ..Default::default()
+            })
+            .is_err());
     }
 
     #[test]
@@ -1158,11 +1253,12 @@ mod tests {
             })
             .is_err());
         assert_eq!(corrupt.engine, "google");
-        corrupt.set_shortcut("translate", None, None).unwrap();
-        assert_eq!(corrupt.shortcuts.translate, None);
+        assert!(corrupt.set_shortcut("translate", None, None).is_err());
+        corrupt.set_shortcut("focusSearch", None, None).unwrap();
+        assert_eq!(corrupt.shortcuts.focus_search, None);
         assert!(corrupt
             .set_shortcut(
-                "translate",
+                "focusSearch",
                 Some(crate::shortcuts::KeyBinding::new("KeyT", &["meta"])),
                 None,
             )

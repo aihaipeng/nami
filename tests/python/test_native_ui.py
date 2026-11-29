@@ -23,7 +23,7 @@ CASE_NAMES['clipboard-translate-shortcut'] = 'clipboard Command-T focus routing'
 CASE_NAMES['clipboard-shortcuts'] = 'clipboard shortcut smoke through macOS and WebView'
 CASE_NAMES['records-pinned'] = 'shared pinned boundary coverage'
 CASE_NAMES['records-pointer'] = 'record pointer and keyboard action strip'
-CASE_NAMES['translation-controls'] = 'real WK + native controls: anchors, long source, narrow menus and native action bridge'
+CASE_NAMES['translation-controls'] = 'real WK standalone master-detail: pure React header, 3-row list, swap, narrow menu and auto-translate validation'
 CASE_NAMES['apple-translate'] = 'Apple Translate through WKWebView IPC and the native framework'
 CASE_NAMES['translation-partial'] = 'translation partial columns and retry through WKWebView IPC'
 CASE_NAMES['clipboard-settings'] = 'clipboard settings: recording, shortcuts, storage and protected cleanup through real WebView IPC'
@@ -34,7 +34,7 @@ CASE_NAMES['clipboard-details'] = 'clipboard full details and hover navigation'
 CASE_NAMES['cross-app'] = 'cross-process selection and clipboard safety'
 SMOKE_CASES = (
     ('clipboard-shortcuts', True), ('clipboard-translate-shortcut', False), ('clipboard-menu-paste', False), ('selection-open', True),
-    # This case measures layout and native chrome, not visible presentation frames.
+    # This case measures standalone master-detail layout and DOM controls, not visible presentation frames.
     ('translation-controls', False), ('translation-partial', False), ('record-display-shortcuts', True),
     ('clipboard-settings', False), ('clipboard-kind-text', False), ('clipboard-translate', False), ('clipboard-image-index', False),
     ('unified-records', False),

@@ -35,13 +35,14 @@ def test_record_labels_share_the_theme_secondary_color():
 def test_translation_results_use_the_clipboard_detail_font():
     styles = (ROOT / 'src/styles.css').read_text()
     clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
+    translation = (ROOT / 'src/translation/Translation.tsx').read_text()
     family = "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif"
-    result = next(block for block in styles.split('}') if '.result-column {' in block)
-    detail = next(block for block in clipboard.split('}') if '.clipboard-detail-text {' in block)
-    records = next(block for block in styles.split('}') if '.history-panel {' in block)
-    assert 'font-size: 13px' in result and 'font-size: 13px' in detail
-    assert 'line-height: 1.5' in result and 'line-height: 1.5' in detail
-    assert f'font-family: {family}' in result
+    detail = next(block for block in clipboard.split('}') if block.lstrip().startswith('.clipboard-detail-text {'))
+    records = next(block for block in styles.split('}') if block.lstrip().startswith('.history-panel {'))
+    assert 'className="translation-detail history-panel"' in translation
+    assert 'className="clipboard-detail-text"' in translation
+    assert 'font-size: 13px' in detail
+    assert 'line-height: 1.5' in detail
     assert f'font-family: {family}' in records
 
 

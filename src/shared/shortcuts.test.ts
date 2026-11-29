@@ -9,19 +9,19 @@ describe('translation shortcuts', () => {
     expect(shortcutError('openTranslation', shortcuts.selection, shortcuts)).toBeNull();
     expect(shortcuts.selection).toEqual({ code: 'KeyT', modifiers: ['meta'] });
     expect(shortcuts.showShortcuts).toEqual({ code: 'KeyK', modifiers: ['meta'] });
-    expect(shortcuts.translate).toEqual({ code: 'Enter', modifiers: ['meta'] });
+    expect(shortcuts.focusSearch).toEqual({ code: 'KeyF', modifiers: ['meta'] });
     expect(shortcuts.pin).toEqual({ code: 'KeyP', modifiers: ['meta'] });
-    expect(defaultTranslationShortcuts('control').copyPrimary).toEqual({ code: 'Digit1', modifiers: ['control'] });
+    expect(defaultTranslationShortcuts('control').focusSearch).toEqual({ code: 'KeyF', modifiers: ['control'] });
   });
 
   it('matches a keyboard event and rejects reserved, clipboard, and duplicate bindings', () => {
-    expect(matchesBinding(shortcuts.translate, { key: 'Enter', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(true);
+    expect(matchesBinding(shortcuts.focusSearch, { key: 'f', code: 'KeyF', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(true);
     expect(matchesBinding(shortcuts.pin, { key: 'p', code: 'KeyP', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(true);
-    expect(shortcutError('translate', { code: 'KeyW', modifiers: ['meta'] }, shortcuts)).toBeNull();
-    expect(shortcutError('translate', { code: 'KeyZ', modifiers: ['meta', 'shift'] }, shortcuts)).toBeNull();
-    expect(shortcutError('copyPrimary', { code: 'Backquote', modifiers: ['control'] }, shortcuts)).toBe('shortcut_clipboard');
-    expect(shortcutError('pin', { code: 'Enter', modifiers: ['meta'] }, shortcuts)).toBe('shortcut_conflict:translate');
-    expect(shortcutError('translate', { code: 'KeyP', modifiers: ['shift'] }, shortcuts)).toBeNull();
-    expect(shortcutError('copyPrimary', null, shortcuts)).toBeNull();
+    expect(shortcutError('pin', { code: 'KeyW', modifiers: ['meta'] }, shortcuts)).toBeNull();
+    expect(shortcutError('pin', { code: 'KeyZ', modifiers: ['meta', 'shift'] }, shortcuts)).toBeNull();
+    expect(shortcutError('focusSearch', { code: 'Backquote', modifiers: ['control'] }, shortcuts)).toBe('shortcut_clipboard');
+    expect(shortcutError('pin', { code: 'KeyF', modifiers: ['meta'] }, shortcuts)).toBe('shortcut_conflict:focusSearch');
+    expect(shortcutError('pin', { code: 'KeyP', modifiers: ['shift'] }, shortcuts)).toBeNull();
+    expect(shortcutError('focusSearch', null, shortcuts)).toBeNull();
   });
 });

@@ -208,15 +208,16 @@ describe('clipboard type filters', () => {
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
 
     view.rerender(<HistoryFooter {...props} />);
-    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Navigate Records': '↑ / ↓', 'Open Translation': '⌘ T', 'Autofill Input': '⌘ T', Translate: '⌘ ↵', 'Copy Primary Translation': '⌘ 1' });
+    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Navigate Records': '↑ / ↓', 'Open Translation': '⌘ T', 'Autofill Input': '⌘ T' });
     expect(entries()).not.toHaveProperty('Switch Group');
     expect(entries()).not.toHaveProperty('Open Clipboard History');
     expect(entries()).not.toHaveProperty('Extract Text');
+    expect(entries()).not.toHaveProperty('Copy Primary Translation');
 
-    const preferences = { ...bridge.snapshot.translationPreferences, secondaryLanguage: 'none', disabledShortcuts: ['translate'] as const };
+    const preferences = { ...bridge.snapshot.translationPreferences, disabledShortcuts: ['openTranslation'] as const };
     view.rerender(<HistoryFooter {...props} snapshot={{ ...props.snapshot, translationPreferences: { ...preferences, disabledShortcuts: [...preferences.disabledShortcuts] } }} />);
-    expect(entries()).not.toHaveProperty('Translate');
-    expect(entries()).toHaveProperty('Copy Secondary Translation', '⌘ 2');
+    expect(entries()).not.toHaveProperty('Open Translation');
+    expect(entries()).toHaveProperty('Autofill Input', '⌘ T');
   });
 
   it('uses the shared auto-hiding overlay scrollbar for overflowing HotKey popovers in both clipboard and translation views', () => {
