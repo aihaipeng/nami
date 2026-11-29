@@ -522,16 +522,17 @@ export const messages = {
 } as const;
 
 export type MessageKey = keyof typeof messages;
-export type Translate = (key: MessageKey) => string;
+export type ResolvedLocale = 'zh-CN' | 'en';
+export type Translate = ((key: MessageKey) => string) & { readonly locale?: ResolvedLocale };
 
-export function resolveLanguage(locale: Locale, systemLanguage = navigator.language): 'zh-CN' | 'en' {
+export function resolveLanguage(locale: Locale, systemLanguage = navigator.language): ResolvedLocale {
   if (locale !== 'system') return locale;
   return /^(zh-CN|zh-SG|zh-Hans)(-|$)/i.test(systemLanguage) ? 'zh-CN' : 'en';
 }
 
-const translators: Record<'zh-CN' | 'en', Translate> = {
-  'zh-CN': (key) => messages[key][0],
-  en: (key) => messages[key][1],
+const translators: Record<ResolvedLocale, Translate> = {
+  'zh-CN': Object.assign((key: MessageKey) => messages[key][0], { locale: 'zh-CN' as const }),
+  en: Object.assign((key: MessageKey) => messages[key][1], { locale: 'en' as const }),
 };
 
 export function translator(locale: Locale): Translate {

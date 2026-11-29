@@ -489,4 +489,58 @@ describe('translation engine settings', () => {
     expect(within(dialog).getByRole('option', { name: 'Danish' })).toBeTruthy();
     expect(within(dialog).getByRole('option', { name: 'Chinese (Hong Kong)' })).toBeTruthy();
   });
+
+  it('localizes language pickers, bilingual search, result tags, and backend errors in Simplified Chinese', async () => {
+    const user = userEvent.setup();
+    bridge.snapshot.locale = 'zh-CN';
+    bridge.snapshot.translationPreferences.primaryLanguage = 'pt';
+    bridge.snapshot.translationPreferences.secondaryLanguage = 'en';
+    const settingsView = await mount('settings');
+    await user.click(screen.getByRole('button', { name: '翻译' }));
+
+    expect(screen.getByRole('button', { name: '源语言: 自动检测' })).toBeTruthy();
+    const primaryPicker = screen.getByRole('button', { name: '首选语言: 葡萄牙语（巴西）' });
+    expect(primaryPicker).toBeTruthy();
+    expect(screen.getByRole('button', { name: '次选语言: 英语' })).toBeTruthy();
+
+    // Searching by English name or Chinese alias finds localized options.
+    await user.click(primaryPicker);
+    const search = screen.getByRole('combobox', { name: '搜索语言或代码…' });
+    await user.type(search, 'japanese');
+    expect(screen.getByRole('option', { name: '日语' })).toBeTruthy();
+    await user.clear(search);
+    await user.type(search, '中文');
+    await user.click(screen.getByRole('option', { name: '简体中文' }));
+    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ primaryLanguage: 'zh-CN' });
+    settingsView.unmount();
+
+    // Standalone window shows localized result language tags, detected source, and localized backend error.
+    bridge.snapshot.capabilities.appleTranslation = true;
+    bridge.snapshot.translationEngine = 'apple';
+    bridge.snapshot.translationPreferences.engine = 'apple';
+    bridge.snapshot.translationPreferences.primaryLanguage = 'pt';
+    bridge.snapshot.translationPreferences.secondaryLanguage = 'en';
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name, args) => {
+      if (name === 'translation_run') {
+        return Promise.resolve({
+          partial: {
+            id: 'zh-err-1',
+            translations: ['', 'Hello world'],
+            sourceLanguage: 'zh-CN',
+            errors: ['Apple Translate language pack is not downloaded.', null],
+          },
+        });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('translation');
+    fireEvent.change(screen.getByRole('textbox', { name: '原文' }), { target: { value: '你好世界' } });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('尚未下载 Apple Translate 语言包。'), { timeout: 2000 });
+    expect(screen.getByRole('button', { name: '打开翻译语言设置' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '源语言: 简体中文' }).getAttribute('aria-description')).toBe('已检测: 简体中文');
+    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('葡萄牙语（巴西）');
+    expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('英语');
+  });
 });
