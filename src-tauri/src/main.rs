@@ -85,6 +85,7 @@ pub struct AppState {
     pending_settings_page: Mutex<Option<String>>,
     settings_closing: AtomicBool,
     settings_close_generation: AtomicU64,
+    settings_destroying: AtomicBool,
     settings_reopen_pending: AtomicBool,
     clipboard_recording_types: Mutex<RecordingTypes>,
     clipboard_shortcut: Mutex<ClipboardShortcut>,
@@ -184,6 +185,7 @@ impl Default for AppState {
             pending_settings_page: Mutex::new(None),
             settings_closing: AtomicBool::new(false),
             settings_close_generation: AtomicU64::new(0),
+            settings_destroying: AtomicBool::new(false),
             settings_reopen_pending: AtomicBool::new(false),
             clipboard_recording_types: Mutex::new(RecordingTypes::default()),
             clipboard_shortcut: Mutex::new(ClipboardShortcut {

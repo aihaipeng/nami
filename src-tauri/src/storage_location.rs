@@ -456,7 +456,11 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     };
 
     // 1. Retry any pending image deletions first.
-    let _ = clipboard_preferences::retry_image_deletions_locked(app, root.clone()).await;
+    let pending_unlinked =
+        clipboard_preferences::retry_image_deletions_detailed_locked(app, root.clone())
+            .await
+            .map(|outcome| outcome.unlinked)
+            .unwrap_or(0);
 
     // 2. Remove orphan stored images older than 60s and their stale thumbnails.
     let Ok(referenced) =
@@ -501,7 +505,7 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
         .cache_cleanup_revision
         .store(current_rev, Ordering::SeqCst);
 
-    if orphan_files > 0 || stale_files > 0 || removed_sources > 0 {
+    if pending_unlinked > 0 || orphan_files > 0 || stale_files > 0 || removed_sources > 0 {
         crate::tray_menu::refresh_disk_usage(app, 0);
     }
 }
