@@ -985,12 +985,19 @@ describe('clipboard detail translate view', () => {
     await mount('translation');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
-    // 1. Image row omits inline Translate button; entering Image Translate from context menu keeps list row stateless
-    //    and detail button turns directly into clean Back icon (no green checkmark or pressed highlight).
+    // 1. Image row and context menu omit Translate; expanding detail defaults to Image preview without Translate,
+    //    and switching to Text tab reveals Translate whose click turns directly into Back icon while keeping list row stateless.
     expect(within(listRow('first')).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(listRow('first')).queryByRole('button', { name: 'Extract text' })).toBeNull();
     fireEvent.contextMenu(listRow('first'));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Translate' }));
+    expect(screen.queryByRole('menuitem', { name: 'Translate' })).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape', code: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    await waitFor(() => expect(detailPane().querySelector('.clipboard-image-preview')).toBeTruthy());
+    expect(within(detailPane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+    fireEvent.click(detailPane().querySelector<HTMLButtonElement>('.clipboard-detail-mode [data-tab="text"]')!);
+    await waitFor(() => expect(within(detailPane()).getByText('Recognized banner text')).toBeTruthy());
+    fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(listRow('first').dataset.translating).toBeUndefined();
     const detailBackInTranslate = () => within(translateView()).getByRole('button', { name: 'Back' });
@@ -1003,15 +1010,13 @@ describe('clipboard detail translate view', () => {
     fireEvent.pointerLeave(listRow('first'), { relatedTarget: document.body });
     expect(document.querySelector('.clipboard-panel')?.hasAttribute('data-pointer-outside')).toBe(true);
 
-    // Exiting via Detail Back returns to default Image preview (since we entered from list/Image mode).
+    // Exiting via Detail Back returns directly to the Text tab we entered from.
     fireEvent.click(detailBackInTranslate());
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
-    expect(detailPane().querySelector('.clipboard-image-preview')).toBeTruthy();
-    expect(within(detailPane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+    expect(within(detailPane()).getByText('Recognized banner text')).toBeTruthy();
+    expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="text"]')?.getAttribute('aria-pressed')).toBe('true');
 
-    // 2. Switching image detail to Text tab reveals Translate; clicking it switches directly to Back icon with no green checkmark.
-    fireEvent.click(detailPane().querySelector<HTMLButtonElement>('.clipboard-detail-mode [data-tab="text"]')!);
-    await waitFor(() => expect(within(detailPane()).getByText('Recognized banner text')).toBeTruthy());
+    // 2. Re-entering Translate from the Text tab turns directly into Back icon with no green checkmark.
     fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(detailBackInTranslate().classList.contains('record-copied')).toBe(false);

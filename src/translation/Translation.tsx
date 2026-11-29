@@ -1529,7 +1529,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               items={engineItems}
               t={t}
               searchable={false}
-              menuWidth={232}
+              menuWidth={216}
               triggerTitle={t('switchTranslationEngine')}
               triggerClassName="translation-footer-engine"
               iconTrigger={<>

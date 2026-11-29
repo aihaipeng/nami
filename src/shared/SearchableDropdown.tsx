@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { FloatingPanel, restorePanelFocus } from './FloatingPanel';
 import { normalizeSearchText } from './languages';
@@ -11,8 +11,11 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
 }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(value);
+  const [scrollable, setScrollable] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
+  const scrollActiveIntoView = useRef(true);
   const id = useId();
   const options = items;
   const indexed = useMemo(() => open
@@ -33,11 +36,32 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
   const selected = valueLabel ?? options.find((option) => option.code === value)?.name ?? value;
 
   useEffect(() => {
-    if (!open) { setQuery(''); setActive(value); }
+    if (!open) {
+      setQuery('');
+      setActive(value);
+      setScrollable(false);
+      pointer.current = null;
+      scrollActiveIntoView.current = true;
+    }
   }, [open, value]);
   useEffect(() => {
+    if (!open || !scrollActiveIntoView.current) return;
     list.current?.querySelector<HTMLElement>('[data-active=true]')?.scrollIntoView({ block: 'nearest' });
   }, [active, open]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const element = list.current;
+    if (!element) return;
+    const update = () => {
+      const next = element.scrollHeight > element.clientHeight + 1;
+      setScrollable((prev) => (prev === next ? prev : next));
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [open, visible.length]);
 
   function choose(code: string) {
     onChange(code);
@@ -50,7 +74,9 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
       aria-hidden={hiddenTrigger || undefined} inert={hiddenTrigger} tabIndex={hiddenTrigger ? -1 : undefined}
       data-tooltip={showTooltip && !settings && !open ? (triggerTitle ?? description) : undefined}
       data-tooltip-side={showTooltip && !settings ? side : undefined}
-      aria-description={description} aria-haspopup="dialog" aria-expanded={open} onClick={() => onOpenChange(!open)}>
+      aria-description={description} aria-haspopup="dialog" aria-expanded={open}
+      onPointerDown={(event) => { pointer.current = { x: event.clientX, y: event.clientY }; }}
+      onClick={() => onOpenChange(!open)}>
       {iconTrigger ?? <><span>{selected}</span><ChevronDown aria-hidden="true" /></>}
     </button>
     {open && <FloatingPanel anchor={trigger} onClose={() => onOpenChange(false)} label={label} role="dialog" width={menuWidth} side={side} className={settings ? 'language-popover settings-popover' : 'language-popover'} dismissOnSettingsScroll={settings}>
@@ -63,23 +89,26 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
           const matches = term
             ? indexed.filter((entry) => entry.name.includes(term) || entry.code.includes(term) || (entry.searchText !== '' && entry.searchText.includes(term))).map((entry) => entry.option)
             : options;
+          scrollActiveIntoView.current = true;
           setActive(matches.find((option) => option.code === value)?.code ?? matches[0]?.code ?? '');
         }} onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey) return;
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
             const index = Math.max(0, Math.min(visible.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
+            scrollActiveIntoView.current = true;
             setActive(visible[index]?.code ?? '');
           } else if (event.key === 'Enter') {
             event.preventDefault();
             if (visible[current]) choose(visible[current].code);
           }
         }} /></label>}
-      <div ref={list} id={id} role="listbox" aria-label={label} className="language-options" onKeyDown={(event) => {
+      <div ref={list} id={id} role="listbox" aria-label={label} className="language-options" data-scrollable={scrollable || undefined} onKeyDown={(event) => {
         if (searchable || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
           const index = Math.max(0, Math.min(visible.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
+          scrollActiveIntoView.current = true;
           setActive(visible[index]?.code ?? '');
           event.currentTarget.querySelectorAll<HTMLButtonElement>('button')[index]?.focus();
         } else if (event.key === 'Enter' && visible[current]) {
@@ -89,6 +118,18 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
       }}>
         {visible.map((option, index) => <button key={option.code} id={`${id}-${index}`} type="button" role="option"
           aria-selected={value === option.code} data-active={active === option.code} tabIndex={-1}
+          onPointerMove={(event) => {
+            if (document.documentElement.dataset.windowMoving === 'true') return;
+            if (pointer.current && pointer.current.x === event.clientX && pointer.current.y === event.clientY) return;
+            pointer.current = { x: event.clientX, y: event.clientY };
+            if (active !== option.code) {
+              scrollActiveIntoView.current = false;
+              setActive(option.code);
+            }
+            if (!searchable && list.current?.contains(document.activeElement) && document.activeElement !== event.currentTarget) {
+              event.currentTarget.focus({ preventScroll: true });
+            }
+          }}
           onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option.code)}>
           {option.icon
             ? <span className="language-option-label"><ServiceMark icon={option.icon} monochrome={option.monochrome} className="language-option-icon" /><span>{option.name}</span></span>

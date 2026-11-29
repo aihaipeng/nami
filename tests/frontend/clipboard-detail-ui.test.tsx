@@ -1676,6 +1676,11 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('35');
   expect(calls('clipboard_record_process')).toHaveLength(0);
 
+  // Cmd+T remains a silent no-op for image records even on the Text tab; only the toolbar Translate button starts translation.
+  fireEvent.keyDown(pane(), { key: 't', code: 'KeyT', metaKey: true });
+  await emit('clipboard_translate_requested', null);
+  expect(calls('clipboard_record_process')).toHaveLength(0);
+
   // Click Copy in toolbar: copies text with sourceRecordId, shows green checkmark, keeps Text tab active.
   const copyBtn = within(pane()).getByRole('button', { name: 'Copy' });
   fireEvent.click(copyBtn);
