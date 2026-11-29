@@ -54,18 +54,6 @@ pub(crate) fn dismiss_records_window(app: &AppHandle, region: &str) -> Result<()
         return Ok(());
     }
     let state = app.state::<AppState>();
-    let close_side_translation = {
-        let regions = state.windows.lock().unwrap();
-        regions.clipboard_visible
-            && regions.clipboard_translation_visible
-            && !regions.records_editor_open
-    };
-    if close_side_translation {
-        state.image_text_operation.fetch_add(1, Ordering::SeqCst);
-        state.clipboard_side_translation.clear();
-        state.clipboard_translation.lock().unwrap().take();
-        return windows::close_clipboard_translation(app);
-    }
     state.image_text_operation.fetch_add(1, Ordering::SeqCst);
     state.operation.fetch_add(1, Ordering::SeqCst);
     windows::hide(app, region)

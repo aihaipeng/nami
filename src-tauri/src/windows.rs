@@ -1646,13 +1646,14 @@ pub fn open_clipboard_translation(app: &AppHandle, record_id: String) -> Result<
     apply_translation(app)
 }
 
+#[cfg(feature = "ui-tests")]
 pub fn close_clipboard_translation(app: &AppHandle) -> Result<(), String> {
     app.state::<AppState>()
         .windows
         .lock()
         .unwrap()
         .close_clipboard_translation();
-    apply_translation(app)
+    emit_state(app)
 }
 
 pub fn open_clipboard_ocr(app: &AppHandle, record_id: String) -> Result<(), String> {
@@ -1662,15 +1663,6 @@ pub fn open_clipboard_ocr(app: &AppHandle, record_id: String) -> Result<(), Stri
         .unwrap()
         .open_clipboard_ocr(record_id);
     apply_translation(app)
-}
-
-pub fn close_clipboard_ocr(app: &AppHandle) -> Result<(), String> {
-    app.state::<AppState>()
-        .windows
-        .lock()
-        .unwrap()
-        .close_clipboard_ocr();
-    emit_state(app)
 }
 
 pub fn show(app: &AppHandle, target: &str) -> Result<(), String> {
@@ -1747,8 +1739,7 @@ pub fn clipboard_workspace_focus(app: &AppHandle) -> Option<ClipboardFocusPane> 
     if !regions.clipboard_visible || regions.standalone_translation_visible {
         return None;
     }
-    let right_pane_visible =
-        regions.clipboard_detail_visible || regions.clipboard_translation_visible;
+    let right_pane_visible = regions.clipboard_detail_visible;
     drop(regions);
     let window = app.get_window("translation")?;
     let (Ok(native), Ok(stage)) = (window.ns_window(), translation_stage(&window)) else {
@@ -1934,13 +1925,12 @@ mod stage_layout_tests {
     fn clipboard_modes_hide_standalone_translation_chrome() {
         let mut state = WindowState::default();
         state.show_clipboard();
-        state.toggle_clipboard_details();
         state.open_clipboard_translation("rec-1".into());
         let attached =
             StageGeometry::explicit(&state, state.clipboard_width, state.right_target_width());
         assert!(!attached.standalone_translation);
         assert!(attached.clipboard_visible && attached.right_visible);
-        assert_eq!(attached.right_width, 920.0);
+        assert_eq!(attached.right_width, 480.0);
 
         state.summon_standalone_translation();
         let standalone = StageGeometry::explicit(&state, 0.0, state.right_target_width());
