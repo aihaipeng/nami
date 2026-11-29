@@ -9,6 +9,10 @@ import { readFileSync } from 'node:fs';
 const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
 const resultRow = (item: 'primary' | 'secondary' | 'source') => document.querySelector<HTMLButtonElement>(`.translation-result-row[data-item="${item}"]`)!;
 const detailPanel = () => document.querySelector<HTMLElement>('.translation-detail')!;
+const footerBar = () => document.querySelector<HTMLElement>('.translation-footer')!;
+const detailLangButton = () => footerBar().querySelector<HTMLButtonElement>('[data-action="language"] button')!;
+const engineButton = () => footerBar().querySelector<HTMLButtonElement>('.translation-footer-meta[data-action="engine"] button.translation-footer-engine')!;
+const shortcutsButton = () => footerBar().querySelector<HTMLButtonElement>('.history-shortcuts')!;
 
 async function triggerAutoTranslate(text: string) {
   fireEvent.change(source(), { target: { value: text } });
@@ -35,6 +39,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       // Blank open shows only the header and clean Raycast-style empty canvas below.
       const empty = document.querySelector<HTMLElement>('.translation-empty');
       expect(empty).toBeTruthy();
+      expect(empty?.dataset.state).toBe('empty');
       expect(empty?.getAttribute('data-tauri-drag-region')).toBe('true');
       expect(empty?.querySelector('.translation-empty-art')).toBeTruthy();
       expect(empty?.querySelector('.translation-empty-label')?.textContent).toBe('No Results');
@@ -42,41 +47,44 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(document.querySelectorAll('.translation-result-row')).toHaveLength(0);
       expect(document.querySelector('.translation-detail')).toBeNull();
 
-      // Typing before debounce finishes stays in the empty canvas without flashing blank split columns.
+      // Typing before debounce finishes shows icon + Translating… without flashing blank split columns or No Results.
       fireEvent.change(source(), { target: { value: 'Hello' } });
-      expect(document.querySelector('.translation-empty')).toBeTruthy();
+      expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('loading');
+      expect(document.querySelector('.translation-empty-art')).toBeTruthy();
+      expect(document.querySelector('.translation-empty-label')?.textContent).toBe('Translating…');
       expect(document.querySelector('.translation-body')).toBeNull();
 
-      // Completing auto-translate reveals the 3-row master-detail layout and 3-row metadata footer.
+      // Completing auto-translate reveals the pure-text master-detail layout and divider-free 28pt footer.
       await act(async () => { await vi.advanceTimersByTimeAsync(460); });
       expect(document.querySelector('.translation-empty')).toBeNull();
+      expect(detailPanel().querySelector('.translation-detail-toolbar')).toBeNull();
+      expect(detailPanel().querySelector('.clipboard-detail-metadata')).toBeNull();
       const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('.translation-result-row'));
       expect(rows.map((row) => row.dataset.item)).toEqual(['primary', 'secondary', 'source']);
       expect(rows[0].dataset.selected).toBe('true');
       expect(rows.map((row) => row.querySelector('.translation-result-lang')?.textContent)).toEqual(['English', 'Chinese (Simplified)', 'Original']);
 
-      const metadata = detailPanel().querySelector('.clipboard-detail-metadata')!;
-      const metadataLabels = () => Array.from(metadata.children, (row) => row.firstElementChild?.textContent);
-      expect(metadata.querySelectorAll(':scope > div')).toHaveLength(3);
-      expect(metadataLabels()).toEqual(['Target', 'Characters', 'Service']);
-      expect(within(metadata as HTMLElement).getByText('English')).toBeTruthy();
-      expect(within(metadata as HTMLElement).getByText('23')).toBeTruthy();
-      expect(within(metadata as HTMLElement).getByText('Microsoft Edge Translate')).toBeTruthy();
+      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Edge Translate');
+      expect(detailLangButton()).toBeTruthy();
+      expect(engineButton()).toBeTruthy();
+      expect(footerBar().querySelector('.translation-footer-actions [data-action="engine"]')).toBeNull();
+      expect(shortcutsButton().querySelector('[data-symbol="keyboard"]')).toBeTruthy();
 
-      // Viewing Original switches the first metadata row from Target to Source while keeping Characters and Service fixed.
+      // Viewing Original keeps the footer showing the fixed translation engine without character count.
       fireEvent.click(resultRow('source'));
-      expect(metadataLabels()).toEqual(['Source', 'Characters', 'Service']);
-      expect(within(metadata as HTMLElement).getByText('5')).toBeTruthy();
+      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Edge Translate');
       fireEvent.click(resultRow('primary'));
 
-      // Editing non-empty text keeps master-detail mounted without flashing back to No Results.
+      // Editing non-empty text returns cleanly to icon + Translating… (never empty Characters: 0 skeleton or No Results).
       fireEvent.change(source(), { target: { value: 'Hello world' } });
-      expect(document.querySelector('.translation-body')).toBeTruthy();
-      expect(document.querySelector('.translation-empty')).toBeNull();
+      expect(document.querySelector('.translation-body')).toBeNull();
+      expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('loading');
+      expect(document.querySelector('.translation-empty-label')?.textContent).toBe('Translating…');
 
-      // Clearing the input back to empty returns cleanly to the empty canvas.
+      // Clearing the input back to empty returns cleanly to icon + No Results.
       fireEvent.change(source(), { target: { value: '' } });
-      expect(document.querySelector('.translation-empty')).toBeTruthy();
+      expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('empty');
+      expect(document.querySelector('.translation-empty-label')?.textContent).toBe('No Results');
       expect(document.querySelector('.translation-body')).toBeNull();
     } finally {
       vi.useRealTimers();
@@ -88,10 +96,11 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     vi.useFakeTimers();
     try {
       fireEvent.change(source(), { target: { value: 'Hello' } });
-      // During debounce window, neither Enter nor Cmd+Enter triggers translation or paste.
+      // During debounce window, neither Enter nor Cmd+Enter triggers translation, copy, or paste.
       expect(fireEvent.keyDown(source(), { key: 'Enter' })).toBe(false);
-      fireEvent.keyDown(source(), { key: 'Enter', metaKey: true });
+      expect(fireEvent.keyDown(source(), { key: 'Enter', metaKey: true })).toBe(false);
       expect(calls('translation_run')).toHaveLength(0);
+      expect(calls('translation_copy')).toHaveLength(0);
       expect(calls('clipboard_text_paste')).toHaveLength(0);
 
       await act(async () => { await vi.advanceTimersByTimeAsync(440); });
@@ -114,7 +123,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     }
   });
 
-  it('navigates primary/secondary/original with Up/Down while keeping input focus, pastes with Enter, and copies with Cmd+C unless text is selected', async () => {
+  it('navigates primary/secondary/original with Up/Down while keeping input focus, copies with Enter or Cmd+C (unless text is selected), and pastes with Cmd+Enter', async () => {
     await mount();
     vi.useFakeTimers();
     try {
@@ -129,12 +138,42 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(screen.getByRole('region', { name: 'Secondary language' }).textContent).toBe('Synthetic translation 2');
       expect(document.activeElement).toBe(source());
 
-      // Cmd+C without text selection copies the selected secondary item via translation_copy.
+      // Unpinned Enter copies the active secondary item via translation_copy and auto-hides with the Copy HUD (without pasting).
+      await act(async () => {
+        fireEvent.keyDown(source(), { key: 'Enter' });
+      });
+      expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
+      expect(calls('window_hide')).toHaveLength(1);
+      expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
+      expect(calls('clipboard_text_paste')).toHaveLength(0);
+
+      // Cmd+C without text selection also copies the selected secondary item and keeps the window open.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
       source().setSelectionRange(0, 0);
       await act(async () => {
         fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
       });
+      expect(calls('translation_copy')).toHaveLength(2);
       expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
+      expect(calls('window_hide')).toHaveLength(1);
+
+      // Clicking the bottom-bar Copy button copies and keeps the window open.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      const copyBtn = footerBar().querySelector<HTMLButtonElement>('[data-action="copy"] button')!;
+      await act(async () => { fireEvent.click(copyBtn); });
+      expect(calls('translation_copy')).toHaveLength(3);
+      expect(calls('window_hide')).toHaveLength(1);
+
+      // Failed copy on unpinned Enter does not hide the window.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      const baseInvoke = bridge.invoke.getMockImplementation()!;
+      bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_copy'
+        ? Promise.reject(new Error('clipboard_write')) : baseInvoke(name, args));
+      await act(async () => {
+        fireEvent.keyDown(source(), { key: 'Enter' });
+      });
+      expect(calls('window_hide')).toHaveLength(1);
+      bridge.invoke.mockImplementation(baseInvoke);
 
       // Cmd+C WITH an active selection in the input yields to standard partial copy.
       const copyCount = calls('translation_copy').length;
@@ -144,24 +183,43 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(calls('translation_copy')).toHaveLength(copyCount);
       source().setSelectionRange(0, 0);
 
-      // Enter pastes the active secondary item directly via clipboard_text_paste.
+      // Cmd+Enter pastes the active secondary item directly via clipboard_text_paste.
       await act(async () => {
-        fireEvent.keyDown(source(), { key: 'Enter' });
+        fireEvent.keyDown(source(), { key: 'Enter', metaKey: true });
       });
       expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' });
 
-      // ArrowDown moves to Original (source), shows full draft in detail, and supports Cmd+C & Enter.
+      // Pinned Enter copies Original (source) without hiding the window; Cmd+Enter pastes Original.
+      await windowState({ translationPinned: true });
       fireEvent.keyDown(source(), { key: 'ArrowDown' });
       expect(resultRow('source').dataset.selected).toBe('true');
       expect(screen.getByRole('region', { name: 'Source text' }).textContent).toBe('Hello world');
       await act(async () => {
-        fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
+        fireEvent.keyDown(source(), { key: 'Enter' });
       });
       expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'source', sourceText: 'Hello world' });
+      expect(calls('window_hide')).toHaveLength(1);
+      await act(async () => {
+        fireEvent.keyDown(source(), { key: 'Enter', metaKey: true });
+      });
+      expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Hello world' });
+      await windowState({ translationPinned: false });
+
+      // Unpinned Enter on Original (source) also passes copyHud: true to window_hide.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
       await act(async () => {
         fireEvent.keyDown(source(), { key: 'Enter' });
       });
-      expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Hello world' });
+      expect(calls('window_hide')).toHaveLength(2);
+      expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
+
+      // Plain Enter on a focused toolbar button (e.g., Pin) is not hijacked by standalone copy.
+      const copyBeforeButtonEnter = calls('translation_copy').length;
+      const pinBtn = screen.getByRole('button', { name: 'Pin translation region' });
+      pinBtn.focus();
+      expect(fireEvent.keyDown(pinBtn, { key: 'Enter' })).toBe(true);
+      expect(calls('translation_copy')).toHaveLength(copyBeforeButtonEnter);
+      source().focus();
 
       // ArrowUp moves back to secondary.
       fireEvent.keyDown(source(), { key: 'ArrowUp' });
@@ -191,13 +249,13 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     }
   });
 
-  it('supports offline speech playback and session-only engine switching in standalone detail toolbar', async () => {
+  it('supports flat bottom-bar speech playback, session-only engine switching, and shared keyboard shortcuts popover', async () => {
     await mount();
     vi.useFakeTimers();
     try {
       await triggerAutoTranslate('Speak this');
       await act(async () => { await Promise.resolve(); });
-      const speakBtn = detailPanel().querySelector<HTMLButtonElement>('[data-action="speak"] button')!;
+      const speakBtn = footerBar().querySelector<HTMLButtonElement>('[data-action="speak"] button')!;
       expect(speakBtn).toBeTruthy();
       await act(async () => { fireEvent.click(speakBtn); });
       expect(calls('speech_speak').at(-1)?.[1]).toEqual({
@@ -207,16 +265,66 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
         recordId: null,
         tab: 'primary',
       });
-      // Switching item stops playback.
+      // Active speech switches the flat Speak button to 1-click Stop in place.
+      await emit('speech_state_changed', { speaking: true, scope: 'standalone', recordId: null, tab: 'primary' });
+      const stopBtn = within(footerBar()).getByRole('button', { name: 'Stop speaking' });
+      fireEvent.click(stopBtn);
+      expect(calls('speech_stop')).toHaveLength(1);
+      // Switching item while speaking also stops playback.
+      await emit('speech_state_changed', { speaking: true, scope: 'standalone', recordId: null, tab: 'primary' });
       fireEvent.keyDown(source(), { key: 'ArrowDown' });
-      expect(calls('speech_stop').length).toBeGreaterThan(0);
+      expect(calls('speech_stop')).toHaveLength(2);
+      await emit('speech_state_changed', { speaking: false, scope: null, recordId: null, tab: null });
 
-      // Temporary engine switch translates with google without changing global preferences, and resets on hide.
-      fireEvent.click(detailPanel().querySelector<HTMLButtonElement>('[data-action="engine"] button')!);
+      // Clicking the clipboard-style keyboard button opens the shared ShortcutsPopover.
+      fireEvent.click(shortcutsButton());
+      const shortcutsDialog = screen.getByRole('dialog', { name: 'HotKey' });
+      const shortcutRows = Array.from(shortcutsDialog.querySelectorAll<HTMLElement>('.history-shortcuts-row')).map((row) => ({
+        label: row.querySelector('.history-shortcut-label')?.textContent,
+        keys: Array.from(row.querySelectorAll('kbd')).map((el) => el.textContent),
+      }));
+      expect(shortcutRows).toContainEqual({ label: 'Copy', keys: ['↵'] });
+      expect(shortcutRows).toContainEqual({ label: 'Paste', keys: ['⌘', '↵'] });
+      expect(shortcutRows).toContainEqual({ label: 'Switch Result', keys: ['↑', '↓'] });
+      expect(shortcutsDialog.textContent).toContain('Pin / Unpin Window');
+      fireEvent.keyDown(source(), { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+      expect(document.activeElement).toBe(source());
+
+      // Temporary engine switch shows icon + Translating… while pending (no empty skeleton), translates with google, and resets on hide.
+      const baseInvoke = bridge.invoke.getMockImplementation()!;
+      let resolveSwitch!: (value: unknown) => void;
+      bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run'
+        ? new Promise((resolve) => { resolveSwitch = resolve; }) : baseInvoke(name, args));
+      fireEvent.click(engineButton());
       fireEvent.click(screen.getByRole('option', { name: 'Google Translate' }));
+      expect(document.querySelector('.translation-body')).toBeNull();
+      expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('loading');
+      expect(document.querySelector('.translation-empty-art')).toBeTruthy();
+      expect(document.querySelector('.translation-empty-label')?.textContent).toBe('Translating…');
       await act(async () => { await Promise.resolve(); });
       expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ retryEngine: 'google', scope: 'standalone' });
       expect(calls('translation_preferences_set')).toHaveLength(0);
+      await act(async () => {
+        resolveSwitch({
+          id: 'google-switch',
+          text: 'Speak this',
+          sourceLanguage: 'en',
+          translation: { requestedSource: 'auto', engine: 'google', strategyVersion: 1, detections: [] },
+          targetLanguages: ['en', 'zh-CN'],
+          translations: ['Google 1', 'Google 2'],
+        });
+      });
+      bridge.invoke.mockImplementation(baseInvoke);
+      expect(document.querySelector('.translation-empty')).toBeNull();
+      expect(screen.getByRole('region', { name: 'Secondary language' }).textContent).toBe('Google 2');
+      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Google Translate');
+
+      // Unpinned Enter after switching to Google still triggers the unified Nami Copy HUD.
+      await act(async () => {
+        fireEvent.keyDown(source(), { key: 'Enter' });
+      });
+      expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
 
       await windowState({ standaloneTranslationVisible: false });
       await windowState({ standaloneTranslationVisible: true });
@@ -350,8 +458,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       await triggerAutoTranslate('こんにちは');
       const headerSourceBtn = () => within(document.querySelector('.source-bar-controls') as HTMLElement);
       expect(headerSourceBtn().getByRole('button', { name: 'Source language: Japanese' }).getAttribute('title')).toBe('Detected: Japanese');
-      fireEvent.click(resultRow('source'));
-      expect(detailPanel().querySelector('.clipboard-detail-metadata')?.textContent).toContain('Auto-Detect · Japanese');
+      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Edge Translate');
       fireEvent.change(source(), { target: { value: 'Bonjour le monde' } });
       expect(headerSourceBtn().getByRole('button', { name: 'Source language: Auto-Detect' }).getAttribute('title')).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(460); });
@@ -409,17 +516,17 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       await windowState({ standaloneTranslationVisible: true, standaloneFocus: 2 });
       expect(document.activeElement).toBe(source());
 
-      // Cmd+K clears draft and results and restores the empty state.
-      await triggerAutoTranslate('Clear me');
+      // Cmd+K toggles the shared HotKey popover without clearing draft, and Escape/Cmd+K restores focus to input.
+      await triggerAutoTranslate('Keep me');
       expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1');
       fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
-      expect(source().value).toBe('');
-      expect(document.querySelector('.translation-empty')).toBeTruthy();
-      expect(screen.queryByRole('region', { name: 'Primary language' })).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+      fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
+      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
       expect(document.activeElement).toBe(source());
+      expect(source().value).toBe('Keep me');
 
-      // User shortcut explicitly bound to Cmd+K takes precedence over built-in clearDraft.
-      fireEvent.change(source(), { target: { value: 'Keep this text' } });
+      // User shortcut explicitly bound to Cmd+K (e.g. pin) takes precedence.
       await emit('translation_preferences_changed', {
         ...bridge.snapshot.translationPreferences,
         shortcuts: { ...bridge.snapshot.translationPreferences.shortcuts, pin: { code: 'KeyK', modifiers: ['meta'] } },
@@ -427,7 +534,8 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       const pinsBefore = calls('window_pin').length;
       fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
       expect(calls('window_pin')).toHaveLength(pinsBefore + 1);
-      expect(source().value).toBe('Keep this text');
+      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+      expect(source().value).toBe('Keep me');
 
       fireEvent.keyDown(source(), { key: 'w', code: 'KeyW', metaKey: true });
       expect(calls('window_hide').at(-1)).toEqual(['window_hide', { region: 'translation' }]);
@@ -458,7 +566,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
   it('swaps primary and secondary languages when picking the duplicate target and never renders None', async () => {
     const user = userEvent.setup(); await mount();
     await submitSelection('Swap targets');
-    await user.click(detailPanel().querySelector<HTMLButtonElement>('[data-action="language"] button')!);
+    await user.click(detailLangButton());
     const dialog = screen.getByRole('dialog', { name: 'Primary language' });
     expect(within(dialog).queryByRole('option', { name: 'None' })).toBeNull();
     await user.click(within(dialog).getByRole('option', { name: 'Chinese (Simplified)' }));
@@ -487,7 +595,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     try {
       const user = userEvent.setup(); await mount();
       await submitSelection('Long names');
-      await user.click(detailPanel().querySelector<HTMLButtonElement>('[data-action="language"] button')!);
+      await user.click(detailLangButton());
       const panel = screen.getByRole('dialog');
       const longName = within(panel).getByRole('option', { name: 'Chinese (Traditional)' });
       const row = getComputedStyle(longName), text = getComputedStyle(longName.querySelector('span')!);
@@ -513,7 +621,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
 
     await submitSelection('Search target');
-    await user.click(detailPanel().querySelector<HTMLButtonElement>('[data-action="language"] button')!);
+    await user.click(detailLangButton());
     const dialog = screen.getByRole('dialog');
     await user.type(within(dialog).getByRole('combobox'), 'Chinese');
     expect(within(dialog).getAllByRole('option').map((option) => option.textContent)).toEqual(['Chinese (Literary)', 'Chinese (Simplified)', 'Chinese (Traditional)']);
@@ -537,6 +645,9 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await mount();
     const styles = readFileSync('src/styles.css', 'utf8');
     expect(styles).toMatch(/\.source-input\s*\{[^}]*padding:\s*2px\s+8px/);
+    expect(styles).toMatch(/\.translation-result-preview\s*\{[^}]*flex:\s*1\s+1\s+0/);
+    expect(styles).toMatch(/\.translation-result-lang\s*\{[^}]*flex:\s*0\s+1\s+auto/);
+    expect(styles).not.toMatch(/\.translation-result-lang\s*\{[^}]*max-width:\s*50%/);
     const field = source();
     fireEvent.change(field, { target: { value: 'Hello world sample' } });
     field.setSelectionRange(5, 5);

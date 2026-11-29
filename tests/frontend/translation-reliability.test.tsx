@@ -11,7 +11,9 @@ const detailPanel = () => document.querySelector<HTMLElement>('.translation-deta
 const detailRegion = (item: 'primary' | 'secondary' | 'source') => screen.getByRole('region', {
   name: item === 'source' ? 'Source text' : item === 'secondary' ? 'Secondary language' : 'Primary language',
 });
-const detailLangButton = () => detailPanel().querySelector<HTMLButtonElement>('[data-action="language"] button')!;
+function openDetailLanguagePicker() {
+  fireEvent.click(document.querySelector<HTMLButtonElement>('.translation-footer [data-action="language"] button')!);
+}
 
 const result = (text: string, id = 'translation-runtime'): TranslationOutput => ({
   id,
@@ -176,7 +178,7 @@ describe('translation reliability', () => {
     const run = vi.fn().mockReturnValueOnce(pending.promise).mockRejectedValueOnce('Retry request failed');
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run' ? run(args) : invoke(name, args));
     const user = userEvent.setup();
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'French' }));
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
     expect(detailRegion('secondary').textContent).toBe('');
@@ -210,8 +212,14 @@ describe('translation reliability', () => {
     await waitFor(() => expect(calls('translation_cancel')).toHaveLength(cancellations + 1));
     await act(async () => pending.resolve(partialResult(0, 'stale-ticket')));
     expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull();
-    fireEvent.click(resultRow('primary'));
-    expect(detailRegion('primary').textContent).toBe(change === 'language' || change === 'engine' ? 'Translated New language result' : '');
+    if (change === 'edit') {
+      expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('loading');
+      expect(document.querySelector('.translation-empty-label')?.textContent).toBe('Translating…');
+      expect(screen.queryByText('Partial first')).toBeNull();
+    } else {
+      fireEvent.click(resultRow('primary'));
+      expect(detailRegion('primary').textContent).toBe('Translated New language result');
+    }
     expect(screen.queryByText('Partial second')).toBeNull();
   });
 
@@ -244,10 +252,10 @@ describe('translation reliability', () => {
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
     const old = deferred(); const latest = deferred(); const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: { targets: string[] }) => name === 'translation_run' ? (args?.targets[0] === 'de' ? old.promise : latest.promise) : invoke(name, args));
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'French' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
     await act(async () => latest.resolve(result('Newest')));
@@ -263,7 +271,7 @@ describe('translation reliability', () => {
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run' ? Promise.reject('Service unavailable') : invoke(name, args));
     fireEvent.click(resultRow('secondary'));
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'French' }));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Service unavailable'));
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
@@ -292,11 +300,15 @@ describe('translation reliability', () => {
     await mount();
     await submitSelection('Old input');
     await waitFor(() => expect(screen.getByRole('progressbar')).toBeTruthy());
+    expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('loading');
+    expect(document.querySelector('.translation-empty-art')).toBeTruthy();
+    expect(document.querySelector('.translation-empty-label')?.textContent).toBe('Translating…');
     expect(screen.queryByRole('status')).toBeNull();
     fireEvent.change(source(), { target: { value: 'New draft' } });
     await act(async () => pending.resolve(result('Old input')));
     expect(source().value).toBe('New draft');
-    expect(document.querySelector('.translation-empty')).toBeTruthy();
+    expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('loading');
+    expect(document.querySelector('.translation-empty-label')?.textContent).toBe('Translating…');
     expect(screen.queryByText('Translated Old input')).toBeNull();
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(calls('translation_cancel').length).toBeGreaterThan(0);
@@ -349,7 +361,7 @@ describe('translation reliability', () => {
     expect(calls('translation_run')[1][1]?.targets).toEqual(['zh-CN']);
 
     const user = userEvent.setup();
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
     expect(calls('translation_run')[2][1]?.targets).toEqual(['de', 'zh-CN']);
@@ -423,9 +435,9 @@ describe('translation reliability', () => {
       return invoke(name, args);
     });
     const user = userEvent.setup();
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'German' }));
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'Spanish' }));
     const runsAfterSpanish = calls('translation_run').length;
     await act(async () => { finishFirstPref(); });

@@ -2,10 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { invoke } from '@tauri-apps/api/core';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
-import { ArrowLeftRight, CircleCheck, ClipboardPaste, Globe, Square, Volume2 } from 'lucide-react';
+import { CircleCheck, ClipboardPaste, Globe, Square, Volume2 } from 'lucide-react';
 import { AnimatePresence, useIsPresent, useReducedMotion } from 'motion/react';
 import type { ViewProps } from '../App';
 import { ActivityBeam } from '../shared/ActivityBeam';
+import { ShortcutsPopover, type ShortcutEntry, type ShortcutGroup } from '../shared/HistoryFooter';
 import { HistoryList } from '../shared/HistoryList';
 import { AnimatedDetailAction } from '../shared/RecordActions';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
@@ -13,7 +14,7 @@ import { languageName, providerLanguages, supportsLanguage, type TranslationEngi
 import { appleLanguagePackMissing, availableTranslationServices, translationRetryServices, translationServices } from '../shared/translationServices';
 import { inputWithinLimits } from '../shared/input';
 import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from '../shared/source';
-import { editsText, matchesBinding, type ShortcutAction } from '../shared/shortcuts';
+import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
 import { translationShortcutEnabled, type ClipboardResult, type TranslationOutput, type TranslationPreferences } from '../shared/contracts';
 import { useActionDone } from '../shared/useActionDone';
 import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
@@ -32,6 +33,7 @@ type TargetMapping = { totalTargets: number; targetLanguages: string[]; slotIndi
 type PartialTranslation = { id: string; translations: string[]; sourceLanguage: string; errors: (string | null)[] };
 
 const RESULT_ITEMS: readonly ResultItem[] = ['primary', 'secondary', 'source'];
+const SHORTCUTS_CLOSE_MS = 120;
 const TRANSLATION_STRATEGY_VERSION = 1;
 const SOURCE_DRAG_MOVE_THRESHOLD = 3;
 const AUTO_TRANSLATE_DELAY_MS = 450;
@@ -100,9 +102,10 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const [partialEngine, setPartialEngine] = useState<Engine | null>(null);
   const [standalonePending, setStandalonePending] = useState(0);
   const [popup, setPopup] = useState<Popup | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [shortcutsClosing, setShortcutsClosing] = useState(false);
   const [cachedResults, setCachedResults] = useState<string[]>([]);
   const [completedOutputState, setCompletedOutputState] = useState<TranslationOutput | null>(null);
-  const [resultsVisible, setResultsVisible] = useState(false);
   const [supportedSpeechLanguages, setSupportedSpeechLanguages] = useState<string[]>([]);
 
   const requestRevision = useRef(0);
@@ -114,11 +117,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const pendingLanguageInFlight = useRef<{ source: number; primary: number; secondary: number }>({ source: 0, primary: 0, secondary: 0 });
   const cancellation = useRef<Promise<unknown>>(Promise.resolve());
   const debounceTimer = useRef<number | null>(null);
+  const shortcutsCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingAfterComposition = useRef(false);
   const userPickedItem = useRef(false);
   const lastSlotMapping = useRef<TargetMapping | undefined>(undefined);
   const receiveSelection = useRef<(context: { text: string; error: string | null }) => void>(() => {});
   const input = useRef<HTMLTextAreaElement>(null);
+  const shortcutsButton = useRef<HTMLButtonElement>(null);
+  const shortcutsPanel = useRef<HTMLDivElement>(null);
   const detailList = useRef<HTMLDivElement>(null);
   const detailPinned = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
@@ -143,10 +149,42 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const standaloneVisible = state.standaloneTranslationVisible;
   const standaloneVisibleRef = useRef(standaloneVisible);
   standaloneVisibleRef.current = standaloneVisible;
+  const translationPinnedRef = useRef(state.translationPinned);
+  translationPinnedRef.current = state.translationPinned;
   const clipboardRightVisible = state.clipboardVisible && state.clipboardDetailVisible;
   const rightVisible = standaloneVisible || clipboardRightVisible;
   const reduceMotion = useReducedMotion();
   const capabilities = snapshot.capabilities;
+  const mac = capabilities.platform === 'macos';
+
+  function closeShortcuts(immediate = false) {
+    window.clearTimeout(shortcutsCloseTimer.current);
+    shortcutsCloseTimer.current = undefined;
+    if (immediate || reduceMotion) {
+      setShortcutsOpen(false);
+      setShortcutsClosing(false);
+      return;
+    }
+    setShortcutsOpen(false);
+    setShortcutsClosing(true);
+    shortcutsCloseTimer.current = window.setTimeout(() => {
+      shortcutsCloseTimer.current = undefined;
+      setShortcutsClosing(false);
+    }, SHORTCUTS_CLOSE_MS);
+  }
+
+  function openShortcuts() {
+    window.clearTimeout(shortcutsCloseTimer.current);
+    shortcutsCloseTimer.current = undefined;
+    setPopup(null);
+    setShortcutsClosing(false);
+    setShortcutsOpen(true);
+  }
+
+  function closePopup(immediate = true) {
+    setPopup(null);
+    if (shortcutsOpen || shortcutsClosing) closeShortcuts(immediate);
+  }
 
   const { speechState, voiceRefreshSeq, stopSpeech, speak } = useSpeechPlayback({
     native,
@@ -154,7 +192,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     active: standaloneVisible,
   });
 
-  const { doneKey, run: runAction } = useActionDone(`${activeItem}:${draft}`);
+  const { doneKey, run: runAction } = useActionDone(`${standaloneVisible}:${activeItem}:${draft}`);
 
   useRecordsPreviewShortcut({
     active: clipboardRightVisible,
@@ -231,6 +269,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   useEffect(() => () => {
     ++copyPasteRevision.current;
+    window.clearTimeout(shortcutsCloseTimer.current);
     if (debounceTimer.current !== null) {
       window.clearTimeout(debounceTimer.current);
       debounceTimer.current = null;
@@ -287,9 +326,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       sessionEngineRef.current = null;
       userPickedItem.current = false;
       setActiveItem('primary');
-      if (!draftRef.current.trim() || (!completedOutput.current && !partialTicket.current)) {
-        setResultsVisible(false);
-      }
     }
     wasStandaloneVisible.current = standaloneVisible;
   }, [standaloneVisible, stopSpeech]);
@@ -313,15 +349,37 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     normalizedCaret.current = null;
   }, [draft]);
 
-  useEffect(() => { setPopup(null); }, [snapshot.locale, state.clipboardWidth, standaloneVisible, activeItem]);
+  useEffect(() => {
+    setPopup(null);
+    window.clearTimeout(shortcutsCloseTimer.current);
+    shortcutsCloseTimer.current = undefined;
+    setShortcutsOpen(false);
+    setShortcutsClosing(false);
+  }, [snapshot.locale, state.clipboardWidth, standaloneVisible]);
   useEffect(() => () => { sourceDrag.current.active = false; cancelAnimationFrame(sourceDrag.current.frame); }, []);
   useEffect(() => {
-    const close = () => setPopup(null);
+    const close = () => {
+      setPopup(null);
+      window.clearTimeout(shortcutsCloseTimer.current);
+      shortcutsCloseTimer.current = undefined;
+      setShortcutsOpen(false);
+      setShortcutsClosing(false);
+    };
     window.addEventListener('blur', close);
     window.addEventListener('resize', close);
     window.addEventListener('nami:window-moved', close);
     return () => { window.removeEventListener('blur', close); window.removeEventListener('resize', close); window.removeEventListener('nami:window-moved', close); };
   }, []);
+  useEffect(() => {
+    if (!shortcutsOpen) return;
+    const onOutside = (event: globalThis.PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (shortcutsPanel.current?.contains(target) || shortcutsButton.current?.contains(target))) return;
+      closeShortcuts();
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    return () => document.removeEventListener('pointerdown', onOutside, true);
+  }, [shortcutsOpen, reduceMotion]);
 
   const resolvedSourceLanguage = source === 'auto' ? detectedSource : source;
   const speechCandidatesKey = [...new Set(
@@ -447,6 +505,10 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       && reuse.targetLanguages[index] === target ? reuse.translations[index] ?? '' : '');
     setPopup(null);
     setCachedResults(retained);
+    if (!retained.some(Boolean)) {
+      completedOutput.current = null;
+      setCompletedOutputState(null);
+    }
     setServiceError(null);
     setNotice(null);
     if (!preservesDetection) setDetectedSource(null);
@@ -460,8 +522,20 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     if (!inputWithinLimits(text)) { setNotice('inputLimit'); return; }
     if (!native) { setServiceError(t('openNamiToTranslate')); return; }
     const revision = requestRevision.current;
+    let counted = true;
+    const releasePending = () => {
+      if (!counted) return;
+      counted = false;
+      setStandalonePending((count) => Math.max(0, count - 1));
+    };
+    activeRunReleases.current.add(releasePending);
+    setStandalonePending((count) => count + 1);
     await cancellation.current;
-    if (requestRevision.current !== revision) return;
+    if (requestRevision.current !== revision) {
+      activeRunReleases.current.delete(releasePending);
+      releasePending();
+      return;
+    }
     const fullTargets = supportedIndices.length === targetLanguages.length;
     const mapping = fullTargets ? undefined : { totalTargets: targetLanguages.length, targetLanguages, slotIndices: supportedIndices };
     lastSlotMapping.current = mapping;
@@ -473,6 +547,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         ...(targetEngine !== snapshot.translationEngine ? { retryEngine: targetEngine } : {}),
       },
       mapping,
+      releasePending,
     );
   }
 
@@ -481,16 +556,20 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     revision: number,
     options: { retryId?: string; retryEngine?: Engine; reuseTargetIndex?: number },
     mapping?: TargetMapping,
+    existingRelease?: () => void,
   ) {
     const engine = options.retryEngine ?? (options.retryId ? partialEngine : null) ?? sessionEngineRef.current ?? snapshot.translationEngine;
-    let counted = true;
-    const releasePending = () => {
-      if (!counted) return;
-      counted = false;
-      setStandalonePending((count) => Math.max(0, count - 1));
-    };
-    activeRunReleases.current.add(releasePending);
-    setStandalonePending((count) => count + 1);
+    let releasePending = existingRelease;
+    if (!releasePending) {
+      let counted = true;
+      releasePending = () => {
+        if (!counted) return;
+        counted = false;
+        setStandalonePending((count) => Math.max(0, count - 1));
+      };
+      activeRunReleases.current.add(releasePending);
+      setStandalonePending((count) => count + 1);
+    }
     try {
       const result = await invoke<TranslationOutput | { partial: PartialTranslation }>('translation_run', { ...request, scope: 'standalone', ...options });
       if (requestRevision.current !== revision) return;
@@ -502,7 +581,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         setPartial(expanded);
         setPartialEngine(engine);
         setCachedResults(expanded.translations);
-        setResultsVisible(true);
         const resolved = expanded.sourceLanguage === 'auto' ? null : expanded.sourceLanguage;
         setDetectedSource(resolved);
         maybeSmartSelectTarget(resolved);
@@ -513,7 +591,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         partialTicket.current = null;
         setPartial(null);
         setCachedResults(expanded.translations);
-        setResultsVisible(true);
         const resolved = expanded.sourceLanguage === 'auto' ? null : expanded.sourceLanguage;
         setDetectedSource(resolved);
         maybeSmartSelectTarget(resolved);
@@ -521,7 +598,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     } catch (error) {
       if (requestRevision.current === revision && String(error) !== 'cancelled') {
         setServiceError(String(error));
-        setResultsVisible(true);
         if (!options.retryId) setFailedRequest({ request, engine, reuseTargetIndex: options.reuseTargetIndex, mapping });
       }
     } finally {
@@ -602,7 +678,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     stopSpeech();
     completedOutput.current = null;
     setCompletedOutputState(null);
-    setResultsVisible(false);
     lastSlotMapping.current = undefined;
     cancelRequest();
     normalizedCaret.current = null;
@@ -677,7 +752,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       cancelRequest();
       completedOutput.current = null;
       setCompletedOutputState(null);
-      setResultsVisible(false);
       setCachedResults([]);
       setNotice(null);
       setServiceError(null);
@@ -715,7 +789,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   }
 
   function selectResultItem(next: ResultItem) {
-    setPopup(null);
+    closePopup();
     userPickedItem.current = true;
     if (next !== activeItemRef.current) {
       stopSpeech();
@@ -730,20 +804,24 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   }
 
   const hasNonEmptyDraft = Boolean(draft.trim());
-  const hasOutputOrPartial = completedOutputState !== null
-    || partial !== null
-    || cachedResults.some((item) => Boolean(item));
+  const hasOutputOrPartial = partial !== null || cachedResults.some((item) => Boolean(item));
   const hasTargetIssueWithDraft = hasNonEmptyDraft && (
     Boolean(serviceError)
     || !sourceSupported
     || !primarySupported
     || !secondarySupported
   );
-  const showResultsBody = hasNonEmptyDraft && (resultsVisible || hasOutputOrPartial || hasTargetIssueWithDraft);
+  const showResultsBody = hasNonEmptyDraft && (hasOutputOrPartial || hasTargetIssueWithDraft);
+  const translating = standalonePending > 0;
+  const isWaitingTranslation = hasNonEmptyDraft && (translating || debouncePending);
 
   useEffect(() => {
     if (!showResultsBody) {
       setPopup((current) => (current === 'source' ? current : null));
+      window.clearTimeout(shortcutsCloseTimer.current);
+      shortcutsCloseTimer.current = undefined;
+      setShortcutsOpen(false);
+      setShortcutsClosing(false);
     }
   }, [showResultsBody]);
 
@@ -751,8 +829,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const activeResult = activeItem === 'source' ? '' : (notice ? '' : cachedResults[activeIndex] ?? '');
   const activePartialError = activeItem === 'source' ? null : partial?.errors[activeIndex] ?? null;
   const displayedText = activeItem === 'source' ? draft : activeResult;
-  const characterCount = Array.from(displayedText).length;
-  const translating = standalonePending > 0;
   const taskStatus = serviceError ?? (notice ? t(notice) : !activeItemSupported ? t('languageNotSupported') : null);
   const activeEngine: Engine = (activeItem !== 'source'
     ? (completedOutputState?.translation.targetEngines?.[activeIndex]
@@ -764,16 +840,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       ?? failedRequest?.engine)) ?? effectiveEngine;
   const serviceMeta = translationServices[activeEngine];
   const engineItems = availableTranslationServices(capabilities.appleTranslation);
-
-  const sourceDisplayLabel = source === 'auto'
-    ? (detectedSource ? `${t('autoDetect')} · ${languageName(detectedSource, t)}` : t('autoDetect'))
-    : sourceLabel;
-  const activeTitle = activeItem === 'source'
-    ? t('translateTabSource')
-    : activeItem === 'secondary'
-      ? secondaryLabel
-      : primaryLabel;
-  const activeTitleTooltip = activeItem === 'source' ? sourceDisplayLabel : activeTitle;
 
   const contentActionsReady = showResultsBody && !debouncePending && !translating && !retrying && !notice && (
     activeItem === 'source'
@@ -820,7 +886,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     });
   }
 
-  async function copyCurrentItem(): Promise<boolean> {
+  async function copyCurrentItem(options?: { hideAfterCopy?: boolean }): Promise<boolean> {
     const part = activeItem;
     if (!showCopy || copyingParts.current.has(part)) return false;
     setPopup(null);
@@ -837,7 +903,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           ...(part === 'source' ? { sourceText: draft } : {}),
         });
       }
-      return copyPasteRevision.current === revision;
+      if (copyPasteRevision.current !== revision) return false;
+      if (options?.hideAfterCopy && !translationPinnedRef.current && standaloneVisibleRef.current) {
+        closePopup(true);
+        clearDebounce();
+        stopSpeech();
+        void command('window_hide', { region: 'translation', copyHud: true });
+      }
+      return true;
     } catch {
       return false;
     } finally {
@@ -867,42 +940,32 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   }
 
   function focusInput(selectAll = false) {
-    setPopup(null);
+    closePopup();
     input.current?.focus({ preventScroll: true });
     if (selectAll) input.current?.select();
   }
 
-  function clearDraft() {
-    setPopup(null);
-    clearDebounce();
-    stopSpeech();
-    completedOutput.current = null;
-    setCompletedOutputState(null);
-    setResultsVisible(false);
-    lastSlotMapping.current = undefined;
-    cancelRequest();
-    userPickedItem.current = false;
-    setActiveItem('primary');
-    setDraft('');
-    draftRef.current = '';
-    setCachedResults([]);
-    setServiceError(null);
-    setNotice(null);
-    setDetectedSource(null);
-    input.current?.focus({ preventScroll: true });
-  }
-
   function togglePin() {
-    setPopup(null);
+    closePopup();
     void command('window_pin', { region: 'translation', pinned: !state.translationPinned });
     input.current?.focus({ preventScroll: true });
   }
 
+  function toggleShortcutsPopover() {
+    if (!showResultsBody) return;
+    if (shortcutsOpen) {
+      closeShortcuts();
+      input.current?.focus({ preventScroll: true });
+    } else {
+      openShortcuts();
+    }
+  }
+
   function handleStandaloneKeydown(event: globalThis.KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || composing.current || event.keyCode === 229) return;
-    if (event.key === 'Escape' && popup) {
+    if (event.key === 'Escape' && (popup || shortcutsOpen)) {
       event.preventDefault();
-      setPopup(null);
+      closePopup(false);
       input.current?.focus({ preventScroll: true });
       return;
     }
@@ -912,7 +975,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       && !(event.metaKey && event.ctrlKey)
       && (event.code === 'KeyC' || event.key.toLowerCase() === 'c');
     if (isCopyKey) {
-      if (popup || hasActiveTextSelection()) return;
+      if (popup || shortcutsOpen || hasActiveTextSelection()) return;
       if (showCopy) {
         event.preventDefault();
         if (!event.repeat) void runAction('copy', copyCurrentItem, { lockWhileDone: true });
@@ -920,12 +983,30 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       return;
     }
     if (editsText(event)) return;
-    if (showResultsBody && !popup && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    if (showResultsBody && !popup && !shortcutsOpen && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault();
       cycleResultItem(event.key === 'ArrowDown' ? 1 : -1);
       return;
     }
-    if (!popup && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === 'Enter') {
+    const isEnterKey = event.key === 'Enter' || event.code === 'Enter' || event.code === 'NumpadEnter';
+    const isPlainEnter = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && isEnterKey;
+    const isPrimaryEnter = primaryPressed(event)
+      && !event.altKey
+      && !event.shiftKey
+      && !(event.metaKey && event.ctrlKey)
+      && isEnterKey;
+    if (!popup && !shortcutsOpen && isPlainEnter) {
+      if (event.target instanceof HTMLButtonElement && !event.target.classList.contains('translation-result-row')) {
+        if (event.repeat) event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      if (!event.repeat && showCopy) {
+        void runAction('copy', () => copyCurrentItem({ hideAfterCopy: true }), { lockWhileDone: true });
+      }
+      return;
+    }
+    if (!popup && !shortcutsOpen && isPrimaryEnter) {
       event.preventDefault();
       if (!event.repeat && showPaste) {
         void runAction('paste', pasteCurrentItem, { lockWhileDone: true });
@@ -938,12 +1019,12 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     } else if (matchesBinding(shortcutBinding('pin'), event)) {
       event.preventDefault();
       if (!event.repeat) togglePin();
-    } else if (matchesBinding({ code: 'KeyK', modifiers: [capabilities.primaryModifier] }, event)) {
+    } else if (showResultsBody && matchesBinding(shortcutBinding('showShortcuts'), event)) {
       event.preventDefault();
-      if (!event.repeat) clearDraft();
+      if (!event.repeat) toggleShortcutsPopover();
     } else if (event.key === 'Escape' || matchesBinding({ code: 'KeyW', modifiers: [capabilities.primaryModifier] }, event)) {
       event.preventDefault();
-      setPopup(null);
+      closePopup(true);
       clearDebounce();
       stopSpeech();
       void command('window_hide', { region: 'translation' });
@@ -1049,12 +1130,56 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     },
   ];
 
-  const activeMetaRoleLabel = t(activeItem === 'source' ? 'translateMetaSource' : 'translateMetaTarget');
-  const activeMetaLanguageLabel = activeItem === 'source'
-    ? sourceDisplayLabel
-    : activeItem === 'secondary'
-      ? secondaryLabel
-      : primaryLabel;
+  const keyLabels = (binding: KeyBinding) => keycapLabels(binding, mac, t);
+  const showShortcutsBinding = shortcutBinding('showShortcuts');
+  const shortcutsHeaderKeys = showShortcutsBinding ? keyLabels(showShortcutsBinding) : null;
+  const shortcutsAriaShortcut = (() => {
+    if (!showShortcutsBinding || modifierKey(showShortcutsBinding.code)) return undefined;
+    const keys = keyLabels(showShortcutsBinding);
+    const symbol = keys.at(-1) ?? '';
+    const ariaKey = /^[!-~]$/.test(symbol) ? symbol : showShortcutsBinding.code;
+    return [...showShortcutsBinding.modifiers.map((modifier) => modifier[0].toUpperCase() + modifier.slice(1)), ariaKey].join('+');
+  })();
+
+  const windowShortcutEntry = (action: ShortcutAction): ShortcutEntry[] => {
+    const binding = shortcutBinding(action);
+    return binding ? [{ key: action, label: t(shortcutTitles[action]), chords: [keyLabels(binding)] }] : [];
+  };
+  const globalEntries: ShortcutEntry[] = capabilities.selection
+    ? globalTranslationActions.flatMap((action) => windowShortcutEntry(action))
+    : [];
+  const standaloneShortcutGroups: ShortcutGroup[] = ([
+    {
+      id: 'browse',
+      title: t('hotkeyGroupBrowsePaste'),
+      items: [
+        ...(capabilities.clipboardWrite
+          ? [{
+            key: 'copy',
+            label: t('copy'),
+            chords: [keyLabels({ code: 'Enter', modifiers: [] })],
+          }] : []),
+        ...(capabilities.autoPaste && capabilities.clipboardWrite
+          ? [{
+            key: 'paste',
+            label: t('clipboardMenuPaste'),
+            chords: [keyLabels({ code: 'Enter', modifiers: [capabilities.primaryModifier] })],
+          }] : []),
+        { key: 'navigate', label: t('switchTranslationResult'), chords: [['↑'], ['↓']] },
+      ],
+    },
+    {
+      id: 'window',
+      title: t('hotkeyGroupWindowGlobal'),
+      items: [
+        ...windowShortcutEntry('focusSearch'),
+        { key: 'hide', label: t('hideWindow'), chords: [['Esc'], [mac ? '⌘' : 'Ctrl', 'W']] },
+        ...windowShortcutEntry('pin'),
+        ...globalEntries,
+        ...windowShortcutEntry('openSettings'),
+      ],
+    },
+  ] satisfies ShortcutGroup[]).filter((group) => group.items.length > 0);
 
   const shellStyle = {
     '--history-width': `${state.clipboardWidth}px`,
@@ -1109,7 +1234,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               normalizedCaret.current = displaySource(next) === next ? null : displaySource(next.slice(0, event.target.selectionStart)).length;
               const edited = editSource(draft, next);
               if (!edited.trim()) {
-                setResultsVisible(false);
                 setActiveItem('primary');
               }
               setDraft(edited);
@@ -1148,7 +1272,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               description={source === 'auto' && detectedSource ? `${t('detectedLanguage')}: ${languageName(detectedSource, t)}` : undefined}
               side="bottom"
               open={popup === 'source'}
-              onOpenChange={(open) => setPopup(open ? 'source' : null)}
+              onOpenChange={(open) => { if (open) closeShortcuts(true); setPopup(open ? 'source' : null); }}
             />
             <button
               type="button"
@@ -1163,130 +1287,148 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             </button>
           </div>
         </header>
-        {showResultsBody ? <div className="translation-body">
-          <div className="translation-results-list" role="listbox" aria-label={t('translateResultsList')} data-tauri-drag-region="deep">
-            {listRows.map((row) => (
+        {showResultsBody ? <>
+          <div className="translation-body">
+            <div className="translation-results-list" role="listbox" aria-label={t('translateResultsList')} data-tauri-drag-region="deep">
+              {listRows.map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  role="option"
+                  className="translation-result-row"
+                  data-item={row.id}
+                  data-selected={activeItem === row.id || undefined}
+                  data-errored={row.errored || undefined}
+                  aria-selected={activeItem === row.id}
+                  data-tauri-drag-region="false"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => selectResultItem(row.id)}
+                >
+                  <span className="translation-result-preview">{row.preview}</span>
+                  <span className="translation-result-lang" title={row.tag}>{row.tag}</span>
+                </button>
+              ))}
+            </div>
+            <div className="translation-detail history-panel" data-translate-view="true">
+              <HistoryList scrollOnly active={standaloneVisible} scrollLabel={t('scrollRecordsAria')} list={detailList} pinnedList={detailPinned} pinned={[]} onNearEnd={() => {}}>
+                <div className="clipboard-translate-result" role="region" aria-label={activeItem === 'source' ? t('sourceLabel') : activeItem === 'secondary' ? t('secondaryLanguage') : t('primaryLanguage')}>
+                  {displayedText && <div className="clipboard-detail-text" data-tauri-drag-region="false">{displayedText}</div>}
+                  {activePartialError && <div className="result-error" data-tauri-drag-region="false">
+                    <span role="alert">{activePartialError}</span>
+                    {languagePackAction(activePartialError)}
+                    <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => retryTranslation()}>{t(retrying ? 'translationRetrying' : 'retry')}</button>
+                    {retryElsewhere}
+                  </div>}
+                  {activeItem !== 'source' && taskStatus && !activeResult && !activePartialError && <div className="translation-status" data-tauri-drag-region="false">
+                    <span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>
+                    {languagePackAction(serviceError)}{retryCurrent}{serviceError && retryElsewhere}
+                  </div>}
+                  {activeItem !== 'source' && taskStatus && (activeResult || activePartialError) && <div className="translation-status with-results" data-tauri-drag-region="false">
+                    <span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>
+                    {languagePackAction(serviceError)}{retryCurrent}{serviceError && !partial && retryElsewhere}
+                  </div>}
+                  {activeItem === 'source' && notice && <div className="translation-status with-results" data-tauri-drag-region="false">
+                    <span role="status">{t(notice)}</span>
+                  </div>}
+                </div>
+              </HistoryList>
+            </div>
+          </div>
+          <footer className="translation-footer" data-tauri-drag-region>
+            <div className="translation-footer-meta" data-action="engine" data-tauri-drag-region="false">
+              <SearchableDropdown
+                value={activeEngine}
+                onChange={(value) => selectEngine(value as Engine)}
+                label={t('settingsService')}
+                items={engineItems}
+                t={t}
+                searchable={false}
+                menuWidth={232}
+                triggerTitle={t('switchTranslationEngine')}
+                triggerClassName="translation-footer-engine"
+                iconTrigger={<>
+                  {serviceMeta.icon && (
+                    <ServiceMark icon={serviceMeta.icon} monochrome={'monochrome' in serviceMeta} className="history-origin" />
+                  )}
+                  <span className="translation-footer-meta-text">{serviceMeta.name}</span>
+                </>}
+                side="top"
+                open={popup === 'engine'}
+                onOpenChange={(open) => { if (open) closeShortcuts(true); setPopup(open ? 'engine' : null); }}
+              />
+            </div>
+            <div className="translation-footer-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
+              <AnimatePresence initial={false}>
+                {showCopy && <AnimatedDetailAction key="copy" actionId="copy" reduceMotion={reduceMotion}>
+                  <StandaloneActionButton
+                    className={doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
+                    label={activeCopyTooltip}
+                    onClick={() => { void runAction('copy', copyCurrentItem, { lockWhileDone: true }); }}
+                  >
+                    {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
+                  </StandaloneActionButton>
+                </AnimatedDetailAction>}
+                {showPaste && <AnimatedDetailAction key="paste" actionId="paste" reduceMotion={reduceMotion}>
+                  <StandaloneActionButton
+                    className={doneKey === 'paste' ? 'icon-button record-copied' : 'icon-button'}
+                    label={activePasteTooltip}
+                    onClick={() => { void runAction('paste', pasteCurrentItem, { lockWhileDone: true }); }}
+                  >
+                    {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
+                  </StandaloneActionButton>
+                </AnimatedDetailAction>}
+                {(canSpeak || isSpeakingHere) && <AnimatedDetailAction key="speak" actionId="speak" reduceMotion={reduceMotion}>
+                  <StandaloneActionButton
+                    className={isSpeakingHere ? 'icon-button speech-active' : 'icon-button'}
+                    label={isSpeakingHere ? t('stopSpeaking') : activeSpeakTooltip}
+                    pressed={isSpeakingHere}
+                    onClick={toggleSpeech}
+                  >
+                    {isSpeakingHere ? <Square className="speech-stop-icon" aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
+                  </StandaloneActionButton>
+                </AnimatedDetailAction>}
+              </AnimatePresence>
+              <span className="history-action" data-action="language">
+                <SearchableDropdown
+                  value={activePickerValue}
+                  onChange={(value) => changeLanguage(activeItem, value)}
+                  label={activePickerLabel}
+                  items={activePickerItems}
+                  t={t}
+                  valueLabel={activePickerValueLabel}
+                  description={activePickerDescription}
+                  triggerTitle={activePickerTooltip}
+                  iconTrigger={<Globe aria-hidden="true" />}
+                  side="top"
+                  open={popup === 'detailLanguage'}
+                  onOpenChange={(open) => { if (open) closeShortcuts(true); setPopup(open ? 'detailLanguage' : null); }}
+                />
+              </span>
               <button
-                key={row.id}
+                ref={shortcutsButton}
                 type="button"
-                role="option"
-                className="translation-result-row"
-                data-item={row.id}
-                data-selected={activeItem === row.id || undefined}
-                data-errored={row.errored || undefined}
-                aria-selected={activeItem === row.id}
-                data-tauri-drag-region="false"
+                className="icon-button history-shortcuts"
+                aria-label={t('hotKey')}
+                data-tooltip={shortcutsOpen ? undefined : t('hotKey')}
+                data-tooltip-side="top"
+                aria-expanded={shortcutsOpen}
+                aria-keyshortcuts={shortcutsAriaShortcut}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => selectResultItem(row.id)}
+                onClick={toggleShortcutsPopover}
               >
-                <span className="translation-result-preview">{row.preview}</span>
-                <span className="translation-result-lang" title={row.tag}>{row.tag}</span>
+                <HistoryIcon name="keyboard" />
               </button>
-            ))}
-          </div>
-          <div className="translation-detail history-panel" data-translate-view="true">
-            <header className="clipboard-detail-toolbar translation-detail-toolbar" data-tauri-drag-region>
-              <div className="translation-detail-title" title={activeTitleTooltip}>{activeTitle}</div>
-              <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
-                <AnimatePresence initial={false}>
-                  {showCopy && <AnimatedDetailAction key="copy" actionId="copy" reduceMotion={reduceMotion}>
-                    <StandaloneActionButton
-                      className={doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
-                      label={activeCopyTooltip}
-                      onClick={() => { void runAction('copy', copyCurrentItem, { lockWhileDone: true }); }}
-                    >
-                      {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
-                    </StandaloneActionButton>
-                  </AnimatedDetailAction>}
-                  {showPaste && <AnimatedDetailAction key="paste" actionId="paste" reduceMotion={reduceMotion}>
-                    <StandaloneActionButton
-                      className={doneKey === 'paste' ? 'icon-button record-copied' : 'icon-button'}
-                      label={activePasteTooltip}
-                      onClick={() => { void runAction('paste', pasteCurrentItem, { lockWhileDone: true }); }}
-                    >
-                      {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
-                    </StandaloneActionButton>
-                  </AnimatedDetailAction>}
-                  {canSpeak && <AnimatedDetailAction key="speak" actionId="speak" reduceMotion={reduceMotion}>
-                    <StandaloneActionButton
-                      className={isSpeakingHere ? 'icon-button speech-active' : 'icon-button'}
-                      label={isSpeakingHere ? t('stopSpeaking') : activeSpeakTooltip}
-                      pressed={isSpeakingHere}
-                      onClick={toggleSpeech}
-                    >
-                      {isSpeakingHere ? <Square className="speech-stop-icon" aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
-                    </StandaloneActionButton>
-                  </AnimatedDetailAction>}
-                </AnimatePresence>
-                <span className="history-action" data-action="language">
-                  <SearchableDropdown
-                    value={activePickerValue}
-                    onChange={(value) => changeLanguage(activeItem, value)}
-                    label={activePickerLabel}
-                    items={activePickerItems}
-                    t={t}
-                    valueLabel={activePickerValueLabel}
-                    description={activePickerDescription}
-                    triggerTitle={activePickerTooltip}
-                    iconTrigger={<Globe aria-hidden="true" />}
-                    side="bottom"
-                    open={popup === 'detailLanguage'}
-                    onOpenChange={(open) => setPopup(open ? 'detailLanguage' : null)}
-                  />
-                </span>
-                <span className="history-action" data-action="engine">
-                  <SearchableDropdown
-                    value={activeEngine}
-                    onChange={(value) => selectEngine(value as Engine)}
-                    label={t('settingsService')}
-                    items={engineItems}
-                    t={t}
-                    searchable={false}
-                    menuWidth={232}
-                    triggerTitle={t('switchTranslationEngine')}
-                    iconTrigger={<ArrowLeftRight aria-hidden="true" />}
-                    side="bottom"
-                    open={popup === 'engine'}
-                    onOpenChange={(open) => setPopup(open ? 'engine' : null)}
-                  />
-                </span>
-              </div>
-            </header>
-            <HistoryList scrollOnly active={standaloneVisible} scrollLabel={t('scrollRecordsAria')} list={detailList} pinnedList={detailPinned} pinned={[]} onNearEnd={() => {}}>
-              <div className="clipboard-translate-result" role="region" aria-label={activeItem === 'source' ? t('sourceLabel') : activeItem === 'secondary' ? t('secondaryLanguage') : t('primaryLanguage')}>
-                {displayedText && <div className="clipboard-detail-text" data-tauri-drag-region="false">{displayedText}</div>}
-                {activePartialError && <div className="result-error" data-tauri-drag-region="false">
-                  <span role="alert">{activePartialError}</span>
-                  {languagePackAction(activePartialError)}
-                  <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => retryTranslation()}>{t(retrying ? 'translationRetrying' : 'retry')}</button>
-                  {retryElsewhere}
-                </div>}
-                {activeItem !== 'source' && taskStatus && !activeResult && !activePartialError && <div className="translation-status" data-tauri-drag-region="false">
-                  <span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>
-                  {languagePackAction(serviceError)}{retryCurrent}{serviceError && retryElsewhere}
-                </div>}
-                {activeItem !== 'source' && taskStatus && (activeResult || activePartialError) && <div className="translation-status with-results" data-tauri-drag-region="false">
-                  <span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>
-                  {languagePackAction(serviceError)}{retryCurrent}{serviceError && !partial && retryElsewhere}
-                </div>}
-                {activeItem === 'source' && notice && <div className="translation-status with-results" data-tauri-drag-region="false">
-                  <span role="status">{t(notice)}</span>
-                </div>}
-              </div>
-            </HistoryList>
-            <footer className="clipboard-detail-metadata">
-              <div><span>{activeMetaRoleLabel}</span><span title={activeMetaLanguageLabel}>{activeMetaLanguageLabel}</span></div>
-              <div><span>{t('translateMetaCharacters')}</span><span>{characterCount.toLocaleString('en')}</span></div>
-              <div>
-                <span>{t('translateMetaService')}</span>
-                <span className="history-row-heading">
-                  {serviceMeta.icon && <ServiceMark icon={serviceMeta.icon} monochrome={'monochrome' in serviceMeta} className="history-origin" />}
-                  <span className="history-languages" title={serviceMeta.name}>{serviceMeta.name}</span>
-                </span>
-              </div>
-            </footer>
-          </div>
-        </div> : <div className="translation-empty" data-tauri-drag-region>
+            </div>
+          </footer>
+          {(shortcutsOpen || shortcutsClosing) && <ShortcutsPopover
+            panelRef={shortcutsPanel}
+            label={t('hotKey')}
+            scrollLabel={t('scrollNamedAria').replace('{label}', t('hotKey'))}
+            headerKeys={shortcutsHeaderKeys}
+            closing={shortcutsClosing}
+            groups={standaloneShortcutGroups}
+          />}
+        </> : <div className="translation-empty" data-state={isWaitingTranslation ? 'loading' : 'empty'} data-tauri-drag-region>
           {serviceError || notice ? (
             <div className="translation-status translation-empty-status" data-tauri-drag-region="false">
               <span role={serviceError ? 'alert' : 'status'}>{serviceError ?? (notice ? t(notice) : '')}</span>
@@ -1294,14 +1436,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           ) : (
             <div className="translation-empty-content">
               <TranslationEmptyArt />
-              <span className="translation-empty-label">{t('translationEmpty')}</span>
+              <span className="translation-empty-label">{t(isWaitingTranslation ? 'translationLoading' : 'translationEmpty')}</span>
             </div>
           )}
         </div>}
       </section>
     </div>
     {!capabilities.nativeHistory && state.clipboardVisible && clipboardRightVisible && <HistoryDivider t={t} width={state.clipboardWidth} command={command}
-      onStart={() => setPopup(null)} />}
+      onStart={() => closePopup(true)} />}
   </div>;
 }
 
@@ -1323,13 +1465,14 @@ function StandaloneActionButton({
     type="button"
     className={className}
     data-tooltip={label}
-    data-tooltip-side="bottom"
+    data-tooltip-side="top"
     aria-label={label}
     aria-pressed={pressed}
     disabled={!present}
     aria-hidden={!present}
     inert={!present}
     tabIndex={present ? undefined : -1}
+    onMouseDown={(event) => event.preventDefault()}
     onClick={present ? onClick : undefined}>
     {children}
   </button>;

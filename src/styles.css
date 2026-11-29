@@ -196,19 +196,40 @@
   .translation-results-list { position: relative; flex: 0 0 36%; min-width: 188px; max-width: 280px; display: flex; flex-direction: column; gap: 2px; padding: 10px 10px 12px; overflow-y: auto; scrollbar-width: none; }
   .translation-results-list::-webkit-scrollbar { display: none; }
   .translation-results-list::after { content: ''; position: absolute; pointer-events: none; right: 0; top: 3%; height: 94%; width: 1px; background: linear-gradient(to bottom, transparent, hsl(var(--foreground) / .28) 25%, hsl(var(--foreground) / .28) 75%, transparent); }
-  .translation-result-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; height: 36px; flex-shrink: 0; padding: 0 10px; border: 1px solid transparent; border-radius: 9px; text-align: left; color: hsl(var(--foreground)); background: transparent; transition: background-color 120ms ease-out; cursor: pointer; }
+  .translation-result-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; height: 36px; flex-shrink: 0; padding: 0 10px; border: 1px solid transparent; border-radius: 9px; text-align: left; color: hsl(var(--foreground)); background: transparent; transition: background-color 120ms ease-out; cursor: pointer; }
   .translation-result-row:focus-visible { outline: none; background: hsl(var(--foreground) / .08); }
   :where(:root:not([data-window-moving=true])) .translation-result-row:hover:not([data-selected=true]) { background: hsl(var(--foreground) / .05); }
   .translation-result-row[data-selected=true] { background: var(--row-target-bg); }
-  .translation-result-preview { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 18px; font-weight: 400; }
-  .translation-result-lang { flex: 0 1 auto; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 16px; color: hsl(var(--muted-foreground)); }
+  .translation-result-preview { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 18px; font-weight: 400; }
+  .translation-result-lang { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: 12px; line-height: 16px; color: hsl(var(--muted-foreground)); }
   .translation-result-row[data-errored=true] .translation-result-lang { color: hsl(var(--destructive) / .85); }
   .translation-detail.history-panel { position: relative; inset: auto; flex: 1 1 0; width: auto; min-width: 0; height: 100%; user-select: none; -webkit-user-select: none; }
-  .translation-detail-toolbar { justify-content: space-between; padding: 10px 12px 0 14px; }
-  .translation-detail-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; color: var(--history-secondary); }
-  .translation-detail .history-viewport { position: relative; inset: auto; flex: 1; margin-top: 4px; }
-  .translation-detail .history-list { padding: 8px 14px; }
+  .translation-detail .history-viewport { position: relative; inset: auto; flex: 1; margin-top: 0; }
+  .translation-detail .history-list { padding: 12px 16px; }
   .translation-detail .history-items { margin: 0; padding: 0; clip-path: none; }
+  .translation-footer { position: relative; flex: 0 0 auto; height: 28px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 12px 4px 8px; font-size: 11px; line-height: 16px; color: hsl(var(--muted-foreground)); }
+  .translation-footer-meta { display: inline-flex; align-items: center; min-width: 0; flex: 0 1 auto; }
+  .translation-footer-engine { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; height: 24px; padding: 0 6px; border-radius: 7px; background: transparent; color: hsl(var(--muted-foreground)); transition: background-color 120ms ease-out, color 150ms ease-out; }
+  .translation-footer-engine:not(:disabled) { cursor: pointer; }
+  :where(:root:not([data-window-moving=true])) .translation-footer-engine:hover:not(:disabled) { background: hsl(var(--foreground) / .1); color: hsl(var(--foreground)); }
+  .translation-footer-engine:active:not(:disabled),
+  .translation-footer-engine.record-active,
+  .translation-footer-engine[aria-expanded=true] { background: hsl(var(--foreground) / .14); color: hsl(var(--foreground)); }
+  .translation-footer-engine:focus-visible { outline: none; background: hsl(var(--foreground) / .08); color: hsl(var(--foreground)); }
+  .translation-footer-meta-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 16px; color: inherit; }
+  .translation-footer-actions { display: inline-flex; align-items: center; gap: 1px; flex-shrink: 0; }
+  .translation-footer-actions .icon-button { color: hsl(var(--muted-foreground)); background: transparent; transition: background-color 120ms ease-out, color 150ms ease-out; }
+  .translation-footer-actions .icon-button:not(:disabled) { cursor: pointer; }
+  .translation-footer-actions .icon-button:focus-visible { outline: none; background: hsl(var(--foreground) / .08); }
+  :where(:root:not([data-window-moving=true])) .translation-footer-actions .icon-button:hover:not(:disabled) { background: hsl(var(--foreground) / .1); color: hsl(var(--foreground)); }
+  .translation-footer-actions .icon-button:active:not(:disabled),
+  .translation-footer-actions .icon-button.record-active,
+  .translation-footer-actions .icon-button[aria-expanded=true] { background: hsl(var(--foreground) / .14); color: hsl(var(--foreground)); }
+  .translation-footer-actions .icon-button.speech-active { color: hsl(var(--foreground)); }
+  .translation-footer-actions .icon-button.record-copied,
+  .translation-footer-actions .icon-button.record-copied:hover:not(:disabled),
+  .translation-footer-actions .icon-button.record-copied:active:not(:disabled) { background: transparent; color: var(--record-success-color); }
+  .translation-footer-actions .icon-button > svg { width: 14px; height: 14px; stroke-width: 1.5; }
   .result-error { display: grid; justify-items: start; gap: 4px; }
   .result-error [role=alert] { color: hsl(var(--destructive)); font-size: 13px; line-height: 1.5; }
   .result-error button, .translation-status button { border-radius: 6px; padding: 4px 8px; background: hsl(var(--foreground) / .06); font-size: 12px; transition: background-color 120ms ease-out; cursor: pointer; }
