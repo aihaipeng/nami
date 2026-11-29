@@ -1405,8 +1405,9 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
     fireEvent.mouseOver(ocrButton);
     expect(screen.getByRole('tooltip').textContent).toBe('Extract Text');
     await emit('locale_changed', 'zh-CN');
-    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Extract text' }).dataset.tooltip).toBe('提取文本'));
-    expect(within(pane()).getByRole('button', { name: '删除这条剪贴板记录' }).dataset.tooltip).toBe('删除');
+    const zhPane = () => screen.getByRole('region', { name: '剪贴板详情' });
+    await waitFor(() => expect(within(zhPane()).getByRole('button', { name: '提取文本' }).dataset.tooltip).toBe('提取文本'));
+    expect(within(zhPane()).getByRole('button', { name: '删除这条剪贴板记录' }).dataset.tooltip).toBe('删除');
     await emit('locale_changed', 'en');
     await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Extract text' }).dataset.tooltip).toBe('Extract Text'));
 

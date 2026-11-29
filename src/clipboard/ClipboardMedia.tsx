@@ -2,7 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { File, Folder, Image } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
+import { translator, type Translate } from '../shared/i18n';
 import type { ClipboardRecord } from './useClipboard';
+
+const fallbackTranslate = translator('en');
 
 export interface FileEntry { path: string; name: string; exists: boolean; isDir: boolean; isImage: boolean; iconDataUrl: string | null }
 export const IMAGE_HIBERNATE_MS = 20_000;
@@ -66,7 +69,7 @@ function previewHeightLimit(maxDisplayHeight?: number) {
   return Math.min(2048, Math.max(32, Math.ceil(maxDisplayHeight * scale)));
 }
 
-export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onEnlarge, enlargeLabel }: {
+export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onEnlarge, enlargeLabel, t = fallbackTranslate }: {
   recordId: string;
   native: boolean;
   active?: boolean;
@@ -76,6 +79,7 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   onImageLoad?: (img: HTMLImageElement) => void;
   onEnlarge?: () => Promise<boolean> | void;
   enlargeLabel?: string;
+  t?: Translate;
 }) {
   const [mediaActive, setMediaActive] = useState(active);
   const mediaActiveRef = useRef(mediaActive);
@@ -140,10 +144,10 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   }, [native, mediaActive, visible, recordId, maxPixels, maxHeight]);
 
   const image = src
-    ? <img src={src} crossOrigin={onImageLoad ? 'anonymous' : undefined} decoding="async" alt="Image" onLoad={(event) => { putBounded(warmImageUrls, cacheKey, src); onImageLoad?.(event.currentTarget); }} onError={() => { warmImageUrls.delete(cacheKey); setSrc(null); setFailed(true); }} />
+    ? <img src={src} crossOrigin={onImageLoad ? 'anonymous' : undefined} decoding="async" alt={t('clipboardImage')} onLoad={(event) => { putBounded(warmImageUrls, cacheKey, src); onImageLoad?.(event.currentTarget); }} onError={() => { warmImageUrls.delete(cacheKey); setSrc(null); setFailed(true); }} />
     : null;
 
-  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}</button> : image) : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label="Image unavailable"><Image /></span> : <span className="clipboard-media-placeholder">{mediaActive && visible ? <ActivityBeam label="Working" /> : null}</span>}</span>;
+  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}</button> : image) : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span> : <span className="clipboard-media-placeholder">{mediaActive && visible ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
 }
 
 export function FileIcon({ entry }: { entry: FileEntry }) {
@@ -161,13 +165,13 @@ export function FileList({ entries, onReveal, revealLabel }: { entries: FileEntr
   })}</span>;
 }
 
-type MediaProps = { record: ClipboardRecord; native: boolean; active: boolean };
+type MediaProps = { record: ClipboardRecord; native: boolean; active: boolean; t?: Translate };
 
 export function isSingleImage(entries: FileEntry[]) {
   return entries.length === 1 && entries[0].exists && !entries[0].isDir && entries[0].isImage;
 }
 
-function FilesPreview({ record, native, active }: MediaProps) {
+function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaProps) {
   const { element, visible } = useVisible(native && active);
   const cacheKey = `${record.id}:${record.text}`;
   const [entries, setEntries] = useState<FileEntry[] | null>(() => (native && active ? filesPreviewCache.get(cacheKey) ?? null : null));
@@ -196,9 +200,9 @@ function FilesPreview({ record, native, active }: MediaProps) {
     return () => { disposed = true; };
   }, [native, visible, active, record.id, cacheKey]);
   const files = entries && <FileList entries={entries} />;
-  return <span ref={element} className="clipboard-media">{failed ? <span className="clipboard-media-placeholder" role="img" aria-label="Files unavailable"><File /></span> : !entries ? <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label="Working" /> : null}</span> : isSingleImage(entries) ? <ImagePreview recordId={record.id} native={native} active={active} maxDisplayHeight={64} fallback={files} /> : files}</span>;
+  return <span ref={element} className="clipboard-media">{failed ? <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><File /></span> : !entries ? <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span> : isSingleImage(entries) ? <ImagePreview recordId={record.id} native={native} active={active} maxDisplayHeight={64} fallback={files} t={t} /> : files}</span>;
 }
 
 export function ClipboardMedia(props: MediaProps) {
-  return props.record.kind === 'image' ? <ImagePreview recordId={props.record.id} native={props.native} active={props.active} maxDisplayHeight={64} /> : <FilesPreview {...props} />;
+  return props.record.kind === 'image' ? <ImagePreview recordId={props.record.id} native={props.native} active={props.active} maxDisplayHeight={64} t={props.t} /> : <FilesPreview {...props} />;
 }
