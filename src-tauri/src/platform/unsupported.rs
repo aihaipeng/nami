@@ -265,6 +265,10 @@ pub fn file_icon_data_url(_: &str, _: bool, _: bool) -> Option<String> {
     None
 }
 
+pub fn file_icon_data_url_for_extension(_: &str, _: bool) -> Option<String> {
+    None
+}
+
 pub fn open_translation_language_settings() -> Result<(), String> {
     Err("platform_unavailable".into())
 }

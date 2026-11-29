@@ -94,6 +94,7 @@ pub struct AppState {
     cache_cleanup_dirty: AtomicBool,
     clipboard_dragging: AtomicBool,
     clipboard_writes: tokio::sync::Mutex<()>,
+    verified_image_cache: std::sync::Arc<clipboard_detail::VerifiedImageCache>,
     // The lock admits one Vision job before loading its image, for QR, OCR and indexing.
     vision_work: std::sync::Arc<tokio::sync::Mutex<clipboard_text::ImageTextCache>>,
     image_text_operation: AtomicU64,
@@ -170,6 +171,9 @@ impl Default for AppState {
             cache_cleanup_dirty: AtomicBool::new(true),
             clipboard_dragging: AtomicBool::new(false),
             clipboard_writes: tokio::sync::Mutex::new(()),
+            verified_image_cache: std::sync::Arc::new(
+                clipboard_detail::VerifiedImageCache::default(),
+            ),
             vision_work: Default::default(),
             image_text_operation: AtomicU64::new(0),
             enlarged_preview_operation: AtomicU64::new(0),

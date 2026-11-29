@@ -570,17 +570,21 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
     let mut pending_text = String::new();
     let mut pending_style = RtfStyle::default();
     let mut paragraphs: Vec<String> = vec![String::new()];
+    let mut paragraphs_bytes: usize = 0;
     let mut i = 0;
 
     let flush_text = |pending_text: &mut String,
                       pending_style: &RtfStyle,
                       colors: &[Option<(u8, u8, u8)>],
-                      paragraphs: &mut [String]| {
+                      paragraphs: &mut [String],
+                      paragraphs_bytes: &mut usize| {
         if pending_text.is_empty() {
             return;
         }
         if let Some(current) = paragraphs.last_mut() {
+            let before = current.len();
             append_styled_rtf_text(current, pending_text, pending_style, colors);
+            *paragraphs_bytes += current.len().saturating_sub(before);
         }
         pending_text.clear();
     };
@@ -590,7 +594,8 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                      pending_text: &mut String,
                      pending_style: &mut RtfStyle,
                      colors: &[Option<(u8, u8, u8)>],
-                     paragraphs: &mut [String]| {
+                     paragraphs: &mut [String],
+                     paragraphs_bytes: &mut usize| {
         if text.is_empty() || style.skip_group || style.in_colortbl {
             return;
         }
@@ -600,7 +605,13 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
             && pending_style.strike == style.strike
             && pending_style.color_index == style.color_index;
         if !pending_text.is_empty() && !same_visual {
-            flush_text(pending_text, pending_style, colors, paragraphs);
+            flush_text(
+                pending_text,
+                pending_style,
+                colors,
+                paragraphs,
+                paragraphs_bytes,
+            );
         }
         if pending_text.is_empty() {
             *pending_style = style.clone();
@@ -614,7 +625,8 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                      pending_text: &mut String,
                      pending_style: &mut RtfStyle,
                      colors: &[Option<(u8, u8, u8)>],
-                     paragraphs: &mut [String]| {
+                     paragraphs: &mut [String],
+                     paragraphs_bytes: &mut usize| {
         if pending.is_empty() {
             return;
         }
@@ -631,13 +643,11 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
             pending_style,
             colors,
             paragraphs,
+            paragraphs_bytes,
         );
     };
 
-    while i < bytes.len()
-        && paragraphs.iter().map(String::len).sum::<usize>() + pending_text.len()
-            < MAX_SANITIZED_HTML_BYTES
-    {
+    while i < bytes.len() && paragraphs_bytes + pending_text.len() < MAX_SANITIZED_HTML_BYTES {
         match bytes[i] {
             b'{' => {
                 let top = stack.last().cloned().unwrap_or(RtfStyle {
@@ -652,6 +662,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                     &mut pending_style,
                     &colors,
                     &mut paragraphs,
+                    &mut paragraphs_bytes,
                 );
                 stack.push(top);
                 i += 1;
@@ -666,6 +677,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                     &mut pending_style,
                     &colors,
                     &mut paragraphs,
+                    &mut paragraphs_bytes,
                 );
                 if stack.len() > 1 {
                     stack.pop();
@@ -704,6 +716,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                     &mut pending_style,
                     &colors,
                     &mut paragraphs,
+                    &mut paragraphs_bytes,
                 );
 
                 match next {
@@ -718,6 +731,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                 &mut pending_style,
                                 &colors,
                                 &mut paragraphs,
+                                &mut paragraphs_bytes,
                             );
                         }
                     }
@@ -737,6 +751,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                 &mut pending_style,
                                 &colors,
                                 &mut paragraphs,
+                                &mut paragraphs_bytes,
                             );
                         }
                     }
@@ -750,6 +765,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                 &mut pending_style,
                                 &colors,
                                 &mut paragraphs,
+                                &mut paragraphs_bytes,
                             );
                         }
                     }
@@ -759,7 +775,13 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                             .last()
                             .is_some_and(|s| !s.skip_group && !s.in_colortbl)
                         {
-                            flush_text(&mut pending_text, &pending_style, &colors, &mut paragraphs);
+                            flush_text(
+                                &mut pending_text,
+                                &pending_style,
+                                &colors,
+                                &mut paragraphs,
+                                &mut paragraphs_bytes,
+                            );
                             paragraphs.push(String::new());
                         }
                     }
@@ -910,6 +932,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                             &mut pending_style,
                                             &colors,
                                             &mut paragraphs,
+                                            &mut paragraphs_bytes,
                                         );
                                     }
                                 }
@@ -920,6 +943,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                     &pending_style,
                                     &colors,
                                     &mut paragraphs,
+                                    &mut paragraphs_bytes,
                                 );
                                 paragraphs.push(String::new());
                             }
@@ -929,9 +953,11 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                     &pending_style,
                                     &colors,
                                     &mut paragraphs,
+                                    &mut paragraphs_bytes,
                                 );
                                 if let Some(current) = paragraphs.last_mut() {
                                     current.push_str("<br>");
+                                    paragraphs_bytes += 4;
                                 }
                             }
                             "tab" => {
@@ -943,6 +969,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                         &mut pending_style,
                                         &colors,
                                         &mut paragraphs,
+                                        &mut paragraphs_bytes,
                                     );
                                 }
                             }
@@ -966,6 +993,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                         &mut pending_style,
                                         &colors,
                                         &mut paragraphs,
+                                        &mut paragraphs_bytes,
                                     );
                                 }
                             }
@@ -996,6 +1024,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                     &mut pending_style,
                     &colors,
                     &mut paragraphs,
+                    &mut paragraphs_bytes,
                 );
                 if !top.skip_group && !top.in_colortbl {
                     let mut run = String::new();
@@ -1014,6 +1043,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                         &mut pending_style,
                         &colors,
                         &mut paragraphs,
+                        &mut paragraphs_bytes,
                     );
                 } else {
                     i += 1;
@@ -1031,9 +1061,16 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
             &mut pending_style,
             &colors,
             &mut paragraphs,
+            &mut paragraphs_bytes,
         );
     }
-    flush_text(&mut pending_text, &pending_style, &colors, &mut paragraphs);
+    flush_text(
+        &mut pending_text,
+        &pending_style,
+        &colors,
+        &mut paragraphs,
+        &mut paragraphs_bytes,
+    );
 
     while paragraphs.len() > 1 && paragraphs.last().is_some_and(String::is_empty) {
         paragraphs.pop();
@@ -1243,5 +1280,18 @@ mod tests {
         assert!(html.contains("中文"));
         assert!(html.contains("🌊"));
         assert!(!html.contains("Helvetica"));
+    }
+
+    #[test]
+    fn rtf_to_safe_html_handles_many_paragraphs_within_output_budget() {
+        let mut rtf = String::from(r"{\rtf1\ansi\deff0 ");
+        for i in 0..4000 {
+            rtf.push_str(&format!(r"Line {i}\par "));
+        }
+        rtf.push('}');
+        let html = rtf_to_safe_html(rtf.as_bytes()).unwrap();
+        assert!(html.contains("<p>Line 0</p>"));
+        assert!(html.contains("<p>Line 3999</p>"));
+        assert!(html.len() <= MAX_SANITIZED_HTML_BYTES + 64 * 1024);
     }
 }

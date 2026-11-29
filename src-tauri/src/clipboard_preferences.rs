@@ -929,12 +929,20 @@ async fn cleanup_locked(
     };
     let root = image_root(app)?;
     let root_for_db = root.clone();
-    let (removed, images) = database(app, move |db| {
-        db.clipboard_cleanup_with_media(policy, categories, token.as_deref(), Some(&root_for_db))
+    let (removed, images, removed_files) = database(app, move |db| {
+        db.clipboard_cleanup_with_media_info(
+            policy,
+            categories,
+            token.as_deref(),
+            Some(&root_for_db),
+        )
     })
     .await?;
     // The transaction is committed. Notify records even if the filesystem is temporarily inaccessible.
-    if removed > 0 {
+    if !images.is_empty() {
+        app.state::<AppState>().verified_image_cache.clear();
+    }
+    if removed_files {
         crate::media::remove_file_thumbs(app);
     }
     if notify && removed > 0 {

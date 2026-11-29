@@ -7193,7 +7193,10 @@ return true;
                 })?;
                 samples.push(serde_json::json!({"actualExternalPasteReceived":true,"pinnedSequentialPasteReceived":true,"pinnedFocusReturned":true}));
             } else {
-                if result["code"] != "permission_required" || fixture.next_event()?.is_some() {
+                if result["code"] != "permission_required"
+                    || result["copyStatus"] != "not_written"
+                    || fixture.next_event()?.is_some()
+                {
                     return Err(format!(
                         "permission denial did not protect target: {result}"
                     ));
@@ -7204,9 +7207,12 @@ return true;
         }
         if trusted {
             *app.state::<AppState>().target.lock().unwrap() = Some(previous);
+            let version_before = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
             let result = paste()?;
+            let version_after = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
             if result["code"] != "target_unavailable"
-                || result["copyStatus"] != "current"
+                || result["copyStatus"] != "not_written"
+                || version_after != version_before
                 || fixture.next_event()?.is_some()
             {
                 return Err(format!("dead target protection failed: {result}"));

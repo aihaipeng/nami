@@ -143,6 +143,10 @@ fn read_cached_png(directory: &Path, key: &str) -> Option<Vec<u8>> {
     bytes.starts_with(PNG_SIGNATURE).then_some(bytes)
 }
 
+const THUMB_PRUNE_INTERVAL: usize = 16;
+const THUMB_PRUNE_LARGE_WRITE_BYTES: usize = 1024 * 1024;
+static THUMB_CACHE_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn write_cached_png(directory: &Path, key: &str, bytes: &[u8]) {
     if !bytes.starts_with(PNG_SIGNATURE) || bytes.len() > MAX_IMAGE_BYTES {
         return;
@@ -156,7 +160,12 @@ fn write_cached_png(directory: &Path, key: &str, bytes: &[u8]) {
         if std::fs::rename(&temp, &target).is_err() {
             let _ = std::fs::remove_file(&temp);
         } else {
-            prune_thumb_cache(directory, MAX_THUMB_CACHE_FILES, MAX_THUMB_CACHE_BYTES);
+            let count = THUMB_CACHE_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if count.is_multiple_of(THUMB_PRUNE_INTERVAL)
+                || bytes.len() >= THUMB_PRUNE_LARGE_WRITE_BYTES
+            {
+                prune_thumb_cache(directory, MAX_THUMB_CACHE_FILES, MAX_THUMB_CACHE_BYTES);
+            }
         }
     } else {
         let _ = std::fs::remove_file(&temp);
@@ -389,8 +398,6 @@ async fn resolve_preview_source(
     app: &AppHandle,
     record_id: String,
 ) -> Result<PreviewSource, String> {
-    let state = app.state::<AppState>();
-    let _write = state.clipboard_writes.lock().await;
     let (record, representation) = clipboard_runtime::database(app, move |database| {
         let record = database.clipboard_record(&record_id)?;
         let representation = if record.kind != "text" {
@@ -467,9 +474,17 @@ pub(crate) async fn load_image_preview(
     }
     let root = clipboard_runtime::image_root(app)?;
     let cache_dir = thumb_cache_dir(app);
+    let verified_cache = app.state::<AppState>().verified_image_cache.clone();
     let source = resolve_preview_source(app, record_id).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        load_preview_with_cache(&root, cache_dir.as_deref(), source, max_pixels, max_height)
+        load_preview_with_cache(
+            &root,
+            cache_dir.as_deref(),
+            Some(&verified_cache),
+            source,
+            max_pixels,
+            max_height,
+        )
     })
     .await
     .map_err(|_| "storage_worker")?
@@ -478,6 +493,7 @@ pub(crate) async fn load_image_preview(
 fn load_preview_with_cache(
     root: &Path,
     cache_dir: Option<&Path>,
+    verified_cache: Option<&crate::clipboard_detail::VerifiedImageCache>,
     source: PreviewSource,
     max_pixels: u32,
     max_height: Option<u32>,
@@ -499,7 +515,12 @@ fn load_preview_with_cache(
                         return Ok(cached);
                     }
                 }
-                let path = nami::clipboard::verified_image_path(root, &relative)?;
+                let path = match verified_cache
+                    .and_then(|cache| cache.lookup_verified_path(root, &relative))
+                {
+                    Some(path) => path,
+                    None => nami::clipboard::verified_image_path(root, &relative)?,
+                };
                 let effective = target_pixels_for_path(&path);
                 let preview = platform::clipboard_image_preview_from_path(&path, effective)
                     .map_err(str::to_owned)?;
@@ -542,6 +563,7 @@ fn load_preview_with_cache(
     }
     #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
     {
+        let _ = verified_cache;
         load_preview_with_renderer(
             root,
             cache_dir,
@@ -1089,6 +1111,7 @@ mod tests {
         let primed = load_preview_with_cache(
             &root,
             Some(&cache),
+            None,
             PreviewSource::StoredImage {
                 relative: relative.clone(),
             },
@@ -1104,6 +1127,7 @@ mod tests {
             let hit = load_preview_with_cache(
                 &root,
                 Some(&cache),
+                None,
                 PreviewSource::StoredImage {
                     relative: relative.clone(),
                 },
@@ -1213,6 +1237,7 @@ mod tests {
         let first = load_preview_with_cache(
             &base,
             Some(&cache),
+            None,
             PreviewSource::LocalFile {
                 path: valid.clone(),
             },
@@ -1224,6 +1249,7 @@ mod tests {
         let second = load_preview_with_cache(
             &base,
             Some(&cache),
+            None,
             PreviewSource::LocalFile {
                 path: valid.clone(),
             },
@@ -1239,6 +1265,7 @@ mod tests {
             load_preview_with_cache(
                 &base,
                 Some(&cache),
+                None,
                 PreviewSource::LocalFile { path: valid },
                 512,
                 Some(128),
@@ -1258,6 +1285,7 @@ mod tests {
             load_preview_with_cache(
                 &base,
                 Some(&cache),
+                None,
                 PreviewSource::LocalFile { path: bomb },
                 512,
                 Some(128),

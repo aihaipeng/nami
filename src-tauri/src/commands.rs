@@ -873,6 +873,26 @@ pub async fn clipboard_record_use(
                 false,
             ));
         }
+        // Fail silently without modifying the clipboard, hiding the window, or promoting
+        // the record whenever auto-paste cannot be delivered to a live target.
+        let Some(target) = *state.target.lock().unwrap() else {
+            return Err((
+                OperationResult::failed("target_unavailable", None, platform::clipboard_version()),
+                false,
+            ));
+        };
+        if !platform::accessibility() {
+            return Err((
+                OperationResult::failed("permission_required", None, platform::clipboard_version()),
+                false,
+            ));
+        }
+        if !platform::target_alive(target) {
+            return Err((
+                OperationResult::failed("target_unavailable", None, platform::clipboard_version()),
+                false,
+            ));
+        }
         let version = match platform::write_clipboard(&payload) {
             Ok(version) => version,
             Err((code, version)) => {
@@ -884,36 +904,6 @@ pub async fn clipboard_record_use(
         };
         state.clipboard_version.store(version, Ordering::SeqCst);
         let written_at = std::time::Instant::now();
-        let Some(target) = *state.target.lock().unwrap() else {
-            return Err((
-                OperationResult::failed(
-                    "target_unavailable",
-                    Some(version),
-                    platform::clipboard_version(),
-                ),
-                false,
-            ));
-        };
-        if !platform::accessibility() {
-            return Err((
-                OperationResult::failed(
-                    "permission_required",
-                    Some(version),
-                    platform::clipboard_version(),
-                ),
-                false,
-            ));
-        }
-        if !platform::target_alive(target) {
-            return Err((
-                OperationResult::failed(
-                    "target_unavailable",
-                    Some(version),
-                    platform::clipboard_version(),
-                ),
-                false,
-            ));
-        }
         let return_session = if platform::capabilities().native_history
             && window.window().is_focused().unwrap_or(false)
         {
@@ -2195,9 +2185,9 @@ pub async fn clipboard_record_detail(
     authorize(&window, &["clipboard", "translation"])?;
     let status_app = app.clone();
     let record_id_for_backfill = record_id.clone();
-    let (detail, measure_files, image_file_paths, directory_paths) =
+    let (detail, formatting, measure_files, image_file_paths, directory_paths) =
         crate::clipboard_runtime::database(&app, move |database| {
-            let mut detail = database.clipboard_detail(&record_id)?;
+            let (mut detail, formatting) = database.clipboard_detail_raw(&record_id)?;
             if detail.kind == "image" && platform::capabilities().image_ocr {
                 let state = status_app.state::<AppState>();
                 let jobs = state.image_index_jobs.lock().unwrap();
@@ -2214,7 +2204,11 @@ pub async fn clipboard_record_detail(
                     }
                 }
             }
-            let representation = database.clipboard_file_representation(&record_id)?;
+            let representation = if detail.kind != "text" {
+                database.clipboard_file_representation(&record_id)?
+            } else {
+                None
+            };
             let measure_files = representation.is_none();
             let image_file_paths = (detail.kind == "image")
                 .then(|| representation.map(|value| value.paths))
@@ -2224,17 +2218,28 @@ pub async fn clipboard_record_detail(
             } else {
                 Vec::new()
             };
-            Ok((detail, measure_files, image_file_paths, directory_paths))
+            Ok((
+                detail,
+                formatting,
+                measure_files,
+                image_file_paths,
+                directory_paths,
+            ))
         })
         .await?;
     let root = crate::clipboard_runtime::image_root(&app)?;
+    let verified_cache = app.state::<AppState>().verified_image_cache.clone();
+    let resolve_open_target = platform::capabilities().clipboard_open_target;
     let (detail, updated_dirs) = tauri::async_runtime::spawn_blocking(move || {
-        let mut detail = crate::clipboard_detail::enrich(
+        let mut detail = crate::clipboard_detail::enrich_with_options(
             detail,
             &root,
             measure_files,
             image_file_paths,
             &directory_paths,
+            formatting.as_ref(),
+            Some(&verified_cache),
+            resolve_open_target,
         )?;
         let updated_dirs = if detail.kind == "files" {
             nami::clipboard::merge_observed_directory_paths(&directory_paths, &detail.files)
@@ -2247,9 +2252,17 @@ pub async fn clipboard_record_detail(
                 [entry] if entry.exists && !entry.is_dir && entry.is_image
             );
         if detail.kind == "files" && !single_existing_image {
-            for entry in &mut detail.files {
-                entry.icon_data_url =
-                    platform::file_icon_data_url(&entry.path, entry.exists, entry.is_dir);
+            const PER_FILE_ICON_LIMIT: usize = 48;
+            for (index, entry) in detail.files.iter_mut().enumerate() {
+                entry.icon_data_url = if index < PER_FILE_ICON_LIMIT {
+                    platform::file_icon_data_url(&entry.path, entry.exists, entry.is_dir)
+                } else {
+                    let ext = std::path::Path::new(&entry.path)
+                        .extension()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or_default();
+                    platform::file_icon_data_url_for_extension(ext, entry.is_dir)
+                };
             }
         }
         if let Some(source) = detail.source_app.as_mut().and_then(|v| v.as_object_mut()) {
@@ -3006,29 +3019,35 @@ pub async fn clipboard_record_update(
     let _write = state.clipboard_writes.lock().await;
     let root = crate::clipboard_runtime::image_root(&app)?;
     let deleting = action == "delete";
-    let invalidated_id = crate::clipboard_runtime::database(&app, move |database| {
-        if action == "edit" {
-            let text_changed = text.as_deref().is_some_and(|next| {
-                database
-                    .clipboard_record(&record_id)
-                    .ok()
-                    .is_some_and(|existing| existing.kind == "text" && existing.text != next)
-            });
-            database.clipboard_edit(
-                &record_id,
-                title.as_deref().ok_or("invalid_argument")?,
-                text.as_deref(),
-            )?;
-            Ok(text_changed.then_some(record_id))
-        } else {
-            if title.is_some() || text.is_some() {
-                return Err("invalid_argument".into());
+    let (invalidated_id, deleted_had_files) =
+        crate::clipboard_runtime::database(&app, move |database| {
+            if action == "edit" {
+                let text_changed = text.as_deref().is_some_and(|next| {
+                    database
+                        .clipboard_record(&record_id)
+                        .ok()
+                        .is_some_and(|existing| existing.kind == "text" && existing.text != next)
+                });
+                database.clipboard_edit(
+                    &record_id,
+                    title.as_deref().ok_or("invalid_argument")?,
+                    text.as_deref(),
+                )?;
+                Ok((text_changed.then_some(record_id), false))
+            } else {
+                if title.is_some() || text.is_some() {
+                    return Err("invalid_argument".into());
+                }
+                let had_files = action == "delete"
+                    && database
+                        .clipboard_record(&record_id)
+                        .ok()
+                        .is_some_and(|existing| existing.kind == "files");
+                database.clipboard_update(&record_id, &action)?;
+                Ok(((action == "delete").then_some(record_id), had_files))
             }
-            database.clipboard_update(&record_id, &action)?;
-            Ok((action == "delete").then_some(record_id))
-        }
-    })
-    .await?;
+        })
+        .await?;
     if let Some(invalidated_id) = invalidated_id {
         let (active_changed, exited_translate, exited_qr) = {
             let mut regions = state.windows.lock().unwrap();
@@ -3060,7 +3079,10 @@ pub async fn clipboard_record_update(
     }
     crate::clipboard_runtime::changed(&app)?;
     if deleting {
-        crate::media::remove_file_thumbs(&app);
+        state.verified_image_cache.clear();
+        if deleted_had_files {
+            crate::media::remove_file_thumbs(&app);
+        }
         if crate::clipboard_preferences::retry_image_deletions_locked(&app, root).await? {
             return Err("clipboard_cleanup_failed".into());
         }

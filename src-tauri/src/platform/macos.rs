@@ -3127,11 +3127,11 @@ pub(super) unsafe fn runtime_pasteboard() -> *mut AnyObject {
 }
 
 pub fn clipboard_version() -> i64 {
-    unsafe {
+    objc2::rc::autoreleasepool(|_| unsafe {
         let board = runtime_pasteboard();
         let count: isize = msg_send![board, changeCount];
         count as i64
-    }
+    })
 }
 
 pub fn write_text(text: &str) -> Result<i64, (&'static str, Option<i64>)> {
@@ -3275,12 +3275,112 @@ pub fn test_move_pointer(x: f64, y: f64) -> Result<(), String> {
     })
 }
 
+const MAX_FILE_ICON_CACHE_ENTRIES: usize = 512;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FileIconCacheKey {
+    path: String,
+    exists: bool,
+    is_dir: bool,
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+}
+
+#[derive(Default)]
+struct FileIconCache {
+    entries: std::collections::HashMap<FileIconCacheKey, Option<String>>,
+    order: std::collections::VecDeque<FileIconCacheKey>,
+    by_ext: std::collections::HashMap<String, Option<String>>,
+}
+
+fn file_icon_cache() -> &'static Mutex<FileIconCache> {
+    static CACHE: OnceLock<Mutex<FileIconCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(FileIconCache::default()))
+}
+
+fn file_icon_cache_key(path: &str, exists: bool, is_dir: bool) -> FileIconCacheKey {
+    let (len, mtime_secs, mtime_nanos) = if exists {
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| {
+                let (secs, nanos) = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+                (meta.len(), secs, nanos)
+            })
+            .unwrap_or((0, 0, 0))
+    } else {
+        (0, 0, 0)
+    };
+    FileIconCacheKey {
+        path: path.to_owned(),
+        exists,
+        is_dir,
+        len,
+        mtime_secs,
+        mtime_nanos,
+    }
+}
+
+pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option<String> {
+    if is_dir {
+        return folder_icon_data_url();
+    }
+    let ext = extension
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if let Ok(cache) = file_icon_cache().lock() {
+        if let Some(hit) = cache.by_ext.get(&ext) {
+            return hit.clone();
+        }
+    }
+    let rendered = objc2::rc::autoreleasepool(|_| unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let ut_type: Option<Retained<AnyObject>> = if ext.is_empty() {
+            msg_send![class!(UTType), typeWithIdentifier: ns_string!("public.data")]
+        } else {
+            let ns_ext = NSString::from_str(&ext);
+            msg_send![class!(UTType), typeWithFilenameExtension: &*ns_ext]
+        };
+        let ut_type = ut_type
+            .or_else(|| msg_send![class!(UTType), typeWithIdentifier: ns_string!("public.data")])?;
+        let icon: Option<Retained<AnyObject>> = msg_send![workspace, iconForContentType: &*ut_type];
+        let icon = icon?;
+        render_icon_png(&icon, APP_ICON_SIZE)
+            .as_deref()
+            .map(png_bytes_data_url)
+    });
+    if let Ok(mut cache) = file_icon_cache().lock() {
+        if cache.by_ext.len() < 256 {
+            cache.by_ext.insert(ext, rendered.clone());
+        }
+    }
+    rendered
+}
+
 // NSWorkspace file icons may be queried on a worker; no window/view API is touched.
 pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<String> {
     if !exists && is_dir {
         return folder_icon_data_url();
     }
-    objc2::rc::autoreleasepool(|_| unsafe {
+    if !exists {
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        return file_icon_data_url_for_extension(ext, false);
+    }
+    let key = file_icon_cache_key(path, exists, is_dir);
+    if let Ok(cache) = file_icon_cache().lock() {
+        if let Some(hit) = cache.entries.get(&key) {
+            return hit.clone();
+        }
+    }
+    let rendered = objc2::rc::autoreleasepool(|_| unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
         let ns_path = NSString::from_str(path);
         application_thumbnail(workspace, &ns_path).or_else(|| {
@@ -3289,7 +3389,24 @@ pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<Stri
                 msg_send![class!(NSBitmapImageRep), imageRepWithData: &*tiff];
             bitmap_png(&*bitmap?).map(|data| png_data_url(&data))
         })
-    })
+    });
+    if let Ok(mut cache) = file_icon_cache().lock() {
+        if cache
+            .entries
+            .insert(key.clone(), rendered.clone())
+            .is_none()
+        {
+            cache.order.push_back(key);
+            while cache.entries.len() > MAX_FILE_ICON_CACHE_ENTRIES {
+                if let Some(oldest) = cache.order.pop_front() {
+                    cache.entries.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    rendered
 }
 
 fn folder_icon_data_url() -> Option<String> {
@@ -3709,7 +3826,27 @@ thread_local! {
 unsafe fn drag_image_for_file(
     path: &std::path::Path,
     preview: bool,
+    preview_png: Option<&[u8]>,
 ) -> Option<(Retained<AnyObject>, NSSize)> {
+    if preview {
+        if let Some(png) = preview_png {
+            let data = NSData::with_bytes(png);
+            let alloc: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
+            let image: Option<Retained<AnyObject>> = msg_send![alloc, initWithData: &*data];
+            if let Some(image) = image {
+                let size: NSSize = msg_send![&*image, size];
+                if size.width > 0.0 && size.height > 0.0 {
+                    let scale = (96.0 / size.width.max(size.height)).min(1.0);
+                    let target = NSSize::new(
+                        (size.width * scale).max(24.0),
+                        (size.height * scale).max(24.0),
+                    );
+                    let _: () = msg_send![&*image, setSize: target];
+                    return Some((image, target));
+                }
+            }
+        }
+    }
     let path_str = path.to_str()?;
     let ns_path = NSString::from_str(path_str);
     if preview {
@@ -3856,7 +3993,9 @@ pub(crate) fn start_clipboard_drag(
                 super::DragItem::Files {
                     paths,
                     preview_image,
+                    preview_png,
                 } => {
+                    const MAX_DRAG_PREVIEW_ICONS: usize = 5;
                     for (index, path) in paths.iter().enumerate() {
                         let Some(path_str) = path.to_str() else {
                             finish(Err("clipboard_file_missing".into()));
@@ -3868,7 +4007,20 @@ pub(crate) fn start_clipboard_drag(
                             msg_send![alloc, initWithPasteboardWriter: &*url];
                         let is_preview = preview_image.as_deref() == Some(path.as_path());
                         let offset = (index.min(4) as f64) * 6.0;
-                        if let Some((image, size)) = drag_image_for_file(path, is_preview) {
+                        let rendered = if index < MAX_DRAG_PREVIEW_ICONS || is_preview {
+                            drag_image_for_file(
+                                path,
+                                is_preview,
+                                if is_preview {
+                                    preview_png.as_deref()
+                                } else {
+                                    None
+                                },
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some((image, size)) = rendered {
                             let frame = NSRect::new(
                                 NSPoint::new(
                                     cursor.x - size.width / 2.0 + offset,
