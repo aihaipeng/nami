@@ -171,7 +171,12 @@ pub fn window_show(window: Webview, app: AppHandle, target: String) -> Result<()
 }
 
 #[tauri::command]
-pub fn window_hide(window: Webview, app: AppHandle, region: String) -> Result<(), String> {
+pub fn window_hide(
+    window: Webview,
+    app: AppHandle,
+    region: String,
+    copy_hud: Option<bool>,
+) -> Result<(), String> {
     if region == "settings" {
         authorize(&window, &["settings"])?;
         return windows::request_settings_close(&app);
@@ -183,7 +188,22 @@ pub fn window_hide(window: Webview, app: AppHandle, region: String) -> Result<()
     let state = app.state::<AppState>();
     state.image_text_operation.fetch_add(1, Ordering::SeqCst);
     state.operation.fetch_add(1, Ordering::SeqCst);
-    windows::hide(&app, &region)
+    let show_hud =
+        copy_hud == Some(true) && region == "translation" && window.label() == "translation";
+    let hud_screen_frame = if show_hud {
+        app.get_window("translation")
+            .as_ref()
+            .and_then(platform::window_screen_visible_frame)
+    } else {
+        None
+    };
+    windows::hide(&app, &region)?;
+    if show_hud {
+        let locale = state.locale.lock().unwrap().clone();
+        let label = platform::copy_hud_label(&locale, platform::system_prefers_zh());
+        platform::show_copy_hud(&app, label, hud_screen_frame);
+    }
+    Ok(())
 }
 
 #[tauri::command]

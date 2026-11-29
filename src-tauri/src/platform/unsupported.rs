@@ -117,6 +117,20 @@ pub fn accessibility() -> bool {
     false
 }
 pub fn apply_app_appearance(_mode: nami::model::AppearanceMode) {}
+pub fn window_screen_visible_frame(_window: &tauri::Window) -> Option<super::CopyHudRect> {
+    None
+}
+pub fn show_copy_hud(
+    _app: &tauri::AppHandle,
+    _label: &'static str,
+    _screen_frame: Option<super::CopyHudRect>,
+) {
+}
+#[cfg(feature = "ui-tests")]
+#[allow(dead_code)]
+pub fn test_copy_hud_snapshot() -> Option<serde_json::Value> {
+    None
+}
 pub fn launch_at_login_enabled() -> bool {
     false
 }
