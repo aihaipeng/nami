@@ -950,6 +950,12 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(&handle);
             }
+            if state.settings_reopen_pending.swap(false, Ordering::SeqCst) {
+                let reopen_app = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    let _ = resume_navigation(&reopen_app, "settings");
+                });
+            }
         }
         WindowEvent::Resized(_) if owned_label == "translation" => {
             // Native live resize is laid out by the stage's own layout pass.
@@ -1020,7 +1026,30 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     Ok(window)
 }
 
+fn sync_webview_visibility(app: &AppHandle, state: &WindowState) -> Result<(), String> {
+    if let Some(view) = app.get_webview("clipboard") {
+        let hidden =
+            !state.any_visible() || (!state.clipboard_visible && state.clipboard_extent <= 0.0);
+        view.with_webview(move |webview| unsafe {
+            let _: () = objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
+        })
+        .map_err(|_| "window_geometry")?;
+    }
+    if let Some(view) = app.get_webview("translation") {
+        let hidden = !state.any_visible() || (!state.right_visible() && state.right_extent <= 0.0);
+        view.with_webview(move |webview| unsafe {
+            let _: () = objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
+        })
+        .map_err(|_| "window_geometry")?;
+    }
+    Ok(())
+}
+
 pub fn emit_state(app: &AppHandle) -> Result<(), String> {
+    emit_state_with_visibility(app, true)
+}
+
+fn emit_state_with_visibility(app: &AppHandle, sync_webviews: bool) -> Result<(), String> {
     let (state, ended) = {
         let state = app.state::<AppState>();
         let mut regions = state.windows.lock().unwrap();
@@ -1043,20 +1072,8 @@ pub fn emit_state(app: &AppHandle) -> Result<(), String> {
     if !state.any_visible() || !state.right_visible() {
         platform::speech_stop();
     }
-    if let Some(view) = app.get_webview("clipboard") {
-        let hidden =
-            !state.any_visible() || (!state.clipboard_visible && state.clipboard_extent <= 0.0);
-        view.with_webview(move |webview| unsafe {
-            let _: () = objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
-        })
-        .map_err(|_| "window_geometry")?;
-    }
-    if let Some(view) = app.get_webview("translation") {
-        let hidden = !state.any_visible() || (!state.right_visible() && state.right_extent <= 0.0);
-        view.with_webview(move |webview| unsafe {
-            let _: () = objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
-        })
-        .map_err(|_| "window_geometry")?;
+    if sync_webviews {
+        sync_webview_visibility(app, &state)?;
     }
     for label in ["translation", "clipboard", "settings"] {
         if let Some(window) = app.get_webview(label) {
@@ -1390,6 +1407,22 @@ fn set_panel_frame_ns_y(
     height: f64,
     finished: bool,
 ) -> Result<bool, String> {
+    set_panel_frame_ns_y_with_visibility(
+        app, window, revision, motion, ns_y, height, finished, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_panel_frame_ns_y_with_visibility(
+    app: &AppHandle,
+    window: &Window,
+    revision: u64,
+    motion: (PanelFrame, PanelFrame),
+    ns_y: f64,
+    height: f64,
+    finished: bool,
+    sync_webviews: bool,
+) -> Result<bool, String> {
     let (frame, velocity) = motion;
     {
         let state = app.state::<AppState>();
@@ -1415,7 +1448,7 @@ fn set_panel_frame_ns_y(
         }
     }
     if finished {
-        emit_state(app)?;
+        emit_state_with_visibility(app, sync_webviews)?;
     }
     Ok(!finished)
 }
@@ -1463,8 +1496,16 @@ fn advance_motion(
 }
 
 fn layout_translation(app: &AppHandle, animated: bool) -> Result<(), String> {
+    layout_translation_with_visibility(app, animated, true)
+}
+
+fn layout_translation_with_visibility(
+    app: &AppHandle,
+    animated: bool,
+    sync_webviews: bool,
+) -> Result<(), String> {
     let Some(window) = app.get_window("translation") else {
-        return emit_state(app);
+        return emit_state_with_visibility(app, sync_webviews);
     };
     if let Ok(stage) = translation_stage(&window) {
         stage.stop_motion();
@@ -1595,7 +1636,7 @@ fn layout_translation(app: &AppHandle, animated: bool) -> Result<(), String> {
             && (start.right - target.right).abs() < 0.5
             && (start.left - target.left).abs() < 0.5)
     {
-        set_panel_frame_ns_y(
+        set_panel_frame_ns_y_with_visibility(
             app,
             &window,
             revision,
@@ -1603,6 +1644,7 @@ fn layout_translation(app: &AppHandle, animated: bool) -> Result<(), String> {
             ns_y,
             height,
             true,
+            sync_webviews,
         )?;
         return Ok(());
     }
@@ -1844,7 +1886,24 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         state.operation.fetch_add(1, Ordering::SeqCst);
         *state.target.lock().unwrap() = paste_target;
     }
+    if target == "settings" {
+        if let Some(existing) = app.get_window("settings") {
+            if existing.ns_window().is_err() {
+                // Wry has already torn down this settings window while tao's async close
+                // is still completing WindowEvent::Destroyed; reopen once teardown finishes.
+                app.state::<AppState>()
+                    .settings_reopen_pending
+                    .store(true, Ordering::SeqCst);
+                return Ok(());
+            }
+        }
+        app.state::<AppState>()
+            .settings_reopen_pending
+            .store(false, Ordering::SeqCst);
+    }
     let window = create(app, target)?;
+    let defer_unhide =
+        target != "settings" && !window.is_visible().map_err(|_| "window_geometry")?;
     if target != "settings" {
         let left_standalone = {
             let state = app.state::<AppState>();
@@ -1863,11 +1922,17 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
                 .standalone_translation
                 .bump_revision();
         }
-        apply_translation(app)?;
+        // Defer unhiding child WKWebViews until after NSWindow is ordered front so WebKit's
+        // viewDidUnhide observes a visible window and reliably resumes document visibility / rAF.
+        layout_translation_with_visibility(app, !defer_unhide, !defer_unhide)?;
     }
     window.show().map_err(|_| "window_show")?;
     window.set_focus().map_err(|_| "window_focus")?;
     activate_application();
+    if defer_unhide {
+        let state = app.state::<AppState>().windows.lock().unwrap().clone();
+        sync_webview_visibility(app, &state)?;
+    }
     if let Some(view) = app.get_webview(target) {
         view.set_focus().map_err(|_| "window_focus")?;
     }
@@ -2004,12 +2069,26 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                 .settings_close_generation
                 .fetch_add(1, Ordering::SeqCst);
             state.settings_closing.store(false, Ordering::SeqCst);
+            state.settings_reopen_pending.store(false, Ordering::SeqCst);
             crate::shortcut_capture::set_active(app, false);
             if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(app);
             }
             if let Some(window) = app.get_window("settings") {
-                window.destroy().map_err(|_| "window_hide")?;
+                if let Ok(native) = window.ns_window() {
+                    // Hide the NSWindow and its TaoView before tao's async close so an immediate
+                    // NSApp appearance change or display pass cannot invoke -[TaoView drawRect:]
+                    // after UnownedWindow drops its strong NSWindow reference.
+                    let _ = window.hide();
+                    unsafe {
+                        let content: *mut AnyObject =
+                            objc2::msg_send![native.cast::<AnyObject>(), contentView];
+                        if !content.is_null() {
+                            let _: () = objc2::msg_send![content, setHidden: true];
+                        }
+                    }
+                    window.destroy().map_err(|_| "window_hide")?;
+                }
             }
             Ok(())
         }

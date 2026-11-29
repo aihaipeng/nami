@@ -1872,6 +1872,13 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(listRows()).toHaveLength(3));
     const search = screen.getByRole('searchbox');
     const hint = (id: string) => row(id).querySelector('.clipboard-quick-paste-hint')?.textContent;
+    // aria-keyshortcuts stays exposed to assistive technology even before holding Command,
+    // while visual badges appear only while Command is pressed.
+    expect(hint('pinned')).toBeUndefined();
+    expect(hint('first')).toBeUndefined();
+    expect(row('pinned').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+B');
+    expect(row('first').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+1');
+    expect(row('second').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+2');
     fireEvent.keyDown(search, { key: 'Meta', code: 'MetaLeft', metaKey: true });
     expect(hint('pinned')).toBe('B');
     expect(hint('first')).toBe('1');

@@ -80,6 +80,12 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                     crate::sync_global_shortcuts(&handle);
                 }
+                if state.settings_reopen_pending.swap(false, Ordering::SeqCst) {
+                    let reopen_app = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        let _ = resume_navigation(&reopen_app, "settings");
+                    });
+                }
                 Ok(())
             }
             WindowEvent::Resized(size) if label == "translation" => {
@@ -322,6 +328,19 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         state.operation.fetch_add(1, Ordering::SeqCst);
         *state.target.lock().unwrap() = paste_target;
     }
+    if target == "settings" {
+        if let Some(existing) = app.get_window("settings") {
+            if existing.is_visible().is_err() {
+                app.state::<AppState>()
+                    .settings_reopen_pending
+                    .store(true, Ordering::SeqCst);
+                return Ok(());
+            }
+        }
+        app.state::<AppState>()
+            .settings_reopen_pending
+            .store(false, Ordering::SeqCst);
+    }
     let window = create(app, target)?;
     let was_hidden = window.is_visible().ok() != Some(true);
     if target != "settings" {
@@ -446,11 +465,14 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                 .settings_close_generation
                 .fetch_add(1, Ordering::SeqCst);
             state.settings_closing.store(false, Ordering::SeqCst);
+            state.settings_reopen_pending.store(false, Ordering::SeqCst);
             if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(app);
             }
             if let Some(window) = app.get_window("settings") {
-                window.destroy().map_err(|_| "window_hide")?;
+                if window.is_visible().is_ok() {
+                    window.destroy().map_err(|_| "window_hide")?;
+                }
             }
             Ok(())
         }
