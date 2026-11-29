@@ -250,8 +250,8 @@
 .clipboard-detail-slot { position: relative; flex: 1 1 0; min-width: 0; height: 100%; display: flex; }
 
 .clipboard-translate-result { min-width: 0; }
-.clipboard-translate-result .translation-status { position: static; inset: auto; padding: 16px 8px; font-size: 13px; }
-.clipboard-translate-result .translation-status.with-results { padding: 10px 0 0; justify-content: flex-start; text-align: left; }
+.clipboard-detail .clipboard-translate-result .translation-status { position: static; inset: auto; padding: 16px 8px; font-size: 13px; }
+.clipboard-detail .clipboard-translate-result .translation-status.with-results { padding: 10px 0 0; justify-content: flex-start; text-align: left; }
 .clipboard-detail[data-translate-view=true] :is(.result-error, .translation-status) button { transition: background-color 120ms ease-out; }
 .clipboard-detail[data-translate-view=true] :is(.result-error, .translation-status) button:not(:disabled) { cursor: pointer; }
 :where(:root:not([data-window-moving=true])) .clipboard-detail[data-translate-view=true] :is(.result-error, .translation-status) button:hover:not(:disabled) { background: hsl(var(--foreground) / .13); }

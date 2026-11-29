@@ -28,7 +28,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
-  const [position, setPosition] = useState<{ left: number; top: number; maxWidth: number; side: 'top' | 'bottom'; originX: number }>({ left: 8, top: 8, maxWidth: width, side, originX: 0 });
+  const [position, setPosition] = useState<{ left: number; top: number; maxWidth: number; maxHeight?: number; side: 'top' | 'bottom'; originX: number }>({ left: 8, top: 8, maxWidth: width, side, originX: 0 });
 
   useLayoutEffect(() => {
     const element = panel.current;
@@ -42,22 +42,38 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
       const viewport = document.querySelector<HTMLElement>('.translation-shell');
       const visibleLeft = Number(viewport?.dataset.viewportLeft ?? 0);
       const visibleWidth = Number(viewport?.dataset.viewportWidth ?? innerWidth);
-      const above = rect.top - height - 6;
-      const below = rect.bottom + 6;
+      const spaceAbove = Math.max(0, rect.top - 6 - 8);
+      const spaceBelow = Math.max(0, innerHeight - 8 - (rect.bottom + 6));
       const resolvedSide: 'top' | 'bottom' = side === 'top'
-        ? (above >= 8 ? 'top' : 'bottom')
-        : (below + height <= innerHeight - 8 ? 'bottom' : 'top');
-      const desired = resolvedSide === 'top' ? above : below;
+        ? (height <= spaceAbove || spaceAbove >= spaceBelow ? 'top' : 'bottom')
+        : (height <= spaceBelow || spaceBelow >= spaceAbove ? 'bottom' : 'top');
+      const availableHeight = resolvedSide === 'top' ? spaceAbove : spaceBelow;
+      const maxHeight = role === 'dialog' && innerHeight > 0
+        ? Math.max(120, Math.floor(availableHeight))
+        : undefined;
+      const effectiveHeight = maxHeight !== undefined ? Math.min(height, maxHeight) : height;
+      const desired = resolvedSide === 'top' ? rect.top - effectiveHeight - 6 : rect.bottom + 6;
       const measuredWidth = role === 'tooltip' && boxWidth > 0 ? Math.min(width, Math.ceil(boxWidth)) : width;
       const horizontal = panelHorizontalPosition(rect.left, measuredWidth, visibleLeft, visibleWidth);
       const originX = Math.max(0, Math.min(measuredWidth, rect.left - horizontal.left));
-      setPosition({
+      const next = {
         left: horizontal.left,
         maxWidth: Math.min(width, visibleWidth - 16),
-        top: Math.max(8, Math.min(desired, innerHeight - height - 8)),
+        maxHeight,
+        top: Math.max(8, Math.min(desired, innerHeight - effectiveHeight - 8)),
         side: resolvedSide,
         originX,
-      });
+      };
+      setPosition((current) => (
+        current.left === next.left
+        && current.top === next.top
+        && current.maxWidth === next.maxWidth
+        && current.maxHeight === next.maxHeight
+        && current.side === next.side
+        && current.originX === next.originX
+          ? current
+          : next
+      ));
     }
     const observer = new ResizeObserver(place);
     observer.observe(element);
@@ -122,7 +138,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
   }
 
   return createPortal(<div ref={panel} id={id} role={role} aria-label={label} tabIndex={-1} data-side={position.side} className={`floating-panel ${className}`}
-    style={{ left: position.left, top: position.top, maxWidth: position.maxWidth, width: role === 'tooltip' ? 'max-content' : width, '--panel-origin-x': `${Math.round(position.originX)}px` } as CSSProperties}
+    style={{ left: position.left, top: position.top, maxWidth: position.maxWidth, maxHeight: position.maxHeight, width: role === 'tooltip' ? 'max-content' : width, '--panel-origin-x': `${Math.round(position.originX)}px` } as CSSProperties}
     onMouseDown={(event) => {
       const target = event.target;
       if (target instanceof Element && !target.closest('input, textarea, select, button:not(:disabled), a[href]')) {

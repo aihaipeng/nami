@@ -426,6 +426,14 @@ fn reset(app: &AppHandle, clipboard: f64, right: f64) -> Result<(), String> {
 }
 
 fn reset_standalone(app: &AppHandle, translation: f64) -> Result<(), String> {
+    reset_standalone_size(
+        app,
+        translation,
+        crate::model::STANDALONE_TRANSLATION_DEFAULT_HEIGHT,
+    )
+}
+
+fn reset_standalone_size(app: &AppHandle, translation: f64, height: f64) -> Result<(), String> {
     let window = app.get_window("translation").ok_or("missing_test_window")?;
     let scale = window.scale_factor().map_err(|_| "window_geometry")?;
     let left = window
@@ -476,7 +484,7 @@ fn reset_standalone(app: &AppHandle, translation: f64) -> Result<(), String> {
             PanelFrame::default(),
         ),
         top,
-        crate::model::STANDALONE_TRANSLATION_DEFAULT_HEIGHT,
+        height,
         true,
     )?;
     Ok(())
@@ -1518,7 +1526,12 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             "return { ready: !!document.querySelector('.language-options [role=option]') };",
         )?;
         evaluate_dom(app, "const option = [...document.querySelectorAll('.language-options [role=option]')].find(e => e.textContent === 'Chinese (Traditional)'); if (!option) throw Error('missing long source language'); option.click(); return true;")?;
-        wait_dom(app, "return { ready: document.querySelector('.source-bar-controls .language-picker').textContent === 'Chinese (Traditional)' && !document.querySelector('.language-popover') };")?;
+        wait_dom(app, "return { ready: document.querySelector('.source-bar-controls .language-picker').textContent === 'Chinese (Traditional)' && !document.querySelector('.language-popover') && document.activeElement === document.querySelector('.source-input') };")?;
+        // Empty-state Cmd+K opens ShortcutsPopover cleanly and Escape restores input focus (H3).
+        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, bubbles: true, cancelable: true })); return true;")?;
+        wait_dom(app, "return { ready: !!document.querySelector('.history-shortcuts-panel[role=dialog]') && document.activeElement === document.querySelector('.history-shortcuts-panel') };")?;
+        evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true;")?;
+        wait_dom(app, "return { ready: !document.querySelector('.history-shortcuts-panel[role=dialog]') && document.activeElement === document.querySelector('.source-input') };")?;
         for width in [560.0, 760.0, 1080.0] {
             on_main(app, move |app| reset_standalone(app, width))?;
             settle_chrome_dom(app)?;
@@ -1533,21 +1546,21 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             std::env::var("NAMI_UI_TEST_CASE").as_deref() == Ok("translation-controls");
         evaluate_dom(app, "const input=document.querySelector('.source-input'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Synthetic clipboard Command-T'); input.dispatchEvent(new Event('input',{bubbles:true})); return true;")?;
         let transition_script = if expect_synthetic {
-            "const rows=[...document.querySelectorAll('.translation-result-row')]; const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')]; const fullLangs=langs.length===3 && langs.every(el=>el.scrollWidth<=el.clientWidth+1); const pureDetail=!document.querySelector('.translation-detail-toolbar') && !document.querySelector('.translation-detail .clipboard-detail-metadata'); const footer=document.querySelector('.translation-footer'); const detailText=document.querySelector('.translation-detail .clipboard-detail-text')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && fullLangs && pureDetail && !!footer && !!footer.querySelector('[data-action=language] button') && !!footer.querySelector('.translation-footer-meta[data-action=engine] button.translation-footer-engine') && !footer.querySelector('.translation-footer-actions [data-action=engine]') && !!footer.querySelector('.history-shortcuts') && detailText.includes('Synthetic translation'), rowCount: rows.length, fullLangs, pureDetail, footerMeta: footer?.querySelector('.translation-footer-meta-text')?.textContent ?? '', detailText };"
+            "const rows=[...document.querySelectorAll('.translation-result-row')]; const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')]; const fullLangs=langs.length===3 && langs.every(el=>el.scrollWidth<=el.clientWidth+1); const pureDetail=!document.querySelector('.translation-detail-toolbar') && !document.querySelector('.translation-detail .clipboard-detail-metadata'); const footer=document.querySelector('.translation-footer'); const detailText=document.querySelector('.translation-detail .clipboard-detail-text')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && fullLangs && pureDetail && !!footer && !!footer.querySelector('[data-action=language] button') && !!footer.querySelector('.translation-footer-meta[data-action=engine] button.translation-footer-engine') && !!footer.querySelector('.translation-footer-engine-chevron') && !footer.querySelector('.translation-footer-actions [data-action=engine]') && !!footer.querySelector('.history-shortcuts') && !!document.querySelector('.source-clear') && detailText.includes('Synthetic translation'), rowCount: rows.length, fullLangs, pureDetail, footerMeta: footer?.querySelector('.translation-footer-meta-text')?.textContent ?? '', detailText };"
         } else {
-            "const rows=[...document.querySelectorAll('.translation-result-row')]; const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')]; const fullLangs=langs.length===3 && langs.every(el=>el.scrollWidth<=el.clientWidth+1); const pureDetail=!document.querySelector('.translation-detail-toolbar') && !document.querySelector('.translation-detail .clipboard-detail-metadata'); const footer=document.querySelector('.translation-footer'); const alertText=document.querySelector('.translation-status [role=alert]')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && fullLangs && pureDetail && !!footer && !!footer.querySelector('[data-action=language] button') && !!footer.querySelector('.translation-footer-meta[data-action=engine] button.translation-footer-engine') && !footer.querySelector('.translation-footer-actions [data-action=engine]') && !!footer.querySelector('.history-shortcuts') && alertText.length > 0, rowCount: rows.length, fullLangs, pureDetail, footerMeta: footer?.querySelector('.translation-footer-meta-text')?.textContent ?? '', alertText };"
+            "const rows=[...document.querySelectorAll('.translation-result-row')]; const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')]; const fullLangs=langs.length===3 && langs.every(el=>el.scrollWidth<=el.clientWidth+1); const pureDetail=!document.querySelector('.translation-detail-toolbar') && !document.querySelector('.translation-detail .clipboard-detail-metadata'); const footer=document.querySelector('.translation-footer'); const alertText=document.querySelector('.translation-status [role=alert]')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && fullLangs && pureDetail && !!footer && !!footer.querySelector('[data-action=language] button') && !!footer.querySelector('.translation-footer-meta[data-action=engine] button.translation-footer-engine') && !!footer.querySelector('.translation-footer-engine-chevron') && !footer.querySelector('.translation-footer-actions [data-action=engine]') && !!footer.querySelector('.history-shortcuts') && !!document.querySelector('.source-clear') && alertText.length > 0, rowCount: rows.length, fullLangs, pureDetail, footerMeta: footer?.querySelector('.translation-footer-meta-text')?.textContent ?? '', alertText };"
         };
         samples.push(wait_dom(app, transition_script)?);
-        // Open shared shortcuts popover via Cmd+K, verify keycaps (Copy = ↵, Paste = ⌘↵, Switch Result = ↑ ↓) and viewport bounds, then dismiss with Escape.
+        // Open shared shortcuts popover via Cmd+K, verify keycaps (Copy = ↵, Paste = ⌘↵, Switch Result = ↑ ↓, Hide Window), verify Enter does not mutate draft, and verify outside pointerdown over Pin does not toggle Pin (H2, L1).
         evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, bubbles: true, cancelable: true })); return true;")?;
         wait_dom(
             app,
-            "const panel=document.querySelector('.history-shortcuts-panel'); const rect=panel?.getBoundingClientRect(); const rows=[...(panel?.querySelectorAll('.history-shortcuts-row')??[])].map(r=>({label:r.querySelector('.history-shortcut-label')?.textContent,keys:[...r.querySelectorAll('kbd')].map(k=>k.textContent).join(' ')})); const copyRow=rows.find(r=>r.label==='Copy'); const pasteRow=rows.find(r=>r.label==='Paste'); const switchRow=rows.find(r=>r.label==='Switch Result'); return { ready: !!panel && !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && copyRow?.keys === '↵' && pasteRow?.keys === '⌘ ↵' && switchRow?.keys === '↑ ↓', copyKeys: copyRow?.keys, pasteKeys: pasteRow?.keys, switchKeys: switchRow?.keys };",
+            "const panel=document.querySelector('.history-shortcuts-panel'); const rect=panel?.getBoundingClientRect(); const rows=[...(panel?.querySelectorAll('.history-shortcuts-row')??[])].map(r=>({label:r.querySelector('.history-shortcut-label')?.textContent,keys:[...r.querySelectorAll('kbd')].map(k=>k.textContent).join(' ')})); const copyRow=rows.find(r=>r.label==='Copy'); const pasteRow=rows.find(r=>r.label==='Paste'); const switchRow=rows.find(r=>r.label==='Switch Result'); const hideRow=rows.find(r=>r.label==='Hide Window'); return { ready: !!panel && document.activeElement === panel && !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && copyRow?.keys === '↵' && pasteRow?.keys === '⌘ ↵' && switchRow?.keys === '↑ ↓' && !!hideRow, copyKeys: copyRow?.keys, pasteKeys: pasteRow?.keys, switchKeys: switchRow?.keys };",
         )?;
-        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true;")?;
+        evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); const pin=document.querySelector('.translation-pin'); pin.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })); pin.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })); return true;")?;
         wait_dom(
             app,
-            "return { ready: !document.querySelector('.history-shortcuts-panel[role=dialog]') };",
+            "const clear=document.querySelector('.source-clear'); const picker=document.querySelector('.source-bar-controls .language-picker'); const pin=document.querySelector('.translation-pin'); return { ready: !document.querySelector('.history-shortcuts-panel[role=dialog]') && document.querySelector('.source-input').value === 'Synthetic clipboard Command-T' && !!document.querySelector('.translation-body') && !!clear?.querySelector('svg') && !clear?.querySelector('.history-symbol') && !clear?.hasAttribute('data-tooltip') && !picker?.hasAttribute('data-tooltip') && !pin?.hasAttribute('data-tooltip') && pin?.getAttribute('aria-pressed') === 'true' && getComputedStyle(pin).backgroundColor === 'rgba(0, 0, 0, 0)' && document.activeElement === document.querySelector('.source-input') };",
         )?;
         // Clicking the bottom-left engine label opens the engine popover inside the viewport.
         evaluate_dom(
@@ -1564,11 +1577,11 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             "return { ready: !document.querySelector('.language-popover') };",
         )?;
         if expect_synthetic {
-            // While pinned, pressing Enter copies the active item, marks Copy done, and keeps the window open.
+            // While pinned, pressing Enter copies the active item, marks Copy done, announces via sr-only live region, and keeps the window open.
             evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); return true;")?;
             wait_dom(
                 app,
-                "return { ready: !!document.querySelector('.translation-footer [data-action=copy] button.record-copied') && !document.querySelector('.translation-panel')?.hidden };",
+                "return { ready: !!document.querySelector('.translation-footer [data-action=copy] button.record-copied') && !document.querySelector('.translation-panel')?.hidden && document.querySelector('.translation-panel > .sr-only[aria-live=polite]')?.textContent === 'Copied to Clipboard' };",
             )?;
         }
         // Open flat footer language picker (no None option) and swap primary/secondary on duplicate pick.
@@ -1583,26 +1596,65 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
         evaluate_dom(app, "const option = [...document.querySelectorAll('.language-popover .language-options [role=option]')].find(e => e.textContent === 'Chinese (Simplified)'); if (!option) throw Error('missing secondary swap target'); option.click(); return true;")?;
         wait_dom(
             app,
-            "const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')].map(e=>e.textContent); return { ready: !document.querySelector('.language-popover') && langs[0] === 'Chinese (Simplified)' && langs[1] === 'English' && langs[2] === 'Original', langs };",
+            "const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')].map(e=>e.textContent); return { ready: !document.querySelector('.language-popover') && langs[0] === 'Chinese (Simplified)' && langs[1] === 'English' && langs[2] === 'Original' && document.activeElement === document.querySelector('.source-input'), langs };",
         )?;
-        // Navigate result list with ArrowDown and ArrowUp while keeping input focused.
-        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); return true;")?;
+        // Navigate result list with ArrowDown and ArrowUp WITHOUT manual input.focus(), proving H1 stays fixed.
+        evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); return true;")?;
         wait_dom(
             app,
             "return { ready: document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item === 'secondary' && document.activeElement === document.querySelector('.source-input') };",
         )?;
-        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); return true;")?;
+        evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); return true;")?;
         wait_dom(
             app,
             "return { ready: document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item === 'source' };",
         )?;
-        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })); return true;")?;
+        evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })); return true;")?;
         wait_dom(
             app,
             "return { ready: document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item === 'primary' };",
         )?;
+        // Focusing a result row via keyboard and clicking another row clears stale row focus (no double highlight) and keeps source input outline-free.
+        evaluate_dom(app, "const primary=document.querySelector('.translation-result-row[data-item=primary]'); const secondary=document.querySelector('.translation-result-row[data-item=secondary]'); primary.focus(); secondary.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail: 1 })); secondary.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 })); return true;")?;
+        wait_dom(
+            app,
+            "const input=document.querySelector('.source-input'); const primary=document.querySelector('.translation-result-row[data-item=primary]'); const secondary=document.querySelector('.translation-result-row[data-item=secondary]'); return { ready: secondary?.dataset.selected === 'true' && secondary.tabIndex === 0 && primary?.dataset.selected === undefined && primary?.tabIndex === -1 && document.activeElement === input && getComputedStyle(input).outlineStyle === 'none' };",
+        )?;
+        // Clicking a result row while the footer language dropdown is open must return focus to source input without FloatingPanel stealing it back on rAF.
+        evaluate_dom(app, "document.querySelector('.translation-footer [data-action=language] button').click(); return true;")?;
+        wait_dom(
+            app,
+            "return { ready: !!document.querySelector('.language-popover') };",
+        )?;
+        let settle_dropdown_click = if std::env::var("NAMI_UI_TEST_VISIBLE").as_deref() == Ok("1") {
+            "requestAnimationFrame(() => requestAnimationFrame(() => { window.__rowDropdownSettled = true; }));"
+        } else {
+            "setTimeout(() => setTimeout(() => { window.__rowDropdownSettled = true; }, 0), 0);"
+        };
+        evaluate_dom(
+            app,
+            &format!("window.__rowDropdownSettled = false; const primary=document.querySelector('.translation-result-row[data-item=primary]'); primary.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, cancelable: true, button: 0 }})); primary.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, cancelable: true, button: 0, detail: 1 }})); primary.dispatchEvent(new MouseEvent('click', {{ bubbles: true, cancelable: true, button: 0, detail: 1 }})); {settle_dropdown_click} return true;"),
+        )?;
+        wait_dom(
+            app,
+            "const input=document.querySelector('.source-input'); const active=document.activeElement; const selected=document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item; const hasPopover=!!document.querySelector('.language-popover'); return { ready: window.__rowDropdownSettled === true && !hasPopover && selected === 'primary' && active === input, settled: window.__rowDropdownSettled, hasPopover, selected, activeTag: active?.tagName, activeClass: active?.className };",
+        )?;
         if expect_synthetic {
-            // Unpin and press Enter: copying auto-hides the standalone translation window.
+            // Minimum viewport (560 x 380) keeps preview readable (>= 70px) next to long Chinese (Simplified) label (M2).
+            on_main(app, |app| {
+                reset_standalone_size(
+                    app,
+                    crate::model::STANDALONE_TRANSLATION_MIN_WIDTH,
+                    crate::model::STANDALONE_TRANSLATION_MIN_HEIGHT,
+                )
+            })?;
+            settle_chrome_dom(app)?;
+            samples.push(wait_dom(app, "const preview=document.querySelector('.translation-result-row[data-item=primary] .translation-result-preview'); const w=preview?.getBoundingClientRect().width ?? 0; return { ready: Math.abs(innerWidth - 560) < 1 && Math.abs(innerHeight - 380) < 1 && w >= 70, narrowPreviewWidth: w };")?);
+            on_main(app, |app| {
+                reset_standalone(app, crate::model::STANDALONE_TRANSLATION_DEFAULT_WIDTH)
+            })?;
+            settle_chrome_dom(app)?;
+            // Unpin and press Enter: copying auto-hides the standalone translation window and posts VoiceOver announcement.
             evaluate_dom(
                 app,
                 "document.querySelector('.translation-pin').click(); return true;",
@@ -1611,7 +1663,7 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
                 app,
                 "return { ready: document.querySelector('.translation-pin')?.getAttribute('aria-pressed') === 'false' };",
             )?;
-            evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); return true;")?;
+            evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); return true;")?;
             wait_dom(
                 app,
                 "return { ready: document.querySelector('.translation-panel')?.hidden === true };",
@@ -1628,6 +1680,7 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
                 || hud["level"] != 25
                 || hud["icon"] != "nami"
                 || hud["label"] != "Copied to Clipboard"
+                || hud["announced"] != true
                 || hud["height"].as_f64().unwrap_or_default() < 45.0
                 || hud["width"].as_f64().unwrap_or_default() < 148.0
             {
@@ -1639,24 +1692,36 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             })?;
             settle_chrome_dom(app)?;
         }
-        // Clearing input returns cleanly to the empty state and hides the footer.
-        evaluate_dom(app, "const input=document.querySelector('.source-input'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,''); input.dispatchEvent(new Event('input',{bubbles:true})); return true;")?;
+        // Clicking top-bar clear button returns cleanly to empty state while keeping the permanent footer visible (H3, L3).
+        evaluate_dom(
+            app,
+            "document.querySelector('.source-clear').click(); return true;",
+        )?;
         wait_dom(
             app,
-            "return { ready: document.querySelector('.source-input').value === '' && !!document.querySelector('.translation-empty') && !document.querySelector('.translation-footer') && document.querySelectorAll('.translation-result-row').length === 0 };",
+            "return { ready: document.querySelector('.source-input').value === '' && !document.querySelector('.source-clear') && !!document.querySelector('.translation-empty') && document.querySelector('.translation-empty-label')?.textContent === 'Type to translate' && !!document.querySelector('.translation-footer') && !document.querySelector('.translation-footer [data-action=language]') && document.querySelectorAll('.translation-result-row').length === 0 && document.activeElement === document.querySelector('.source-input') };",
         )?;
-        // Narrow viewport (560px) keeps source language popover within bounds.
+        // Minimum viewport (560 x 380) keeps source language popover below header trigger and inside viewport (M2).
         on_main(app, |app| {
-            reset_standalone(app, crate::model::STANDALONE_TRANSLATION_MIN_WIDTH)
+            reset_standalone_size(
+                app,
+                crate::model::STANDALONE_TRANSLATION_MIN_WIDTH,
+                crate::model::STANDALONE_TRANSLATION_MIN_HEIGHT,
+            )
         })?;
         settle_chrome_dom(app)?;
         evaluate_dom(
             app,
             "document.querySelector('.source-bar-controls .language-picker').click(); return true;",
         )?;
-        samples.push(wait_dom(app, "const panel = document.querySelector('.language-popover'); const rect = panel?.getBoundingClientRect(); return { ready: !!panel, sourceMenuInsideViewport: !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 }; ")?);
-        if samples.last().unwrap()["sourceMenuInsideViewport"] != true {
-            return Err("source menu extends outside the narrow viewport".into());
+        samples.push(wait_dom(app, "const trigger = document.querySelector('.source-bar-controls .language-picker'); const tRect = trigger?.getBoundingClientRect(); const panel = document.querySelector('.language-popover'); const rect = panel?.getBoundingClientRect(); return { ready: !!panel && !!rect && !!tRect, sourceMenuInsideViewport: !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && rect.bottom <= innerHeight - 7, sourceMenuBelowHeader: !!rect && !!tRect && panel.dataset.side === 'bottom' && rect.top >= tRect.bottom }; ")?);
+        if samples.last().unwrap()["sourceMenuInsideViewport"] != true
+            || samples.last().unwrap()["sourceMenuBelowHeader"] != true
+        {
+            return Err(format!(
+                "source menu extends outside or covers header at 560x380: {}",
+                samples.last().unwrap()
+            ));
         }
         evaluate_dom(app, "document.querySelector('.language-popover').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;")?;
         wait_dom(
@@ -1694,12 +1759,13 @@ fn check_right_control_dom(app: &AppHandle, width: f64) -> Result<serde_json::Va
         const empty = document.querySelector('.translation-empty');
         const s = source.getBoundingClientRect(), i = input.getBoundingClientRect(), p = pin.getBoundingClientRect();
         const rows = [...document.querySelectorAll('.translation-result-row')];
-        const hasFooter = !!document.querySelector('.translation-footer');
+        const footer = document.querySelector('.translation-footer');
+        const hasFooter = !!footer && !!footer.querySelector('.translation-footer-engine') && !!footer.querySelector('.history-shortcuts') && !footer.querySelector('[data-action=language]') && !footer.querySelector('[data-action=copy]');
         return {{ ready: Math.abs(innerWidth - {width}) < .01 && i.right <= s.left - 1 && s.right <= p.left + 1,
             width: innerWidth, native: document.documentElement.dataset.native,
             sourceVisible: getComputedStyle(source).visibility === 'visible' && s.width > 0,
             pinVisible: getComputedStyle(pin).visibility === 'visible' && p.width > 0,
-            emptyVisible: !!empty && !!empty.querySelector('.translation-empty-art') && empty.querySelector('.translation-empty-label')?.textContent === 'No Results',
+            emptyVisible: !!empty && !!empty.querySelector('.translation-empty-art') && empty.querySelector('.translation-empty-label')?.textContent === 'Type to translate',
             rowCount: rows.length, hasFooter, sourceLabel: source.textContent }};
     "#
     );
@@ -1708,7 +1774,7 @@ fn check_right_control_dom(app: &AppHandle, width: f64) -> Result<serde_json::Va
         || value["pinVisible"] != true
         || value["emptyVisible"] != true
         || value["rowCount"] != 0
-        || value["hasFooter"] != false
+        || value["hasFooter"] != true
     {
         return Err(format!(
             "standalone empty-state layout invariant violated: {value}"
@@ -4230,7 +4296,7 @@ return {ready:true};
 const panel=document.querySelector('.history-shortcuts-panel');
 const rows=[...panel?.querySelectorAll('.history-shortcuts-row')??[]];
 const headerCaps=[...panel?.querySelectorAll('.history-shortcuts-header .history-shortcut-keycap')??[]].map(el=>el.textContent);
-const hide=rows.find(row=>row.firstElementChild?.textContent==='Hide window');
+const hide=rows.find(row=>row.firstElementChild?.textContent==='Hide Window');
 const dupShow=rows.some(row=>row.firstElementChild?.textContent==='Show Shortcuts');
 return {ready:headerCaps.join(' ')==='⌘ K'&&hide?.lastElementChild?.textContent==='Esc'&&!dupShow&&!panel?.querySelector('.history-shortcuts-group-title')};
 "#,

@@ -444,4 +444,118 @@ describe('translation reliability', () => {
     expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Spanish');
     expect(calls('translation_run')).toHaveLength(runsAfterSpanish);
   });
+
+  it('avoids duplicate alerts/buttons or cross-column error bleed on partial retry failure and keeps succeeded column actions ready during retry (M1)', async () => {
+    bridge.snapshot.capabilities.appleTranslation = true;
+    bridge.snapshot.translationEngine = 'apple';
+    bridge.snapshot.translationPreferences.engine = 'apple';
+    let rejectRetry!: (reason: unknown) => void;
+    const retryPromise = new Promise<ReturnType<typeof partialResult>>((_, reject) => { rejectRetry = reject; });
+    const missingPack = 'Apple Translate language pack is not downloaded.';
+    const run = vi.fn()
+      .mockResolvedValueOnce(partialResult(1, 'partial-apple', missingPack))
+      .mockReturnValueOnce(retryPromise);
+    const invoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run' ? run(args) : invoke(name, args));
+    await mount();
+    await submitSelection('Partial Apple failure');
+    await waitFor(() => expect(detailRegion('primary').textContent).toBe('Partial first'));
+
+    // Trigger retry on failed secondary column.
+    fireEvent.click(resultRow('secondary'));
+    const retryBtn = await screen.findByRole('button', { name: 'Retry' });
+    fireEvent.click(retryBtn);
+
+    // While retry is in flight on secondary, succeeded primary column keeps Copy / Paste / Speak ready.
+    fireEvent.click(resultRow('primary'));
+    expect(detailRegion('primary').textContent).toBe('Partial first');
+    expect(document.querySelector('.translation-footer [data-action="copy"] button')).toBeTruthy();
+    expect(document.querySelector('.translation-footer [data-action="paste"] button')).toBeTruthy();
+    expect(document.querySelector('.translation-footer [data-action="speak"] button')).toBeTruthy();
+
+    // Retry fails again with the same Apple language pack error.
+    await act(async () => { rejectRetry(missingPack); });
+
+    // Succeeded primary column has ZERO leaked alerts or settings buttons.
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open Translation Languages Settings' })).toBeNull();
+
+    // Failed secondary column shows exactly ONE alert and ONE set of recovery buttons inside .translation-error-actions.
+    fireEvent.click(resultRow('secondary'));
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toBe(missingPack);
+    expect(screen.getAllByRole('button', { name: 'Open Translation Languages Settings' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(document.querySelectorAll('.result-error .translation-error-actions')).toHaveLength(1);
+  });
+
+  it('does not bleed a single-target refresh error onto the unaffected cached column (M1)', async () => {
+    const user = userEvent.setup();
+    await mount();
+    await submitSelection('Isolate refresh error');
+    await waitFor(() => expect(detailRegion('primary').textContent).toBe('Synthetic translation 1'));
+    const invoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run' ? Promise.reject('French target failed') : invoke(name, args));
+
+    fireEvent.click(resultRow('secondary'));
+    openDetailLanguagePicker();
+    await user.click(screen.getByRole('option', { name: 'French' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('French target failed'));
+    expect(resultRow('secondary').dataset.errored).toBe('true');
+    expect(resultRow('primary').dataset.errored).toBeUndefined();
+
+    // Switching back to primary shows its valid cached translation with no error bleed.
+    fireEvent.click(resultRow('primary'));
+    expect(detailRegion('primary').textContent).toBe('Synthetic translation 1');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps unsupported target columns isolated from sibling service errors and restores source focus on engine-switching retry', async () => {
+    bridge.snapshot.capabilities.appleTranslation = true;
+    bridge.snapshot.translationEngine = 'apple';
+    bridge.snapshot.translationPreferences = {
+      ...bridge.snapshot.translationPreferences,
+      engine: 'apple',
+      primaryLanguage: 'en',
+      secondaryLanguage: 'af',
+    };
+    let resolveEdgeRetry!: (value: unknown) => void;
+    const edgeRetryPromise = new Promise((resolve) => { resolveEdgeRetry = resolve; });
+    const invoke = bridge.invoke.getMockImplementation()!;
+    const run = vi.fn()
+      .mockRejectedValueOnce('Apple request failed')
+      .mockReturnValueOnce(edgeRetryPromise);
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run' ? run(args) : invoke(name, args));
+    await mount();
+    await submitSelection('Unsupported secondary with failed primary');
+
+    // Primary (supported) displays the Apple error and recovery actions.
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Apple request failed'));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+
+    // Secondary (af, unsupported by Apple) must show unsupported status WITHOUT primary's alert or Retry button.
+    fireEvent.click(resultRow('secondary'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Some selected languages are not supported by this service. Choose supported languages to translate.');
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+    // Switching back to primary and clicking "Retry with Edge" (targetsChanged branch) restores focus to source input.
+    fireEvent.click(resultRow('primary'));
+    const edgeRetryBtn = screen.getByRole('button', { name: 'Retry with Edge' });
+    edgeRetryBtn.focus();
+    expect(document.activeElement).toBe(edgeRetryBtn);
+    fireEvent.click(edgeRetryBtn);
+    expect(document.activeElement).toBe(source());
+    await act(async () => {
+      resolveEdgeRetry({
+        id: 'edge-fallback',
+        text: 'Unsupported secondary with failed primary',
+        sourceLanguage: 'en',
+        translation: { requestedSource: 'auto', engine: 'edge', strategyVersion: 1, detections: [] },
+        targetLanguages: ['en', 'af'],
+        translations: ['English ok', 'Afrikaans ok'],
+      });
+    });
+    await waitFor(() => expect(detailRegion('primary').textContent).toBe('English ok'));
+  });
 });

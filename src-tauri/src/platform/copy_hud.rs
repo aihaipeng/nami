@@ -21,6 +21,14 @@ use super::{compute_copy_hud_origin, is_main_thread, CopyHudRect};
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {
     static NSFontWeightMedium: f64;
+    static NSAccessibilityAnnouncementRequestedNotification: *const AnyObject;
+    static NSAccessibilityAnnouncementKey: *const AnyObject;
+    static NSAccessibilityPriorityKey: *const AnyObject;
+    fn NSAccessibilityPostNotificationWithUserInfo(
+        element: *mut AnyObject,
+        notification: *const AnyObject,
+        user_info: *const AnyObject,
+    );
 }
 
 const HUD_HEIGHT: f64 = 46.0;
@@ -70,6 +78,29 @@ struct CopyHudWindowState {
     label_view_ptr: usize,
     uses_glass: bool,
     last_label: &'static str,
+    announced: bool,
+}
+
+unsafe fn post_copy_hud_announcement(label: &str) -> bool {
+    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+    if app.is_null() {
+        return false;
+    }
+    let notification = NSAccessibilityAnnouncementRequestedNotification;
+    let announcement_key = NSAccessibilityAnnouncementKey;
+    let priority_key = NSAccessibilityPriorityKey;
+    if notification.is_null() || announcement_key.is_null() || priority_key.is_null() {
+        return false;
+    }
+    let message = NSString::from_str(label);
+    // NSAccessibilityPriorityHigh = 90
+    let priority: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithInteger: 90isize];
+    let dict: Retained<AnyObject> =
+        msg_send![class!(NSMutableDictionary), dictionaryWithCapacity: 2usize];
+    let _: () = msg_send![&*dict, setObject: &*message, forKey: announcement_key];
+    let _: () = msg_send![&*dict, setObject: &*priority, forKey: priority_key];
+    NSAccessibilityPostNotificationWithUserInfo(app, notification, &*dict as *const AnyObject);
+    true
 }
 
 static COPY_HUD_WINDOW: OnceLock<Mutex<Option<CopyHudWindowState>>> = OnceLock::new();
@@ -336,6 +367,7 @@ unsafe fn ensure_hud_window(mtm: MainThreadMarker) -> Result<usize, String> {
         label_view_ptr,
         uses_glass,
         last_label: "",
+        announced: false,
     });
     Ok(panel_obj as usize)
 }
@@ -362,6 +394,7 @@ fn present_copy_hud_on_main(
                 return false;
             };
             state.last_label = label;
+            state.announced = false;
             (
                 state.panel_ptr,
                 state.backdrop_ptr,
@@ -472,6 +505,10 @@ fn present_copy_hud_on_main(
             }
             let _: () = msg_send![class!(NSAnimationContext), endGrouping];
         }
+        let announced = post_copy_hud_announcement(label);
+        if let Some(state) = lock.lock().unwrap().as_mut() {
+            state.announced = announced;
+        }
         reduced
     });
 
@@ -568,11 +605,16 @@ pub fn test_copy_hud_snapshot() -> Option<serde_json::Value> {
     if !is_main_thread() {
         return None;
     }
-    let (panel_ptr, uses_glass, label) = {
+    let (panel_ptr, uses_glass, label, announced) = {
         let lock = COPY_HUD_WINDOW.get()?;
         let guard = lock.lock().unwrap();
         let state = guard.as_ref()?;
-        (state.panel_ptr, state.uses_glass, state.last_label)
+        (
+            state.panel_ptr,
+            state.uses_glass,
+            state.last_label,
+            state.announced,
+        )
     };
     unsafe {
         let panel = panel_ptr as *mut AnyObject;
@@ -597,6 +639,7 @@ pub fn test_copy_hud_snapshot() -> Option<serde_json::Value> {
             "icon": "nami",
             "label": label,
             "usesGlass": uses_glass,
+            "announced": announced,
         }))
     }
 }
