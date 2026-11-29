@@ -22,8 +22,8 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
     code: rate,
     name: rate === '1.0' ? t('speechRateDefault') : `${rate}×`,
   }));
-  const languagesAvailable = supportsTranslation(preferences.engine, preferences.sourceLanguage, [preferences.primaryLanguage, ...(preferences.secondaryLanguage === 'none' ? [] : [preferences.secondaryLanguage])]);
-  const selectedLabel = (value: string, side: 'source' | 'target') => value === 'none' || supportsLanguage(preferences.engine, side, value) ? undefined : `${languageName(value, t)} (${t('languageUnavailable')})`;
+  const languagesAvailable = supportsTranslation(preferences.engine, preferences.sourceLanguage, [preferences.primaryLanguage, preferences.secondaryLanguage]);
+  const selectedLabel = (value: string, side: 'source' | 'target') => supportsLanguage(preferences.engine, side, value) ? undefined : `${languageName(value, t)} (${t('languageUnavailable')})`;
   useEffect(() => { setOpen(null); }, [snapshot.locale]);
 
   return <div className="settings-sections">
@@ -41,7 +41,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
         <SettingsChoice label={t('settingsPrimary')} value={preferences.primaryLanguage} open={open === 'primary'} onOpenChange={(value) => setOpen(value ? 'primary' : null)}
           items={targetItems} valueLabel={selectedLabel(preferences.primaryLanguage, 'target')} unavailableLabel={unavailableLabel} onChange={(primaryLanguage) => void command('translation_preferences_set', { primaryLanguage })} t={t} />
         <SettingsChoice label={t('settingsSecondary')} value={preferences.secondaryLanguage} open={open === 'secondary'} onOpenChange={(value) => setOpen(value ? 'secondary' : null)}
-          items={[{ code: 'none', name: t('noneOption') }, ...targetItems]} valueLabel={selectedLabel(preferences.secondaryLanguage, 'target')} unavailableLabel={unavailableLabel} onChange={(secondaryLanguage) => void command('translation_preferences_set', { secondaryLanguage })} t={t} />
+          items={targetItems} valueLabel={selectedLabel(preferences.secondaryLanguage, 'target')} unavailableLabel={unavailableLabel} onChange={(secondaryLanguage) => void command('translation_preferences_set', { secondaryLanguage })} t={t} />
         {appleSelected && !appleAvailable && <p className="settings-field-note" role="status">{t('appleTranslateUnavailable')}</p>}
         {appleSelected && appleAvailable && <div className="settings-field"><button type="button" className="settings-action" onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button></div>}
         {!languagesAvailable && <p className="settings-field-note" role="status">{t('languageNotSupported')}</p>}

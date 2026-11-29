@@ -61,7 +61,6 @@ export interface WindowState {
   translationWidth: number;
   clipboardExtent: number;
   rightExtent: number;
-  secondaryEnabled: boolean;
 }
 
 export interface PlatformCapabilities {
@@ -167,9 +166,8 @@ export const initialSnapshot: AppSnapshot = {
     clipboardPinned: false,
     clipboardWidth: 360,
     clipboardDetailWidth: 480,
-    translationWidth: 920,
+    translationWidth: 760,
     clipboardExtent: 0,
-    rightExtent: 920,
-    secondaryEnabled: true,
+    rightExtent: 760,
   },
 };

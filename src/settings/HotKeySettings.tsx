@@ -9,7 +9,7 @@ import { SettingsDialog } from './SettingsDialog';
 import { ShortcutCapture, ShortcutRow, errorCode, shortcutMessage } from './ShortcutCapture';
 
 type ClipboardAction = 'global' | ClipboardRecordAction;
-type ShortcutRestoreGroup = 'global' | 'window' | 'records' | 'translation';
+type ShortcutRestoreGroup = 'global' | 'window' | 'records';
 type Recorder = { domain: 'clipboard'; action: ClipboardAction } | { domain: 'translation'; action: ShortcutAction };
 
 const recordActionOrder: readonly ClipboardRecordAction[] = [
@@ -162,15 +162,6 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
       </div>
       <div className="settings-group hotkey-group" role="group" aria-labelledby="record-shortcuts-heading">
         {recordActionOrder.map(localRow)}
-      </div>
-    </section>
-    <section aria-labelledby="translation-shortcuts-heading">
-      <div className="settings-section-heading">
-        <h2 id="translation-shortcuts-heading">{t('translationPage')}</h2>
-        <button type="button" className="settings-action" disabled={!canManageClipboard || restoringGroup === 'translation'} onClick={() => void restore('translation')}>{t('restoreDefaultHotKeys')}</button>
-      </div>
-      <div className="settings-group hotkey-group" role="group" aria-labelledby="translation-shortcuts-heading">
-        {(['translate', 'copyPrimary', 'copySecondary'] as const).map(translationRow)}
       </div>
     </section>
     {shortcutError && <SettingsDialog title={t('shortcutUnavailable')} description={shortcutError} onClose={() => setShortcutError(null)}>

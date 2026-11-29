@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// @ts-expect-error Vitest runs in Node; the app's TypeScript configuration includes browser types only.
-import { readFileSync } from 'node:fs';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -8,6 +6,10 @@ import { bridge, calls, emit, flushFrames, mount } from './harness';
 import type { TranslationOutput } from '../../src/shared/contracts';
 
 const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
+const resultRow = (item: 'primary' | 'secondary' | 'source') => document.querySelector<HTMLButtonElement>(`.translation-result-row[data-item="${item}"]`)!;
+const detailPanel = () => document.querySelector<HTMLElement>('.translation-detail')!;
+const detailLangButton = () => detailPanel().querySelector<HTMLButtonElement>('[data-action="language"] button')!;
+
 const result = (text: string, id = 'translation-runtime'): TranslationOutput => ({
   id,
   text,
@@ -16,10 +18,21 @@ const result = (text: string, id = 'translation-runtime'): TranslationOutput => 
   targetLanguages: ['en', 'zh-CN'],
   translations: [`Translated ${text}`, 'Second result'],
 });
-const submit = (text: string) => {
-  fireEvent.change(source(), { target: { value: text } });
-  fireEvent.keyDown(source(), { key: 'Enter', metaKey: true });
-};
+
+async function submitSelection(text: string) {
+  const prev = bridge.invoke.getMockImplementation()!;
+  let served = false;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'selection_take' && !served) {
+      served = true;
+      return Promise.resolve({ text, error: null });
+    }
+    return prev(name, args);
+  });
+  await emit('selection_ready', null);
+  bridge.invoke.mockImplementation(prev);
+}
+
 function deferred() {
   let resolve!: (value: TranslationOutput) => void;
   const promise = new Promise<TranslationOutput>((done) => { resolve = done; });
@@ -39,7 +52,8 @@ describe('live translation bridge', () => {
       return original(name, args);
     });
     const user = userEvent.setup();
-    await mount(); submit('Synthetic input');
+    await mount();
+    await submitSelection('Synthetic input');
     await screen.findByRole('alert');
     expect(calls('translation_run')).toHaveLength(1);
     await user.click(screen.getByRole('button', { name: 'Open Translation Languages Settings' }));
@@ -52,51 +66,48 @@ describe('live translation bridge', () => {
     await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ retryEngine: 'edge' }));
   });
 
-  it('renders translated output and copies it through standalone scope', async () => {
-    await mount(); submit('Synthetic input');
+  it('renders translated output and copies or pastes it via standalone workflow', async () => {
+    await mount();
+    await submitSelection('Synthetic input');
     await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1'));
-    fireEvent.keyDown(source(), { key: '1', metaKey: true });
+    source().setSelectionRange(0, 0);
+    await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
     expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
     expect(calls('translation_run').at(-1)?.[1]).toEqual({ text: 'Synthetic input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone' });
-  });
-
-  it('stops responding to a disabled translation shortcut and resumes with the same keys', async () => {
-    await mount();
-    const preferences = bridge.snapshot.translationPreferences;
-    await emit('translation_preferences_changed', { ...preferences, disabledShortcuts: ['translate'] });
-    submit('Synthetic input');
-    expect(calls('translation_run')).toHaveLength(0);
-    await emit('translation_preferences_changed', preferences);
-    fireEvent.keyDown(source(), { key: 'Enter', metaKey: true });
-    await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
+    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
+    expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 1' });
   });
 
   it('immediately retranslates only the changed target with reuseTargetIndex', async () => {
-    const user = userEvent.setup(); await mount(); submit('Switch language');
+    const user = userEvent.setup(); await mount();
+    await submitSelection('Switch language');
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
-    await user.click(screen.getByRole('button', { name: 'Primary language: English' }));
+    await user.click(detailLangButton());
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
     expect(calls('translation_run')[1][1]).toEqual({ text: 'Switch language', source: 'auto', targets: ['de', 'zh-CN'], scope: 'standalone', reuseTargetIndex: 0 });
   });
 
-  it('keeps the other column visible while a target switch is pending', async () => {
-    const user = userEvent.setup(); await mount(); submit('Keep other column');
+  it('keeps the other result visible while a target switch is pending', async () => {
+    const user = userEvent.setup(); await mount();
+    await submitSelection('Keep other column');
     await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1'));
     const pending = deferred(); const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run' ? pending.promise : invoke(name, args));
-    await user.click(screen.getByRole('button', { name: 'Secondary language: Chinese (Simplified)' }));
+    fireEvent.click(resultRow('secondary'));
+    await user.click(detailLangButton());
     await user.click(screen.getByRole('option', { name: 'French' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
-    expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1');
+    expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
     expect(screen.getByRole('region', { name: 'Secondary language' }).textContent).toBe('');
     expect(screen.getByRole('progressbar')).toBeTruthy();
     await act(async () => pending.resolve({ ...result('Keep other column'), targetLanguages: ['en', 'fr'], translations: ['Synthetic translation 1', 'French result'] }));
     expect(screen.getByRole('region', { name: 'Secondary language' }).textContent).toBe('French result');
   });
 
-  it('retranslates both columns when the source language changes', async () => {
-    const user = userEvent.setup(); await mount(); submit('Source switch');
+  it('retranslates both targets when the source language changes', async () => {
+    const user = userEvent.setup(); await mount();
+    await submitSelection('Source switch');
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
     await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
     await user.click(screen.getByRole('option', { name: 'German' }));
@@ -107,30 +118,28 @@ describe('live translation bridge', () => {
 
   it('does not request for an empty input or the same chosen language', async () => {
     const user = userEvent.setup(); await mount();
-    await user.click(screen.getByRole('button', { name: 'Primary language: English' }));
+    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
     await user.click(screen.getByRole('option', { name: 'German' }));
     expect(calls('translation_run')).toHaveLength(0);
-    submit('Same language'); await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
-    await user.click(screen.getByRole('button', { name: 'Primary language: German' }));
-    await user.click(screen.getByRole('option', { name: 'German' }));
+    await submitSelection('Same language');
+    await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
+    await user.click(detailLangButton());
+    await user.click(screen.getByRole('option', { name: 'English' }));
     expect(calls('translation_run')).toHaveLength(1);
   });
 
-  it('handles disabling and enabling the secondary column without losing the primary result', async () => {
-    const user = userEvent.setup(); await mount(); submit('Column changes');
+  it('swaps primary and secondary languages when choosing the duplicate target', async () => {
+    const user = userEvent.setup(); await mount();
+    await submitSelection('Swap targets');
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
-    await user.click(screen.getByRole('button', { name: 'Secondary language: Chinese (Simplified)' }));
-    await user.click(screen.getByRole('option', { name: 'None' }));
+    fireEvent.click(resultRow('secondary'));
+    await user.click(detailLangButton());
+    expect(screen.queryByRole('option', { name: 'None' })).toBeNull();
+    await user.click(screen.getByRole('option', { name: 'English' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
-    expect(calls('translation_run')[1][1]?.targets).toEqual(['en']);
-    const secondaryOffButton = screen.getByRole('button', { name: 'Secondary language: None' });
-    expect(secondaryOffButton.closest('.secondary-off')).toBeTruthy();
-    expect(readFileSync('src/styles.css', 'utf8')).not.toMatch(/\.secondary-off\s*\{\s*display:\s*none\s*;?\s*\}/);
-    await user.click(secondaryOffButton);
-    await user.click(screen.getByRole('option', { name: 'French' }));
-    await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
-    expect(calls('translation_run')[2][1]?.targets).toEqual(['en', 'fr']);
-    expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1');
+    expect(calls('translation_run')[1][1]?.targets).toEqual(['zh-CN', 'en']);
+    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Chinese (Simplified)');
+    expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('English');
   });
 
   it('consumes selected text on first connection and translates automatically', async () => {
@@ -157,19 +166,23 @@ describe('live translation bridge', () => {
   });
 
   it('commits a blank input and cleared results before presenting a new selection summon', async () => {
-    await mount(); submit('Previous selected text');
+    await mount();
+    await submitSelection('Previous selected text');
     await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1'));
     const invoke = bridge.invoke.getMockImplementation()!;
+    let presentedClean = false;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
       if (name === 'selection_take') return Promise.resolve({ text: '', error: null, presentationId: 7 });
       if (name === 'selection_present') {
-        expect(source().value).toBe('');
-        expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('');
-        expect(screen.getByRole('region', { name: 'Secondary language' }).textContent).toBe('');
+        presentedClean = source().value === ''
+          && Boolean(document.querySelector('.translation-empty'))
+          && document.querySelectorAll('.translation-result-row').length === 0;
       }
       return invoke(name, args);
     });
     await emit('selection_ready', null);
+    expect(presentedClean).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(calls('selection_present').at(-1)?.[1]).toEqual({ presentationId: 7 });
     expect(calls('translation_run')).toHaveLength(1);
   });
@@ -195,13 +208,16 @@ describe('live translation bridge', () => {
 });
 
 describe('translation engine settings', () => {
-  it('lists languages supported by the selected engine without silently replacing an unsupported target', async () => {
+  it('lists languages supported by the selected engine without silently replacing an unsupported target and omits None in secondary picker', async () => {
     bridge.snapshot.translationEngine = 'google';
     bridge.snapshot.translationPreferences.engine = 'google';
     bridge.snapshot.translationPreferences.primaryLanguage = 'eo';
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
     expect(screen.getByRole('button', { name: 'Primary Language: Esperanto' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Secondary Language: Chinese (Simplified)' }));
+    expect(screen.queryByRole('option', { name: 'None' })).toBeNull();
+    await user.keyboard('{Escape}');
     await user.click(screen.getByRole('button', { name: 'Translation Service: Google Translate' }));
     await user.click(screen.getByRole('option', { name: 'Microsoft Edge Translate' }));
     expect(screen.getByRole('button', { name: 'Primary Language: Esperanto (unavailable)' })).toBeTruthy();
@@ -267,15 +283,16 @@ describe('translation engine settings', () => {
     expect(openKey.textContent).toBe('⌘T');
   });
 
-  it('records a local shortcut without turning it on', async () => {
+  it('records a window shortcut without turning it on', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'HotKey' }));
-    const toggle = within(screen.getByRole('group', { name: 'Translation' })).getByRole<HTMLInputElement>('checkbox', { name: 'Translate' });
-    const recorder = within(screen.getByRole('group', { name: 'Translation' })).getByRole<HTMLButtonElement>('button', { name: 'Translate shortcut' });
+    const windowGroup = within(screen.getByRole('group', { name: 'Window' }));
+    const toggle = windowGroup.getByRole<HTMLInputElement>('checkbox', { name: 'Pin / Unpin Window' });
+    const recorder = windowGroup.getByRole<HTMLButtonElement>('button', { name: 'Pin / Unpin Window shortcut' });
     await user.click(toggle);
-    expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'translate', enabled: false });
+    expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'pin', enabled: false });
     expect(recorder.disabled).toBe(false);
-    expect(recorder.textContent).toBe('⌘↵');
+    expect(recorder.textContent).toBe('⌘P');
     await user.click(recorder);
     expect(recorder.textContent).toBe('Press shortcut');
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', metaKey: true });
@@ -287,16 +304,16 @@ describe('translation engine settings', () => {
   });
 
   it('records Tab and ends recording when the settings window loses focus', async () => {
-    bridge.snapshot.translationPreferences.disabledShortcuts = ['copyPrimary'];
+    bridge.snapshot.translationPreferences.disabledShortcuts = ['focusSearch'];
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'HotKey' }));
-    await user.click(within(screen.getByRole('group', { name: 'Translation' })).getByRole('button', { name: 'Translate shortcut' }));
+    await user.click(within(screen.getByRole('group', { name: 'Window' })).getByRole('button', { name: 'Pin / Unpin Window shortcut' }));
     await user.tab();
-    await waitFor(() => expect(bridge.snapshot.translationPreferences.shortcuts.translate).toEqual({ code: 'Tab', modifiers: [] }));
+    await waitFor(() => expect(bridge.snapshot.translationPreferences.shortcuts.pin).toEqual({ code: 'Tab', modifiers: [] }));
     bridge.invoke.mockClear();
-    const copy = screen.getByRole('button', { name: 'Copy Primary Translation shortcut' });
-    await user.click(copy);
-    expect(copy.getAttribute('aria-pressed')).toBe('true');
+    const focus = screen.getByRole('button', { name: 'Focus Input shortcut' });
+    await user.click(focus);
+    expect(focus.getAttribute('aria-pressed')).toBe('true');
     expect(calls('translation_shortcut_capture').map(([, args]) => args)).toEqual([{ active: true }]);
     fireEvent(window, new FocusEvent('blur'));
     expect(calls('translation_shortcut_capture').map(([, args]) => args)).toEqual([{ active: true }, { active: false }]);
@@ -340,7 +357,6 @@ describe('translation engine settings', () => {
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyUrl: 'https://example.test:8443' });
     expect(document.activeElement).toBe(input);
 
-    // Editing waits 2s of inactivity and auto-saves without rendering a Save button.
     vi.useFakeTimers();
     try {
       const beforeAutoSave = calls('translation_preferences_set').length;
@@ -352,7 +368,6 @@ describe('translation engine settings', () => {
       expect(bridge.snapshot.translationPreferences.proxyUrl).toBe('https://auto.example.test:8443');
       expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyUrl: 'https://auto.example.test:8443' });
 
-      // Failed auto-save reports an alert once without looping, and Escape reverts the draft.
       bridge.invoke.mockRejectedValueOnce('storage_io');
       fireEvent.change(input, { target: { value: 'https://other.example.test:8443' } });
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
@@ -379,7 +394,7 @@ describe('translation engine settings', () => {
     expect(input.readOnly).toBe(false);
   });
 
-  it('rebinds a shortcut without taking the clipboard shortcut and hides translation history controls', async () => {
+  it('rebinds a window shortcut without taking the clipboard shortcut and hides retired groups', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
     expect(screen.getByRole('heading', { name: 'Translation' })).toBeTruthy();
@@ -389,19 +404,20 @@ describe('translation engine settings', () => {
     await user.click(screen.getByRole('button', { name: 'HotKey' }));
     expect(screen.queryByRole('button', { name: 'Open Translation History shortcut' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Switch Record View shortcut' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Copy Primary Translation shortcut' }));
+    expect(screen.queryByRole('group', { name: 'Translation' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Pin / Unpin Window shortcut' }));
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', metaKey: true });
-    await waitFor(() => expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'copyPrimary', binding: { code: 'KeyJ', modifiers: ['meta'] } }));
-    fireEvent.click(within(screen.getByRole('group', { name: 'Translation' })).getByRole('button', { name: 'Translate shortcut' }));
+    await waitFor(() => expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'pin', binding: { code: 'KeyJ', modifiers: ['meta'] } }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Window' })).getByRole('button', { name: 'Focus Input shortcut' }));
     fireEvent.keyDown(window, { key: '`', code: 'Backquote', ctrlKey: true });
     expect((await screen.findByRole('alertdialog')).textContent).toContain('Already assigned to Open Clipboard.');
     expect(document.activeElement?.textContent).toBe('OK');
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
-    fireEvent.click(within(screen.getByRole('region', { name: 'Translation' })).getByRole('button', { name: 'Restore Default Shortcuts' }));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Window' })).getByRole('button', { name: 'Restore Default Shortcuts' }));
     await waitFor(() => expect(calls('translation_shortcuts_restore')).toHaveLength(1));
   });
 
-  it('keeps standalone translation focus and shortcuts alive after retry, disabling secondary language, or body focus', async () => {
+  it('keeps standalone translation focus and shortcuts alive after retry or body focus', async () => {
     bridge.snapshot.window.standaloneTranslationVisible = true;
     bridge.snapshot.window.clipboardVisible = false;
     bridge.snapshot.translationPreferences.primaryLanguage = 'zh-CN';
@@ -413,34 +429,28 @@ describe('translation engine settings', () => {
         attempt += 1;
         if (attempt === 1) return Promise.reject('network_timeout');
         return Promise.resolve({
+          id: 'retry-ok',
           text: 'hello',
           sourceLanguage: 'en',
           targetLanguages: ['zh-CN', 'ja'],
           translations: ['你好', 'こんにちは'],
-          translation: { engine: 'google', requestedSource: 'auto', strategyVersion: 2 },
+          translation: { engine: 'google', requestedSource: 'auto', strategyVersion: 1, detections: [] },
         });
       }
       return origInvoke(name, args);
     });
     await mount('translation');
-    const sourceInput = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Source text' });
-    fireEvent.change(sourceInput, { target: { value: 'hello' } });
-    fireEvent.keyDown(sourceInput, { key: 'Enter', code: 'Enter', metaKey: true });
+    await submitSelection('hello');
     const retryGoogle = await screen.findByRole('button', { name: 'Retry with Google' });
     act(() => retryGoogle.focus());
     fireEvent.click(retryGoogle);
-    expect(document.activeElement).toBe(sourceInput);
-    await screen.findByText('你好');
-
-    // Selecting Secondary = None moves focus back to source input instead of leaving it in a hidden slot.
-    fireEvent.click(screen.getByRole('button', { name: /^Secondary language/ }));
-    fireEvent.click(await screen.findByRole('option', { name: 'None' }));
-    await waitFor(() => expect(document.activeElement).toBe(sourceInput));
+    expect(document.activeElement).toBe(source());
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('你好'));
 
     // Opening a FloatingPanel language picker and clicking blank outside area restores focus after unmount.
     const focusedSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     try {
-      const primaryPicker = screen.getByRole('button', { name: /^Primary language/ });
+      const primaryPicker = detailLangButton();
       fireEvent.click(primaryPicker);
       expect(await screen.findByRole('dialog', { name: 'Primary language' })).toBeTruthy();
       act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
@@ -452,10 +462,10 @@ describe('translation engine settings', () => {
       focusedSpy.mockRestore();
     }
 
-    // Even if focus slips to document.body, standalone window-level shortcuts (⌘1 copy / Esc hide) still fire.
+    // Even if focus slips to document.body, standalone window-level shortcuts (⌘C copy / Esc hide) still fire.
     act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
     expect(document.activeElement).toBe(document.body);
-    fireEvent.keyDown(window, { key: '1', code: 'Digit1', metaKey: true });
+    fireEvent.keyDown(window, { key: 'c', code: 'KeyC', metaKey: true });
     await waitFor(() => expect(calls('translation_copy')).toHaveLength(1));
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation' }));

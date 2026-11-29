@@ -46,21 +46,34 @@ enum PasteAttempt {
     Posted(u64),
 }
 
-fn pinned_clipboard_session(window: &WindowState) -> Option<u64> {
-    (window.clipboard_visible && window.clipboard_pinned && !window.records_editor_open)
-        .then_some(window.records_session)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinnedPasteSession {
+    Clipboard(u64),
+    StandaloneTranslation(u64),
+}
+
+fn pinned_paste_session(window: &WindowState) -> Option<PinnedPasteSession> {
+    if window.clipboard_visible && window.clipboard_pinned && !window.records_editor_open {
+        Some(PinnedPasteSession::Clipboard(window.records_session))
+    } else if window.standalone_translation_visible && window.translation_pinned {
+        Some(PinnedPasteSession::StandaloneTranslation(
+            window.standalone_focus,
+        ))
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
 struct PasteFocusReturn {
-    session: u64,
+    session: PinnedPasteSession,
     operation: u64,
     activation: u64,
 }
 
 impl PasteFocusReturn {
     fn still_owned(self, window: &WindowState, operation: u64, activation: u64) -> bool {
-        pinned_clipboard_session(window) == Some(self.session)
+        pinned_paste_session(window) == Some(self.session)
             && self.operation == operation
             && self.activation == activation
     }
@@ -599,58 +612,6 @@ pub fn clipboard_width_set(
     windows::resize_clipboard(&app, width, initialize)
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranslationChromeState {
-    source_label: String,
-    source_width: f64,
-}
-
-#[tauri::command]
-pub fn translation_chrome_update(
-    window: Webview,
-    app: AppHandle,
-    state: TranslationChromeState,
-) -> Result<bool, String> {
-    authorize(&window, &["translation"])?;
-    if !state.source_width.is_finite()
-        || !(32.0..=360.0).contains(&state.source_width)
-        || state.source_label.is_empty()
-        || state.source_label.chars().count() > 100
-        || state.source_label.contains(['\n', '\r'])
-    {
-        return Err("invalid_argument".into());
-    }
-    if !platform::capabilities().native_chrome {
-        return Ok(false);
-    }
-    windows::update_translation_chrome(&app, state.source_label, state.source_width)?;
-    Ok(true)
-}
-
-#[tauri::command]
-pub fn translation_columns_set(
-    window: Webview,
-    app: AppHandle,
-    secondary_enabled: bool,
-) -> Result<(), String> {
-    authorize(&window, &["translation"])?;
-    let standalone_visible = {
-        let state = app.state::<AppState>();
-        let mut state = state.windows.lock().unwrap();
-        state.secondary_enabled = secondary_enabled;
-        state.translation_width = state
-            .translation_width
-            .max(state.standalone_translation_min_width());
-        state.standalone_translation_visible
-    };
-    if standalone_visible {
-        windows::apply_translation(&app)
-    } else {
-        windows::emit_state(&app)
-    }
-}
-
 #[tauri::command]
 pub async fn locale_set(window: Webview, app: AppHandle, locale: String) -> Result<(), String> {
     authorize(&window, &["settings"])?;
@@ -886,7 +847,7 @@ pub async fn clipboard_record_use(
         let return_session = if platform::capabilities().native_history
             && window.window().is_focused().unwrap_or(false)
         {
-            pinned_clipboard_session(&state.windows.lock().unwrap())
+            pinned_paste_session(&state.windows.lock().unwrap())
         } else {
             None
         };
@@ -952,7 +913,7 @@ async fn deliver_pasted_keys(
     written_at: std::time::Instant,
     image_paste: bool,
     operation: u64,
-    return_session: Option<u64>,
+    return_session: Option<PinnedPasteSession>,
 ) -> Result<OperationResult, String> {
     let mut activation = None;
     for _ in 0..30 {
@@ -1052,8 +1013,12 @@ async fn deliver_pasted_keys(
                 && platform::target_focused(target)
                 && platform::clipboard_version() == version
             {
-                let _ = windows::focus_records(&app)
-                    .inspect_err(|error| eprintln!("Nami clipboard focus return: {error}"));
+                let preferred = match session {
+                    PinnedPasteSession::Clipboard(_) => None,
+                    PinnedPasteSession::StandaloneTranslation(_) => Some("translation"),
+                };
+                let _ = windows::focus_records_view(&app, preferred)
+                    .inspect_err(|error| eprintln!("Nami paste focus return: {error}"));
             }
         })
         .await?;
@@ -1452,29 +1417,6 @@ pub async fn translation_shortcuts_restore(
             }
             next_records = Some(records);
         }
-        Some(ShortcutRestoreGroup::Translation) => {
-            let mut preferences = current_preferences.clone();
-            let actions = [
-                ShortcutAction::Translate,
-                ShortcutAction::CopyPrimary,
-                ShortcutAction::CopySecondary,
-            ];
-            preferences.shortcuts = preferences.shortcuts.restore_actions(
-                &actions,
-                primary,
-                current_clipboard.binding.as_ref(),
-            )?;
-            preferences
-                .disabled_shortcuts
-                .retain(|action| !actions.contains(action));
-            if preferences
-                .shortcuts
-                .conflicts_with_records(&current_records)
-            {
-                return Err("shortcut_clipboard_panel".into());
-            }
-            next_preferences = Some(preferences);
-        }
         None => {
             let general = general.unwrap_or(false);
             let records = general
@@ -1867,9 +1809,12 @@ pub(crate) async fn run_translation(
             return Err("translation_network_disabled_in_tests".into());
         }
         match std::env::var("NAMI_UI_TEST_CASE").as_deref() {
-            Ok("translation-partial" | "clipboard-translate-shortcut" | "clipboard-translate") => {
-                true
-            }
+            Ok(
+                "translation-controls"
+                | "translation-partial"
+                | "clipboard-translate-shortcut"
+                | "clipboard-translate",
+            ) => true,
             // Only the explicit on-device engine may run outside the synthetic fixture.
             Ok("apple-translate") if retry_engine.as_deref() == Some("apple") => false,
             _ => return Err("translation_network_disabled_in_tests".into()),
@@ -2820,11 +2765,19 @@ pub async fn clipboard_text_paste(
         let return_session = if platform::capabilities().native_history
             && window.window().is_focused().unwrap_or(false)
         {
-            pinned_clipboard_session(&state.windows.lock().unwrap())
+            pinned_paste_session(&state.windows.lock().unwrap())
         } else {
             None
         };
-        if !state.windows.lock().unwrap().clipboard_pinned {
+        let pinned = {
+            let windows = state.windows.lock().unwrap();
+            if windows.standalone_translation_visible {
+                windows.translation_pinned
+            } else {
+                windows.clipboard_pinned
+            }
+        };
+        if !pinned {
             let _ = windows::hide_after_clipboard_use(&app);
         }
         if !platform::activate(target) {
@@ -3319,7 +3272,7 @@ pub async fn clipboard_image(
 mod tests {
     use super::{
         image_history_paste, paste_release_result, remaining_image_settle, PasteFocusReturn,
-        WindowState, PASTE_FOCUS_RETURN_DELAY, PASTE_KEY_GAP,
+        PinnedPasteSession, WindowState, PASTE_FOCUS_RETURN_DELAY, PASTE_KEY_GAP,
     };
     use crate::platform::ClipboardPayload;
     use std::time::Duration;
@@ -3419,7 +3372,7 @@ mod tests {
             ..WindowState::default()
         };
         let handoff = PasteFocusReturn {
-            session: 3,
+            session: PinnedPasteSession::Clipboard(3),
             operation: 7,
             activation: 9,
         };
@@ -3446,6 +3399,35 @@ mod tests {
         ] {
             assert!(!handoff.still_owned(&changed, 7, 9));
         }
+
+        let standalone = WindowState {
+            standalone_translation_visible: true,
+            translation_pinned: true,
+            standalone_focus: 5,
+            ..WindowState::default()
+        };
+        let standalone_handoff = PasteFocusReturn {
+            session: PinnedPasteSession::StandaloneTranslation(5),
+            operation: 11,
+            activation: 12,
+        };
+        assert!(standalone_handoff.still_owned(&standalone, 11, 12));
+        assert!(!standalone_handoff.still_owned(
+            &WindowState {
+                translation_pinned: false,
+                ..standalone.clone()
+            },
+            11,
+            12
+        ));
+        assert!(!standalone_handoff.still_owned(
+            &WindowState {
+                standalone_focus: 6,
+                ..standalone
+            },
+            11,
+            12
+        ));
     }
 
     #[test]

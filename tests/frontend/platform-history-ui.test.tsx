@@ -47,7 +47,6 @@ describe('shared clipboard host and platform capabilities', () => {
     portableClipboard(platform); await mount();
     await screen.findByRole('button', { name: 'Clipboard: Portable clip' });
     expect(screen.getByRole('separator', { name: 'Resize clipboard list' })).toBeTruthy();
-    expect(calls('translation_chrome_update')).toHaveLength(0);
     expect(calls('selection_take')).toHaveLength(0);
     expect(document.documentElement.dataset.nativeMaterial).toBe('false');
     expect(document.documentElement.dataset.nativeHistory).toBe('false');
@@ -79,11 +78,14 @@ describe('shared clipboard host and platform capabilities', () => {
 
   it('uses Control shortcuts without treating Super as Control', async () => {
     portable(); await mount();
-    fireEvent.change(source(), { target: { value: 'Portable synthetic text' } });
-    fireEvent.keyDown(source(), { key: 'Enter', metaKey: true });
-    expect(calls('translation_run')).toHaveLength(0);
-    fireEvent.keyDown(source(), { key: 'Enter', ctrlKey: true });
-    await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
+    fireEvent.keyDown(source(), { key: 'p', code: 'KeyP', metaKey: true });
+    expect(calls('window_pin')).toHaveLength(0);
+    fireEvent.keyDown(source(), { key: 'p', code: 'KeyP', ctrlKey: true });
+    expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'translation', pinned: true });
+    fireEvent.keyDown(source(), { key: 'w', code: 'KeyW', metaKey: true });
+    expect(calls('window_hide')).toHaveLength(0);
+    fireEvent.keyDown(source(), { key: 'w', code: 'KeyW', ctrlKey: true });
+    expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation' });
     expect(screen.queryByRole('button', { name: 'Translate' })).toBeNull();
   });
 

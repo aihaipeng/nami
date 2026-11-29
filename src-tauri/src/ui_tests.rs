@@ -455,7 +455,10 @@ fn reset_standalone(app: &AppHandle, translation: f64) -> Result<(), String> {
     };
     *app.state::<AppState>().windows.lock().unwrap() = state;
     window
-        .set_min_size(Some(LogicalSize::new(1.0, 440.0)))
+        .set_min_size(Some(LogicalSize::new(
+            1.0,
+            crate::model::STANDALONE_TRANSLATION_MIN_HEIGHT,
+        )))
         .map_err(|_| "window_geometry")?;
     window
         .set_max_size::<LogicalSize<f64>>(None)
@@ -473,7 +476,7 @@ fn reset_standalone(app: &AppHandle, translation: f64) -> Result<(), String> {
             PanelFrame::default(),
         ),
         top,
-        620.0,
+        crate::model::STANDALONE_TRANSLATION_DEFAULT_HEIGHT,
         true,
     )?;
     Ok(())
@@ -696,37 +699,23 @@ fn run(app: &AppHandle) -> Vec<Case> {
     );
     record_case(
         &mut cases,
-        "single and dual column native minimum widths",
+        "standalone translation native minimum width",
         |samples| {
             on_main(app, |app| {
-                reset_standalone(app, 700.0)?;
-                app.state::<AppState>()
-                    .windows
-                    .lock()
-                    .unwrap()
-                    .secondary_enabled = false;
+                reset_standalone(app, crate::model::STANDALONE_TRANSLATION_DEFAULT_WIDTH)?;
                 owner(app, false)
             })?;
-            let single = on_main(app, |app| {
-                set_native_width(app, 480.0, false)?;
+            let min = on_main(app, |app| {
+                set_native_width(app, crate::model::STANDALONE_TRANSLATION_MIN_WIDTH, false)?;
                 track_translation_resize(app, &app.get_window("translation").unwrap())?;
                 geometry(app)
             })?;
-            samples.push(single);
-            equal(single.translation_width, 480.0, "single column minimum")?;
-            let dual = on_main(app, |app| {
-                app.state::<AppState>()
-                    .windows
-                    .lock()
-                    .unwrap()
-                    .secondary_enabled = true;
-                let window = app.get_window("translation").unwrap();
-                update_size_limits(app, &window)?;
-                track_translation_resize(app, &window)?;
-                geometry(app)
-            })?;
-            samples.push(dual);
-            equal(dual.translation_width, 700.0, "dual column minimum")?;
+            samples.push(min);
+            equal(
+                min.translation_width,
+                crate::model::STANDALONE_TRANSLATION_MIN_WIDTH,
+                "standalone translation minimum width",
+            )?;
             Ok(())
         },
     );
@@ -1170,106 +1159,6 @@ fn wait_view_dom(
     ))
 }
 
-fn native_chrome_sample(app: &AppHandle) -> Result<serde_json::Value, String> {
-    let window = app.get_window("translation").ok_or("missing_test_window")?;
-    let stage = translation_stage(&window)?;
-    let window_frame = native_translation_frame(&window)?;
-    let bounds: objc2_foundation::NSRect = unsafe { objc2::msg_send![&*stage, bounds] };
-    let mut buttons = Vec::new();
-    for retired_tag in [102isize, 103] {
-        let retired: *mut AnyObject =
-            unsafe { objc2::msg_send![&*stage, viewWithTag: retired_tag] };
-        if !retired.is_null() {
-            return Err(format!(
-                "retired native control {retired_tag} is still installed"
-            ));
-        }
-    }
-    let tag = 101isize;
-    {
-        unsafe {
-            let button: *mut AnyObject = objc2::msg_send![&*stage, viewWithTag: tag];
-            if button.is_null() {
-                return Err(format!("native control {tag} is missing"));
-            }
-            let frame: objc2_foundation::NSRect = objc2::msg_send![button, frame];
-            let hidden: bool = objc2::msg_send![button, isHidden];
-            let enabled: bool = objc2::msg_send![button, isEnabled];
-            let title: Retained<objc2_foundation::NSString> = objc2::msg_send![button, title];
-            let layer: *mut AnyObject = objc2::msg_send![button, layer];
-            let presentation: Option<LayerFrame> = if layer.is_null() {
-                None
-            } else {
-                let presented: *mut AnyObject = objc2::msg_send![layer, presentationLayer];
-                if presented.is_null() {
-                    None
-                } else {
-                    let frame: objc2_foundation::NSRect = objc2::msg_send![presented, frame];
-                    Some(frame.into())
-                }
-            };
-            buttons.push(serde_json::json!({
-                "tag": tag, "x": frame.origin.x, "y": frame.origin.y,
-                "width": frame.size.width, "height": frame.size.height,
-                "screenRight": window_frame.origin.x + frame.origin.x + frame.size.width,
-                "hidden": hidden, "enabled": enabled, "title": title.to_string(),
-                "presentation": presentation,
-            }));
-        }
-    }
-    Ok(
-        serde_json::json!({ "windowRight": window_frame.origin.x + window_frame.size.width,
-        "height": bounds.size.height, "buttons": buttons }),
-    )
-}
-
-fn click_native_chrome(app: &AppHandle, tag: isize) -> Result<(), String> {
-    settle_chrome_dom(app)?;
-    let (send, receive) = mpsc::sync_channel(1);
-    let listener = app.listen_any("translation_chrome_action", move |event| {
-        let _ = send.send(event.payload().to_owned());
-    });
-    let result = on_main(app, move |app| {
-        let stage =
-            translation_stage(&app.get_window("translation").ok_or("missing_test_window")?)?;
-        unsafe {
-            let button: *mut AnyObject = objc2::msg_send![&*stage, viewWithTag: tag];
-            if button.is_null() {
-                return Err(format!("native control {tag} is missing"));
-            }
-            let enabled: bool = objc2::msg_send![button, isEnabled];
-            let hidden: bool = objc2::msg_send![button, isHidden];
-            if hidden || !enabled {
-                return Err(format!("native control {tag} is not actionable"));
-            }
-            // performClick runs a nested AppKit loop while Tao holds its event-handler lock.
-            let enabled: bool = objc2::msg_send![button, isEnabled];
-            if enabled {
-                let action: objc2::runtime::Sel = objc2::msg_send![button, action];
-                let target: *mut AnyObject = objc2::msg_send![button, target];
-                let sent: bool = objc2::msg_send![button, sendAction: action, to: target];
-                if !sent {
-                    return Err("native button action was not sent".into());
-                }
-            }
-        }
-        Ok(())
-    });
-    app.unlisten(listener);
-    result?;
-    let expected = match tag {
-        101 => "source",
-        _ => return Err("invalid chrome test tag".into()),
-    };
-    let payload = receive
-        .try_recv()
-        .map_err(|_| format!("native button {tag} did not emit its action"))?;
-    if payload != format!("\"{expected}\"") {
-        return Err(format!("native button {tag} emitted {payload}"));
-    }
-    Ok(())
-}
-
 fn settle_chrome_dom(app: &AppHandle) -> Result<(), String> {
     // Native geometry notifications are asynchronous; interact after they stop,
     // rather than racing the application's intentional resize-dismiss behavior.
@@ -1282,114 +1171,6 @@ fn settle_chrome_dom(app: &AppHandle) -> Result<(), String> {
     evaluate_dom(app, script)?;
     wait_dom(app, "const inert = document.querySelector('.translation-clip').inert, historyWidth = getComputedStyle(document.querySelector('.translation-shell')).getPropertyValue('--history-width').trim(); return {ready: window.__namiTestSettled === true && performance.now() - window.__namiTestLayoutQuietSince >= 80 && !inert && historyWidth === '360px', settled: window.__namiTestSettled, inert, historyWidth};")?;
     Ok(())
-}
-
-fn assert_chrome_anchors(value: &serde_json::Value) -> Result<(), String> {
-    let number = |value: &serde_json::Value, key: &str| {
-        value[key]
-            .as_f64()
-            .ok_or_else(|| format!("missing chrome field {key}"))
-    };
-    let buttons = value["buttons"]
-        .as_array()
-        .ok_or("missing chrome buttons")?;
-    let right = number(value, "windowRight")?;
-    let source = &buttons[0];
-    equal(
-        right - number(source, "screenRight")?,
-        24.0,
-        "native source right inset",
-    )?;
-    equal(
-        number(value, "height")? - number(source, "y")?,
-        40.0,
-        "native source top inset",
-    )?;
-    for button in buttons {
-        equal(number(button, "height")?, 32.0, "native control height")?;
-        if std::env::var("NAMI_UI_TEST_VISIBLE").as_deref() == Ok("1") && button["hidden"] == false
-        {
-            let frame = button["presentation"]
-                .as_object()
-                .ok_or("visible native control has no presentation layer")?;
-            for key in ["x", "y", "width", "height"] {
-                equal(
-                    frame[key].as_f64().ok_or("invalid native presentation")?,
-                    number(button, key)?,
-                    "native chrome presentation",
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn run_native_chrome_geometry(app: &AppHandle) -> DomCase {
-    let mut samples = Vec::new();
-    let result = (|| {
-        on_main(app, |app| reset_standalone(app, 920.0))?;
-        let baseline = on_main(app, native_chrome_sample)?;
-        let right = baseline["windowRight"]
-            .as_f64()
-            .ok_or("missing baseline right")?;
-        on_main(app, |app| owner(app, false))?;
-        for index in 0..60 {
-            let width = (920.0 + 180.0 * (index as f64 * 0.2).sin()).round();
-            on_main(app, move |app| set_native_width(app, width, true))?;
-            let sample = on_main(app, native_chrome_sample)?;
-            equal(
-                sample["windowRight"]
-                    .as_f64()
-                    .ok_or("missing window right")?,
-                right,
-                "chrome sweep fixed window right",
-            )?;
-            assert_chrome_anchors(&sample)?;
-            samples.push(sample);
-        }
-        on_main(app, |app| {
-            let window = app.get_window("translation").ok_or("missing_test_window")?;
-            end_translation_resize(app, &window)
-        })?;
-        for width in [280.0, 720.0] {
-            let sample = on_main(app, move |app| {
-                let window = app.get_window("translation").ok_or("missing_test_window")?;
-                {
-                    let app_state = app.state::<AppState>();
-                    let mut state = app_state.windows.lock().unwrap();
-                    state.standalone_translation_visible = false;
-                    state.clipboard_visible = true;
-                    state.clipboard_detail_visible = false;
-                    state.clipboard_detail_translate = false;
-                    state.clipboard_width = width;
-                    state.clipboard_extent = width;
-                }
-                owner(app, true)?;
-                set_native_width(app, width, true)?;
-                track_translation_resize(app, &window)?;
-                native_chrome_sample(app)
-            })?;
-            if sample["buttons"]
-                .as_array()
-                .ok_or("missing controls")?
-                .iter()
-                .any(|button| button["hidden"] != true)
-            {
-                return Err(
-                    "native translation controls remained visible in clipboard-only mode".into(),
-                );
-            }
-            samples.push(sample);
-        }
-        on_main(app, |app| reset_standalone(app, 920.0))?;
-        Ok::<(), String>(())
-    })();
-    DomCase {
-        name: "native controls: left-resize right anchors, presentation and clipboard-only hiding",
-        passed: result.is_ok(),
-        error: result.err(),
-        samples,
-    }
 }
 
 fn run_apple_translate(app: &AppHandle) -> DomCase {
@@ -1682,48 +1463,85 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
     let mut samples = Vec::new();
     let result = (|| {
         on_main(app, |app| create(app, "translation").map(|_| ()))?;
-        on_main(app, |app| reset_standalone(app, 920.0))?;
-        wait_dom(app, "return { ready: document.fonts.status === 'loaded' && document.querySelector('[data-native-chrome=true]') !== null && !document.querySelector('.history-trigger'), fonts:document.fonts.status, chrome:document.querySelector('.translation-panel')?.dataset.nativeChrome, error:document.querySelector('.global-error')?.textContent };")?;
+        on_main(app, |app| {
+            reset_standalone(app, crate::model::STANDALONE_TRANSLATION_DEFAULT_WIDTH)
+        })?;
+        wait_dom(app, "return { ready: document.fonts.status === 'loaded' && !!document.querySelector('.source-bar-controls .language-picker') && !document.querySelector('.history-trigger'), fonts:document.fonts.status, error:document.querySelector('.global-error')?.textContent };")?;
         evaluate_dom(app,"const input=document.querySelector('.source-input');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));return true;")?;
         wait_dom(
             app,
             "return {ready:document.querySelector('.source-input').value===''};",
         )?;
-        click_native_chrome(app, 101)?;
+        evaluate_dom(
+            app,
+            "document.querySelector('.source-bar-controls .language-picker').click(); return true;",
+        )?;
         wait_dom(
             app,
             "return { ready: !!document.querySelector('.language-options [role=option]') };",
         )?;
         evaluate_dom(app, "const option = [...document.querySelectorAll('.language-options [role=option]')].find(e => e.textContent === 'Chinese (Traditional)'); if (!option) throw Error('missing long source language'); option.click(); return true;")?;
-        wait_dom(app, "return { ready: document.querySelector('.source-bar > .language-picker').textContent === 'Chinese (Traditional)' && !document.querySelector('.language-popover') && document.activeElement===document.querySelector('.source-input') };")?;
-        for width in [700.0, 920.0, 1200.0] {
+        wait_dom(app, "return { ready: document.querySelector('.source-bar-controls .language-picker').textContent === 'Chinese (Traditional)' && !document.querySelector('.language-popover') };")?;
+        for width in [560.0, 760.0, 1080.0] {
             on_main(app, move |app| reset_standalone(app, width))?;
             settle_chrome_dom(app)?;
             samples.push(check_right_control_dom(app, width)?);
         }
-        samples.push(evaluate_dom(app, r#"
-const button=document.querySelector('.translation-footer .language-picker');
-button.focus({preventScroll:true});
-const style=getComputedStyle(button), outline=style.outlineStyle;
-if(document.activeElement!==button||outline!=='none'||style.borderTopWidth!=='0px')throw Error('target language button still draws a focus border');
-return {languagePickerOutline:outline};
-"#)?);
-        settle_chrome_dom(app)?;
-        evaluate_dom(app, "document.querySelector('.translation-footer button[aria-label^=\"Secondary language:\"]').click(); return true;")?;
+        // Typing triggers 450ms auto-translate and transitions from empty state to 3-row master-detail.
+        let expect_synthetic =
+            std::env::var("NAMI_UI_TEST_CASE").as_deref() == Ok("translation-controls");
+        evaluate_dom(app, "const input=document.querySelector('.source-input'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Synthetic clipboard Command-T'); input.dispatchEvent(new Event('input',{bubbles:true})); return true;")?;
+        let transition_script = if expect_synthetic {
+            "const rows=[...document.querySelectorAll('.translation-result-row')]; const metaRows=document.querySelectorAll('.translation-detail .clipboard-detail-metadata > div').length; const detailText=document.querySelector('.translation-detail .clipboard-detail-text')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && metaRows === 3 && detailText.includes('Synthetic translation'), rowCount: rows.length, metaRows, detailText };"
+        } else {
+            "const rows=[...document.querySelectorAll('.translation-result-row')]; const metaRows=document.querySelectorAll('.translation-detail .clipboard-detail-metadata > div').length; const alertText=document.querySelector('.translation-status [role=alert]')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && metaRows === 3 && alertText.length > 0, rowCount: rows.length, metaRows, alertText };"
+        };
+        samples.push(wait_dom(app, transition_script)?);
+        // Verify detail language dropdown has no None option and swaps primary/secondary on duplicate pick.
+        evaluate_dom(
+            app,
+            "document.querySelector('.translation-detail [data-action=language] button').click(); return true;",
+        )?;
         wait_dom(
             app,
-            "return { ready: !!document.querySelector('.language-popover[aria-label=\"Secondary language\"] .language-options [role=option]') };",
+            "const options=[...document.querySelectorAll('.language-popover .language-options [role=option]')].map(e=>e.textContent); if(options.includes('None')) throw Error('None option must be removed'); return { ready: options.length > 0 };",
         )?;
-        evaluate_dom(app, "const option = [...document.querySelectorAll('.language-options [role=option]')].find(e => e.textContent === 'None'); if (!option) throw Error('missing None language'); option.click(); return true;")?;
-        wait_dom(app, "const btn = document.querySelector('.translation-footer button[aria-label=\"Secondary language: None\"]'); const rect = btn?.getBoundingClientRect(); return { ready: !!document.querySelector('.translation-footer.single-column') && !document.querySelector('.language-popover') && !!btn && getComputedStyle(btn).display !== 'none' && rect.width > 0 && rect.height > 0 };")?;
+        evaluate_dom(app, "const option = [...document.querySelectorAll('.language-popover .language-options [role=option]')].find(e => e.textContent === 'Chinese (Simplified)'); if (!option) throw Error('missing secondary swap target'); option.click(); return true;")?;
+        wait_dom(
+            app,
+            "const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')].map(e=>e.textContent); return { ready: !document.querySelector('.language-popover') && langs[0] === 'Chinese (Simplified)' && langs[1] === 'English' && langs[2] === 'Original', langs };",
+        )?;
+        // Navigate result list with ArrowDown and ArrowUp while keeping input focused.
+        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); return true;")?;
+        wait_dom(
+            app,
+            "return { ready: document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item === 'secondary' && document.activeElement === document.querySelector('.source-input') };",
+        )?;
+        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); return true;")?;
+        wait_dom(
+            app,
+            "return { ready: document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item === 'source' };",
+        )?;
+        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })); return true;")?;
+        wait_dom(
+            app,
+            "return { ready: document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item === 'primary' };",
+        )?;
+        // Clearing draft via Cmd+K returns cleanly to the empty state.
+        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, bubbles: true, cancelable: true })); return true;")?;
+        wait_dom(
+            app,
+            "return { ready: document.querySelector('.source-input').value === '' && !!document.querySelector('.translation-empty') && document.querySelectorAll('.translation-result-row').length === 0 };",
+        )?;
+        // Narrow viewport (560px) keeps source language popover within bounds.
         on_main(app, |app| {
-            set_native_width(app, 480.0, true)?;
-            track_translation_resize(app, &app.get_window("translation").unwrap())
+            reset_standalone(app, crate::model::STANDALONE_TRANSLATION_MIN_WIDTH)
         })?;
         settle_chrome_dom(app)?;
-        samples.push(check_right_control_dom(app, 480.0)?);
-
-        click_native_chrome(app, 101)?;
+        evaluate_dom(
+            app,
+            "document.querySelector('.source-bar-controls .language-picker').click(); return true;",
+        )?;
         samples.push(wait_dom(app, "const panel = document.querySelector('.language-popover'); const rect = panel?.getBoundingClientRect(); return { ready: !!panel, sourceMenuInsideViewport: !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 }; ")?);
         if samples.last().unwrap()["sourceMenuInsideViewport"] != true {
             return Err("source menu extends outside the narrow viewport".into());
@@ -1733,35 +1551,21 @@ return {languagePickerOutline:outline};
             app,
             "return { ready: !document.querySelector('.language-popover') };",
         )?;
+        // Auto-translate after 450ms pause validates over-limit input automatically.
         on_main(app, |app| show(app, "translation"))?;
-        evaluate_dom(app, "const input=document.querySelector('.source-input');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));return true;")?;
-        wait_dom(
-            app,
-            "return {ready:document.querySelector('.source-input').value===''};",
-        )?;
-        evaluate_dom(app, "const input=document.querySelector('.source-input');input.focus();input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',metaKey:true,bubbles:true,cancelable:true}));return true;")?;
-        let blank = evaluate_dom(app, "return {empty:document.querySelector('.source-input').value==='',status:!!document.querySelector('.translation-status')};")?;
-        if blank["empty"] != true || blank["status"] != false {
-            return Err(format!(
-                "empty source submitted through the translation shortcut: {blank}"
-            ));
-        }
         evaluate_dom(app, "const input = document.querySelector('.source-input'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'x'.repeat(5001)); input.dispatchEvent(new Event('input', {bubbles:true})); return true;")?;
-        evaluate_dom(app, "const input=document.querySelector('.source-input');input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',metaKey:true,bubbles:true,cancelable:true}));return true;")?;
         samples.push(wait_dom(app, "const status = document.querySelector('.translation-status'); return { ready: !!status, translatedNotice: status?.textContent }; ")?);
         if !samples.last().unwrap()["translatedNotice"]
             .as_str()
             .unwrap_or_default()
             .contains("Input limit:")
         {
-            return Err("translation shortcut did not invoke validated submit behavior".into());
+            return Err("auto-translate did not report over-limit input".into());
         }
-        samples.push(on_main(app, native_chrome_sample)?);
         Ok::<(), String>(())
     })();
     DomCase {
-        name:
-            "real WK + native controls: anchors, long source, narrow menus and native action bridge",
+        name: "real WK standalone master-detail: pure React header, 3-row list, swap, narrow menu and auto-translate validation",
         passed: result.is_ok(),
         error: result.err(),
         samples,
@@ -1771,50 +1575,35 @@ return {languagePickerOutline:outline};
 fn check_right_control_dom(app: &AppHandle, width: f64) -> Result<serde_json::Value, String> {
     let script = format!(
         r#"
-        const source = document.querySelector('.source-bar > .language-picker');
+        const controls = document.querySelector('.source-bar-controls');
+        const source = controls.querySelector('.language-picker');
+        const pin = controls.querySelector('.translation-pin');
         const input = document.querySelector('.source-input');
-        const s = source.getBoundingClientRect(), i = input.getBoundingClientRect();
-        const footer = document.querySelector('.translation-footer');
-        const pickers = [...footer.querySelectorAll('.language-slot:not(.secondary-off) .language-picker')].map(p => p.getBoundingClientRect().toJSON());
-        return {{ pickers, ready: Math.abs(innerWidth - {width}) < .01 && i.right <= s.left - 1,
+        const empty = document.querySelector('.translation-empty');
+        const s = source.getBoundingClientRect(), i = input.getBoundingClientRect(), p = pin.getBoundingClientRect();
+        const rows = [...document.querySelectorAll('.translation-result-row')];
+        const metaRows = document.querySelectorAll('.translation-detail .clipboard-detail-metadata > div').length;
+        return {{ ready: Math.abs(innerWidth - {width}) < .01 && i.right <= s.left - 1 && s.right <= p.left + 1,
             width: innerWidth, native: document.documentElement.dataset.native,
-            sourcePosition: getComputedStyle(source).position, sourceVisibility: getComputedStyle(source).visibility,
-            sourceAriaHidden: source.getAttribute('aria-hidden'),
-            nativeChrome: document.querySelector('.translation-panel').dataset.nativeChrome,
-            sourceRightInset: innerWidth - s.right, sourceTopInset: s.top,
-            footerHeight: footer.getBoundingClientRect().height, footerButtons: footer.querySelectorAll('button').length,
-            inputPickerGap: s.left - i.right, sourceLabel: source.textContent }};
+            sourceVisible: getComputedStyle(source).visibility === 'visible' && s.width > 0,
+            pinVisible: getComputedStyle(pin).visibility === 'visible' && p.width > 0,
+            emptyVisible: !!empty && !!empty.querySelector('.translation-empty-art') && empty.querySelector('.translation-empty-label')?.textContent === 'No Results',
+            rowCount: rows.length, metaRows, sourceLabel: source.textContent }};
     "#
     );
     let value = wait_dom(app, &script)?;
-    if value["sourcePosition"] != "fixed"
-        || value["nativeChrome"] != "true"
-        || value["sourceVisibility"] != "hidden"
-        || value["sourceAriaHidden"] != "true"
+    if value["sourceVisible"] != true
+        || value["pinVisible"] != true
+        || value["emptyVisible"] != true
+        || value["rowCount"] != 0
+        || value["metaRows"] != 0
     {
         return Err(format!(
-            "web source control remained visible or accessible: {value}"
+            "standalone empty-state layout invariant violated: {value}"
         ));
-    }
-    if value["footerButtons"] != 2 || value["footerHeight"] != 28.0 {
-        return Err(format!(
-            "translation footer must only contain language pickers in one row: {value}"
-        ));
-    }
-    let native = on_main(app, native_chrome_sample)?;
-    assert_chrome_anchors(&native)?;
-    if native["buttons"][0]["title"] != value["sourceLabel"] {
-        return Err("native source label did not follow React selection".into());
     }
     if value["native"] != "true" {
         return Err("DOM test did not load the native stylesheet".into());
-    }
-    for (key, expected) in [("sourceRightInset", 24.0), ("sourceTopInset", 8.0)] {
-        equal(
-            value[key].as_f64().ok_or("missing DOM inset")?,
-            expected,
-            key,
-        )?;
     }
     Ok(value)
 }
@@ -2166,7 +1955,7 @@ return {ready:true,framelessPicker:true};
             r#"
 const nav=document.querySelector('button[aria-label="HotKey"]');if(!nav)return {ready:false};
 if(!nav.hasAttribute('aria-current'))nav.click();
-return {ready:!!document.querySelector('#translation-shortcuts-heading')};
+return {ready:!!document.querySelector('#record-shortcuts-heading')};
 "#,
         )?;
         if visible {
@@ -2177,7 +1966,7 @@ return {ready:!!document.querySelector('#translation-shortcuts-heading')};
             "settings",
             r#"
 const recorder=document.querySelector('[aria-label="Open Translation shortcut"]'), row=recorder.parentElement;
-const restore=document.querySelector('#translation-shortcuts-heading + button'), transparent='rgba(0, 0, 0, 0)';
+const restore=document.querySelector('#record-shortcuts-heading + button'), transparent='rgba(0, 0, 0, 0)';
 for(const control of [recorder,restore].filter(node=>!node.matches(':hover, :focus-visible'))) {
   const style=getComputedStyle(control);
   if(style.backgroundColor!==transparent||style.borderTopColor!==transparent)throw Error('idle shortcut controls still draw a surface or boundary');
@@ -2256,14 +2045,14 @@ return {ready:true,anchored,idleWidth:before.width,recordingWidth:after.width};
             r#"
 const nav=document.querySelector('button[aria-label="HotKey"]');if(!nav)return {ready:false};
 if(!nav.hasAttribute('aria-current'))nav.click();
-return {ready:document.hasFocus()&&!!document.querySelector('[aria-label="Copy Primary Translation shortcut"]')};
+return {ready:document.hasFocus()&&!!document.querySelector('[aria-label="Pin / Unpin Window shortcut"]')&&!document.querySelector('#translation-shortcuts-heading')};
 "#,
         )?;
         evaluate_view_dom(
             app,
             "settings",
             r#"
-const recorder=document.querySelector('[aria-label="Copy Primary Translation shortcut"]');recorder.scrollIntoView();recorder.click();
+const recorder=document.querySelector('[aria-label="Pin / Unpin Window shortcut"]');recorder.scrollIntoView();recorder.click();
 recorder.dispatchEvent(new KeyboardEvent('keydown',{key:'Meta',code:'MetaLeft',bubbles:true,cancelable:true}));
 return true;
 "#,
@@ -2271,11 +2060,11 @@ return true;
         wait_view_dom(
             app,
             "settings",
-            r#"return {ready:document.querySelector('[aria-label="Copy Primary Translation shortcut"]')?.getAttribute('aria-pressed')==='true'};"#,
+            r#"return {ready:document.querySelector('[aria-label="Pin / Unpin Window shortcut"]')?.getAttribute('aria-pressed')==='true'};"#,
         )?;
         post_window_key(app, "settings", 8, 1 << 20, "c", "c", false)?;
         samples.push(wait_view_dom(app,"settings", r#"
-const recorder=document.querySelector('[aria-label="Copy Primary Translation shortcut"]');return {ready:recorder?.textContent==='⌘C',recorded:recorder?.textContent};
+const recorder=document.querySelector('[aria-label="Pin / Unpin Window shortcut"]');return {ready:recorder?.textContent==='⌘C',recorded:recorder?.textContent};
 "#)?);
         Ok::<(), String>(())
     })();
@@ -3155,24 +2944,17 @@ window.__groupRestore=null;
   const set=(action,binding,enabled)=>invoke('translation_shortcut_set',{action,binding,enabled});
   const rejected=async request=>{try{await request();}catch(error){if(String(error)==='shortcut_clipboard_panel')return;throw error;}throw Error('same-scope record shortcut conflict accepted');};
   const initial=await invoke('app_snapshot');
-  await rejected(()=>set('translate',initial.clipboardControls.shortcuts.preview.binding));
-  await rejected(()=>local('preview',initial.translationPreferences.shortcuts.translate));
+  await rejected(()=>set('pin',initial.clipboardControls.shortcuts.preview.binding));
+  await rejected(()=>local('preview',initial.translationPreferences.shortcuts.pin));
   const reuse={code:'KeyB',modifiers:['alt']};
-  await set('copyPrimary',reuse);
   await local('openTarget',reuse);
   await rejected(()=>local('preview',reuse));
   await rejected(()=>set('focusSearch',reuse));
-  await rejected(()=>set('copySecondary',initial.clipboardControls.shortcuts.preview.binding));
   await local('openTarget',initial.clipboardControls.shortcuts.openTarget.binding);
-  await set('copyPrimary',initial.translationPreferences.shortcuts.copyPrimary);
-  await set('translate',initial.clipboardControls.shortcuts.pastePlain.binding);
-  await local('pastePlain',initial.translationPreferences.shortcuts.translate);
   await set('focusSearch',{code:'KeyU',modifiers:['meta']});
   await set('openTranslation',{code:'F8',modifiers:[]});
   await set('openTranslation',null,false);
   await set('focusSearch',null,false);
-  await set('translate',{code:'KeyZ',modifiers:['alt']});
-  await set('translate',null,false);
   await set('selection',null,false);
   await local('openTarget',{code:'KeyF',modifiers:['meta']});
   let conflict;
@@ -3195,16 +2977,14 @@ window.__groupRestore=null;
   p=await waitRestored(snapshot=>snapshot.translationPreferences.shortcuts.focusSearch.code==='KeyF');
   let t=p.translationPreferences,c=p.clipboardControls.shortcuts;
   if(t.shortcuts.focusSearch.code!=='KeyF'||t.disabledShortcuts.includes('focusSearch'))throw Error('window defaults were not restored');
-  if(c.pin.binding.code!=='KeyG'||c.preview.binding.code!=='KeyY'||t.shortcuts.translate.code!=='KeyZ'||!t.disabledShortcuts.includes('translate')||t.selectionEnabled)throw Error('window restore changed another section');
+  if(c.pin.binding.code!=='KeyG'||c.preview.binding.code!=='KeyY'||t.selectionEnabled)throw Error('window restore changed another section');
   await set('focusSearch',{code:'KeyU',modifiers:['meta']});
   document.querySelector('#record-shortcuts-heading').parentElement.querySelector('button').click();
   p=await waitRestored(snapshot=>snapshot.clipboardControls.shortcuts.preview.binding?.code==='Space');
   t=p.translationPreferences;c=p.clipboardControls.shortcuts;
   if(c.pin.binding.code!=='KeyP'||!c.pin.enabled||c.preview.binding.code!=='Space'||c.preview.binding.modifiers.length!==0||!c.preview.enabled)throw Error('record action defaults were not restored');
-  if(t.shortcuts.focusSearch.code!=='KeyU'||t.shortcuts.translate.code!=='KeyZ'||t.selectionEnabled)throw Error('record action restore changed another section');
-  document.querySelector('#translation-shortcuts-heading').parentElement.querySelector('button').click();
-  p=await waitRestored(snapshot=>snapshot.translationPreferences.shortcuts.translate.code==='Enter');t=p.translationPreferences;
-  if(t.shortcuts.focusSearch.code!=='KeyU'||t.shortcuts.translate.code!=='Enter'||t.disabledShortcuts.includes('translate')||t.selectionEnabled||t.shortcuts.openTranslation?.code!=='F8'||!t.disabledShortcuts.includes('openTranslation'))throw Error('translation restore changed another section or missed a translation default');
+  if(t.shortcuts.focusSearch.code!=='KeyU'||t.selectionEnabled)throw Error('record action restore changed another section');
+  if(document.querySelector('#translation-shortcuts-heading'))throw Error('retired translation shortcuts section still rendered');
   document.querySelector('#global-shortcuts-heading').parentElement.querySelector('button').click();
   p=await waitRestored(snapshot=>snapshot.translationPreferences.selectionEnabled&&snapshot.translationPreferences.shortcuts.openTranslation?.code==='KeyT');t=p.translationPreferences;
   if(t.shortcuts.focusSearch.code!=='KeyU'||!t.selectionEnabled||t.shortcuts.openTranslation?.code!=='KeyT'||t.disabledShortcuts.includes('openTranslation')||p.clipboardBinding?.code!=='Backquote'||!p.clipboardShortcutEnabled)throw Error('global restore changed another section or missed a global default');
@@ -7513,7 +7293,7 @@ fn run_selection_open(app: &AppHandle) -> DomCase {
 const input=document.querySelector('.source-input'),panel=document.querySelector('.translation-clip'),probe=window.__selectionOpenProbe;
 const ready=!!input&&input.value===''&&panel?.getAttribute('aria-hidden')==='false'&&document.activeElement===input&&document.hasFocus()&&document.visibilityState==='visible';
 if(ready&&!probe.scheduled){probe.scheduled=true;requestAnimationFrame(()=>requestAnimationFrame(()=>{if(window.__selectionOpenProbe===probe)probe.presented=true;}));}
-return {ready:ready&&probe.presented,empty:input?.value==='',focused:document.activeElement===input,documentFocused:document.hasFocus(),visibility:document.visibilityState,panelShown:panel?.getAttribute('aria-hidden')==='false',samePanel:panel===window.__selectionOpenPanel,sameInput:input===window.__selectionOpenInput,staleOnFocus:probe.staleOnFocus,emptyResults:[...document.querySelectorAll('.result-column')].every(n=>!n.textContent),presented:probe.presented,error:document.querySelector('[role=alert]')?.textContent};
+return {ready:ready&&probe.presented,empty:input?.value==='',focused:document.activeElement===input,documentFocused:document.hasFocus(),visibility:document.visibilityState,panelShown:panel?.getAttribute('aria-hidden')==='false',samePanel:panel===window.__selectionOpenPanel,sameInput:input===window.__selectionOpenInput,staleOnFocus:probe.staleOnFocus,emptyStateVisible:!!document.querySelector('.translation-empty'),emptyResults:[...document.querySelectorAll('.translation-result-preview')].every(n=>!n.textContent),presented:probe.presented,error:document.querySelector('[role=alert]')?.textContent};
 "#;
             let mut sample = wait_dom(app, script).map_err(|error| {
                 format!(
@@ -7533,6 +7313,7 @@ return {ready:ready&&probe.presented,empty:input?.value==='',focused:document.ac
                 || sample["samePanel"] != true
                 || sample["sameInput"] != true
                 || sample["staleOnFocus"] != false
+                || sample["emptyStateVisible"] != true
                 || sample["emptyResults"] != true
             {
                 return Err(format!(
@@ -8387,15 +8168,16 @@ return {{ready:true,deleteAvailableWith:{action:?}}};
                 )?;
             }
         }
-        let native = on_main(app, native_chrome_sample)?;
-        if native["buttons"].as_array().is_none_or(|buttons| {
-            buttons.len() != 1 || buttons.iter().any(|button| button["hidden"] != true)
-        }) {
+        let standalone_hidden = evaluate_dom(
+            app,
+            "return { standaloneHidden: document.querySelector('.translation-panel')?.hidden === true };",
+        )?;
+        if standalone_hidden["standaloneHidden"] != true {
             return Err(format!(
-                "translation controls overlap clipboard details: {native}"
+                "standalone translation panel remained visible in clipboard details: {standalone_hidden}"
             ));
         }
-        samples.push(native);
+        samples.push(standalone_hidden);
         let list = wait_records(
             app,
             r#"const b=document.querySelector('.clipboard-panel .history-toolbar > button'),r=b?.getBoundingClientRect(),id=document.querySelector('.clipboard-panel .history-row.selected')?.dataset.recordId;return {ready:id==='detail-first',selected:id,toolbarCenter:r.y+r.height/2,sameList:window.__detailList===document.querySelector('.clipboard-panel')};"#,
@@ -11222,7 +11004,7 @@ return true;
         )?;
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),tabs=[...(pane?.querySelectorAll('.clipboard-translate-tabs button')??[])].map(b=>b.dataset.tab);return {ready:!!pane&&tabs.join(',')==='primary,secondary,source'&&pane.querySelector('[data-tab=primary]')?.getAttribute('aria-pressed')==='true',imageTranslateTabs:tabs};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),back=pane?.querySelector('[data-action="translate"] button'),tabs=[...(pane?.querySelectorAll('.clipboard-translate-tabs button')??[])].map(b=>b.dataset.tab);return {ready:!!pane&&!!back&&!back.disabled&&tabs.join(',')==='primary,secondary,source'&&pane.querySelector('[data-tab=primary]')?.getAttribute('aria-pressed')==='true',imageTranslateTabs:tabs};"#,
         )?);
         evaluate_dom(
             app,
@@ -11409,10 +11191,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         if visible {
             cases.extend(run_visible_paced(&app));
         }
-        let mut dom_cases = vec![
-            run_native_chrome_geometry(&app),
-            run_right_control_dom(&app),
-        ];
+        let mut dom_cases = vec![run_right_control_dom(&app)];
         dom_cases.push(run_source_editing(&app));
         dom_cases.push(run_resize_hit_targets(&app));
         dom_cases.push(run_unified_records(&app));

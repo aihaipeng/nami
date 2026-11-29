@@ -1,5 +1,8 @@
 use crate::{
-    model::{WindowState, CLIPBOARD_MAX_WIDTH, CLIPBOARD_MIN_WIDTH},
+    model::{
+        WindowState, CLIPBOARD_DEFAULT_HEIGHT, CLIPBOARD_MAX_WIDTH, CLIPBOARD_MIN_WIDTH,
+        STANDALONE_TRANSLATION_DEFAULT_WIDTH, STANDALONE_TRANSLATION_MIN_HEIGHT,
+    },
     platform, AppState,
 };
 use std::sync::atomic::Ordering;
@@ -7,10 +10,6 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
     Window, WindowEvent,
 };
-
-pub fn update_translation_chrome(_: &AppHandle, _: String, _: f64) -> Result<(), String> {
-    Err("platform_unavailable".into())
-}
 
 pub fn prewarm_records(app: &AppHandle) -> Result<(), String> {
     create(app, "translation").map(|_| ())
@@ -45,7 +44,10 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         return Ok(window);
     }
     let (width, height) = match label {
-        "translation" => (920.0, 620.0),
+        "translation" => (
+            STANDALONE_TRANSLATION_DEFAULT_WIDTH,
+            CLIPBOARD_DEFAULT_HEIGHT,
+        ),
         "settings" => (840.0, 640.0),
         _ => return Err("invalid_argument".into()),
     };
@@ -56,7 +58,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             "Nami"
         })
         .inner_size(width, height)
-        .min_inner_size(340.0, 440.0)
+        .min_inner_size(340.0, STANDALONE_TRANSLATION_MIN_HEIGHT)
         .decorations(true)
         .transparent(false)
         .visible(false)
@@ -101,13 +103,12 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             WindowEvent::Resized(size) if label == "translation" => {
                 if let Some(window) = handle.get_window("translation") {
                     let scale = window.scale_factor().unwrap_or(1.0);
-                    let width = size.to_logical::<f64>(scale).width;
-                    handle
-                        .state::<AppState>()
-                        .windows
-                        .lock()
-                        .unwrap()
-                        .resize_visible_width(width);
+                    let logical = size.to_logical::<f64>(scale);
+                    let state = handle.state::<AppState>();
+                    let mut windows = state.windows.lock().unwrap();
+                    windows.resize_visible_width(logical.width);
+                    windows.resize_visible_height(logical.height);
+                    drop(windows);
                     emit_state(&handle)
                 } else {
                     Ok(())
@@ -191,6 +192,8 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
         .map_err(|_| "window_geometry")?
         .to_logical::<f64>(scale);
     let width = visible_width(&state);
+    let height = state.active_target_height();
+    let min_height = state.active_min_height();
     let right_visible = state.right_visible();
     let minimum = if right_visible {
         state.right_min_width()
@@ -203,7 +206,7 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
         CLIPBOARD_MIN_WIDTH
     };
     window
-        .set_min_size(Some(LogicalSize::new(minimum, 440.0)))
+        .set_min_size(Some(LogicalSize::new(minimum, min_height)))
         .map_err(|_| "window_geometry")?;
     window
         .set_max_size(if right_visible {
@@ -212,13 +215,13 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
             Some(LogicalSize::new(CLIPBOARD_MAX_WIDTH, 100_000.0))
         })
         .map_err(|_| "window_geometry")?;
-    if (size.width - width).abs() > 0.5 {
+    if (size.width - width).abs() > 0.5 || (size.height - height).abs() > 0.5 {
         let position = window
             .outer_position()
             .map_err(|_| "window_geometry")?
             .to_logical::<f64>(scale);
         window
-            .set_size(LogicalSize::new(width, size.height))
+            .set_size(LogicalSize::new(width, height))
             .map_err(|_| "window_geometry")?;
         if anchor_right {
             window
@@ -452,7 +455,9 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
 
 pub fn hide_after_clipboard_use(app: &AppHandle) -> Result<(), String> {
     platform::speech_stop();
-    app.state::<AppState>().windows.lock().unwrap().dismiss();
+    let state = app.state::<AppState>();
+    state.standalone_translation.bump_revision();
+    state.windows.lock().unwrap().dismiss();
     apply_translation(app)
 }
 
@@ -561,14 +566,20 @@ pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::STANDALONE_TRANSLATION_DEFAULT_HEIGHT;
     #[test]
     fn shared_host_width_only_includes_visible_regions() {
         let mut state = WindowState::default();
         assert_eq!(visible_width(&state), 0.0);
         state.summon_standalone_translation();
-        assert_eq!(visible_width(&state), 920.0);
+        assert_eq!(visible_width(&state), STANDALONE_TRANSLATION_DEFAULT_WIDTH);
+        assert_eq!(
+            state.active_target_height(),
+            STANDALONE_TRANSLATION_DEFAULT_HEIGHT
+        );
         state.show_clipboard();
         assert_eq!(visible_width(&state), 360.0);
+        assert_eq!(state.active_target_height(), CLIPBOARD_DEFAULT_HEIGHT);
         state.toggle_clipboard_details();
         assert_eq!(visible_width(&state), 840.0);
         state.open_clipboard_translation("rec-1".into());

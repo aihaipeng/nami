@@ -4,10 +4,20 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { bridge, calls, emit, mount, windowState } from './harness';
 
-const source = () => screen.getByRole('textbox', { name: 'Source text' });
+const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
+const resultRow = (item: 'primary' | 'secondary' | 'source') => document.querySelector<HTMLButtonElement>(`.translation-result-row[data-item="${item}"]`)!;
 const submit = async (text: string) => {
-  fireEvent.change(source(), { target: { value: text } });
-  fireEvent.keyDown(source(), { key: 'Enter', metaKey: true });
+  const prev = bridge.invoke.getMockImplementation()!;
+  let served = false;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'selection_take' && !served) {
+      served = true;
+      return Promise.resolve({ text, error: null });
+    }
+    return prev(name, args);
+  });
+  await emit('selection_ready', null);
+  bridge.invoke.mockImplementation(prev);
   await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1'));
   await act(async () => {});
 };
@@ -42,9 +52,10 @@ describe('native view connection and feedback', () => {
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => { finish = resolve; });
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_copy' ? pending : original(name, args));
-    fireEvent.keyDown(source(), { key: '1', metaKey: true });
+    source().setSelectionRange(0, 0);
+    fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
     expect(screen.queryByRole('progressbar')).toBeNull();
-    fireEvent.keyDown(source(), { key: '1', metaKey: true });
+    fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
     expect(calls('translation_copy')).toHaveLength(1);
     await act(async () => { finish(); });
     expect(screen.queryByRole('progressbar')).toBeNull();
@@ -56,14 +67,20 @@ describe('native view connection and feedback', () => {
     const finish: (() => void)[] = [];
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_copy'
       ? new Promise<void>((resolve) => finish.push(resolve)) : original(name, args));
-    for (const key of ['1', '1', '2', '2']) fireEvent.keyDown(source(), { key, metaKey: true });
+    source().setSelectionRange(0, 0);
+    fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
+    fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
+    fireEvent.click(resultRow('secondary'));
+    fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
+    fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
     expect(calls('translation_copy').map(([, args]) => args)).toEqual([
       { scope: 'standalone', part: 'primary' },
       { scope: 'standalone', part: 'secondary' },
     ]);
     expect(screen.queryByRole('progressbar')).toBeNull();
     await act(async () => { finish.forEach((resolve) => resolve()); });
-    fireEvent.keyDown(source(), { key: '1', metaKey: true });
+    fireEvent.click(resultRow('primary'));
+    fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
     expect(calls('translation_copy')).toHaveLength(3);
     await act(async () => finish[2]());
   });
@@ -74,7 +91,8 @@ describe('native view connection and feedback', () => {
     let fail!: (error: Error) => void;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_copy'
       ? new Promise((_resolve, reject) => { fail = reject; }) : original(name, args));
-    fireEvent.keyDown(source(), { key: '1', metaKey: true });
+    source().setSelectionRange(0, 0);
+    fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
     await windowState({ standaloneTranslationVisible: false });
     await act(async () => fail(new Error('clipboard_write')));
     expect(document.querySelector('.record-feedback')).toBeNull();
@@ -89,7 +107,8 @@ describe('native view connection and feedback', () => {
       if (name === 'translation_copy') throw new Error('clipboard_write');
       return original(name, args);
     });
-    await act(async () => { fireEvent.keyDown(source(), { key: '1', metaKey: true }); });
+    source().setSelectionRange(0, 0);
+    await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
     expect(document.querySelector('.record-feedback')).toBeNull();
     expect(document.querySelector('.global-error')).toBeNull();
     expect((source() as HTMLTextAreaElement).value).toBe(draft);
@@ -113,12 +132,13 @@ describe('native view connection and feedback', () => {
     await emit('locale_changed', 'zh-CN');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('textbox', { name: '原文' })).toBeTruthy();
+    expect(document.querySelector('.translation-empty-label')?.textContent).toBe('暂无结果');
     expect(document.documentElement.lang).toBe('zh-CN');
   });
 
   it.each(['resize', 'blur', 'nami:window-moved'])('closes a dropdown on %s', async (type) => {
     const user = userEvent.setup(); await mount();
-    await user.click(screen.getByRole('button', { name: 'Primary language: English' }));
+    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
     fireEvent(window, new Event(type));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
@@ -126,7 +146,7 @@ describe('native view connection and feedback', () => {
   it('closes dropdowns when the clipboard width changes and keeps the translation source', async () => {
     const user = userEvent.setup(); await mount();
     fireEvent.change(source(), { target: { value: 'Preserve during resize' } });
-    await user.click(screen.getByRole('button', { name: 'Primary language: English' }));
+    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
     await windowState({ clipboardWidth: 430 });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect((source() as HTMLTextAreaElement).value).toBe('Preserve during resize');

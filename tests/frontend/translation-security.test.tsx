@@ -16,7 +16,9 @@ describe('translation security', () => {
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'selection_take' ? Promise.resolve({ text: '', sourceApp: null, error: null }) : invoke(name, args));
     await emit('selection_ready', null);
     expect(source().value).toBe('');
-    expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('');
+    expect(document.querySelector('.translation-empty')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Primary language' })).toBeNull();
+    expect(screen.queryByText('Synthetic translation 1')).toBeNull();
     expect(calls('translation_run')).toHaveLength(1);
   });
 

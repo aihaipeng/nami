@@ -458,7 +458,7 @@ export function useClipboardTranslationSession({
       draft: context.text,
       serviceError: context.error ? context.error : null,
     };
-    const targets = [preferred.primaryLanguage, ...(preferred.secondaryLanguage === 'none' ? [] : [preferred.secondaryLanguage])];
+    const targets = [preferred.primaryLanguage, preferred.secondaryLanguage];
     if (context.text.trim()) {
       void translateEntry(context.recordId, fresh, context.text, preferred.sourceLanguage, targets, undefined, undefined, snap.translationEngine);
     } else {
@@ -487,20 +487,18 @@ export function useClipboardTranslationSession({
       writeEntry(targetId, { ...existing, syncedPreferences }, { keepTransientIfOversized: targetId === recordIdRef.current });
       return;
     }
-    const nextTab: TranslationTab = nextSecondary === 'none' && existing.activeTab === 'secondary' ? 'primary' : existing.activeTab;
     const updated: Omit<CachedClipboardTranslation, 'bytes'> = {
       ...existing,
       source: nextSource,
       primary: nextPrimary,
       secondary: nextSecondary,
-      activeTab: nextTab,
       syncedPreferences,
     };
     if (!existing.draft.trim()) {
       writeEntry(targetId, updated, { keepTransientIfOversized: targetId === recordIdRef.current });
       return;
     }
-    const targets = [nextPrimary, ...(nextSecondary === 'none' ? [] : [nextSecondary])];
+    const targets = [nextPrimary, nextSecondary];
     const sourceChanged = nextSource !== existing.source;
     const primaryChanged = nextPrimary !== existing.primary;
     const secondaryChanged = nextSecondary !== existing.secondary;
@@ -665,7 +663,7 @@ export function useClipboardTranslationSession({
           detectedSource: null,
         };
         if (current.draft.trim()) {
-          const targets = [current.primary, ...(current.secondary === 'none' ? [] : [current.secondary])];
+          const targets = [current.primary, current.secondary];
           void translateEntry(activeId, cleared, current.draft, current.source, targets, undefined, undefined, snapshot.translationEngine);
         } else {
           bumpRevision(activeId);
@@ -710,14 +708,19 @@ export function useClipboardTranslationSession({
     if (!existing) return;
     const current = { source: existing.source, primary: existing.primary, secondary: existing.secondary };
     if (current[side] === value) return;
-    const next = { ...current, [side]: value };
-    const nextTab: TranslationTab = side === 'secondary' && value === 'none' && existing.activeTab === 'secondary' ? 'primary' : existing.activeTab;
+    const swapped = (side === 'primary' && value === current.secondary) || (side === 'secondary' && value === current.primary);
+    const next = swapped
+      ? { source: current.source, primary: current.secondary, secondary: current.primary }
+      : { ...current, [side]: value };
     const snap = snapshotRef.current;
     const persistSide = side === 'source' ? 'source' : 'target';
     const nextSynced = { ...existing.syncedPreferences };
-    if (value === 'auto' || value === 'none' || supportsLanguage(snap.translationEngine, persistSide, value)) {
+    if (value === 'auto' || supportsLanguage(snap.translationEngine, persistSide, value)) {
       if (side === 'source') nextSynced.sourceLanguage = value;
-      else if (side === 'primary') nextSynced.primaryLanguage = value;
+      else if (swapped) {
+        nextSynced.primaryLanguage = next.primary;
+        nextSynced.secondaryLanguage = next.secondary;
+      } else if (side === 'primary') nextSynced.primaryLanguage = value;
       else nextSynced.secondaryLanguage = value;
       void commandRef.current(
         'translation_preferences_set',
@@ -729,11 +732,10 @@ export function useClipboardTranslationSession({
       source: next.source,
       primary: next.primary,
       secondary: next.secondary,
-      activeTab: nextTab,
       detectedSource: side === 'source' ? null : existing.detectedSource,
       syncedPreferences: nextSynced,
     };
-    const targets = [next.primary, ...(next.secondary === 'none' ? [] : [next.secondary])];
+    const targets = [next.primary, next.secondary];
     if (existing.draft.trim()) {
       void translateEntry(
         targetId,
@@ -741,8 +743,8 @@ export function useClipboardTranslationSession({
         existing.draft,
         next.source,
         targets,
-        side === 'source' ? undefined : existing.completedOutput ?? undefined,
-        side === 'primary' ? 0 : side === 'secondary' ? 1 : undefined,
+        side === 'source' || swapped ? undefined : existing.completedOutput ?? undefined,
+        swapped ? undefined : side === 'primary' ? 0 : side === 'secondary' ? 1 : undefined,
       );
     } else {
       bumpRevision(targetId);
@@ -760,7 +762,7 @@ export function useClipboardTranslationSession({
     const existing = readEntry(targetId);
     if (!existing) return;
     const effective = existing.sessionEngine ?? snapshotRef.current.translationEngine;
-    const currentTab: TranslationTab = existing.secondary === 'none' && existing.activeTab === 'secondary' ? 'primary' : existing.activeTab;
+    const currentTab: TranslationTab = existing.activeTab;
     const activeIndex = currentTab === 'secondary' ? 1 : 0;
     const currentActiveEngine: Engine = (currentTab !== 'source'
       ? (existing.completedOutput?.translation.targetEngines?.[activeIndex]
@@ -778,7 +780,7 @@ export function useClipboardTranslationSession({
       sessionEngine: nextEngine,
       source: nextSource,
     };
-    const targets = [existing.primary, ...(existing.secondary === 'none' ? [] : [existing.secondary])];
+    const targets = [existing.primary, existing.secondary];
     if (existing.draft.trim()) {
       void translateEntry(targetId, updated, existing.draft, nextSource, targets, undefined, undefined, nextEngine);
     } else {
@@ -810,7 +812,7 @@ export function useClipboardTranslationSession({
       const savedMapping = failed.mapping;
       const updatedSessionEngine = engine && engine !== existing.sessionEngine ? engine : existing.sessionEngine;
       if (engine && engine !== failed.engine && existing.draft.trim()) {
-        const fullTargets = [existing.primary, ...(existing.secondary === 'none' ? [] : [existing.secondary])];
+        const fullTargets = [existing.primary, existing.secondary];
         const nextSource = supportsLanguage(targetEngine, 'source', existing.source) ? existing.source : 'auto';
         const nextSupportedTargets = fullTargets.filter((target) => supportsLanguage(targetEngine, 'target', target));
         const targetsChanged = savedMapping !== undefined
