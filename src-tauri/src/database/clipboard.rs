@@ -662,7 +662,11 @@ impl ClipboardSearch<'_> {
 
     fn predicate(&self, original: &str) -> String {
         match self.options.mode {
-            ClipboardSearchMode::Exact => "instr(p.search_folded,:needle)>0".into(),
+            // UTF-8 is self-synchronizing, so byte-level BLOB instr matches exact codepoint
+            // substrings while letting SQLite use SIMD memchr instead of scalar UTF-8 counting.
+            ClipboardSearchMode::Exact => {
+                "instr(CAST(p.search_folded AS BLOB),CAST(:needle AS BLOB))>0".into()
+            }
             ClipboardSearchMode::Fuzzy => format!("{ADVANCED_MATCH}(p.search_folded)"),
             ClipboardSearchMode::Regex => format!("{ADVANCED_MATCH}({original})"),
             ClipboardSearchMode::Mixed => unreachable!(),
@@ -1544,6 +1548,9 @@ impl HistoryDatabase {
         }
         if formatting.is_some() && inserted {
             transaction.execute("INSERT INTO clipboard_text_formatting(sequence,html,rtf) VALUES((SELECT sequence FROM clipboard_records WHERE id=?1),?2,?3)", params![id,html,rtf]).map_err(storage_error)?;
+        }
+        if inserted && record.is_pinned {
+            sync_pin_paste_keys(&transaction)?;
         }
         transaction.commit().map_err(storage_error)?;
         if inserted {
@@ -2779,6 +2786,12 @@ mod tests {
         let (removed, _) = db.clipboard_cleanup(None, 4, Some(&token)).unwrap();
         assert!(removed > 0);
         assert!(db.clipboard_pin_paste_keys().unwrap().is_empty());
+
+        // Inserting a record that is already pinned immediately assigns a pin_paste_key.
+        let mut pre_pinned = record("pre-pinned", "pre-pinned");
+        pre_pinned.is_pinned = true;
+        db.clipboard_insert(&pre_pinned).unwrap();
+        assert_eq!(key(&db, "pre-pinned").as_deref(), Some("E"));
     }
 
     #[test]
@@ -5846,6 +5859,43 @@ mod tests {
         assert!(!db.schema_flags().unwrap().has_file_representations);
         let page_after_drop = db.clipboard_page("", false, None, 10).unwrap();
         assert_eq!(page_after_drop.records.len(), 3);
+    }
+
+    #[test]
+    fn exact_blob_instr_preserves_multibyte_utf8_and_case_folding() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        db.clipboard_insert(&record("cjk", "海浪波涛 Alpha"))
+            .unwrap();
+        db.clipboard_insert(&record("emoji", "Wave 🌊🚀 Launch"))
+            .unwrap();
+        db.clipboard_insert(&record("latin", "Über Café")).unwrap();
+        db.clipboard_edit("latin", "标题", None).unwrap();
+
+        for (query, expected_id) in [
+            ("海浪", "cjk"),
+            ("浪", "cjk"),
+            ("🌊🚀", "emoji"),
+            ("🌊", "emoji"),
+            ("ü", "latin"),
+            ("标题", "latin"),
+            ("al", "cjk"),
+        ] {
+            let page = db.clipboard_page(query, false, None, 10).unwrap();
+            assert_eq!(page.total_records, 1, "query={query}");
+            assert_eq!(page.records[0].id, expected_id, "query={query}");
+        }
+        assert_eq!(
+            db.clipboard_page("每浪", false, None, 10)
+                .unwrap()
+                .total_records,
+            0
+        );
+        assert_eq!(
+            db.clipboard_page("🚀🌊", false, None, 10)
+                .unwrap()
+                .total_records,
+            0
+        );
     }
 
     use std::path::Path;

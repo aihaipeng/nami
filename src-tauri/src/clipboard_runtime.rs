@@ -163,9 +163,25 @@ pub(crate) async fn payload(
             formatting,
         });
     }
-    tauri::async_runtime::spawn_blocking(move || record_payload(&root, record, files))
-        .await
-        .map_err(|_| "storage_worker")?
+    tauri::async_runtime::spawn_blocking(move || {
+        let payload = record_payload(&root, record, files)?;
+        if matches!(mode, PayloadMode::Restore { .. }) {
+            match &payload {
+                platform::ClipboardPayload::Files(paths)
+                | platform::ClipboardPayload::FilesImage {
+                    paths,
+                    image_fallback: false,
+                    ..
+                } if paths.iter().any(|path| !Path::new(path).exists()) => {
+                    return Err("clipboard_file_missing".into());
+                }
+                _ => (),
+            }
+        }
+        Ok(payload)
+    })
+    .await
+    .map_err(|_| "storage_worker")?
 }
 
 fn export_png(payload: platform::ClipboardPayload) -> Result<Vec<u8>, String> {

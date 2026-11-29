@@ -85,6 +85,7 @@ pub struct AppState {
     pending_settings_page: Mutex<Option<String>>,
     settings_closing: AtomicBool,
     settings_close_generation: AtomicU64,
+    settings_reopen_pending: AtomicBool,
     clipboard_recording_types: Mutex<RecordingTypes>,
     clipboard_shortcut: Mutex<ClipboardShortcut>,
     clipboard_version: AtomicI64,
@@ -128,6 +129,7 @@ pub struct AppState {
     selection_copy_busy: AtomicBool,
     selection_origin: Mutex<Option<selection::SelectionOrigin>>,
     pending_backup_import: Mutex<Option<backup_runtime::PendingBackupImport>>,
+    backup_image_gate: std::sync::Arc<backup_runtime::BackupImageGate>,
     storage_task_active: AtomicUsize,
     last_heavy_retention_sweep: Mutex<Option<std::time::Instant>>,
 }
@@ -182,6 +184,7 @@ impl Default for AppState {
             pending_settings_page: Mutex::new(None),
             settings_closing: AtomicBool::new(false),
             settings_close_generation: AtomicU64::new(0),
+            settings_reopen_pending: AtomicBool::new(false),
             clipboard_recording_types: Mutex::new(RecordingTypes::default()),
             clipboard_shortcut: Mutex::new(ClipboardShortcut {
                 binding: Some(shortcuts::clipboard_binding()),
@@ -231,6 +234,7 @@ impl Default for AppState {
             selection_copy_busy: AtomicBool::new(false),
             selection_origin: Mutex::new(None),
             pending_backup_import: Mutex::new(None),
+            backup_image_gate: std::sync::Arc::new(backup_runtime::BackupImageGate::default()),
             storage_task_active: AtomicUsize::new(0),
             last_heavy_retention_sweep: Mutex::new(None),
         }
