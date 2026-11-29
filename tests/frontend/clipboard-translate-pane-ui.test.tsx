@@ -1202,4 +1202,61 @@ describe('clipboard detail translate view', () => {
       vi.useRealTimers();
     }
   });
+
+  it('forgets displaced oversized transient translations and localizes translate scrollbar aria-label (C7, C12)', async () => {
+    bridge.snapshot.locale = 'zh-CN';
+    // Valid under inputWithinLimits (<= 100k chars, <= 5k/line) yet > 1 MiB across draft + dual-target output.
+    const hugeA = `${'A'.repeat(2000)}\n`.repeat(46);
+    const hugeB = `${'B'.repeat(2000)}\n`.repeat(46);
+    records[0].text = hugeA;
+    records[1].text = hugeB;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        const req = args as { text: string; targets: string[] };
+        return Promise.resolve({
+          id: 'out-huge',
+          text: req.text,
+          sourceLanguage: 'en',
+          translation: { requestedSource: 'auto', engine: bridge.snapshot.translationEngine, strategyVersion: 1, detections: [] },
+          targetLanguages: req.targets,
+          translations: req.targets.map(() => req.text),
+        });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    const zhTranslateView = () => {
+      const pane = screen.getByRole('region', { name: '剪贴板详情' });
+      expect(pane.dataset.translateView).toBe('true');
+      return pane;
+    };
+
+    // Translate oversized record 'first' -> lands in transientEntryRef (> 1 MiB).
+    fireEvent.click(within(listRow('first')).getByRole('button', { name: '翻译' }));
+    await waitFor(() => expect(zhTranslateView()).toBeTruthy());
+    await waitFor(() => expect(zhTranslateView().querySelector('.clipboard-detail-text')?.textContent?.startsWith('AAAA')).toBe(true));
+
+    // C12: translate pane HistoryList uses localized zh-CN scrollLabel when scrollbar renders.
+    const scroller = zhTranslateView().querySelector<HTMLElement>('.history-list')!;
+    Object.defineProperties(scroller, { clientHeight: { configurable: true, value: 120 }, scrollHeight: { configurable: true, value: 800 } });
+    fireEvent.scroll(scroller);
+    expect(within(zhTranslateView()).getByRole('scrollbar', { name: '滚动记录列表' })).toBeTruthy();
+
+    // Translate oversized record 'second' -> replaces transientEntryRef and forgets 'first' on backend (C7).
+    fireEvent.click(within(listRow('second')).getByRole('button', { name: '翻译' }));
+    await waitFor(() => expect(
+      calls('clipboard_detail_mode_forget').some(([, a]) => ((a as { recordIds?: string[] })?.recordIds ?? []).includes('first')),
+    ).toBe(true));
+
+    // Switch back to preview on 'first', then change global engine -> forgets background transient 'second' (C7).
+    await windowState({ clipboardDetailTranslate: false, clipboardDetailId: 'first' });
+    await emit('translation_engine_changed', 'google');
+    await waitFor(() => expect(
+      calls('clipboard_detail_mode_forget').some(([, a]) => ((a as { recordIds?: string[] })?.recordIds ?? []).includes('second')),
+    ).toBe(true));
+  });
 });

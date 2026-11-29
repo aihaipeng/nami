@@ -93,4 +93,23 @@ describe('virtualList', () => {
     expect(averageRowHeight(new Map([['a', 500]]))).toBe(240);
     expect(averageRowHeight(new Map([['a', 60], ['b', 100]]))).toBe(80);
   });
+
+  it('reuses precomputed offsets in computeVirtualWindow without rebuilding (C8)', () => {
+    const ids = Array.from({ length: 100 }, (_, i) => `row-${i}`);
+    const heights = new Map<string, number>([['row-0', 120], ['row-50', 90]]);
+    const offsets = buildOffsets(ids, heights, 70);
+    // Passing an empty heights map proves precomputed offsets were used directly.
+    const win = computeVirtualWindow({
+      ids,
+      heights: new Map(),
+      offsets,
+      fallbackHeight: 70,
+      scrollTop: offsets[50],
+      viewportHeight: 350,
+    });
+    expect(win.virtualized).toBe(true);
+    expect(win.visibleStart).toBe(50);
+    expect(win.paddingTop).toBe(offsets[win.start]);
+    expect(win.totalHeight).toBe(offsets[ids.length]);
+  });
 });

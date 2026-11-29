@@ -1860,4 +1860,57 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(delay.value).toBe('1009');
     fireEvent.keyDown(delay, { key: 'Escape' });
   });
+
+  it('keeps input focus on hint tip clicks (S6), preserves newer drafts during async saves (S7), and resolves proxy draft on disable (S9)', async () => {
+    bridge.snapshot.translationPreferences.proxyEnabled = true;
+    bridge.snapshot.translationPreferences.proxyUrl = 'http://127.0.0.1:7890';
+    let resolveHeightSave!: () => void;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'records_image_height_set') {
+        return new Promise<void>((resolve) => { resolveHeightSave = resolve; });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    const heightInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Image Height' });
+    act(() => heightInput.focus());
+    fireEvent.change(heightInput, { target: { value: '999' } }); // out-of-range draft
+
+    // S6: Clicking the info tip button prevents mousedown focus steal so out-of-range draft is NOT reset by blur.
+    const hintBtn = screen.getByRole('button', { name: 'Image Height info' });
+    const mouseDownNotCanceled = fireEvent.mouseDown(hintBtn);
+    expect(mouseDownNotCanceled).toBe(false);
+    fireEvent.click(hintBtn);
+    expect(screen.getByRole('tooltip')).toBeTruthy();
+    expect(document.activeElement).toBe(heightInput);
+    expect(heightInput.value).toBe('999');
+
+    // S7: Typing a new draft while an earlier save is in flight is NOT overwritten when the first save resolves.
+    fireEvent.change(heightInput, { target: { value: '100' } });
+    fireEvent.keyDown(heightInput, { key: 'Enter' });
+    await waitFor(() => expect(calls('records_image_height_set')).toHaveLength(1));
+    fireEvent.change(heightInput, { target: { value: '12' } }); // in-progress edit while 100 is saving
+    await act(async () => { resolveHeightSave(); });
+    expect(heightInput.value).toBe('12');
+    fireEvent.keyDown(heightInput, { key: 'Escape' });
+
+    // S9: Unchecking Use HTTP Proxy with a modified valid URL saves both atomically and clears draft (no late save on page switch).
+    fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
+    const proxyInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'HTTP Proxy URL' });
+    const proxyToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use HTTP Proxy' });
+    expect(proxyToggle.checked).toBe(true);
+    fireEvent.change(proxyInput, { target: { value: 'http://127.0.0.1:8888' } });
+    fireEvent.mouseDown(proxyToggle);
+    fireEvent.click(proxyToggle);
+    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
+      proxyEnabled: false,
+      proxyUrl: 'http://127.0.0.1:8888',
+    }));
+    const savesBeforeSwitch = calls('translation_preferences_set').length;
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    await screen.findByRole('heading', { level: 1, name: 'General' });
+    expect(calls('translation_preferences_set')).toHaveLength(savesBeforeSwitch);
+  });
 });

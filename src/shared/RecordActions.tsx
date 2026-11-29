@@ -1,7 +1,7 @@
 // Adapted from EcoPaste ClipboardQuickActions; modified for Nami. See licenses/EcoPaste.txt.
 import type { ViewProps } from '../App';
 import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
-import { CircleCheck, ClipboardPaste, ExternalLink, FolderOpen, Square, Undo2, Volume2 } from 'lucide-react';
+import { CircleCheck, ClipboardPaste, ExternalLink, FolderOpen, Mail, Square, Undo2, Volume2 } from 'lucide-react';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { useActionDone } from './useActionDone';
@@ -41,7 +41,17 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     },
   }] : [];
   const leadingActions = [
-    ...(onOpenTarget ? [{ id: 'openTarget', label: onOpenTarget.label, tooltip: onOpenTarget.tooltip ?? onOpenTarget.label, customIcon: onOpenTarget.kind === 'file' ? <FolderOpen aria-hidden="true" /> : <ExternalLink aria-hidden="true" />, onClick: () => { void run('openTarget', onOpenTarget.onClick); } }] : []),
+    ...(onOpenTarget ? [{
+      id: 'openTarget',
+      label: onOpenTarget.label,
+      tooltip: onOpenTarget.tooltip ?? onOpenTarget.label,
+      customIcon: onOpenTarget.kind === 'file'
+        ? <FolderOpen aria-hidden="true" />
+        : onOpenTarget.kind === 'email'
+          ? <Mail aria-hidden="true" />
+          : <ExternalLink aria-hidden="true" />,
+      onClick: () => { void run('openTarget', onOpenTarget.onClick); },
+    }] : []),
     ...(onCopy ? [{ id: 'copy', label: t('copy'), tooltip: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true }); } }] : []),
     ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), tooltip: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true }); } }] : []),
     ...(onSpeak ? [{

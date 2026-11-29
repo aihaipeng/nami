@@ -4428,4 +4428,59 @@ describe('clipboard open target', () => {
     expect(currentScrollTop).toBe(900);
     expect(document.querySelector('[data-record-id="item-0"]')).toBeNull();
   });
+
+  it('reuses stable note preview cache across refreshes, keeps brief-inactive file image previews warm, and localizes zh-CN chrome a11y labels (C9, C10, C12)', async () => {
+    bridge.snapshot.locale = 'zh-CN';
+    const hugeBody = 'X'.repeat(6000);
+    records = [
+      { id: 'note-1', kind: 'text', title: 'Pinned Note', text: 'Note summary', date: '2026-11-30T12:00:00Z', isFavorite: false, isPinned: true },
+      { id: 'file-img', kind: 'files', text: '["/synthetic/pic.png"]', date: '2026-11-30T11:59:00Z', isFavorite: false, isPinned: false },
+    ];
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_record_detail') {
+        return {
+          ...(args as { recordId: string }),
+          id: 'note-1',
+          kind: 'text',
+          title: 'Pinned Note',
+          text: hugeBody,
+          date: '2026-11-30T12:00:00Z',
+          isFavorite: false,
+          isPinned: true,
+        };
+      }
+      if (name === 'clipboard_files') {
+        return [{ path: '/synthetic/pic.png', name: 'pic.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }];
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(row('note-1')).toBeTruthy());
+
+    // C12: zh-CN localized Pinned landmark and RecordMenu label.
+    expect(screen.getByRole('region', { name: '置顶记录' })).toBeTruthy();
+    fireEvent.contextMenu(row('note-1'), { clientX: 80, clientY: 80 });
+    expect(await screen.findByRole('menu', { name: '操作' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    // C9: Note hover fetches detail once, truncates oversized preview, and survives new record object references.
+    fireEvent.mouseEnter(row('note-1'));
+    await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-content')?.textContent?.length).toBeLessThan(5000));
+    expect(row('note-1').querySelector('.clipboard-record-content')?.textContent?.endsWith('…')).toBe(true);
+    expect(calls('clipboard_record_detail')).toHaveLength(1);
+    fireEvent.mouseLeave(row('note-1'));
+    // Trigger refresh creating fresh object instances with identical id/date/text.
+    await emit('clipboard_changed', { revision: 2 });
+    await act(async () => {});
+    fireEvent.mouseEnter(row('note-1'));
+    await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
+    expect(calls('clipboard_record_detail')).toHaveLength(1);
+
+    // C10: Brief inactivity (< 20s) keeps single-image file <ImagePreview> mounted instead of flashing white.
+    await waitFor(() => expect(row('file-img').querySelector('.clipboard-image-preview img')).toBeTruthy());
+    await windowState({ clipboardVisible: false, clipboardExtent: 0 });
+    expect(row('file-img').querySelector('.clipboard-image-preview img')).toBeTruthy();
+  });
 });

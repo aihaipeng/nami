@@ -50,15 +50,29 @@ export function TranslationProxySettings({ t, preferences, native, command, stor
         while (nextOp) {
           const current = nextOp;
           nextOp = null;
-          const patch = current.enabled === false ? { proxyEnabled: false }
+          const disablingWithValidChange = current.enabled === false
+            && current.url !== preferences.proxyUrl
+            && proxyUrlLooksValid(current.url);
+          const patch = current.enabled === false
+            ? (disablingWithValidChange ? { proxyEnabled: false, proxyUrl: current.url } : { proxyEnabled: false })
             : current.enabled === true ? { proxyEnabled: true, proxyUrl: current.url } : { proxyUrl: current.url };
           setError(null);
           try {
             if (native) await invoke('translation_preferences_set', patch);
             else await command('translation_preferences_set', patch);
-            if (current.enabled !== false) setDraft(null);
+            setDraft(null);
           } catch (error) {
-            setError(error === 'proxy_credentials' ? 'proxyCredentials' : error === 'proxy_url' ? 'proxyUrlInvalid' : 'proxySaveFailed');
+            if (disablingWithValidChange && (error === 'proxy_credentials' || error === 'proxy_url')) {
+              try {
+                if (native) await invoke('translation_preferences_set', { proxyEnabled: false });
+                else await command('translation_preferences_set', { proxyEnabled: false });
+                setDraft(null);
+              } catch (fallbackError) {
+                setError(fallbackError === 'proxy_credentials' ? 'proxyCredentials' : fallbackError === 'proxy_url' ? 'proxyUrlInvalid' : 'proxySaveFailed');
+              }
+            } else {
+              setError(error === 'proxy_credentials' ? 'proxyCredentials' : error === 'proxy_url' ? 'proxyUrlInvalid' : 'proxySaveFailed');
+            }
           }
           if (queued.current) {
             nextOp = queued.current;
@@ -152,6 +166,17 @@ function proxyContainsCredentials(value: string) {
   try {
     const url = new URL(value);
     return Boolean(url.username || url.password);
+  } catch {
+    return false;
+  }
+}
+
+function proxyUrlLooksValid(value: string) {
+  if (!value) return true;
+  if (proxyContainsCredentials(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
   } catch {
     return false;
   }

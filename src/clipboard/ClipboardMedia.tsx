@@ -175,29 +175,44 @@ export function isSingleImage(entries: FileEntry[]) {
 function FilesPreview({ record, native, active, maxDisplayHeight = DEFAULT_CLIPBOARD_IMAGE_HEIGHT, t = fallbackTranslate }: MediaProps) {
   const { element, visible } = useVisible(native && active);
   const cacheKey = `${record.id}:${record.text}`;
-  const [entries, setEntries] = useState<FileEntry[] | null>(() => (native && active ? filesPreviewCache.get(cacheKey) ?? null : null));
+  const [entries, setEntries] = useState<FileEntry[] | null>(() => (native ? filesPreviewCache.get(cacheKey) ?? null : null));
   const [failed, setFailed] = useState(false);
+  const staleAfterInactive = useRef(false);
   useEffect(() => {
     if (!active) {
-      filesPreviewCache.delete(cacheKey);
-      setEntries(null);
+      staleAfterInactive.current = true;
       setFailed(false);
-      return;
+      // Keep mounted entries (and child <ImagePreview>) warm across brief inactivity so the
+      // 20s image hibernation window can work; reclaim file metadata once hibernated.
+      const timer = window.setTimeout(() => {
+        filesPreviewCache.delete(cacheKey);
+        setEntries(null);
+      }, IMAGE_HIBERNATE_MS);
+      return () => window.clearTimeout(timer);
     }
+    const needsRevalidate = staleAfterInactive.current;
     const cached = native ? filesPreviewCache.get(cacheKey) : undefined;
-    if (cached) {
+    if (cached && !needsRevalidate) {
       setEntries(cached);
       setFailed(false);
       return;
+    }
+    if (cached) {
+      setEntries(cached);
+      setFailed(false);
     }
     if (!native || !visible) return;
     let disposed = false;
     setFailed(false);
     void invoke<FileEntry[]>('clipboard_files', { recordId: record.id }).then((files) => {
       if (disposed) return;
+      staleAfterInactive.current = false;
       putBounded(filesPreviewCache, cacheKey, files);
       setEntries(files);
-    }).catch(() => { if (!disposed) setFailed(true); });
+    }).catch(() => {
+      if (disposed) return;
+      if (!cached) setFailed(true);
+    });
     return () => { disposed = true; };
   }, [native, visible, active, record.id, cacheKey]);
   const files = entries && <FileList entries={entries} />;
