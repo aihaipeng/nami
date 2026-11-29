@@ -1966,6 +1966,10 @@ describe('database clipboard history', () => {
     const source = within(row('pinned')).getByRole('img', { name: 'Synthetic Source' });
     expect(source.getAttribute('src')).toBe('data:image/png;base64,c3ludGhldGlj');
     expect(source.classList.contains('history-symbol')).toBe(false);
+    fireEvent.error(source);
+    const recovered = within(row('pinned')).getByRole('img', { name: 'Synthetic Source' });
+    expect(recovered.classList.contains('history-symbol')).toBe(true);
+    expect(recovered.style.getPropertyValue('--symbol-url')).toContain('reference-nami.png');
   });
 
   it('queries search and favorites in the database and clears search', async () => {
@@ -2213,16 +2217,21 @@ describe('database clipboard history', () => {
     expect(ids()).toEqual(['plain-new', 'plain-old']);
   });
 
-  it('keeps success quiet and explains manual paste when dispatch fails after copying', async () => {
+  it('keeps dispatched and manual-paste copies quiet while reporting write failures and superseded clipboard changes', async () => {
     const original = bridge.invoke.getMockImplementation()!;
     let status = 'dispatched';
-    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => name === 'clipboard_record_use' ? { status, copyStatus: 'current', code: null } : original(name, args));
+    let copyStatus = 'current';
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => name === 'clipboard_record_use' ? { status, copyStatus, code: null } : original(name, args));
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
     await act(async () => fireEvent.click(row('first').querySelector('.history-row-select')!));
     expect(document.querySelector('.record-feedback')).toBeNull();
     status = 'failed';
     await act(async () => fireEvent.click(row('first').querySelector('.history-row-select')!));
-    expect(screen.getByText('Content copied. Press ⌘V to paste manually.')).toBeTruthy();
+    expect(document.querySelector('.record-feedback')).toBeNull();
+    expect(screen.queryByText(/Press ⌘V to paste manually/i)).toBeNull();
+    copyStatus = 'not_written';
+    await act(async () => fireEvent.click(row('first').querySelector('.history-row-select')!));
+    expect(screen.getByText('Could not paste the content. Try again.')).toBeTruthy();
     await emit('clipboard_use_failed', { status: 'failed', copyStatus: 'superseded', code: 'clipboard_changed' });
     expect(screen.getByText('Clipboard content changed. Paste the record again.')).toBeTruthy();
   });

@@ -48,7 +48,7 @@ function previewHeightLimit(maxDisplayHeight?: number) {
   return Math.min(2048, Math.max(32, Math.ceil(maxDisplayHeight * scale)));
 }
 
-export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad }: {
+export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onEnlarge, enlargeLabel }: {
   recordId: string;
   native: boolean;
   active?: boolean;
@@ -56,6 +56,8 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   hibernateMs?: number;
   fallback?: ReactNode;
   onImageLoad?: (img: HTMLImageElement) => void;
+  onEnlarge?: () => Promise<boolean> | void;
+  enlargeLabel?: string;
 }) {
   const [mediaActive, setMediaActive] = useState(active);
   useEffect(() => {
@@ -104,7 +106,11 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     setSrc((current) => (current === next ? current : next));
   }, [native, mediaActive, visible, recordId, maxPixels, maxHeight]);
 
-  return <span ref={element} className="clipboard-image-preview">{src ? <img src={src} crossOrigin={onImageLoad ? 'anonymous' : undefined} decoding="async" alt="Image" onLoad={(event) => onImageLoad?.(event.currentTarget)} onError={() => { setSrc(null); setFailed(true); }} /> : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label="Image unavailable"><Image /></span> : <span className="clipboard-media-placeholder">{mediaActive && visible ? <ActivityBeam label="Working" /> : null}</span>}</span>;
+  const image = src
+    ? <img src={src} crossOrigin={onImageLoad ? 'anonymous' : undefined} decoding="async" alt="Image" onLoad={(event) => onImageLoad?.(event.currentTarget)} onError={() => { setSrc(null); setFailed(true); }} />
+    : null;
+
+  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}</button> : image) : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label="Image unavailable"><Image /></span> : <span className="clipboard-media-placeholder">{mediaActive && visible ? <ActivityBeam label="Working" /> : null}</span>}</span>;
 }
 
 export function FileIcon({ entry }: { entry: FileEntry }) {
