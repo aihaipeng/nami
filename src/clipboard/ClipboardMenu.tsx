@@ -7,7 +7,7 @@ import { keycapLabels } from '../shared/shortcuts';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import type { ClipboardRecord } from './useClipboard';
 
-type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'translate' | 'ocr' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
+type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'translate' | 'ocr' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
 type Item = RecordMenuItem & { action: Action };
 
 export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, canOcr, canOpenTarget, t, busy, onClose, onReturnFocus, onAction }: {
@@ -17,21 +17,25 @@ export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, 
   const mac = snapshot.capabilities.platform === 'macos';
   const pasteIcon = <ClipboardPaste aria-hidden="true" />;
   const paste: Item = {
-    action: 'paste', label: 'Paste', icon: pasteIcon, disabled: !canPaste,
+    action: 'paste', label: t('clipboardMenuPaste'), icon: pasteIcon, disabled: !canPaste,
     keyHint: canPaste && !snapshot.storageError ? keycapLabels({ code: 'Enter', modifiers: [] }, mac, t)[0] : undefined,
   };
   const marks: Item[] = [
-    { action: 'favorite', label: record.isFavorite ? 'Unfavorite' : 'Favorite', icon: <HistoryIcon name="star" />, active: record.isFavorite },
-    { action: 'pin', label: record.isPinned ? 'Unpin' : 'Pin', icon: <HistoryIcon name={record.isPinned ? 'pin.fill' : 'pin'} /> },
-    { action: 'note', label: 'Note', icon: <HistoryIcon name="note" /> },
+    { action: 'favorite', label: record.isFavorite ? t('clipboardMenuUnfavorite') : t('favorite'), icon: <HistoryIcon name="star" />, active: record.isFavorite },
+    { action: 'pin', label: record.isPinned ? t('clipboardMenuUnpin') : t('clipboardMenuPin'), icon: <HistoryIcon name={record.isPinned ? 'pin.fill' : 'pin'} /> },
+    { action: 'note', label: t('recordNote'), icon: <HistoryIcon name="note" /> },
   ];
-  const remove: Item[] = [{ action: 'delete', label: 'Delete', destructive: true, icon: <HistoryIcon name="trash" />, disabled: busy }];
+  const remove: Item[] = [{ action: 'delete', label: t('clipboardMenuDelete'), destructive: true, icon: <HistoryIcon name="trash" />, disabled: busy }];
   const groups: Item[][] = record.kind === 'image' ? [
-    [paste, ...(record.hasFilePaths ? [{ action: 'pastePaths' as const, label: t('clipboardPastePaths'), icon: pasteIcon, disabled: !canPaste }] : [])],
+    [
+      paste,
+      ...(snapshot.capabilities.imageOcr ? [{ action: 'pasteOcr' as const, label: t('clipboardPasteOcr'), icon: pasteIcon, disabled: !canPaste }] : []),
+      ...(record.hasFilePaths ? [{ action: 'pastePaths' as const, label: t('clipboardPastePaths'), icon: pasteIcon, disabled: !canPaste }] : []),
+    ],
     ...(record.hasFilePaths ? [[{ action: 'openTarget' as const, label: t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager'), icon: <FolderOpen aria-hidden="true" />, disabled: !canOpenTarget }]] : []),
     marks,
     [
-      ...(canTranslate ? [{ action: 'translate' as const, label: 'Translate', description: t('clipboardTranslatePrivacy'), icon: <HistoryIcon name="languages" />, disabled: busy }] : []),
+      ...(canTranslate ? [{ action: 'translate' as const, label: t('translation'), description: t('clipboardTranslatePrivacy'), icon: <HistoryIcon name="languages" />, disabled: busy }] : []),
       ...(canOcr ? [{ action: 'ocr' as const, label: t('clipboardShortcutOcr'), description: t('clipboardOcrPrivacy'), icon: <HistoryIcon name="ocr" />, disabled: busy }] : []),
     ],
     remove,
@@ -44,7 +48,12 @@ export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, 
     marks, remove,
   ];
   const configured = clipboardPanelShortcuts(snapshot);
+  const shortcutActionFor = (itemAction: string) =>
+    (itemAction === 'pastePaths' && record.kind === 'files')
+    || (itemAction === 'pasteOcr' && record.kind === 'image')
+      ? 'pastePlain'
+      : itemAction;
   const items = recordMenuItems(groups, mac, t, (itemAction) =>
-    snapshot.storageError ? null : configured.find(({ action, enabled, globalConflict }) => action === itemAction && enabled && !globalConflict)?.binding);
+    snapshot.storageError ? null : configured.find(({ action, enabled, globalConflict }) => action === shortcutActionFor(itemAction) && enabled && !globalConflict)?.binding);
   return <RecordMenu x={x} y={y} items={items} mac={mac} onClose={onClose} onReturnFocus={onReturnFocus} onAction={(action) => onAction(action as Action)} />;
 }

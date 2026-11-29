@@ -6,16 +6,13 @@ export function HistoryDivider({ t, width, command, onStart, onEscape }: Pick<Vi
   onStart?: () => void;
   onEscape?: () => void;
 }) {
-  const drag = useRef<{ x: number; width: number } | null>(null);
+  const drag = useRef<{ startX: number; startWidth: number } | null>(null);
   const frame = useRef(0);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
-  useEffect(() => { if (drag.current) drag.current.width = width; }, [width]);
 
   function dragWidth(x: number) {
     const current = drag.current!;
-    current.width = Math.min(720, Math.max(280, current.width + x - current.x));
-    current.x = x;
-    return current.width;
+    return Math.min(720, Math.max(280, current.startWidth + x - current.startX));
   }
 
   return <div className="history-divider" role="separator" aria-label={t('resizeHistory')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={720} aria-valuenow={width} tabIndex={0}
@@ -28,7 +25,7 @@ export function HistoryDivider({ t, width, command, onStart, onEscape }: Pick<Vi
     onPointerDown={(event) => {
       if (event.button !== 0) return;
       event.preventDefault(); onStart?.();
-      drag.current = { x: event.screenX, width };
+      drag.current = { startX: event.screenX, startWidth: width };
       event.currentTarget.setPointerCapture(event.pointerId);
     }}
     onPointerMove={(event) => {

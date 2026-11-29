@@ -16,7 +16,6 @@ import { ClipboardTranslatePane } from '../clipboard/ClipboardTranslatePane';
 import { RecordsWorkspace } from '../shared/RecordsWorkspace';
 import { useClipboardRightKeyBridge } from '../shared/clipboardRightKeys';
 import { useRecordsPreviewShortcut } from '../shared/recordPreviewShortcut';
-import { RecordFeedback } from '../shared/RecordFeedback';
 import { HistoryDivider } from './HistoryDivider';
 import { useNativeChrome } from './useNativeChrome';
 
@@ -35,30 +34,35 @@ function sourcePrefixWidth(field: HTMLTextAreaElement, prefix: string) {
   return sourceMeasure.measureText(prefix).width;
 }
 
-function ClipboardPaneDivider({ t, width, command }: Pick<ViewProps, 't' | 'command'> & { width: number }) {
-  const drag = useRef<{ x: number; width: number } | null>(null);
+function ClipboardPaneDivider({ t, width, translationWidth, disabled = false, command }: Pick<ViewProps, 't' | 'command'> & { width: number; translationWidth: number; disabled?: boolean }) {
+  const minWidth = 360;
+  const maxWidth = Math.max(minWidth, width + translationWidth - 360);
+  const drag = useRef<{ startX: number; startWidth: number } | null>(null);
   const frame = useRef(0);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
-  useEffect(() => { if (drag.current) drag.current.width = width; }, [width]);
 
   function dragWidth(x: number) {
     const current = drag.current!;
-    current.width = Math.min(920, Math.max(320, current.width + x - current.x));
-    current.x = x;
-    return current.width;
+    return Math.min(maxWidth, Math.max(minWidth, current.startWidth + x - current.startX));
   }
 
-  return <div className="clipboard-pane-divider" role="separator" aria-label={t('resizeClipboardDetails')} aria-orientation="vertical" aria-valuemin={320} aria-valuemax={920} aria-valuenow={width} tabIndex={0}
+  return <div className="clipboard-pane-divider" role="separator" aria-label={t('resizeClipboardDetails')} aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} tabIndex={disabled ? -1 : 0} inert={disabled}
     onKeyDown={(event) => {
+      if (disabled) return;
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
         event.preventDefault();
-        void command('clipboard_detail_width_set', { width: event.key === 'Home' ? 320 : event.key === 'End' ? 920 : width + (event.key === 'ArrowRight' ? 24 : -24) });
+        const next = event.key === 'Home'
+          ? minWidth
+          : event.key === 'End'
+            ? maxWidth
+            : Math.min(maxWidth, Math.max(minWidth, width + (event.key === 'ArrowRight' ? 24 : -24)));
+        void command('clipboard_detail_width_set', { width: next });
       }
     }}
     onPointerDown={(event) => {
-      if (event.button !== 0) return;
+      if (disabled || event.button !== 0) return;
       event.preventDefault();
-      drag.current = { x: event.screenX, width };
+      drag.current = { startX: event.screenX, startWidth: width };
       event.currentTarget.setPointerCapture(event.pointerId);
     }}
     onPointerMove={(event) => {
@@ -86,7 +90,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const [secondary, setSecondary] = useState(snapshot.translationPreferences.secondaryLanguage);
   const [notice, setNotice] = useState<'inputLimit' | null>(null);
   const [serviceError, setServiceError] = useState<string | null>(null);
-  const [copyFailed, setCopyFailed] = useState(false);
   const copyOperation = useRef(0);
   const copying = useRef(new Map<number, number>());
   const requestRevision = useRef(0);
@@ -150,7 +153,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   useLayoutEffect(() => { committedClipboardWidth.current = state.clipboardWidth; }, [state.clipboardWidth]);
 
   useEffect(() => {
-    ++copyOperation.current; copying.current.clear(); setCopyFailed(false);
+    ++copyOperation.current; copying.current.clear();
     return () => { ++copyOperation.current; };
   }, [draft, cachedResults, partial?.id, standaloneVisible]);
 
@@ -160,8 +163,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const preferences = preferencesRef.current;
     return translationShortcutEnabled(preferences, action) ? preferences.shortcuts[action] : null;
   };
-  const primaryPressed = (event: KeyboardEvent) => capabilities.primaryModifier === 'meta' ? event.metaKey : event.ctrlKey;
-  const sourceLabel = `${languageName(source === 'auto' && detectedSource ? detectedSource : source)}${supportsLanguage(snapshot.translationEngine, 'source', source) ? '' : ` (${t('languageUnavailable')})`}`;
+  const primaryPressed = (event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>) => capabilities.primaryModifier === 'meta' ? event.metaKey : event.ctrlKey;
+  const sourceLabel = `${languageName(source === 'auto' && detectedSource ? detectedSource : source, t)}${supportsLanguage(snapshot.translationEngine, 'source', source) ? '' : ` (${t('languageUnavailable')})`}`;
   const nativeChrome = useNativeChrome(native && capabilities.nativeChrome && standaloneVisible, { sourceLabel, sourceWidth }, () => {
     setPopup((current) => current === 'source' ? null : 'source');
   });
@@ -180,8 +183,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       flushSync(() => receiveSelection.current(context));
       if (context.presentationId !== undefined) await invoke('selection_present', { presentationId: context.presentationId });
     };
-    const remove = listen('selection_ready', () => { void take().catch(() => setServiceError('Unable to read selected text.')); });
-    void remove.then(take).catch(() => { if (!disposed) setServiceError('Unable to read selected text.'); });
+    const remove = listen('selection_ready', () => { void take().catch(() => setServiceError(t('selectionReadError'))); });
+    void remove.then(take).catch(() => { if (!disposed) setServiceError(t('selectionReadError')); });
     return () => { disposed = true; void remove.then((unlisten) => unlisten()); };
   }, [native, capabilities.selection]);
 
@@ -203,6 +206,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   useEffect(() => {
     if (standaloneVisible) input.current?.focus({ preventScroll: true });
   }, [standaloneVisible]);
+
+  useEffect(() => {
+    if (!standaloneVisible || secondary !== 'none') return;
+    const active = document.activeElement;
+    if (!active || active === document.body || (active instanceof Element && active.closest('.secondary-off'))) {
+      input.current?.focus({ preventScroll: true });
+    }
+  }, [standaloneVisible, secondary]);
 
   useLayoutEffect(() => {
     if (normalizedCaret.current === null) return;
@@ -290,15 +301,17 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   async function translateText(text: string, sourceLanguage: string, targetLanguages: string[], reuse?: TranslationOutput, refreshTarget?: number) {
     cancelRequest();
+    const preservesDetection = refreshTarget !== undefined && reuse?.text === text && reuse.translation.requestedSource === sourceLanguage;
     const retained = targetLanguages.map((target, index) => index !== refreshTarget && reuse?.text === text
       && reuse.translation.requestedSource === sourceLanguage
       && (reuse.translation.targetEngines?.[index] ?? reuse.translation.engine) === snapshot.translationEngine
       && reuse.translation.strategyVersion === TRANSLATION_STRATEGY_VERSION
       && reuse.targetLanguages[index] === target ? reuse.translations[index] ?? '' : '');
-    setPopup(null); setCachedResults(retained); setServiceError(null); setNotice(null); setDetectedSource(null);
+    setPopup(null); setCachedResults(retained); setServiceError(null); setNotice(null);
+    if (!preservesDetection) setDetectedSource(null);
     if (snapshot.storageError || !supportsTranslation(snapshot.translationEngine, sourceLanguage, targetLanguages)) return;
     if (!inputWithinLimits(text)) { setNotice('inputLimit'); return; }
-    if (!native) { setServiceError('Open Nami to translate.'); return; }
+    if (!native) { setServiceError(t('openNamiToTranslate')); return; }
     const revision = requestRevision.current;
     await cancellation.current;
     if (requestRevision.current !== revision) return;
@@ -353,9 +366,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     if (ticket && ticket.id === partial?.id && !ticket.pending) {
       ticket.pending = true;
       setRetrying(true); setServiceError(null);
+      input.current?.focus({ preventScroll: true });
       void runTranslation(ticket.request, ++requestRevision.current, { retryId: ticket.id, ...(engine ? { retryEngine: engine } : {}) });
     } else if (failedRequest && engine) {
       setRetrying(true); setServiceError(null); setFailedRequest(null);
+      input.current?.focus({ preventScroll: true });
       void runTranslation(failedRequest.request, ++requestRevision.current, {
         retryEngine: engine,
         ...(failedRequest.reuseTargetIndex !== undefined ? { reuseTargetIndex: failedRequest.reuseTargetIndex } : {}),
@@ -382,7 +397,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const preferred = preferencesRef.current;
     setDraft(context.text); setSource(preferred.sourceLanguage); setDetectedSource(null); setPrimary(preferred.primaryLanguage); setSecondary(preferred.secondaryLanguage); setCachedResults([]); setNotice(null);
     sourceRef.current = preferred.sourceLanguage; primaryRef.current = preferred.primaryLanguage; secondaryRef.current = preferred.secondaryLanguage;
-    setServiceError(context.error === 'permission_required' ? 'Allow Accessibility in Settings → Privacy & Data to translate selected text.' : context.error === 'selection_copy_no_change' ? t('selectionCopyDisabled') : context.error ? 'Selected text is unavailable in this application.' : null);
+    setServiceError(context.error === 'permission_required' ? t('selectionPermissionRequired') : context.error === 'selection_copy_no_change' ? t('selectionCopyDisabled') : context.error ? t('selectionUnavailable') : null);
     const targets = [preferred.primaryLanguage, ...(preferred.secondaryLanguage === 'none' ? [] : [preferred.secondaryLanguage])];
     if (context.text.trim()) void translateText(context.text, preferred.sourceLanguage, targets);
     input.current?.focus({ preventScroll: true });
@@ -395,7 +410,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     sourceRef.current = next.source; primaryRef.current = next.primary; secondaryRef.current = next.secondary;
     ({ source: setSource, primary: setPrimary, secondary: setSecondary })[side](value);
     void command('translation_preferences_set', side === 'source' ? { sourceLanguage: value } : side === 'primary' ? { primaryLanguage: value } : { secondaryLanguage: value });
-    setDetectedSource(null);
+    if (side === 'source') setDetectedSource(null);
     const targets = [next.primary, ...(next.secondary === 'none' ? [] : [next.secondary])];
     if (draft.trim()) {
       void translateText(draft, next.source, targets, side === 'source' ? undefined : completedOutput.current ?? undefined, side === 'primary' ? 0 : side === 'secondary' ? 1 : undefined);
@@ -407,11 +422,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   function copyTranslation(requestedIndex: number) {
     const index = partial ? requestedIndex : requestedIndex === 1 && cachedResults[1] ? 1 : 0;
     if (!native || !capabilities.clipboardWrite || !cachedResults[index] || copying.current.has(index)) return;
-    setPopup(null); setCopyFailed(false);
+    setPopup(null);
     const operation = ++copyOperation.current;
     copying.current.set(index, operation);
     void invoke('translation_copy', { scope: 'standalone', part: index ? 'secondary' : 'primary' })
-      .catch(() => { if (operation === copyOperation.current) setCopyFailed(true); })
+      .catch(() => {})
       .finally(() => { if (copying.current.get(index) === operation) copying.current.delete(index); });
   }
 
@@ -420,9 +435,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     input.current?.focus({ preventScroll: true });
   }
 
-  function keydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
-    if (editsText(event.nativeEvent)) return;
+  function handleStandaloneKeydown(event: globalThis.KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || composing.current || event.keyCode === 229) return;
+    if (editsText(event)) return;
     if (event.key === 'Escape' && popup) {
       event.preventDefault(); setPopup(null); input.current?.focus({ preventScroll: true });
     } else if (matchesBinding(shortcutBinding('focusSearch'), event)) {
@@ -435,13 +450,33 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     } else if (matchesBinding(shortcutBinding('copySecondary'), event)) {
       event.preventDefault(); copyTranslation(1);
     } else if (matchesBinding(shortcutBinding('pin'), event)) {
-      event.preventDefault(); if (!event.nativeEvent.repeat) togglePin();
+      event.preventDefault(); if (!event.repeat) togglePin();
     } else if (event.key === 'Escape' || matchesBinding({ code: 'KeyW', modifiers: [capabilities.primaryModifier] }, event)) {
       event.preventDefault(); setPopup(null); void command('window_hide', { region: 'translation' });
     } else if (event.target === input.current && event.key === 'Enter' && !primaryPressed(event)) {
       event.preventDefault();
     }
   }
+
+  function keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented) return;
+    handleStandaloneKeydown(event.nativeEvent);
+    if (event.nativeEvent.defaultPrevented) event.preventDefault();
+  }
+
+  const standaloneKeydownRef = useRef(handleStandaloneKeydown);
+  standaloneKeydownRef.current = handleStandaloneKeydown;
+  useEffect(() => {
+    if (!standaloneVisible) return;
+    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest('.translation-panel, .floating-panel, .history-clip, .clipboard-right-panes')) return;
+      standaloneKeydownRef.current(event);
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [standaloneVisible]);
 
   applyPreferences.current = (preferences) => {
     const previous = lastBroadcast.current;
@@ -475,9 +510,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   function picker(id: Popup, value: string, onChange: (value: string) => void, extra?: 'auto' | 'none') {
     return <SearchableDropdown value={value} onChange={onChange}
       label={t(id === 'source' ? 'sourceLanguage' : id === 'primary' ? 'primaryLanguage' : 'secondaryLanguage')}
-      items={[...(extra ? [{ code: extra, name: extra === 'auto' ? 'Auto-Detect' : 'None' }] : []), ...providerLanguages(snapshot.translationEngine, id === 'source' ? 'source' : 'target')]} t={t}
-      valueLabel={id === 'source' ? sourceLabel : value === 'none' || supportsLanguage(snapshot.translationEngine, 'target', value) ? undefined : `${languageName(value)} (${t('languageUnavailable')})`}
-      description={id === 'source' && source === 'auto' && detectedSource ? `${t('detectedLanguage')}: ${languageName(detectedSource)}` : undefined} side={id === 'source' ? 'bottom' : 'top'} open={popup === id}
+      items={[...(extra ? [{ code: extra, name: extra === 'auto' ? t('autoDetect') : t('noneOption') }] : []), ...providerLanguages(snapshot.translationEngine, id === 'source' ? 'source' : 'target')]} t={t}
+      valueLabel={id === 'source' ? sourceLabel : value === 'none' || supportsLanguage(snapshot.translationEngine, 'target', value) ? undefined : `${languageName(value, t)} (${t('languageUnavailable')})`}
+      description={id === 'source' && source === 'auto' && detectedSource ? `${t('detectedLanguage')}: ${languageName(detectedSource, t)}` : undefined} side={id === 'source' ? 'bottom' : 'top'} open={popup === id}
       hiddenTrigger={id === 'source' && nativeChrome}
       onOpenChange={(open) => setPopup(open ? id : null)} />;
   }
@@ -502,7 +537,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         <div hidden={!state.clipboardDetailVisible} className="clipboard-detail-slot">
           <ClipboardDetail t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
         </div>
-        {state.clipboardDetailVisible && state.clipboardTranslationVisible && <ClipboardPaneDivider t={t} width={state.clipboardDetailWidth} command={command} />}
+        {state.clipboardDetailVisible && state.clipboardTranslationVisible && <ClipboardPaneDivider t={t} width={state.clipboardDetailWidth} translationWidth={state.clipboardTranslationWidth} disabled={Boolean(state.recordsEditorOpen)} command={command} />}
         {state.clipboardTranslationVisible && <div className="clipboard-translate-slot">
           <ClipboardTranslatePane t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
         </div>}
@@ -538,7 +573,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             </div>}
           </section>)}
           {taskStatus && !hasResults && <div className="translation-status" data-tauri-drag-region="false"><span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>{languagePackAction(serviceError)}{retryAfterDownload}{serviceError && retryElsewhere}</div>}
-          <RecordFeedback message={copyFailed ? t('copyFailed') : null} />
         </div>
         {taskStatus && hasResults && <div className="translation-status with-results" data-tauri-drag-region="false"><span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>{languagePackAction(serviceError)}{retryAfterDownload}{serviceError && !partial && retryElsewhere}</div>}
         <footer className={cn('translation-footer', secondary === 'none' && 'single-column')}>

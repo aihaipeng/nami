@@ -88,28 +88,55 @@ export function ClipboardEditor({ recordId, onClose, onReturnFocus, onSaved, sav
     } catch { if (mounted.current) setError(true); }
     finally { if (mounted.current) setSaving(false); }
   }
+  const handleKeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  handleKeyRef.current = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        if (navigation) cancelNavigation();
+        else close();
+      }
+      return;
+    }
+    if (event.key === 'Enter' && !navigation && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (event.target instanceof HTMLButtonElement && event.target.type !== 'submit') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) void save();
+      return;
+    }
+    if (event.key === 'Tab') {
+      const scope = navigation ? confirmation.current : card.current;
+      if (!scope) return;
+      const controls = [...scope.querySelectorAll<HTMLElement>('input:not(:disabled),textarea:not(:disabled),button:not(:disabled)')];
+      if (!controls.length) { event.preventDefault(); return; }
+      const first = controls[0], last = controls.at(-1);
+      const activeEl = document.activeElement;
+      if (event.shiftKey) {
+        if (activeEl === first || activeEl === card.current || !scope.contains(activeEl)) {
+          event.preventDefault();
+          last?.focus({ preventScroll: true });
+        }
+      } else if (activeEl === last || !scope.contains(activeEl)) {
+        event.preventDefault();
+        first?.focus({ preventScroll: true });
+      }
+    }
+  };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => handleKeyRef.current(event);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
   const nonEditable = detail !== null && detail.kind !== 'text';
   const content = nonEditable ? 'Non-editable content' : text;
   const target = portalTarget ?? document.body;
   const scoped = target !== document.body;
-  return createPortal(<div className={`clipboard-editor-layer${scoped ? ' scoped' : ''}${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onPointerDown={(event) => { if (event.target === event.currentTarget && !navigation) close(); }}>
+  return createPortal(<div className={`clipboard-editor-layer${scoped ? ' scoped' : ''}${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && navigation) event.preventDefault(); }} onPointerDown={(event) => { if (event.target === event.currentTarget && !navigation) close(); }}>
     <form ref={card} className="floating-panel clipboard-editor" role="dialog" aria-modal="true" aria-label="Note" tabIndex={-1}
-      onSubmit={(event) => { event.preventDefault(); if (!navigation) void save(); }} onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (navigation) cancelNavigation(); else close(); }
-        if (event.key === 'Enter' && !navigation && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-          if (event.target instanceof HTMLButtonElement && event.target.type !== 'submit') return;
-          event.preventDefault(); event.stopPropagation();
-          if (!event.repeat) void save();
-        }
-        if (event.key === 'Tab') {
-          const controls = [...(navigation ? confirmation.current! : event.currentTarget).querySelectorAll<HTMLElement>('input:not(:disabled),textarea:not(:disabled),button:not(:disabled)')];
-          if (!controls.length) { event.preventDefault(); return; }
-          const first = controls[0], last = controls.at(-1);
-          if (event.shiftKey && (document.activeElement === first || document.activeElement === card.current)) { event.preventDefault(); last?.focus(); }
-          else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-        }
-      }}>
+      onSubmit={(event) => { event.preventDefault(); if (!navigation) void save(); }}>
       <ActivityBeam label="Working" active={!detail && !error || saving} />
       <div aria-hidden={!detail || undefined} inert={!detail || navigation}>
         <label><span className="clipboard-editor-label">Title</span><input aria-label="Title" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} disabled={!detail || saving || closing} /></label>
