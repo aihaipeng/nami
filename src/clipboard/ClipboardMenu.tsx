@@ -70,5 +70,5 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
       : itemAction;
   const items = recordMenuItems(groups, mac, t, (itemAction) =>
     snapshot.storageError ? null : configured.find(({ action, enabled, globalConflict }) => action === shortcutActionFor(itemAction) && enabled && !globalConflict)?.binding);
-  return <RecordMenu x={x} y={y} items={items} mac={mac} onClose={onClose} onReturnFocus={onReturnFocus} onAction={(action) => onAction(action as Action)} />;
+  return <RecordMenu x={x} y={y} items={items} mac={mac} label={t('actions')} onClose={onClose} onReturnFocus={onReturnFocus} onAction={(action) => onAction(action as Action)} />;
 }

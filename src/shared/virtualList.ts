@@ -7,6 +7,7 @@ export const ROW_GAP_PX = 4;
 export interface VirtualWindowParams {
   ids: readonly string[];
   heights: ReadonlyMap<string, number>;
+  offsets?: Float64Array | null;
   fallbackHeight?: number;
   scrollTop: number;
   viewportHeight: number;
@@ -73,6 +74,7 @@ export function findIndexAtOffset(offsets: Float64Array, target: number): number
 export function computeVirtualWindow({
   ids,
   heights,
+  offsets: precomputedOffsets,
   fallbackHeight = DEFAULT_ROW_HEIGHT,
   scrollTop,
   viewportHeight,
@@ -83,7 +85,9 @@ export function computeVirtualWindow({
   if (ids.length <= threshold) {
     return { virtualized: false, start: 0, end: ids.length, visibleStart: 0, paddingTop: 0, paddingBottom: 0, totalHeight: 0 };
   }
-  const offsets = buildOffsets(ids, heights, fallbackHeight);
+  const offsets = precomputedOffsets && precomputedOffsets.length === ids.length + 1
+    ? precomputedOffsets
+    : buildOffsets(ids, heights, fallbackHeight);
   const clampedTop = Math.max(0, scrollTop);
   const topEdge = Math.max(0, clampedTop - overscanPx);
   const bottomEdge = clampedTop + viewportHeight + overscanPx;

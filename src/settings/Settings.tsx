@@ -49,6 +49,7 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
   const pending = useRef<number | null>(null);
   const inFlight = useRef<Promise<void> | null>(null);
   const autoSaveTimer = useRef<number | null>(null);
+  const draftSeq = useRef(0);
   const savedRef = useRef(savedHeight);
   useEffect(() => {
     setLocalSaved(savedHeight);
@@ -81,15 +82,17 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
     task = (async () => {
       saving.current = true;
       try {
+        let savedSeq = draftSeq.current;
         while (pending.current !== null) {
           const value = pending.current;
           pending.current = null;
+          savedSeq = draftSeq.current;
           if (value === savedRef.current) continue;
           await invoke('records_image_height_set', { height: value });
           savedRef.current = value;
           setLocalSaved(value);
         }
-        if (pending.current === null && autoSaveTimer.current === null) {
+        if (pending.current === null && autoSaveTimer.current === null && draftSeq.current === savedSeq) {
           setDraft(null);
         }
       } catch {
@@ -119,6 +122,7 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
   useEffect(() => registerSettingsFlush(() => flushRef.current()), []);
 
   function editHeight(raw: string) {
+    draftSeq.current += 1;
     setDraft(raw);
     setSaveFailed(false);
     clearAutoSave();

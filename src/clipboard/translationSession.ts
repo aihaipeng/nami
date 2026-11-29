@@ -236,20 +236,25 @@ export function useClipboardTranslationSession({
     next: Omit<CachedClipboardTranslation, 'bytes'>,
     options?: { keepTransientIfOversized?: boolean },
   ) => {
+    const previousTransientId = transientEntryRef.current?.recordId ?? null;
     const evicted = cacheRef.current.set(targetId, next);
     const oversized = evicted.includes(targetId);
+    const forgotten = [...evicted];
     if (oversized) {
       if (options?.keepTransientIfOversized) {
+        if (previousTransientId && previousTransientId !== targetId) {
+          forgotten.push(previousTransientId);
+        }
         transientEntryRef.current = { ...next, bytes: estimateClipboardTranslationBytes(next) };
       } else if (transientEntryRef.current?.recordId === targetId) {
         transientEntryRef.current = null;
       }
-      notifyEvicted(evicted, options?.keepTransientIfOversized ? targetId : undefined);
+      notifyEvicted(forgotten, options?.keepTransientIfOversized ? targetId : undefined);
     } else {
       if (transientEntryRef.current?.recordId === targetId) {
         transientEntryRef.current = null;
       }
-      notifyEvicted(evicted);
+      notifyEvicted(forgotten);
     }
     bump();
   }, [bump, notifyEvicted]);
@@ -638,6 +643,10 @@ export function useClipboardTranslationSession({
     previousGlobalEngineRef.current = snapshot.translationEngine;
     const activeId = translateActiveRef.current ? recordIdRef.current : null;
     const staleIds = cacheRef.current.keys().filter((id) => id !== activeId);
+    if (transientEntryRef.current && transientEntryRef.current.recordId !== activeId) {
+      staleIds.push(transientEntryRef.current.recordId);
+      transientEntryRef.current = null;
+    }
     for (const id of staleIds) {
       bumpRevision(id);
       cacheRef.current.delete(id);

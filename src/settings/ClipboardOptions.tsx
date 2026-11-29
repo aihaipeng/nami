@@ -582,6 +582,7 @@ function CaptureSizeLimitRow({
   const pending = useRef<number | null>(null);
   const inFlight = useRef<Promise<void> | null>(null);
   const autoSaveTimer = useRef<number | null>(null);
+  const draftSeq = useRef(0);
   const savedRef = useRef(saved);
   savedRef.current = saved;
   const onSaveRef = useRef(onSave);
@@ -612,14 +613,16 @@ function CaptureSizeLimitRow({
     task = (async () => {
       saving.current = true;
       try {
+        let savedSeq = draftSeq.current;
         while (pending.current !== null) {
           const value = pending.current;
           pending.current = null;
+          savedSeq = draftSeq.current;
           if (value === savedRef.current) continue;
           await onSaveRef.current(value);
           savedRef.current = value;
         }
-        if (pending.current === null && autoSaveTimer.current === null) {
+        if (pending.current === null && autoSaveTimer.current === null && draftSeq.current === savedSeq) {
           setDraft(null);
         }
       } catch {
@@ -649,6 +652,7 @@ function CaptureSizeLimitRow({
   useEffect(() => registerSettingsFlush(() => flushRef.current()), []);
 
   function edit(raw: string) {
+    draftSeq.current += 1;
     setDraft(raw);
     onError(false);
     clearAutoSave();
@@ -774,6 +778,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
   const inFlightDelay = useRef<Promise<void> | null>(null);
   const pendingDelay = useRef<number | null>(null);
   const delayAutoSaveTimer = useRef<number | null>(null);
+  const delayDraftSeq = useRef(0);
   const id = useId();
   const options = state.options;
   const canConfigurePreview = available ?? platformAvailable;
@@ -829,15 +834,17 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
     task = (async () => {
       delaySaving.current = true;
       try {
+        let savedSeq = delayDraftSeq.current;
         while (pendingDelay.current !== null) {
           const value = pendingDelay.current;
           pendingDelay.current = null;
+          savedSeq = delayDraftSeq.current;
           if (value === savedDelayRef.current) continue;
           await invoke('clipboard_behavior_set', { hoverPreviewDelayMs: value });
           savedDelayRef.current = value;
           state.setOptions((previous) => previous && { ...previous, hoverPreviewDelayMs: value });
         }
-        if (pendingDelay.current === null && delayAutoSaveTimer.current === null) {
+        if (pendingDelay.current === null && delayAutoSaveTimer.current === null && delayDraftSeq.current === savedSeq) {
           setDelayDraft(null);
         }
       } catch {
@@ -853,6 +860,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
   }
 
   function editDelay(raw: string) {
+    delayDraftSeq.current += 1;
     setDelayDraft(raw);
     setBehaviorError(false);
     clearDelayAutoSave();

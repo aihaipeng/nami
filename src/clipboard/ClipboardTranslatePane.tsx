@@ -354,7 +354,7 @@ export function ClipboardDetailTranslate({
         </span>
       </div>
     </header>
-    <HistoryList scrollOnly active={active} list={resultList} pinnedList={resultPinned} pinned={[]} onNearEnd={() => {}}>
+    <HistoryList scrollOnly active={active} scrollLabel={t('scrollRecordsAria')} list={resultList} pinnedList={resultPinned} pinned={[]} onNearEnd={() => {}}>
       {currentTab === 'source'
         ? <div className="clipboard-translate-result" role="region" aria-label={t('sourceLabel')}>
           {draft && <div className="clipboard-detail-text">{draft}</div>}

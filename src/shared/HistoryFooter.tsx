@@ -43,8 +43,8 @@ function prefersReducedMotion() {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-function ShortcutsPopover({ panelRef, label, headerKeys, closing, groups }: {
-  panelRef: RefObject<HTMLDivElement | null>; label: string; headerKeys?: readonly string[] | null; closing: boolean; groups: readonly ShortcutGroup[];
+function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, closing, groups }: {
+  panelRef: RefObject<HTMLDivElement | null>; label: string; scrollLabel: string; headerKeys?: readonly string[] | null; closing: boolean; groups: readonly ShortcutGroup[];
 }) {
   const scrollId = useId();
   const scrollRef = useRef<HTMLElement>(null);
@@ -135,7 +135,7 @@ function ShortcutsPopover({ panelRef, label, headerKeys, closing, groups }: {
         ref={trackRef}
         className={`history-scrollbar${scrollbarVisible ? ' visible' : ''}`}
         role="scrollbar"
-        aria-label={`Scroll ${label}`}
+        aria-label={scrollLabel}
         aria-controls={scrollId}
         aria-orientation="vertical"
         aria-valuemin={0}
@@ -402,6 +402,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     {mounted && <ShortcutsPopover
       panelRef={popover}
       label={t('hotKey')}
+      scrollLabel={t('scrollNamedAria').replace('{label}', t('hotKey'))}
       headerKeys={(() => {
         const entry = shortcuts.find(({ action }) => action === 'showShortcuts');
         return entry ? keyLabels(entry.binding) : null;

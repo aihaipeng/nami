@@ -93,7 +93,7 @@
 .clipboard-navigation-confirm p { color: hsl(var(--muted-foreground)); margin: 8px 0; }
 
 /* The detail pane shares the records toolbar, actions, edge mask and scrollbar. */
-.clipboard-detail.history-panel { position: relative; inset: auto; width: 100%; min-width: 0; }
+.clipboard-detail.history-panel { position: relative; inset: auto; width: 100%; min-width: 0; user-select: none; -webkit-user-select: none; }
 .translation-panel[hidden] { display: none; }
 .clipboard-detail-toolbar { height: 38px; flex: 0 0 38px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 10px 0; }
 .clipboard-detail-mode { margin-right: auto; display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: hsl(var(--foreground) / .06); }

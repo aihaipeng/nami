@@ -669,7 +669,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const openTargetAction = shown && toolbarOpenTargetKind ? {
     kind: toolbarOpenTargetKind,
     label: toolbarOpenTargetKind === 'file' ? t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')
-      : toolbarOpenTargetKind === 'link' ? t('clipboardQrOpenLink') : t('clipboardShortcutOpenTarget'),
+      : toolbarOpenTargetKind === 'link' ? t('clipboardQrOpenLink') : t('clipboardOpenEmail'),
     tooltip: toolbarOpenTargetKind === 'email' ? t('clipboardOpenEmail') : undefined,
     onClick: () => openCurrentTarget(),
   } : undefined;

@@ -225,8 +225,26 @@ struct StageFrames {
 
 struct RecordsDividerState {
     app: AppHandle,
-    last_x: Cell<f64>,
+    start_x: Cell<f64>,
+    start_width: Cell<f64>,
     dragging: Cell<bool>,
+}
+
+fn divider_drag_target_width(start_width: f64, start_x: f64, current_x: f64) -> f64 {
+    start_width + (current_x - start_x)
+}
+
+fn divider_accessibility_label_for_locale(locale: &str) -> &'static str {
+    if crate::tray_menu::is_zh_locale(locale) {
+        "调整剪贴板面板宽度"
+    } else {
+        "Resize clipboard panel"
+    }
+}
+
+fn divider_accessibility_label(app: &AppHandle) -> &'static str {
+    let locale = app.state::<AppState>().locale.lock().unwrap().clone();
+    divider_accessibility_label_for_locale(&locale)
 }
 
 objc2::define_class!(
@@ -264,7 +282,9 @@ objc2::define_class!(
         fn down(&self, _: *mut AnyObject) {
             unsafe {
                 let mouse: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation];
-                self.ivars().last_x.set(mouse.x);
+                let start_width = self.ivars().app.state::<AppState>().windows.lock().unwrap().clipboard_width;
+                self.ivars().start_x.set(mouse.x);
+                self.ivars().start_width.set(start_width);
                 self.ivars().dragging.set(true);
             }
             notify_window_moving(&self.ivars().app);
@@ -275,11 +295,17 @@ objc2::define_class!(
         }
         #[unsafe(method(mouseDragged:))]
         fn dragged(&self, _: *mut AnyObject) {
+            if !self.ivars().dragging.get() {
+                return;
+            }
             unsafe {
                 let mouse: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation];
-                let delta = mouse.x - self.ivars().last_x.replace(mouse.x);
-                let width = self.ivars().app.state::<AppState>().windows.lock().unwrap().clipboard_width;
-                let _ = resize_clipboard_inner(&self.ivars().app, width + delta, false, false);
+                let target_width = divider_drag_target_width(
+                    self.ivars().start_width.get(),
+                    self.ivars().start_x.get(),
+                    mouse.x,
+                );
+                let _ = resize_clipboard_inner(&self.ivars().app, target_width, false, false);
             }
         }
         #[unsafe(method(mouseUp:))]
@@ -698,14 +724,17 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
     unsafe {
         let divider = RecordsDivider::alloc(marker).set_ivars(RecordsDividerState {
             app: window.app_handle().clone(),
-            last_x: Cell::new(0.0),
+            start_x: Cell::new(0.0),
+            start_width: Cell::new(0.0),
             dragging: Cell::new(false),
         });
         let divider: Retained<RecordsDivider> =
             objc2::msg_send![super(divider), initWithFrame: NSRect::ZERO];
+        let label =
+            objc2_foundation::NSString::from_str(divider_accessibility_label(window.app_handle()));
         let _: () = objc2::msg_send![&*divider, setAccessibilityElement: true];
         let _: () = objc2::msg_send![&*divider, setAccessibilityRole: objc2_foundation::ns_string!("AXSplitter")];
-        let _: () = objc2::msg_send![&*divider, setAccessibilityLabel: objc2_foundation::ns_string!("Resize clipboard panel")];
+        let _: () = objc2::msg_send![&*divider, setAccessibilityLabel: &*label];
         let _: () = objc2::msg_send![&*stage, addSubview: &*divider];
     }
     native_controls::install(window.app_handle(), &stage)?;
@@ -808,6 +837,18 @@ pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
 pub fn sync_settings_title(app: &AppHandle) {
     if let Some(window) = app.get_window("settings") {
         let _ = window.set_title(settings_title(app));
+    }
+    if let Some(window) = app.get_window("translation") {
+        if let Ok(stage) = translation_stage(&window) {
+            unsafe {
+                let divider: *mut AnyObject = objc2::msg_send![&*stage, viewWithTag: 206isize];
+                if !divider.is_null() {
+                    let label =
+                        objc2_foundation::NSString::from_str(divider_accessibility_label(app));
+                    let _: () = objc2::msg_send![divider, setAccessibilityLabel: &*label];
+                }
+            }
+        }
     }
 }
 
@@ -2174,5 +2215,35 @@ mod stage_layout_tests {
                 extent + 920.0
             );
         }
+    }
+
+    #[test]
+    fn divider_drag_accumulates_subpixel_deltas_and_tracks_overshoot_against_start_anchor() {
+        // Sub-pixel 0.3pt steps accumulate cleanly against start_x instead of being rounded away each frame.
+        let mut cursor_x = 500.0;
+        for _ in 0..10 {
+            cursor_x += 0.3;
+        }
+        assert_eq!(
+            divider_drag_target_width(360.0, 500.0, cursor_x)
+                .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH)
+                .round(),
+            363.0
+        );
+        // Overshooting past CLIPBOARD_MAX_WIDTH (720pt) and pulling back 20pt stays clamped until pointer re-enters range.
+        let overshot = divider_drag_target_width(360.0, 500.0, 1000.0)
+            .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
+        assert_eq!(overshot, CLIPBOARD_MAX_WIDTH);
+        let still_beyond = divider_drag_target_width(360.0, 500.0, 980.0)
+            .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
+        assert_eq!(still_beyond, CLIPBOARD_MAX_WIDTH);
+        assert_eq!(
+            divider_accessibility_label_for_locale("zh-CN"),
+            "调整剪贴板面板宽度"
+        );
+        assert_eq!(
+            divider_accessibility_label_for_locale("en"),
+            "Resize clipboard panel"
+        );
     }
 }
