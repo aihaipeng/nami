@@ -475,7 +475,7 @@ describe('clipboard type filters', () => {
 });
 
 describe('clipboard text processing', () => {
-  it('shows translation for eligible records regardless of favorite status without a standalone Extract text action', async () => {
+  it('shows inline row Translate only for non-empty text records while keeping image Translate in context menu', async () => {
     records = [
       { ...records[0], isFavorite: true },
       { ...records[0], id: 'ordinary' },
@@ -485,21 +485,23 @@ describe('clipboard text processing', () => {
       { ...records[1] },
     ];
     await mount('clipboard');
-    await waitFor(() => expect(within(row('text-image')).getByRole('button', { name: 'Translate' })).toBeTruthy());
+    await waitFor(() => expect(within(row('first')).getByRole('button', { name: 'Translate' })).toBeTruthy());
     const online = 'Sends text to the selected translation service.';
+    expect(within(row('first')).getByRole('button', { name: 'Translate' }).getAttribute('aria-description')).toBe(online);
     expect(within(row('text-image')).queryByRole('button', { name: 'Extract text' })).toBeNull();
-    expect(within(row('text-image')).getByRole('button', { name: 'Translate' }).getAttribute('aria-description')).toBe(online);
+    expect(within(row('text-image')).queryByRole('button', { name: 'Translate' })).toBeNull();
+    expect(within(row('ordinary-image')).queryByRole('button', { name: 'Translate' })).toBeNull();
     fireEvent.contextMenu(row('text-image'));
     expect(screen.queryByRole('menuitem', { name: 'Extract Text' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'Translate' }).getAttribute('aria-description')).toBe(online);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     const actions = (id: string) => within(row(id)).getAllByRole('button').filter((button) => button.closest('.history-row-actions')).map((button) => button.getAttribute('aria-label'));
     expect(actions('first')).toEqual(['Translate', 'Note', 'Remove favorite', 'Pin record', 'Delete clipboard record']);
-    expect(actions('text-image')).toEqual(['Translate', 'Note', 'Remove favorite', 'Pin record', 'Delete clipboard record']);
+    expect(actions('text-image')).toEqual(['Note', 'Remove favorite', 'Pin record', 'Delete clipboard record']);
     expect(actions('ordinary')).toEqual(['Translate', 'Note', 'Favorite', 'Pin record', 'Delete clipboard record']);
-    expect(actions('ordinary-image')).toEqual(['Translate', 'Note', 'Favorite', 'Pin record', 'Delete clipboard record']);
+    expect(actions('ordinary-image')).toEqual(['Note', 'Favorite', 'Pin record', 'Delete clipboard record']);
     // Delete and Translate tooltips use concise action labels.
-    expect(within(row('text-image')).getByRole('button', { name: 'Translate' }).getAttribute('data-tooltip')).toBe('Translate');
+    expect(within(row('first')).getByRole('button', { name: 'Translate' }).getAttribute('data-tooltip')).toBe('Translate');
     expect(within(row('text-image')).getByRole('button', { name: 'Delete clipboard record' }).getAttribute('data-tooltip')).toBe('Delete');
     for (const id of ['blank', 'pinned']) {
       expect(within(row(id)).queryByRole('button', { name: 'Translate' })).toBeNull();
@@ -626,7 +628,9 @@ describe('clipboard text processing', () => {
     fireEvent.contextMenu(row('picture'));
     expect(screen.queryByRole('menuitem', { name: 'Extract Text' })).toBeNull();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Translate' }));
-    await waitFor(() => expect(within(row('picture')).queryByRole('button', { name: 'Translate' })).toBeNull());
+    await waitFor(() => expect(calls('clipboard_record_process')).toHaveLength(1));
+    fireEvent.contextMenu(row('picture'));
+    expect(screen.queryByRole('menuitem', { name: 'Translate' })).toBeNull();
     expect(screen.queryByText('No text recognized')).toBeNull();
     expect(screen.queryByText('未识别到文字')).toBeNull();
     expect(calls('clipboard_record_process').map(([, args]) => args)).toEqual([{ recordId: 'picture', action: 'translate' }]);
@@ -667,7 +671,8 @@ describe('clipboard text processing', () => {
     });
     await mount('clipboard');
     const search = screen.getByRole('searchbox');
-    await waitFor(() => expect(within(row('picture')).getByRole('button', { name: 'Translate' })).toBeTruthy());
+    await waitFor(() => expect(row('picture')).toBeTruthy());
+    expect(within(row('picture')).queryByRole('button', { name: 'Translate' })).toBeNull();
     const press = (key: string, options = {}) => fireEvent.keyDown(search, { key, code: `Key${key}`, metaKey: true, ...options });
     press('T', { isComposing: true });
     expect(calls('clipboard_record_process')).toHaveLength(0);
@@ -710,11 +715,13 @@ describe('clipboard text processing', () => {
 
   it('dispatches text/image translation by record ID without invoking copy or paste', async () => {
     records = [{ ...records[0] }, { ...records[0], id: 'picture', kind: 'image' }];
-    await mount('clipboard'); await waitFor(() => expect(within(row('picture')).getByRole('button', { name: 'Translate' })).toBeTruthy());
+    await mount('clipboard');
+    await waitFor(() => expect(within(row('first')).getByRole('button', { name: 'Translate' })).toBeTruthy());
     expect(within(row('picture')).queryByRole('button', { name: 'Extract text' })).toBeNull();
-    for (const [id, label] of [['first', 'Translate'], ['picture', 'Translate']]) {
-      await act(async () => fireEvent.click(within(row(id)).getByRole('button', { name: label })));
-    }
+    expect(within(row('picture')).queryByRole('button', { name: 'Translate' })).toBeNull();
+    await act(async () => fireEvent.click(within(row('first')).getByRole('button', { name: 'Translate' })));
+    fireEvent.contextMenu(row('picture'));
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Translate' })));
     expect(calls('clipboard_record_process').map(([, args]) => args)).toEqual([{ recordId: 'first', action: 'translate' }, { recordId: 'picture', action: 'translate' }]);
     expect(calls('clipboard_record_use')).toHaveLength(0);
     expect(document.querySelector('.record-feedback')).toBeNull();
@@ -729,18 +736,27 @@ describe('clipboard text processing', () => {
       return original(name, args);
     });
     await mount('clipboard');
-    const button = await within(row('first') ?? document.body).findByRole('button', { name: label });
-    await act(async () => fireEvent.click(button));
+    await waitFor(() => expect(row('first')).toBeTruthy());
+    const triggerTranslate = async () => {
+      if (kind === 'text') {
+        const button = within(row('first')).getByRole('button', { name: label });
+        await act(async () => fireEvent.click(button));
+        expect((button as HTMLButtonElement).disabled).toBe(false);
+      } else {
+        fireEvent.contextMenu(row('first'));
+        await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: label })));
+      }
+    };
+    await triggerTranslate();
     expect(document.querySelector('.record-feedback')).toBeNull();
-    expect((button as HTMLButtonElement).disabled).toBe(false);
     fail = false;
-    await act(async () => fireEvent.click(button));
+    await triggerTranslate();
     expect(document.querySelector('.record-feedback')).toBeNull();
     expect(calls('clipboard_record_process')).toHaveLength(2);
   });
 
   it('releases processing controls after another allowed clipboard operation while Translate is pending', async () => {
-    records = [{ ...records[0], kind: 'image', isFavorite: true }];
+    records = [{ ...records[0], isFavorite: true }];
     let finish: () => void = () => {};
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -784,8 +800,9 @@ describe('clipboard text processing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'image' } });
     await waitFor(() => expect(calls('clipboard_query').at(-1)?.[1]).toMatchObject({ query: 'image', kind: 'image' }));
-    const translateButton = within(row('picture')).getByRole('button', { name: 'Translate' });
-    fireEvent.click(translateButton);
+    expect(within(row('picture')).queryByRole('button', { name: 'Translate' })).toBeNull();
+    fireEvent.contextMenu(row('picture'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Translate' }));
     await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'picture', action: 'translate' }));
     expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('image');
     expect(screen.getByRole('button', { name: 'Image clipboard records' }).getAttribute('aria-pressed')).toBe('true');
@@ -793,8 +810,6 @@ describe('clipboard text processing', () => {
     // List row never holds sustained pressed highlight or pins its action bar open.
     await windowState({ clipboardDetailVisible: true, clipboardDetailTranslate: true, clipboardDetailId: 'picture' });
     expect(row('picture').dataset.translating).toBeUndefined();
-    expect(translateButton.getAttribute('aria-pressed')).toBeNull();
-    expect(translateButton.classList.contains('record-active')).toBe(false);
 
     // First Escape from clipboard list exits Translate detail mode without hiding clipboard; second Escape hides clipboard.
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
@@ -835,7 +850,8 @@ describe('database clipboard history', () => {
   it('dispatches available image translation from the menu through the same record actions', async () => {
     records = [{ ...records[0], kind: 'image' }];
     await mount('clipboard');
-    await waitFor(() => expect(within(row('first')).getByRole('button', { name: 'Translate' })).toBeTruthy());
+    await waitFor(() => expect(row('first')).toBeTruthy());
+    expect(within(row('first')).queryByRole('button', { name: 'Translate' })).toBeNull();
     fireEvent.contextMenu(row('first'));
     expect(screen.queryByRole('menuitem', { name: 'Extract Text' })).toBeNull();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Translate' }));

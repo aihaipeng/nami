@@ -195,9 +195,6 @@ export function ClipboardDetailTranslate({
     : currentTab === 'secondary'
       ? secondaryLabel
       : primaryLabel;
-  const sourceTabTooltip = sourceDisplayLabel;
-  const primaryTabTooltip = primaryLabel;
-  const secondaryTabTooltip = secondaryLabel;
   const canCopy = native && Boolean(displayedText.trim()) && capabilities.clipboardWrite;
   const canPaste = native && Boolean(displayedText.trim()) && capabilities.autoPaste && capabilities.clipboardWrite;
   const contentActionsReady = !translating && !retrying && !busy && !notice && (
@@ -277,9 +274,9 @@ export function ClipboardDetailTranslate({
     <ActivityBeam label={t('working')} active={active && (translating || busy)} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       <div key={recordId ?? ''} className="clipboard-detail-mode clipboard-translate-tabs" role="group" aria-label={t('translateViewTabs')} data-tauri-drag-region="false">
-        <button key="primary" type="button" data-tab="primary" aria-pressed={currentTab === 'primary'} data-tooltip={primaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
-        <button key="secondary" type="button" data-tab="secondary" aria-pressed={currentTab === 'secondary'} data-tooltip={secondaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>
-        <button key="source" type="button" data-tab="source" aria-pressed={currentTab === 'source'} data-tooltip={sourceTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
+        <button key="primary" type="button" data-tab="primary" aria-pressed={currentTab === 'primary'} aria-description={primaryLabel} onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
+        <button key="secondary" type="button" data-tab="secondary" aria-pressed={currentTab === 'secondary'} aria-description={secondaryLabel} onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>
+        <button key="source" type="button" data-tab="source" aria-pressed={currentTab === 'source'} aria-description={sourceDisplayLabel} onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
       </div>
       <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
         <AnimatePresence key={recordId ?? ''} initial={false}>
