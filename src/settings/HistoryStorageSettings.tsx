@@ -100,6 +100,7 @@ export function HistoryStorageSettings({
   const locationBusy = taskState.locationBusy;
   const locationFeedback = taskState.locationFeedback;
   const busy = taskState.cleanupBusy !== null;
+  const feedback = taskState.cleanupFeedback;
   const [storage, setStorage] = useState<Storage>();
   const [storageError, setStorageError] = useState(false);
   const [location, setLocation] = useState<StorageLocationInfo>();
@@ -112,7 +113,6 @@ export function HistoryStorageSettings({
   const [draftRevision, setDraftRevision] = useState(0);
   const [cleanup, setCleanup] = useState<(Preview & { policy: Policy | null })>();
   const [mask, setMask] = useState(0);
-  const [feedback, setFeedback] = useState<{ message: MessageKey; error?: boolean }>();
   const pending = useRef(false);
   const mounted = useRef(false);
   const toastSequence = useRef(0);
@@ -254,14 +254,12 @@ export function HistoryStorageSettings({
     if (pending.current || storageTasks.getSnapshot().cleanupBusy !== null) return;
     pending.current = true;
     storageTasks.setCleanupBusy(kind);
-    if (mounted.current) setFeedback(undefined);
+    storageTasks.setCleanupFeedback(undefined);
     try { await action(); }
     catch (error) {
       const stale = errorCode(error) === 'clipboard_cleanup_changed';
-      if (mounted.current) {
-        setFeedback({ message: stale ? 'clipboardCleanupChanged' : 'clipboardCleanupFailed', error: true });
-        if (stale) reload();
-      }
+      storageTasks.setCleanupFeedback({ message: stale ? 'clipboardCleanupChanged' : 'clipboardCleanupFailed', error: true });
+      if (mounted.current && stale) reload();
     } finally {
       pending.current = false;
       storageTasks.setCleanupBusy(null);
@@ -270,6 +268,9 @@ export function HistoryStorageSettings({
 
   async function apply({ policy, token }: Preview & { policy: Policy | null }, selected?: number) {
     const result = await invoke<CleanupApplyResult>('records_cleanup_apply', { policy, token, ...(selected === undefined ? {} : { categories: selected }) });
+    if (result.mediaCleanupFailed) {
+      storageTasks.setCleanupFeedback({ message: 'clipboardCleanupMediaFailed', error: true });
+    }
     if (!mounted.current) return;
     if (policy) {
       setStorage((previous) => previous && {
@@ -289,7 +290,6 @@ export function HistoryStorageSettings({
           .replace('{size}', reclaimed),
       );
     }
-    if (result.mediaCleanupFailed) setFeedback({ message: 'clipboardCleanupMediaFailed', error: true });
     reload();
   }
 
@@ -308,7 +308,7 @@ export function HistoryStorageSettings({
     if (!available || cleanup) return Promise.resolve('ok');
     if (pending.current || storageTasks.getSnapshot().cleanupBusy !== null) return inFlightPolicy.current ?? Promise.resolve('ok');
     let outcome: 'ok' | 'blocked' = 'ok';
-    const task = perform('preview', async () => {
+    const task = perform(policy ? 'preview-policy' : 'preview-manual', async () => {
       const result = await invoke<Preview>('records_cleanup_preview', { policy });
       const candidate = { ...result, policy };
       if (policy && !candidate.count) {

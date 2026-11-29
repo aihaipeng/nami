@@ -1912,5 +1912,65 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     await screen.findByRole('heading', { level: 1, name: 'General' });
     expect(calls('translation_preferences_set')).toHaveLength(savesBeforeSwitch);
+
+    // S7/S9: Proxy async save completion preserves a newer in-progress draft edited while saving.
+    let resolveProxySave!: () => void;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_preferences_set') {
+        return new Promise<void>((resolve) => {
+          resolveProxySave = () => {
+            void baseInvoke(name, args);
+            resolve();
+          };
+        });
+      }
+      return baseInvoke(name, args);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
+    const proxyInput2 = await screen.findByRole<HTMLInputElement>('textbox', { name: 'HTTP Proxy URL' });
+    fireEvent.change(proxyInput2, { target: { value: 'http://127.0.0.1:7777' } });
+    fireEvent.submit(proxyInput2.closest('form')!);
+    await waitFor(() => expect(calls('translation_preferences_set')).toHaveLength(savesBeforeSwitch + 1));
+    fireEvent.change(proxyInput2, { target: { value: 'http://127.0.0.1:9999' } });
+    await act(async () => { resolveProxySave(); });
+    expect(proxyInput2.value).toBe('http://127.0.0.1:9999');
+  });
+
+  it('blocks closing during manual cleanup preview on Storage tab and preserves cleanup error feedback across tab switches (S5)', async () => {
+    await openStorageSettings();
+    let resolvePreview!: (value: unknown) => void;
+    let rejectApply!: (reason: unknown) => void;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'records_cleanup_preview') {
+        return new Promise((resolve) => { resolvePreview = resolve; });
+      }
+      if (name === 'records_cleanup_apply') {
+        return new Promise((_, reject) => { rejectApply = reject; });
+      }
+      return baseInvoke(name, args);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
+    await waitFor(() => expect(calls('records_cleanup_preview')).toHaveLength(1));
+
+    // Manual cleanup preview while still on Storage tab must block window close instead of destroying mid-flight.
+    await emit('settings_before_close', undefined);
+    await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: false }));
+
+    await act(async () => {
+      resolvePreview({ count: 3, token: 'a'.repeat(64), categories: [3, 0, 0] });
+    });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^Ordinary/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Clean Up' }));
+    await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
+
+    // Switch to General while cleanup apply fails, then return to Storage -> failure alert must still be visible.
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
+    await act(async () => { rejectApply('clipboard_cleanup_failed'); });
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    expect(await screen.findByRole('alert')).toBeTruthy();
   });
 });

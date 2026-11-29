@@ -169,7 +169,7 @@
   .history-trigger, .history-trigger:hover, .history-trigger:active, .history-trigger[aria-pressed=true] { background: transparent; }
   .source-input { flex: 1; height: 32px; min-height: 32px; padding: 3px 8px; margin-left: 6px; margin-right: 2px; border: 0; border-radius: 0; background: transparent; font-size: 18px; line-height: 26px; resize: none; overflow-x: auto; overflow-y: hidden; white-space: pre; scrollbar-width: none; user-select: text; -webkit-user-select: text; -webkit-mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); }
   .source-input::-webkit-scrollbar { display: none; }
-  .source-bar > .language-picker { flex-shrink: 0; max-width: 360px; }
+  .source-bar > .language-picker { flex-shrink: 0; max-width: 200px; }
   /* Viewport anchors avoid parent reflow moving right-edge controls during native left resize. */
   html[data-native-history=true] .source-bar > .language-picker { position: fixed; top: 8px; right: 24px; }
   .language-picker { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; max-width: 200px; height: 32px; padding: 0 12px; font-size: 13px; font-weight: 400; border-radius: 16px; white-space: nowrap; }

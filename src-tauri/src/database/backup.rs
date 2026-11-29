@@ -479,7 +479,7 @@ fn load_source_map(conn: &Connection) -> Result<HashMap<i64, String>, String> {
     Ok(map)
 }
 
-fn validate_and_restore_images(backup: &Connection, image_root: &Path) -> Result<usize, String> {
+fn validate_backup_images(backup: &Connection) -> Result<(), String> {
     let mut stmt = backup
         .prepare("SELECT image_path, sha256, data FROM _nami_backup_images")
         .map_err(backup_error)?;
@@ -492,7 +492,6 @@ fn validate_and_restore_images(backup: &Connection, image_root: &Path) -> Result
             ))
         })
         .map_err(backup_error)?;
-    let mut restored = 0usize;
     for row in rows {
         let (image_path, sha256, data) = row.map_err(backup_error)?;
         if data.len() > clipboard::MAX_IMAGE_BYTES {
@@ -500,27 +499,98 @@ fn validate_and_restore_images(backup: &Connection, image_root: &Path) -> Result
         }
         let extension =
             clipboard::image_extension_from_path(&image_path).ok_or("backup_invalid")?;
-        if clipboard::fingerprint("image", &data) != sha256 {
+        if clipboard::detect_raster_image_extension(&data) != Some(extension) {
             return Err("backup_invalid".into());
         }
-        let (stored_path, created) =
-            clipboard::store_image_with_status(image_root, &data, extension)
-                .map_err(|_| "backup_invalid")?;
-        if stored_path != image_path {
+        let hash = clipboard::fingerprint("image", &data);
+        if hash != sha256 {
             return Err("backup_invalid".into());
         }
-        if created {
-            restored += 1;
+        let expected_path = format!("origin/{}/{}.{}", &hash[..2], hash, extension);
+        if expected_path != image_path {
+            return Err("backup_invalid".into());
         }
     }
-    Ok(restored)
+    Ok(())
+}
+
+fn restore_backup_images(backup: &Connection, image_root: &Path) -> Result<Vec<String>, String> {
+    let mut stmt = backup
+        .prepare("SELECT image_path, sha256, data FROM _nami_backup_images")
+        .map_err(backup_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })
+        .map_err(backup_error)?;
+    let mut created_paths = Vec::new();
+    let result = (|| -> Result<(), String> {
+        for row in rows {
+            let (image_path, sha256, data) = row.map_err(backup_error)?;
+            if data.len() > clipboard::MAX_IMAGE_BYTES {
+                return Err("backup_invalid".into());
+            }
+            let extension =
+                clipboard::image_extension_from_path(&image_path).ok_or("backup_invalid")?;
+            if clipboard::fingerprint("image", &data) != sha256 {
+                return Err("backup_invalid".into());
+            }
+            let (stored_path, created) =
+                clipboard::store_image_with_status(image_root, &data, extension)
+                    .map_err(|_| "backup_invalid")?;
+            if created {
+                created_paths.push(stored_path.clone());
+            }
+            if stored_path != image_path {
+                return Err("backup_invalid".into());
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for relative in &created_paths {
+            let _ = clipboard::remove_image(image_root, relative);
+        }
+        return Err(error);
+    }
+    Ok(created_paths)
 }
 
 pub struct PreparedBackupImport {
     _temp_file: Option<TempFileGuard>,
     backup: Connection,
-    restored_images: usize,
     source_map: HashMap<i64, String>,
+    restored_images: usize,
+    created_images: Vec<String>,
+    restored_root: Option<PathBuf>,
+}
+
+impl PreparedBackupImport {
+    pub fn restore_images(&mut self, image_root: &Path) -> Result<usize, String> {
+        let created = restore_backup_images(&self.backup, image_root)?;
+        self.restored_images = created.len();
+        self.created_images = created;
+        self.restored_root = Some(image_root.to_path_buf());
+        Ok(self.restored_images)
+    }
+
+    fn rollback_created_images(&mut self) {
+        if let Some(root) = self.restored_root.as_deref() {
+            for relative in self.created_images.drain(..) {
+                let _ = clipboard::remove_image(root, &relative);
+            }
+        }
+    }
+}
+
+impl Drop for PreparedBackupImport {
+    fn drop(&mut self) {
+        self.rollback_created_images();
+    }
 }
 
 pub fn finalize_backup_snapshot(
@@ -622,7 +692,6 @@ pub fn finalize_backup_snapshot(
 
 pub fn prepare_backup_import(
     backup_path: &Path,
-    image_root: &Path,
     password: Option<&str>,
 ) -> Result<PreparedBackupImport, String> {
     let temp_file = if is_encrypted_backup(backup_path)? {
@@ -642,13 +711,15 @@ pub fn prepare_backup_import(
         .as_ref()
         .map_or(backup_path, |guard| guard.0.as_path());
     let (backup, _) = open_validated_backup(effective_path)?;
-    let restored_images = validate_and_restore_images(&backup, image_root)?;
+    validate_backup_images(&backup)?;
     let source_map = load_source_map(&backup)?;
     Ok(PreparedBackupImport {
         _temp_file: temp_file,
         backup,
-        restored_images,
         source_map,
+        restored_images: 0,
+        created_images: Vec::new(),
+        restored_root: None,
     })
 }
 
@@ -680,7 +751,8 @@ impl HistoryDatabase {
         mode: BackupImportMode,
         password: Option<&str>,
     ) -> Result<BackupImportReport, String> {
-        let prepared = prepare_backup_import(backup_path, image_root, password)?;
+        let mut prepared = prepare_backup_import(backup_path, password)?;
+        prepared.restore_images(image_root)?;
         self.commit_prepared_backup_import(prepared, mode)
     }
 
@@ -690,21 +762,19 @@ impl HistoryDatabase {
         image_root: &Path,
         mode: BackupImportMode,
     ) -> Result<BackupImportReport, String> {
-        let prepared = prepare_backup_import(backup_path, image_root, None)?;
+        let mut prepared = prepare_backup_import(backup_path, None)?;
+        prepared.restore_images(image_root)?;
         self.commit_prepared_backup_import(prepared, mode)
     }
 
     pub fn commit_prepared_backup_import(
         &mut self,
-        prepared: PreparedBackupImport,
+        mut prepared: PreparedBackupImport,
         mode: BackupImportMode,
     ) -> Result<BackupImportReport, String> {
-        let PreparedBackupImport {
-            _temp_file,
-            backup,
-            restored_images,
-            source_map,
-        } = prepared;
+        let backup = &prepared.backup;
+        let source_map = &prepared.source_map;
+        let restored_images = prepared.restored_images;
         let old_images = if mode == BackupImportMode::Replace {
             collect_referenced_images(&self.connection)?
         } else {
@@ -727,7 +797,7 @@ impl HistoryDatabase {
 
         let mut imported_clipboard = 0usize;
         let has_dir_paths =
-            super::clipboard::has_column(&backup, "clipboard_contents", "directory_paths")?;
+            super::clipboard::has_column(backup, "clipboard_contents", "directory_paths")?;
         let dir_paths_col = if has_dir_paths {
             "c.directory_paths"
         } else {
@@ -936,7 +1006,7 @@ impl HistoryDatabase {
         }
 
         if mode == BackupImportMode::Replace
-            && super::clipboard::has_column(&backup, "clipboard_records", "pin_paste_key")?
+            && super::clipboard::has_column(backup, "clipboard_records", "pin_paste_key")?
         {
             let mut stmt = backup
                 .prepare(
@@ -968,6 +1038,7 @@ impl HistoryDatabase {
         super::clipboard::sync_pin_paste_keys(&tx)?;
 
         tx.commit().map_err(storage_error)?;
+        prepared.created_images.clear();
 
         let clipboard_total: i64 = self
             .connection
@@ -1415,8 +1486,17 @@ mod tests {
         let encrypted_path = root.join("encrypted.namibak");
         encrypt_backup_file(&snapshot_path, &encrypted_path, "s4-offlock-pass").unwrap();
 
-        let prepared =
-            prepare_backup_import(&encrypted_path, &dst_images, Some("s4-offlock-pass")).unwrap();
+        // Prepare validates decryption, quick_check, and SHA-256 without writing to dst_images yet.
+        let mut aborted = prepare_backup_import(&encrypted_path, Some("s4-offlock-pass")).unwrap();
+        assert!(!dst_images.join(&rel_img).exists());
+        assert_eq!(aborted.restore_images(&dst_images).unwrap(), 1);
+        assert!(dst_images.join(&rel_img).exists());
+        // Dropping an uncommitted prepared import rolls back newly created image files.
+        drop(aborted);
+        assert!(!dst_images.join(&rel_img).exists());
+
+        let mut prepared = prepare_backup_import(&encrypted_path, Some("s4-offlock-pass")).unwrap();
+        assert_eq!(prepared.restore_images(&dst_images).unwrap(), 1);
         assert_eq!(prepared.restored_images, 1);
 
         let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();

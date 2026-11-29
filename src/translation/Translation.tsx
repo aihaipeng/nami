@@ -150,9 +150,10 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   }, [snapshot.translationEngine]);
 
   useEffect(() => {
-    if (!standaloneVisible) return;
-    void command('translation_columns_set', { secondaryEnabled: secondary !== 'none' });
-  }, [secondary, standaloneVisible, command]);
+    const wantSecondary = secondary !== 'none';
+    if (!standaloneVisible || state.secondaryEnabled === wantSecondary) return;
+    void command('translation_columns_set', { secondaryEnabled: wantSecondary });
+  }, [secondary, standaloneVisible, state.secondaryEnabled, command]);
 
   const wasStandaloneVisible = useRef(standaloneVisible);
   useEffect(() => {
@@ -203,8 +204,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const picker = bar?.querySelector<HTMLElement>('.language-picker');
     if (!capabilities.nativeHistory || !standaloneVisible || !bar || !picker) return;
     const measure = () => {
-      bar.style.paddingRight = `${picker.offsetWidth + 24}px`;
-      if (picker.offsetWidth > 0) setSourceWidth(Math.min(360, Math.max(32, picker.offsetWidth)));
+      const clamped = picker.offsetWidth > 0 ? Math.min(200, Math.max(32, picker.offsetWidth)) : 0;
+      bar.style.paddingRight = `${clamped + 24}px`;
+      if (clamped > 0) setSourceWidth(clamped);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(picker);
@@ -443,8 +445,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       event.preventDefault(); setPopup(null); input.current?.focus({ preventScroll: true });
     } else if (matchesBinding(shortcutBinding('focusSearch'), event)) {
       event.preventDefault(); if (!event.repeat) focusInput();
-    } else if (matchesBinding({ code: 'KeyK', modifiers: [capabilities.primaryModifier] }, event)) {
-      event.preventDefault(); if (!event.repeat) clearDraft();
     } else if (matchesBinding(shortcutBinding('translate'), event)) {
       event.preventDefault();
       if (!event.repeat) submit();
@@ -454,6 +454,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       event.preventDefault(); copyTranslation(1);
     } else if (matchesBinding(shortcutBinding('pin'), event)) {
       event.preventDefault(); if (!event.repeat) togglePin();
+    } else if (matchesBinding({ code: 'KeyK', modifiers: [capabilities.primaryModifier] }, event)) {
+      event.preventDefault(); if (!event.repeat) clearDraft();
     } else if (event.key === 'Escape' || matchesBinding({ code: 'KeyW', modifiers: [capabilities.primaryModifier] }, event)) {
       event.preventDefault(); setPopup(null); void command('window_hide', { region: 'translation' });
     } else if (event.target === input.current && event.key === 'Enter' && !primaryPressed(event)) {
