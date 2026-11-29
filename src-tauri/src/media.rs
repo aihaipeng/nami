@@ -29,6 +29,7 @@ pub(crate) fn media_url(path: &str) -> String {
 }
 
 pub(crate) fn rewrite_page_source_icons(page: &mut ClipboardPage) {
+    let dynamic_bundle_icons = platform::capabilities().native_history;
     for (id, value) in &mut page.sources {
         let Some(object) = value.as_object_mut() else {
             continue;
@@ -37,7 +38,12 @@ pub(crate) fn rewrite_page_source_icons(page: &mut ClipboardPage) {
             .get("iconDataUrl")
             .and_then(|value| value.as_str())
             .is_some_and(|url| url.starts_with("data:image/png;base64,"));
-        if has_inline_png {
+        let has_bundle_id = dynamic_bundle_icons
+            && object
+                .get("bundleId")
+                .and_then(|value| value.as_str())
+                .is_some_and(|bundle| !bundle.trim().is_empty() && bundle != "dev.local.nami");
+        if has_inline_png || has_bundle_id {
             object.insert(
                 "iconDataUrl".into(),
                 serde_json::Value::String(media_url(&format!("/icon/{id}"))),
@@ -379,6 +385,75 @@ enum PreviewSource {
     LocalFile { path: PathBuf },
 }
 
+async fn resolve_preview_source(
+    app: &AppHandle,
+    record_id: String,
+) -> Result<PreviewSource, String> {
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let (record, representation) = clipboard_runtime::database(app, move |database| {
+        let record = database.clipboard_record(&record_id)?;
+        let representation = if record.kind != "text" {
+            database.clipboard_file_representation(&record_id)?
+        } else {
+            None
+        };
+        Ok((record, representation))
+    })
+    .await?;
+    match record.kind.as_str() {
+        "image" => {
+            let relative = representation
+                .map(|item| item.image_path)
+                .or(record.image_path)
+                .ok_or("storage_corrupt")?;
+            Ok(PreviewSource::StoredImage { relative })
+        }
+        "files" => {
+            let paths: Vec<String> = match representation {
+                Some(item) => item.paths,
+                None => serde_json::from_str(&record.text).map_err(|_| "storage_corrupt")?,
+            };
+            if paths.len() != 1 {
+                return Err("invalid_argument".into());
+            }
+            let path = PathBuf::from(&paths[0]);
+            if !path.is_absolute() || paths[0].contains('\0') {
+                return Err("storage_corrupt".into());
+            }
+            Ok(PreviewSource::LocalFile { path })
+        }
+        _ => Err("invalid_argument".into()),
+    }
+}
+
+pub(crate) async fn load_enlarged_image(
+    app: &AppHandle,
+    record_id: String,
+    max_pixels: u32,
+) -> Result<platform::DecodedEnlargedImage, String> {
+    let root = clipboard_runtime::image_root(app)?;
+    let source = resolve_preview_source(app, record_id).await?;
+    tauri::async_runtime::spawn_blocking(move || match source {
+        PreviewSource::StoredImage { relative } => {
+            let path = nami::clipboard::verified_image_path(&root, &relative)?;
+            platform::clipboard_image_enlarge_from_path(&path, max_pixels).map_err(str::to_owned)
+        }
+        PreviewSource::LocalFile { path } => {
+            let metadata = std::fs::metadata(&path).map_err(|_| "clipboard_file_missing")?;
+            if !metadata.is_file() {
+                return Err("invalid_argument".into());
+            }
+            if metadata.len() > MAX_IMAGE_BYTES as u64 {
+                return Err("clipboard_image_limit".into());
+            }
+            platform::clipboard_image_enlarge_from_path(&path, max_pixels).map_err(str::to_owned)
+        }
+    })
+    .await
+    .map_err(|_| "storage_worker")?
+}
+
 pub(crate) async fn load_image_preview(
     app: &AppHandle,
     record_id: String,
@@ -392,44 +467,7 @@ pub(crate) async fn load_image_preview(
     }
     let root = clipboard_runtime::image_root(app)?;
     let cache_dir = thumb_cache_dir(app);
-    let source = {
-        let state = app.state::<AppState>();
-        let _write = state.clipboard_writes.lock().await;
-        let (record, representation) = clipboard_runtime::database(app, move |database| {
-            let record = database.clipboard_record(&record_id)?;
-            let representation = if record.kind != "text" {
-                database.clipboard_file_representation(&record_id)?
-            } else {
-                None
-            };
-            Ok((record, representation))
-        })
-        .await?;
-        match record.kind.as_str() {
-            "image" => {
-                let relative = representation
-                    .map(|item| item.image_path)
-                    .or(record.image_path)
-                    .ok_or("storage_corrupt")?;
-                PreviewSource::StoredImage { relative }
-            }
-            "files" => {
-                let paths: Vec<String> = match representation {
-                    Some(item) => item.paths,
-                    None => serde_json::from_str(&record.text).map_err(|_| "storage_corrupt")?,
-                };
-                if paths.len() != 1 {
-                    return Err("invalid_argument".into());
-                }
-                let path = PathBuf::from(&paths[0]);
-                if !path.is_absolute() || paths[0].contains('\0') {
-                    return Err("storage_corrupt".into());
-                }
-                PreviewSource::LocalFile { path }
-            }
-            _ => return Err("invalid_argument".into()),
-        }
-    };
+    let source = resolve_preview_source(app, record_id).await?;
     tauri::async_runtime::spawn_blocking(move || {
         load_preview_with_cache(&root, cache_dir.as_deref(), source, max_pixels, max_height)
     })
@@ -572,8 +610,8 @@ fn load_preview_with_renderer(
     }
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+pub(crate) fn decode_base64_bounded(input: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() / 4 * 3).min(max_bytes));
     let mut buf = 0u32;
     let mut bits = 0u8;
     let mut padding = 0u8;
@@ -604,7 +642,7 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
         if bits >= 8 {
             bits -= 8;
             out.push(((buf >> bits) & 0xff) as u8);
-            if out.len() > MAX_ICON_BYTES {
+            if out.len() > max_bytes {
                 return None;
             }
         }
@@ -613,6 +651,10 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(out)
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    decode_base64_bounded(input, MAX_ICON_BYTES)
 }
 
 fn decode_png_data_url(url: &str) -> Option<Vec<u8>> {
@@ -634,11 +676,24 @@ pub(crate) async fn load_source_icon(
     .await?
     .ok_or("not_found")?;
     let value: serde_json::Value = serde_json::from_str(&payload).map_err(|_| "storage_corrupt")?;
-    let url = value
+    if let Some(png) = value
         .get("iconDataUrl")
         .and_then(|value| value.as_str())
+        .and_then(decode_png_data_url)
+    {
+        return Ok(png);
+    }
+    let bundle_id = value
+        .get("bundleId")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != "dev.local.nami")
+        .map(str::to_owned)
         .ok_or("not_found")?;
-    decode_png_data_url(url).ok_or_else(|| "not_found".into())
+    tauri::async_runtime::spawn_blocking(move || platform::application_icon_png(&bundle_id))
+        .await
+        .map_err(|_| "storage_worker".to_owned())?
+        .ok_or_else(|| "not_found".into())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -904,6 +959,10 @@ mod tests {
             serde_json::json!({ "name": "Finder", "iconDataUrl": valid_data_url }),
         );
         sources.insert(8, serde_json::json!({ "name": "Nami" }));
+        sources.insert(
+            9,
+            serde_json::json!({ "bundleId": "com.apple.Safari", "name": "Safari", "iconDataUrl": null }),
+        );
         let mut page = ClipboardPage {
             records: Vec::new(),
             sources,
@@ -918,6 +977,14 @@ mod tests {
             Some(media_url("/icon/7").as_str())
         );
         assert!(page.sources[&8].get("iconDataUrl").is_none());
+        if platform::capabilities().native_history {
+            assert_eq!(
+                page.sources[&9]["iconDataUrl"].as_str(),
+                Some(media_url("/icon/9").as_str())
+            );
+        } else {
+            assert!(page.sources[&9]["iconDataUrl"].is_null());
+        }
     }
 
     #[test]

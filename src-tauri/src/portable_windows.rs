@@ -246,9 +246,13 @@ pub fn update_translation_level(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Result<(), String> {
-    {
+    let changed = {
         let state = app.state::<AppState>();
         let mut regions = state.windows.lock().unwrap();
+        let before = (
+            regions.clipboard_detail_visible,
+            regions.clipboard_detail_id.clone(),
+        );
         if let Some(record_id) = record_id {
             if !regions.clipboard_visible
                 || regions.records_editor_open
@@ -260,6 +264,17 @@ pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Resu
         } else {
             regions.toggle_clipboard_details();
         }
+        before
+            != (
+                regions.clipboard_detail_visible,
+                regions.clipboard_detail_id.clone(),
+            )
+    };
+    if changed {
+        app.state::<AppState>()
+            .enlarged_preview_operation
+            .fetch_add(1, Ordering::SeqCst);
+        let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
     }
     apply_translation(app)
 }
@@ -360,6 +375,19 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     emit_state(app)
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardFocusPane {
+    List,
+    DetailPane,
+}
+
+#[allow(dead_code)]
+pub fn clipboard_workspace_focus(_app: &AppHandle) -> Option<ClipboardFocusPane> {
+    None
+}
+
+#[allow(dead_code)]
 pub fn clipboard_has_focus(_app: &AppHandle) -> bool {
     false
 }

@@ -33,6 +33,44 @@ pub enum DragItem {
     },
 }
 
+#[cfg_attr(
+    any(not(target_os = "macos"), feature = "portable-ui"),
+    allow(dead_code)
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnlargedPreviewBackdrop {
+    White,
+    AdaptiveNeutral,
+    Checkerboard,
+}
+
+#[cfg_attr(
+    any(not(target_os = "macos"), feature = "portable-ui"),
+    allow(dead_code)
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnlargedPreviewScaling {
+    Nearest,
+    Smooth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnlargedImageOptions {
+    pub natural_width: f64,
+    pub natural_height: f64,
+    pub vector: bool,
+    pub backdrop: EnlargedPreviewBackdrop,
+    pub scaling: EnlargedPreviewScaling,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedEnlargedImage {
+    pub png_bytes: Vec<u8>,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub has_transparency: bool,
+}
+
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod clipboard;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
