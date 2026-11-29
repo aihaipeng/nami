@@ -2203,6 +2203,52 @@ impl HistoryDatabase {
             .map_err(storage_error)?;
         Ok(())
     }
+
+    pub fn preferences_set_batch(&mut self, entries: &[(&str, String)]) -> Result<(), String> {
+        let tx = self.connection.transaction().map_err(storage_error)?;
+        {
+            const KEYS: &[&str] = &[
+                "ui_locale",
+                "window_position_mode",
+                "clipboard_recording_types",
+                "clipboard_shortcut",
+                "clipboard_shortcut_enabled",
+                "clipboard_record_shortcuts",
+                "clipboard_excluded_apps",
+                "clipboard_ignored_pasteboard_types",
+                "clipboard_ignored_regexps",
+                "clipboard_ignore_secrets",
+                "clipboard_activation",
+                "clipboard_paste_as_plain_text",
+                "clipboard_hover_preview_enabled",
+                "clipboard_hover_preview_delay_ms",
+                "clipboard_search_options",
+                "records_open_focus",
+                "clipboard_preview_lines",
+                "translation_preview_lines",
+                "translation_engine",
+                "translation_source",
+                "translation_primary",
+                "translation_secondary",
+                "translation_proxy_url",
+                "translation_proxy_enabled",
+                "translation_selection_enabled",
+                "translation_shortcuts",
+                "translation_disabled_shortcuts",
+            ];
+            let mut stmt = tx
+                .prepare("INSERT INTO preferences(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2")
+                .map_err(storage_error)?;
+            for (key, value) in entries {
+                if !KEYS.contains(key) {
+                    return Err("invalid_argument".into());
+                }
+                stmt.execute(params![key, value]).map_err(storage_error)?;
+            }
+        }
+        tx.commit().map_err(storage_error)?;
+        Ok(())
+    }
 }
 
 pub(super) fn ensure_translation_preferences(

@@ -89,6 +89,12 @@ mod image_metadata;
 pub use image_metadata::image_dimensions_from_path;
 pub use image_metadata::{image_dimensions, image_dimensions_from_file};
 mod ocr;
+#[cfg(all(
+    feature = "ui-tests",
+    target_os = "macos",
+    not(feature = "portable-ui")
+))]
+pub use ocr::synthetic_qr_png;
 pub use ocr::{
     detect_image_qr_codes, maybe_run_vision_worker, recognize_image_text, shutdown_vision_worker,
 };
