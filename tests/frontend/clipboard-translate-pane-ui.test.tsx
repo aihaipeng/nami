@@ -307,9 +307,11 @@ describe('clipboard detail translate view', () => {
     await mount('translation');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
-    // Enter normal detail, switch to Text tab, then click Translate.
+    // Enter normal detail: Image tab hides Translate, switching to Text tab reveals Translate.
     fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
     await waitFor(() => expect(detailPane().querySelector('.clipboard-image-preview')).not.toBeNull());
+    expect(within(listRow('first')).queryByRole('button', { name: 'Translate' })).toBeNull();
+    expect(within(detailPane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     fireEvent.click(detailPane().querySelector<HTMLButtonElement>('.clipboard-detail-mode [data-tab="text"]')!);
     await waitFor(() => expect(within(detailPane()).getByText('Recognized banner text')).toBeTruthy());
 
@@ -327,11 +329,11 @@ describe('clipboard detail translate view', () => {
     fireEvent.click(tabs[2]);
     await waitFor(() => expect(within(translateView()).getByText('Recognized banner text')).toBeTruthy());
 
-    // Clicking Back exits translate view and restores the default Image preview tab (not stuck on Text).
+    // Clicking Back exits translate view and returns to the Text tab we entered from.
     fireEvent.click(within(translateView()).getByRole('button', { name: 'Back' }));
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
-    expect(detailPane().querySelector('.clipboard-image-preview')).not.toBeNull();
-    expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="image"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(within(detailPane()).getByText('Recognized banner text')).toBeTruthy();
+    expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="text"]')?.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('shows Primary/Secondary/Original tabs, exact 6-button single-row toolbar, targeted language switching, and read-only source', async () => {
@@ -351,7 +353,7 @@ describe('clipboard detail translate view', () => {
     expect(within(metadata).getByText('23')).toBeTruthy();
     expect(within(metadata).getByText('English')).toBeTruthy();
 
-    // Top tabs show Primary/Secondary/Original in order with Primary active by default and language in tooltip
+    // Top tabs show Primary/Secondary/Original in order with Primary active by default and no hover tooltip bubble
     const tabs = within(translateView()).getByRole('group', { name: 'Translation view' });
     expect(within(tabs).getAllByRole('button').map((button) => button.dataset.tab)).toEqual(['primary', 'secondary', 'source']);
     expect(within(tabs).getAllByRole('button').map((button) => button.textContent)).toEqual(['Primary', 'Secondary', 'Original']);
@@ -359,12 +361,15 @@ describe('clipboard detail translate view', () => {
     const primaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
     expect(sourceTab().textContent).toBe('Original');
-    expect(sourceTab().dataset.tooltip).toBe('Auto-Detect · English');
+    expect(sourceTab().dataset.tooltip).toBeUndefined();
+    expect(sourceTab().getAttribute('aria-description')).toBe('Auto-Detect · English');
     expect(primaryTab().textContent).toBe('Primary');
-    expect(primaryTab().dataset.tooltip).toBe('English');
+    expect(primaryTab().dataset.tooltip).toBeUndefined();
+    expect(primaryTab().getAttribute('aria-description')).toBe('English');
     expect(primaryTab().getAttribute('aria-pressed')).toBe('true');
     expect(secondaryTab().textContent).toBe('Secondary');
-    expect(secondaryTab().dataset.tooltip).toBe('Chinese (Simplified)');
+    expect(secondaryTab().dataset.tooltip).toBeUndefined();
+    expect(secondaryTab().getAttribute('aria-description')).toBe('Chinese (Simplified)');
 
     // Single-row replacement toolbar has 6 icons once translation finishes: Copy, Paste, Speak, Back, Language, Engine (no Note/Favorite/Pin/Delete)
     const actionItems = Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])'));
@@ -377,7 +382,7 @@ describe('clipboard detail translate view', () => {
     expect(screen.getByRole('dialog', { name: 'Primary language' })).toBeTruthy();
     await user.click(screen.getByRole('option', { name: 'Japanese' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
-    expect(primaryTab().dataset.tooltip).toBe('Japanese');
+    expect(primaryTab().getAttribute('aria-description')).toBe('Japanese');
     expect(within(metadata).getByText('Japanese')).toBeTruthy();
     expect(calls('translation_run')[1][1]).toEqual({
       text: 'Hello world',
@@ -394,7 +399,7 @@ describe('clipboard detail translate view', () => {
     await user.click(within(translateView()).getByRole('button', { name: 'Secondary language: Chinese (Simplified)' }));
     await user.click(screen.getByRole('option', { name: 'French' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
-    expect(secondaryTab().dataset.tooltip).toBe('French');
+    expect(secondaryTab().getAttribute('aria-description')).toBe('French');
     expect(calls('translation_run')[2][1]).toEqual({
       text: 'Hello world',
       source: 'auto',
@@ -419,7 +424,7 @@ describe('clipboard detail translate view', () => {
     await user.click(within(translateView()).getByRole('button', { name: 'Source language: English' }));
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(4));
-    expect(sourceTab().dataset.tooltip).toBe('German');
+    expect(sourceTab().getAttribute('aria-description')).toBe('German');
     expect(within(metadata).getByText('German')).toBeTruthy();
     expect(calls('translation_run')[3][1]).toEqual({
       text: 'Hello world',
@@ -435,8 +440,8 @@ describe('clipboard detail translate view', () => {
     await user.click(screen.getByRole('option', { name: 'Japanese' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(5));
     expect(within(tabs).getAllByRole('button').map((button) => button.dataset.tab)).toEqual(['primary', 'secondary', 'source']);
-    expect(primaryTab().dataset.tooltip).toBe('French');
-    expect(secondaryTab().dataset.tooltip).toBe('Japanese');
+    expect(primaryTab().getAttribute('aria-description')).toBe('French');
+    expect(secondaryTab().getAttribute('aria-description')).toBe('Japanese');
   });
 
   it('supports Copy and Paste buttons in translate view with disabled loading state, silent failure, tab reset, and keeps Return/⌘C/⌘1–2 behavior', async () => {
@@ -688,7 +693,7 @@ describe('clipboard detail translate view', () => {
     expect(appleServiceIcon?.classList.contains('history-symbol')).toBe(true);
     expect(appleServiceIcon?.getAttribute('style')).toContain('url(');
     const appleSecondaryTab = within(translateView()).getByRole('button', { name: 'Secondary' });
-    expect(appleSecondaryTab.dataset.tooltip).toBe('Esperanto (unavailable)');
+    expect(appleSecondaryTab.getAttribute('aria-description')).toBe('Esperanto (unavailable)');
     await user.click(appleSecondaryTab);
     expect(within(translateView()).getByText(/not supported/)).toBeTruthy();
     expect(calls('translation_preferences_set')).toHaveLength(0);
@@ -721,7 +726,7 @@ describe('clipboard detail translate view', () => {
     expect(within(translateView()).queryByText(/not supported/)).toBeNull();
 
     const edgeSecondaryTab = within(translateView()).getByRole('button', { name: 'Secondary' });
-    expect(edgeSecondaryTab.dataset.tooltip).toBe('Esperanto (unavailable)');
+    expect(edgeSecondaryTab.getAttribute('aria-description')).toBe('Esperanto (unavailable)');
     await user.click(edgeSecondaryTab);
     expect(within(translateView()).getByText(/not supported/)).toBeTruthy();
     await user.click(within(translateView()).getByRole('button', { name: /Secondary language:/ }));
@@ -761,14 +766,15 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(translateView()).toBeTruthy());
     const sourceTab = translateView().querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     expect(sourceTab.textContent).toBe('Original');
-    expect(sourceTab.dataset.tooltip).toBe('Auto-Detect');
+    expect(sourceTab.dataset.tooltip).toBeUndefined();
+    expect(sourceTab.getAttribute('aria-description')).toBe('Auto-Detect');
     const before = calls('translation_cancel').length;
     await windowState({ clipboardDetailVisible: false, clipboardDetailTranslate: false, recordsSession: 1 });
     expect(calls('translation_cancel').length).toBeGreaterThan(before);
     expect(calls('translation_cancel').at(-1)?.[1]).toEqual({ scope: 'clipboard' });
   });
 
-  it('shows hover tooltip bubbles on tabs and all toolbar icon buttons in EN and zh-CN and hides them while dropdowns open', async () => {
+  it('shows hover tooltip bubbles only on toolbar icon buttons (not segmented tabs) in EN and zh-CN and hides them while dropdowns open', async () => {
     await mount('translation');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     fireEvent.click(within(listRow('first')).getByRole('button', { name: 'Translate' }));
@@ -776,9 +782,17 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(within(translateView()).getByRole('button', { name: 'Speak primary translation' })).toBeTruthy());
 
     const pane = translateView();
-    const buttons = Array.from(pane.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
-    expect(buttons).toHaveLength(9);
-    for (const button of buttons) {
+    const tabButtons = Array.from(pane.querySelectorAll<HTMLButtonElement>('.clipboard-translate-tabs button'));
+    expect(tabButtons).toHaveLength(3);
+    for (const tabButton of tabButtons) {
+      expect(tabButton.dataset.tooltip).toBeUndefined();
+      expect(tabButton.getAttribute('title')).toBeNull();
+      fireEvent.mouseOver(tabButton);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    }
+    const actionButtons = Array.from(pane.querySelectorAll<HTMLButtonElement>('.history-row-actions button:not(:disabled)'));
+    expect(actionButtons).toHaveLength(6);
+    for (const button of actionButtons) {
       expect(button.dataset.tooltip?.trim()).toBeTruthy();
       expect(button.dataset.tooltip).not.toContain('\n');
       expect(button.getAttribute('title')).toBeNull();
@@ -786,20 +800,14 @@ describe('clipboard detail translate view', () => {
     const sourceTab = pane.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     const primaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
-    fireEvent.mouseOver(sourceTab);
-    expect(screen.getByRole('tooltip').textContent).toBe('Auto-Detect · English');
-    expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
-    expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Auto-Detect · English');
-    fireEvent.mouseOver(primaryTab);
-    expect(screen.getByRole('tooltip').textContent).toBe('English');
-    fireEvent.mouseOver(secondaryTab);
-    expect(screen.getByRole('tooltip').textContent).toBe('Chinese (Simplified)');
 
     const backBtn = within(pane).getByRole('button', { name: 'Back' });
     expect(backBtn.dataset.tooltip).toBe('Back');
     expect(backBtn.querySelector('.lucide-undo-2')).toBeTruthy();
     fireEvent.mouseOver(backBtn);
     expect(screen.getByRole('tooltip').textContent).toBe('Back');
+    expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
+    expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Back');
     const primaryCopyBtn = within(pane).getByRole('button', { name: 'Copy primary translation' });
     const primaryPasteBtn = within(pane).getByRole('button', { name: 'Paste primary translation' });
     const primarySpeakBtn = within(pane).getByRole('button', { name: 'Speak primary translation' });
@@ -834,11 +842,14 @@ describe('clipboard detail translate view', () => {
     expect(within(pane).getByRole('button', { name: '朗读次选译文' }).dataset.tooltip).toBe('朗读次选译文');
     expect(Array.from(pane.querySelectorAll<HTMLButtonElement>('.clipboard-translate-tabs button'), (button) => button.textContent)).toEqual(['首选译文', '次选译文', '原文']);
     expect(sourceTab.textContent).toBe('原文');
-    expect(sourceTab.dataset.tooltip).toBe('自动检测 · 英语');
+    expect(sourceTab.dataset.tooltip).toBeUndefined();
+    expect(sourceTab.getAttribute('aria-description')).toBe('自动检测 · 英语');
     expect(primaryTab.textContent).toBe('首选译文');
-    expect(primaryTab.dataset.tooltip).toBe('英语');
+    expect(primaryTab.dataset.tooltip).toBeUndefined();
+    expect(primaryTab.getAttribute('aria-description')).toBe('英语');
     expect(secondaryTab.textContent).toBe('次选译文');
-    expect(secondaryTab.dataset.tooltip).toBe('简体中文');
+    expect(secondaryTab.dataset.tooltip).toBeUndefined();
+    expect(secondaryTab.getAttribute('aria-description')).toBe('简体中文');
     expect(pane.querySelector('.clipboard-detail-metadata')?.textContent).toContain('简体中文');
     expect(within(pane).getByRole('button', { name: '复制次选译文' }).dataset.tooltip).toBe('复制次选译文');
     expect(within(pane).getByRole('button', { name: '粘贴次选译文' }).dataset.tooltip).toBe('粘贴次选译文');
@@ -974,15 +985,14 @@ describe('clipboard detail translate view', () => {
     await mount('translation');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
-    // 1. Clicking Translate in List: list button stays stateless (no record-active/aria-pressed),
-    //    detail button turns directly into clean Back icon (no green checkmark or pressed highlight).
-    const rowTranslate = () => within(listRow('first')).getByRole('button', { name: 'Translate' });
+    // 1. Image row omits inline Translate button; entering Image Translate from context menu keeps list row stateless
+    //    and detail button turns directly into clean Back icon (no green checkmark or pressed highlight).
+    expect(within(listRow('first')).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(listRow('first')).queryByRole('button', { name: 'Extract text' })).toBeNull();
-    fireEvent.click(rowTranslate());
+    fireEvent.contextMenu(listRow('first'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(listRow('first').dataset.translating).toBeUndefined();
-    expect(rowTranslate().classList.contains('record-active')).toBe(false);
-    expect(rowTranslate().getAttribute('aria-pressed')).toBeNull();
     const detailBackInTranslate = () => within(translateView()).getByRole('button', { name: 'Back' });
     expect(detailBackInTranslate().dataset.tooltip).toBe('Back');
     expect(detailBackInTranslate().classList.contains('record-active')).toBe(false);
@@ -993,20 +1003,21 @@ describe('clipboard detail translate view', () => {
     fireEvent.pointerLeave(listRow('first'), { relatedTarget: document.body });
     expect(document.querySelector('.clipboard-panel')?.hasAttribute('data-pointer-outside')).toBe(true);
 
-    // Exiting via Detail Back clears list checkmark immediately and returns to preview.
+    // Exiting via Detail Back returns to default Image preview (since we entered from list/Image mode).
     fireEvent.click(detailBackInTranslate());
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
-    await waitFor(() => expect(rowTranslate().classList.contains('record-copied')).toBe(false));
+    expect(detailPane().querySelector('.clipboard-image-preview')).toBeTruthy();
+    expect(within(detailPane()).queryByRole('button', { name: 'Translate' })).toBeNull();
 
-    // 2. Clicking Translate in Detail switches directly to Back icon with no green checkmark.
+    // 2. Switching image detail to Text tab reveals Translate; clicking it switches directly to Back icon with no green checkmark.
+    fireEvent.click(detailPane().querySelector<HTMLButtonElement>('.clipboard-detail-mode [data-tab="text"]')!);
+    await waitFor(() => expect(within(detailPane()).getByText('Recognized banner text')).toBeTruthy());
     fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(detailBackInTranslate().classList.contains('record-copied')).toBe(false);
     expect(detailBackInTranslate().classList.contains('record-active')).toBe(false);
-    expect(rowTranslate().classList.contains('record-active')).toBe(false);
-    expect(rowTranslate().classList.contains('record-copied')).toBe(false);
 
-    // 3. Opening Context Menu while Detail is in Image Translate: 1st Esc closes menu -> 2nd Esc exits Translate -> 3rd Esc hides clipboard.
+    // 3. Opening Context Menu while Detail is in Image Translate: 1st Esc closes menu -> 2nd Esc exits Translate (back to Text tab) -> 3rd Esc hides clipboard.
     fireEvent.contextMenu(listRow('first'));
     expect(await screen.findByRole('menu')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
@@ -1016,7 +1027,8 @@ describe('clipboard detail translate view', () => {
 
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
-    expect(detailPane().querySelector('.clipboard-image-preview')).toBeTruthy();
+    expect(within(detailPane()).getByText('Recognized banner text')).toBeTruthy();
+    expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="text"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(bridge.snapshot.window.clipboardDetailTranslate).toBe(false);
     expect(calls('window_hide')).toHaveLength(0);
 
@@ -1161,7 +1173,7 @@ describe('clipboard detail translate view', () => {
     expect(calls('speech_supported_languages')).toHaveLength(0);
   });
 
-  it('suppresses translate toolbar tab and action tooltips during window drag/move until real pointer motion', async () => {
+  it('suppresses translate toolbar action tooltips during window drag/move until real pointer motion', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       await mount('translation');
@@ -1171,11 +1183,11 @@ describe('clipboard detail translate view', () => {
 
       const pane = translateView();
       const toolbar = pane.querySelector<HTMLElement>('.clipboard-detail-toolbar')!;
-      const sourceTab = pane.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
+      const backBtn = within(pane).getByRole('button', { name: 'Back' });
       const copyBtn = within(pane).getByRole('button', { name: 'Copy primary translation' });
 
-      fireEvent.mouseOver(sourceTab);
-      expect(screen.getByRole('tooltip').textContent).toBe('Auto-Detect · English');
+      fireEvent.mouseOver(backBtn);
+      expect(screen.getByRole('tooltip').textContent).toBe('Back');
 
       fireEvent.pointerDown(toolbar, { button: 0, detail: 1 });
       fireEvent.mouseDown(toolbar, { button: 0, detail: 1 });
@@ -1183,9 +1195,9 @@ describe('clipboard detail translate view', () => {
       expect(document.documentElement.dataset.windowMoving).toBe('true');
       expect(screen.queryByRole('tooltip')).toBeNull();
 
-      // Synthetic hover immediately after nami:window-moved on tabs or action icons must not re-open tooltips.
-      fireEvent.pointerOver(sourceTab, { buttons: 0 });
-      fireEvent.mouseOver(sourceTab, { buttons: 0 });
+      // Synthetic hover immediately after nami:window-moved on action icons must not re-open tooltips.
+      fireEvent.pointerOver(backBtn, { buttons: 0 });
+      fireEvent.mouseOver(backBtn, { buttons: 0 });
       fireEvent.pointerOver(copyBtn, { buttons: 0 });
       fireEvent.mouseOver(copyBtn, { buttons: 0 });
       expect(screen.queryByRole('tooltip')).toBeNull();
@@ -1193,8 +1205,8 @@ describe('clipboard detail translate view', () => {
       // After the settle window, CSS data-window-moving stays set until real pointermove while post-settle hover recovers.
       await act(async () => { vi.advanceTimersByTime(100); });
       expect(document.documentElement.dataset.windowMoving).toBe('true');
-      fireEvent.mouseOver(sourceTab, { buttons: 0 });
-      expect(screen.getByRole('tooltip').textContent).toBe('Auto-Detect · English');
+      fireEvent.mouseOver(backBtn, { buttons: 0 });
+      expect(screen.getByRole('tooltip').textContent).toBe('Back');
 
       // Real unpressed pointermove clears data-window-moving and tracks the hovered button.
       fireEvent.pointerMove(copyBtn, { buttons: 0, clientX: 300, clientY: 20 });

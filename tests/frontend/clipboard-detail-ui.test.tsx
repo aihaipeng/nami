@@ -73,10 +73,11 @@ function direct() {
 }
 
 describe('clipboard details', () => {
-  it('never renders image index status or inline index prompts while keeping Translate and Image/Text mode aligned with index status', async () => {
+  it('never renders image index status or inline index prompts and shows Translate only on the Image Text tab', async () => {
     records[1] = { ...first(), kind: 'image', imageIndexStatus: 'unindexed' };
     direct();
-    expect(await within(pane()).findByRole('button', { name: 'Translate' })).toBeTruthy();
+    await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
+    expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
     expect(within(pane()).queryByRole('group', { name: 'Image view' })).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
@@ -84,7 +85,7 @@ describe('clipboard details', () => {
     expect(within(pane()).queryByText('Image text not indexed')).toBeNull();
     first().imageIndexStatus = 'failed';
     await emit('clipboard_changed', 30);
-    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Translate' })).toBeTruthy());
+    await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull());
     expect(within(pane()).queryByRole('group', { name: 'Image view' })).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Retry' })).toBeNull();
@@ -98,10 +99,12 @@ describe('clipboard details', () => {
     first().imageIndexStatus = 'indexed';
     first().ocrText = 'Recognized text';
     await emit('clipboard_changed', 32);
-    expect(await within(pane()).findByRole('button', { name: 'Translate' })).toBeTruthy();
-    expect(within(pane()).getByRole('group', { name: 'Image view' })).toBeTruthy();
+    expect(await within(pane()).findByRole('group', { name: 'Image view' })).toBeTruthy();
+    expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(pane()).queryByText('Image text is searchable')).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
+    fireEvent.click(within(pane()).getByRole('button', { name: 'Text' }));
+    expect(await within(pane()).findByRole('button', { name: 'Translate' })).toBeTruthy();
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
   it('retains an image detail during pointer movement and automatic focus until explicit keyboard browsing', async () => {
@@ -128,6 +131,8 @@ describe('clipboard details', () => {
     expect(bridge.snapshot.window.clipboardDetailId).toBe('first');
     fireEvent.mouseMove(row('image-text'));
     await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('image-text'));
+    expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+    fireEvent.click(await within(pane()).findByRole('button', { name: 'Text' }));
     fireEvent.click(await within(pane()).findByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'image-text', action: 'translate' }));
     fireEvent.focus(row('first').querySelector('button')!);
@@ -354,8 +359,19 @@ describe('clipboard details', () => {
     expect(screen.getByRole('textbox', { name: 'Content' })).toHaveProperty('value', first().text);
   });
 
-  it.each([['image-unknown', 'unindexed', true], ['image-text', 'indexed', true], ['image-blank', 'empty', false]] as const)('uses stored status without probing %s', async (id, imageIndexStatus, text) => {
-    records[1] = { ...first(), id, kind: 'image', text: 'Image', imageIndexStatus, width: 2400, height: 1600, characterCount: null, size: 1536 * 1024 };
+  it.each([['image-unknown', 'unindexed', false], ['image-text', 'indexed', true], ['image-blank', 'empty', false]] as const)('uses stored status without probing %s and exposes Translate only in Text view', async (id, imageIndexStatus, hasText) => {
+    records[1] = {
+      ...first(),
+      id,
+      kind: 'image',
+      text: 'Image',
+      imageIndexStatus,
+      ocrText: hasText ? 'Stored OCR text' : undefined,
+      width: 2400,
+      height: 1600,
+      characterCount: null,
+      size: 1536 * 1024,
+    };
     bridge.snapshot.window.clipboardDetailId = id;
     bridge.snapshot.window.clipboardDetailVisible = true;
     render(<ClipboardDetail snapshot={bridge.snapshot} native t={translator('en')} command={vi.fn()} activity={vi.fn()} />);
@@ -364,25 +380,34 @@ describe('clipboard details', () => {
     expect(calls('clipboard_record_has_text')).toHaveLength(0);
     expect(calls('clipboard_record_process')).toHaveLength(0);
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
-    expect(!!within(pane()).queryByRole('button', { name: 'Translate' })).toBe(text);
+    expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(pane()).queryByText('Characters')).toBeNull();
     expect(within(pane()).getByText('Size')).toBeTruthy();
     expect(within(pane()).getByText('1.5 MB')).toBeTruthy();
-    const actions = [...pane().querySelectorAll('[data-action]')].map((element) => (element as HTMLElement).dataset.action);
-    if (text) expect(actions.indexOf('note')).toBe(actions.indexOf('translate') + 1);
+    if (hasText) {
+      fireEvent.click(within(pane()).getByRole('button', { name: 'Text' }));
+      expect(await within(pane()).findByRole('button', { name: 'Translate' })).toBeTruthy();
+      const actions = [...pane().querySelectorAll('[data-action]')].map((element) => (element as HTMLElement).dataset.action);
+      expect(actions.indexOf('note')).toBe(actions.indexOf('translate') + 1);
+    } else {
+      expect(within(pane()).queryByRole('group', { name: 'Image view' })).toBeNull();
+    }
   });
 
-  it('hides image text actions when recognition finds nothing and shows no empty hint', async () => {
-    records[1] = { ...first(), kind: 'image', imageIndexStatus: 'unindexed' };
+  it('keeps image detail free of Translate until Text view and stays silent on ocr_no_text', async () => {
+    records[1] = { ...first(), kind: 'image', imageIndexStatus: 'indexed', ocrText: 'Transient OCR' };
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name, args) => {
       if (name === 'clipboard_record_process') throw 'ocr_no_text';
       return invoke(name, args);
     });
     direct();
-    fireEvent.click(await within(pane()).findByRole('button', { name: 'Translate' }));
-    await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull());
+    await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+    fireEvent.click(within(pane()).getByRole('button', { name: 'Text' }));
+    fireEvent.click(await within(pane()).findByRole('button', { name: 'Translate' }));
+    await waitFor(() => expect(calls('clipboard_record_process')).toHaveLength(1));
+    expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
     expect(within(pane()).queryByText('No text recognized')).toBeNull();
     expect(within(pane()).queryByText('未识别到文字')).toBeNull();
     expect(calls('clipboard_record_process').map(([, args]) => args)).toEqual([{ recordId: 'first', action: 'translate' }]);
@@ -1494,16 +1519,17 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
     fireEvent.mouseOut(swatch, { relatedTarget: revealButton });
     expect(screen.getByRole('tooltip').textContent).toBe('Show in Finder');
 
-    // Translate and Delete buttons show concise single-line tooltips ("翻译" / "删除" in zh-CN).
-    const translateButton = within(pane()).getByRole('button', { name: 'Translate' });
-    fireEvent.mouseOver(translateButton);
-    expect(screen.getByRole('tooltip').textContent).toBe('Translate');
+    // Image view omits Translate; Note and Delete buttons show concise single-line tooltips ("备注" / "删除" in zh-CN).
+    expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+    const deleteButton = within(pane()).getByRole('button', { name: 'Delete clipboard record' });
+    fireEvent.mouseOver(deleteButton);
+    expect(screen.getByRole('tooltip').textContent).toBe('Delete');
     await emit('locale_changed', 'zh-CN');
     const zhPane = () => screen.getByRole('region', { name: '剪贴板详情' });
-    await waitFor(() => expect(within(zhPane()).getByRole('button', { name: '翻译' }).dataset.tooltip).toBe('翻译'));
-    expect(within(zhPane()).getByRole('button', { name: '删除这条剪贴板记录' }).dataset.tooltip).toBe('删除');
+    await waitFor(() => expect(within(zhPane()).getByRole('button', { name: '删除这条剪贴板记录' }).dataset.tooltip).toBe('删除'));
+    expect(within(zhPane()).getByRole('button', { name: '备注' }).dataset.tooltip).toBe('备注');
     await emit('locale_changed', 'en');
-    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Translate' }).dataset.tooltip).toBe('Translate'));
+    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Delete clipboard record' }).dataset.tooltip).toBe('Delete'));
 
     await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Open Link' })).toBeTruthy(), { timeout: 1000 });
     const allImageButtons = Array.from(pane().querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
@@ -1613,9 +1639,11 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
 
-  // Default Image tab: no standalone Extract text button, no Copy/Paste buttons, Image/Text tabs shown with Image pressed.
+  // Default Image tab: no standalone Extract text, Copy, Paste, or Translate buttons; Image/Text tabs shown with Image pressed.
   expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
   expect(within(row('first')).queryByRole('button', { name: 'Extract text' })).toBeNull();
+  expect(within(row('first')).queryByRole('button', { name: 'Translate' })).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
   const modeGroup = within(pane()).getByRole('group', { name: 'Image view' });
   const modeButtons = within(modeGroup).getAllByRole('button');
   expect(modeButtons.map((btn) => btn.textContent)).toEqual(['Image', 'Text']);

@@ -226,6 +226,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, [menu, menuRecord, closeMenu]);
   const textlessImage = (record: ClipboardRecord) => record.kind === 'image' && (record.imageTextEmpty || textless.has(record.id));
   const canTranslateRecord = (record: ClipboardRecord) => record.kind === 'text' ? !!record.text.trim() : record.kind === 'image' && snapshot.capabilities.imageOcr && !textlessImage(record);
+  const canShowRowTranslate = (record: ClipboardRecord) => record.kind === 'text' && Boolean(record.text.trim());
   const selection = snapshot.window.clipboardDetailVisible ? snapshot.window.clipboardDetailId : selected;
   const visibleIds = useMemo(() => new Set(records.map(({ id }) => id)), [records]);
   const ordinary = useMemo(() => records.filter((record) => !record.isPinned), [records]);
@@ -995,7 +996,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const imageHeight = normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight);
 
   function row(record: ClipboardRecord, tabbable: boolean) {
-    const canTranslate = canTranslateRecord(record);
+    const canTranslate = canShowRowTranslate(record);
     const visible = visibleIds.has(record.id);
     const quickKey = quickPaste && clipboard.displayReady && !clipboard.error
       ? (record.isPinned ? record.pinPasteKey : quickSlotById.get(record.id))
