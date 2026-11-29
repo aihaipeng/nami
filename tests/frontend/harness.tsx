@@ -167,11 +167,21 @@ beforeEach(() => {
       deliver('window_state', structuredClone(bridge.snapshot.window));
     }
     if (name === 'clipboard_width_set') return undefined;
+    if (name === 'settings_close_complete') return undefined;
     if (name === 'clipboard_detail_width_set') {
-      const width = Math.min(920, Math.max(320, Number((args as { width: number }).width)));
-      bridge.snapshot.window.clipboardDetailWidth = width;
-      bridge.snapshot.window.rightExtent = rightExtentFor(bridge.snapshot.window);
-      deliver('window_state', structuredClone(bridge.snapshot.window));
+      const state = bridge.snapshot.window;
+      const requested = Number((args as { width: number }).width);
+      if (state.clipboardDetailVisible && state.clipboardTranslationVisible) {
+        const total = state.clipboardDetailWidth + state.clipboardTranslationWidth;
+        const maxDetail = Math.max(360, total - 360);
+        const clamped = Math.round(Math.min(maxDetail, Math.max(360, requested)));
+        state.clipboardDetailWidth = clamped;
+        state.clipboardTranslationWidth = Math.round(Math.max(360, total - clamped));
+      } else {
+        state.clipboardDetailWidth = Math.round(Math.max(360, requested));
+      }
+      state.rightExtent = rightExtentFor(state);
+      deliver('window_state', structuredClone(state));
     }
     if (name === 'translation_preferences_set') {
       const patch = args as Partial<TranslationPreferences>;

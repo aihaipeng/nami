@@ -57,6 +57,7 @@ describe('clipboard recording settings', () => {
     expect(prefs.shortcuts.translate).toBeNull();
     expect(prefs.selectionEnabled).toBe(false);
 
+    await waitFor(() => expect(restore('Translation')).toHaveProperty('disabled', false));
     fireEvent.click(restore('Translation'));
     await waitFor(() => expect(prefs.shortcuts.translate).toEqual({ code: 'Enter', modifiers: ['meta'] }));
     expect(screen.getByRole('checkbox', { name: 'Open Translation' })).toHaveProperty('checked', false);
@@ -143,7 +144,9 @@ describe('clipboard recording settings', () => {
     const preview = screen.getByRole('button', { name: 'Preview shortcut' });
     fireEvent.click(preview);
     fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true });
-    expect((await screen.findByRole('alert')).textContent).toContain('already assigned');
+    const conflictDialog = await screen.findByRole('alertdialog');
+    expect(conflictDialog.textContent).toContain('already assigned');
+    fireEvent.click(within(conflictDialog).getByRole('button', { name: 'OK' }));
     expect(preview.textContent).toBe('Space');
     expect(search.textContent).toBe('⌘F');
     fireEvent.click(search);
@@ -345,7 +348,7 @@ describe('clipboard recording settings', () => {
     await waitFor(() => expect(plain.textContent).toBe('⌘↵'));
     const preview = group('Record Actions').getByRole('button', { name: 'Preview shortcut' });
     record(preview, { key: 'Enter', code: 'Enter', metaKey: true });
-    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
     expect(preview.textContent).toBe('Space');
   });
 
@@ -357,7 +360,9 @@ describe('clipboard recording settings', () => {
     await user.click(toggle);
     await user.click(pin);
     fireEvent.keyDown(window, { key: 'd', code: 'KeyD', metaKey: true });
-    expect(await screen.findByText('This key combination is already assigned to a shortcut in the same scope.')).toBeTruthy();
+    const pinConflict = await screen.findByRole('alertdialog');
+    expect(pinConflict.textContent).toContain('This key combination is already assigned to a shortcut in the same scope.');
+    await user.click(within(pinConflict).getByRole('button', { name: 'OK' }));
     expect(pin.textContent).toBe('⌥⌘P');
     await user.click(pin);
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', altKey: true });
@@ -373,11 +378,11 @@ describe('clipboard recording settings', () => {
     const capture = screen.getByRole('region', { name: 'Clipboard Recording' });
     const master = within(capture).getByRole<HTMLInputElement>('checkbox', { name: 'Record Clipboard History' });
     expect(master.checked).toBe(false);
-    expect(within(capture).getByRole('status').textContent).toBe('Recording paused. Resume from the menu bar.');
+    expect(within(capture).queryByRole('status')).toBeNull();
     await emit('clipboard_capture_changed', true);
     expect(master.checked).toBe(true);
     expect(within(capture).queryByRole('status')).toBeNull();
-    expect(within(capture).getByRole('checkbox', { name: 'Images' }).getAttribute('aria-description')).toBe('Includes supported single image files.');
+    expect(within(capture).getByRole('checkbox', { name: 'Images' }).getAttribute('aria-description')).toBeNull();
   });
 
   it('toggles content checkboxes only from the checkbox or keyboard and preserves them when recording resumes', async () => {
@@ -394,7 +399,7 @@ describe('clipboard recording settings', () => {
     await user.click(image);
     await waitFor(() => { expect(image.checked).toBe(false); expect(image.hasAttribute('aria-disabled')).toBe(false); });
     expect(calls('clipboard_recording_type_set')[0][1]).toEqual({ kind: 'image', enabled: false });
-    expect(screen.getByText('Recording paused. Resume from the menu bar.')).toBeTruthy();
+    expect(screen.queryByText('Recording paused. Resume from the menu bar.')).toBeNull();
     await emit('clipboard_capture_changed', true);
     expect(image.checked).toBe(false);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Text' }));
@@ -420,7 +425,9 @@ describe('clipboard recording settings', () => {
     fireEvent.click(control());
     expect(within(control()).getByText('Press shortcut')).toBeTruthy();
     fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
-    expect((await within(shortcuts).findByRole('alert')).textContent).toBe('Already assigned to Open Translation.');
+    const conflict = await screen.findByRole('alertdialog');
+    expect(conflict.textContent).toContain('Already assigned to Open Translation.');
+    fireEvent.click(within(conflict).getByRole('button', { name: 'OK' }));
     expect(control().textContent).toBe('⌃`');
     fireEvent.click(control());
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', ctrlKey: true, shiftKey: true });
@@ -532,7 +539,7 @@ describe('clipboard privacy, retention and behavior', () => {
   async function openStorageSettings() {
     await openSettings();
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    await screen.findByText('4 kB');
+    await screen.findByText('4 KB');
   }
 
   it('groups apps, pasteboard types, and text patterns under one Ignore Rules heading with compact chips and on-demand inputs', async () => {
@@ -781,8 +788,8 @@ describe('clipboard privacy, retention and behavior', () => {
     dialog.focus();
     expect(document.activeElement).toBe(dialog);
     fireEvent.keyDown(dialog, { key: 'Enter' });
-    await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('2 kB'));
-    expect(screen.queryByText('4 kB')).toBeNull();
+    await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('2 KB'));
+    expect(screen.queryByText('4 KB')).toBeNull();
     expect(document.querySelector('.storage-toast')?.textContent).toBe('Cleaned up 3 items, freed ~2 MB');
     expect(within(screen.getByRole('region', { name: 'Retention & Cleanup' })).queryByRole('status')).toBeNull();
     expect(calls('records_cleanup_apply')[0][1]).toEqual({ policy: null, categories: 6, token: 'preview-token' });
@@ -801,8 +808,8 @@ describe('clipboard privacy, retention and behavior', () => {
     const dialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /^Ordinary/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clean Up' }));
-    await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('2 kB'));
-    expect(document.querySelector('.storage-toast')?.textContent).toBe('Cleaned up 1 item, freed ~512 kB');
+    await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('2 KB'));
+    expect(document.querySelector('.storage-toast')?.textContent).toBe('Cleaned up 1 item, freed ~512 KB');
     expect(screen.getByRole('alert').textContent).toContain('some local image copies');
   });
 
@@ -1163,9 +1170,9 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByText('Ignore Universal Clipboard'));
     expect(universal.checked).toBe(false);
 
+    expect(screen.queryByRole('button', { name: 'Images info' })).toBeNull();
     // Unified info tips expose concise one-sentence-per-line explanations on hover and dismiss on mouse leave.
     for (const [tipName, snippet, expectedLines] of [
-      ['Images info', 'single image files', 1],
       ['Files info', 'Original files', 2],
       ['Apps info', 'active app only', 1],
       ['Search Rule info', 'Mixed tries Exact', 3],
@@ -1182,7 +1189,7 @@ describe('clipboard privacy, retention and behavior', () => {
 
     // Storage page renders the 5-minute tip without a manual refresh button, per-type breakdown, stacked proportion bar, and live updates.
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    await screen.findByText('4 kB');
+    await screen.findByText('4 KB');
     expect(screen.queryByRole('button', { name: 'Refresh Storage Estimate' })).toBeNull();
     const storageTip = screen.getByRole('button', { name: 'Estimated Storage info' });
     fireEvent.mouseEnter(storageTip);
@@ -1211,11 +1218,11 @@ describe('clipboard privacy, retention and behavior', () => {
     const usageRegion = screen.getByRole('region', { name: 'Storage Usage' });
     expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
     expect(within(usageRegion).getByText('12 items')).toBeTruthy();
-    expect(within(usageRegion).getByText('1.5 kB')).toBeTruthy();
+    expect(within(usageRegion).getByText('1.5 KB')).toBeTruthy();
     expect(within(usageRegion).getByText('2 items')).toBeTruthy();
-    expect(within(usageRegion).getByText('2 kB')).toBeTruthy();
+    expect(within(usageRegion).getByText('2 KB')).toBeTruthy();
     expect(within(usageRegion).getByText('1 item')).toBeTruthy();
-    expect(within(usageRegion).getByText('500 byte')).toBeTruthy();
+    expect(within(usageRegion).getByText('500 B')).toBeTruthy();
 
     // Periodic 5-minute storage updates from the tray loop sync total and breakdown live.
     await emit('records_storage_changed', {
@@ -1259,7 +1266,7 @@ describe('clipboard privacy, retention and behavior', () => {
     });
     await mount('settings');
     expect(screen.getByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
-    await screen.findByText('4 kB');
+    await screen.findByText('4 KB');
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
     await emit('settings_page_requested', 'storage');
@@ -1331,5 +1338,251 @@ describe('clipboard privacy, retention and behavior', () => {
     bridge.invoke.mockImplementationOnce(() => Promise.reject('storage_dir_not_empty'));
     fireEvent.click(within(locationRegion).getByRole('button', { name: 'Change Folder' }));
     expect((await within(locationRegion).findByRole('alert')).textContent).toContain('already contains Nami data files');
+  });
+
+  it('prevents Enter on Cancel from deleting in policy cleanup dialog, merges sibling retention drafts on submit, and flushes valid preview delay on blur', async () => {
+    await openStorageSettings();
+    const age = screen.getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
+    const limit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' });
+    fireEvent.change(age, { target: { value: '30' } });
+    fireEvent.change(limit, { target: { value: '200' } });
+    fireEvent.submit(limit.closest('form')!);
+    const dialog = await screen.findByRole('alertdialog', { name: 'Change history retention?' });
+    expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
+      policy: { limit: 200, maxAgeDays: 30, autoCleanupIntervalHours: 1 },
+    });
+    const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+    expect(document.activeElement).toBe(cancel);
+    // Pressing Enter while Cancel has focus must never call records_cleanup_apply.
+    fireEvent.keyDown(cancel, { key: 'Enter', code: 'Enter' });
+    expect(calls('records_cleanup_apply')).toHaveLength(0);
+    fireEvent.click(cancel);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    // Switching to Clipboard settings and editing hover preview delay flushes immediately on blur.
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const autoPreview = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' });
+    fireEvent.click(autoPreview);
+    await waitFor(() => expect(autoPreview.checked).toBe(true));
+    const delay = screen.getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+    fireEvent.change(delay, { target: { value: '320' } });
+    fireEvent.blur(delay);
+    await waitFor(() => expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ hoverPreviewDelayMs: 320 }));
+  });
+
+  it('flushes retention draft on group blur, omits misleading Enter hint on policy-change confirm, handles proxy edit-then-checkbox atomically, and surfaces storageUnavailable', async () => {
+    await openStorageSettings();
+    const age = screen.getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
+    const limit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' });
+
+    // Editing Age and leaving the retention group flushes immediately without waiting 2s.
+    fireEvent.change(age, { target: { value: '45' } });
+    fireEvent.blur(age, { relatedTarget: document.body });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Change history retention?' });
+    expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
+      policy: { limit: 500, maxAgeDays: 45, autoCleanupIntervalHours: 1 },
+    });
+    // Policy-change confirm button omits the misleading Enter keycap (Cancel holds initial focus).
+    const applyBtn = within(dialog).getByRole('button', { name: 'Apply & Remove' });
+    expect(applyBtn.textContent).toBe('Apply & Remove');
+    expect(applyBtn.getAttribute('aria-keyshortcuts')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    // Pressing Escape on one invalid field still reschedules sibling valid draft auto-save.
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(age, { target: { value: '60' } });
+      fireEvent.change(limit, { target: { value: 'bad' } });
+      fireEvent.keyDown(limit, { key: 'Escape' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
+        policy: { limit: 500, maxAgeDays: 60, autoCleanupIntervalHours: 1 },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const dialog2 = await screen.findByRole('alertdialog', { name: 'Change history retention?' });
+    fireEvent.click(within(dialog2).getByRole('button', { name: 'Cancel' }));
+
+    // Translation proxy: typing URL then clicking enable checkbox skips blur save and sends one atomic patch.
+    fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
+    const proxyInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'HTTP Proxy URL' });
+    const proxyCheckbox = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use HTTP Proxy' });
+    fireEvent.change(proxyInput, { target: { value: 'http://127.0.0.1:7890' } });
+    fireEvent.blur(proxyInput, { relatedTarget: proxyCheckbox });
+    expect(calls('translation_preferences_set')).toHaveLength(0);
+    fireEvent.click(proxyCheckbox);
+    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
+      proxyEnabled: true,
+      proxyUrl: 'http://127.0.0.1:7890',
+    }));
+
+    // When storageError is active, Clipboard, Translation, and Backup show "Storage unavailable" instead of "Not available on this platform yet".
+    await emit('storage_error', 'storage_unavailable');
+    expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(4);
+    expect(screen.queryByText('Not available on this platform yet')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(4);
+    expect(screen.queryByText('Not available on this platform yet')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    expect(screen.getByText('Storage unavailable')).toBeTruthy();
+    expect(screen.queryByText('Not available on this platform yet')).toBeNull();
+    // Even under storageError, Storage Location paths remain readable and Open Folder / Open Log Folder stay enabled for troubleshooting.
+    const openLog = screen.getByRole<HTMLButtonElement>('button', { name: 'Open Log Folder' });
+    const changeDir = screen.getByRole<HTMLButtonElement>('button', { name: 'Change Folder' });
+    expect(openLog.disabled).toBe(false);
+    expect(changeDir.disabled).toBe(true);
+  });
+
+  it('handles WKWebView null-relatedTarget clicks on proxy checkbox and ignore toggle, flushes auto-save on settings_before_close, and focuses Manual Cleanup checkbox for Enter', async () => {
+    await openStorageSettings();
+    const age = screen.getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
+    // WKWebView null relatedTarget on clicking Manual Cleanup does not trigger premature retention preview.
+    const manualBtn = screen.getByRole('button', { name: 'Manual Cleanup' });
+    fireEvent.change(age, { target: { value: '21' } });
+    fireEvent.mouseDown(manualBtn);
+    fireEvent.blur(age, { relatedTarget: null });
+    fireEvent.click(manualBtn);
+    const manualDialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
+    expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({ policy: null });
+    const ordinaryBox = within(manualDialog).getByRole<HTMLInputElement>('checkbox', { name: /Ordinary records/ });
+    fireEvent.click(ordinaryBox);
+    expect(document.activeElement).toBe(ordinaryBox);
+    fireEvent.click(within(manualDialog).getByRole('button', { name: 'Cancel' }));
+
+    // settings_before_close flushes valid retention change and blocks closing when destructive confirmation opens.
+    await emit('settings_before_close', undefined);
+    const retentionDialog = await screen.findByRole('alertdialog', { name: 'Change history retention?' });
+    await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: false }));
+    // Pressing Enter on the policy-change dialog container itself must NEVER trigger permanent deletion.
+    fireEvent.keyDown(retentionDialog, { key: 'Enter', code: 'Enter' });
+    expect(calls('records_cleanup_apply')).toHaveLength(0);
+    fireEvent.click(within(retentionDialog).getByRole('button', { name: 'Cancel' }));
+
+    // Switching sidebar page while a destructive retention draft is pending stays on Storage and opens confirmation.
+    fireEvent.change(age, { target: { value: '14' } });
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    const blockedSwitchDialog = await screen.findByRole('alertdialog', { name: 'Change history retention?' });
+    expect(screen.getByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
+    fireEvent.click(within(blockedSwitchDialog).getByRole('button', { name: 'Cancel' }));
+
+    // In-flight Enter -> immediate settings_before_close awaits the pending preview instead of prematurely closing.
+    let resolveInFlightPreview!: (value: unknown) => void;
+    const prevInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'records_cleanup_preview') {
+        return new Promise((resolve) => { resolveInFlightPreview = resolve; });
+      }
+      return prevInvoke(name, args);
+    });
+    const closeCallsBefore = calls('settings_close_complete').length;
+    fireEvent.change(age, { target: { value: '7' } });
+    fireEvent.submit(age.closest('form')!);
+    await emit('settings_before_close', undefined);
+    expect(calls('settings_close_complete')).toHaveLength(closeCallsBefore);
+    await act(async () => { resolveInFlightPreview({ count: 2, token: 'inflight-tok' }); });
+    await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: false }));
+    bridge.invoke.mockImplementation(prevInvoke);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+
+    // Translation proxy: null relatedTarget when clicking checkbox still sends one atomic save.
+    fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
+    const proxyInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'HTTP Proxy URL' });
+    const proxyCheckbox = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use HTTP Proxy' });
+    fireEvent.change(proxyInput, { target: { value: 'http://127.0.0.1:8088' } });
+    fireEvent.mouseDown(proxyCheckbox);
+    fireEvent.blur(proxyInput, { relatedTarget: null });
+    fireEvent.click(proxyCheckbox);
+    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
+      proxyEnabled: true,
+      proxyUrl: 'http://127.0.0.1:8088',
+    }));
+
+    // settings_before_close flushes pending proxy URL draft cleanly and allows closing.
+    fireEvent.change(proxyInput, { target: { value: 'http://127.0.0.1:9099' } });
+    await emit('settings_before_close', undefined);
+    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyUrl: 'http://127.0.0.1:9099' }));
+    await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
+
+    // Hovering SettingHintTip while editing a Storage input and pressing Escape closes the tooltip without stealing focus or triggering blur preview.
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const storageAge = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
+    act(() => storageAge.focus());
+    fireEvent.change(storageAge, { target: { value: '12' } });
+    const dataDirTip = screen.getByRole('button', { name: 'Data Directory info' });
+    const previewsBeforeTip = calls('records_cleanup_preview').length;
+    fireEvent.mouseEnter(dataDirTip);
+    expect(screen.getByRole('tooltip')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(document.activeElement).toBe(storageAge);
+    expect(calls('records_cleanup_preview')).toHaveLength(previewsBeforeTip);
+    fireEvent.keyDown(storageAge, { key: 'Escape', code: 'Escape' });
+
+    // Encrypted backup unlock failure preserves focus on password input via readOnly instead of disabled.
+    const backupPrevInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'backup_import_pick') return Promise.resolve({ token: 'tok-enc', fileName: 'secret.namibak', encrypted: true, summary: null });
+      if (name === 'backup_import_unlock') return Promise.reject('backup_wrong_password');
+      return backupPrevInvoke(name, args);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Import Backup' }));
+    const unlockInput = await screen.findByLabelText<HTMLInputElement>('Backup Password');
+    fireEvent.change(unlockInput, { target: { value: 'wrong-pass' } });
+    fireEvent.submit(unlockInput.closest('form')!);
+    expect((await screen.findByRole('alert')).textContent).toContain('Incorrect password');
+    expect(unlockInput.disabled).toBe(false);
+    expect(document.activeElement).toBe(unlockInput);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+    bridge.invoke.mockImplementation(backupPrevInvoke);
+
+    // Clipboard ignore rule inline edit: blurring into sibling Text Patterns '+' saves without yanking focus or closing Text Patterns;
+    // clicking same-row '+' saves the modified chip instead of discarding it.
+    let pasteboardTypes = ['com.agilebits.onepassword', 'com.typeit4me.clipping'];
+    const clipPrevInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_options_get') {
+        return Promise.resolve({ excludedApps: [], ignoredPasteboardTypes: [...pasteboardTypes], ignoredRegexps: [], ignoreSecrets: false, pasteAsPlainText: false });
+      }
+      if (name === 'clipboard_ignored_type_update') {
+        const { oldPasteboardType, newPasteboardType } = args as { oldPasteboardType: string; newPasteboardType: string };
+        pasteboardTypes = pasteboardTypes.map((entry) => entry === oldPasteboardType ? newPasteboardType : entry);
+        return Promise.resolve([...pasteboardTypes]);
+      }
+      return clipPrevInvoke(name, args);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const typeChip = await screen.findByRole('button', { name: 'Edit com.agilebits.onepassword' });
+    fireEvent.click(typeChip);
+    const chipEditor = screen.getByRole<HTMLInputElement>('textbox', { name: 'Edit com.agilebits.onepassword' });
+    fireEvent.change(chipEditor, { target: { value: 'com.agilebits.onepassword7' } });
+    const addPatternBtn = screen.getByRole('button', { name: 'Add Text Pattern' });
+    fireEvent.click(addPatternBtn);
+    const patternInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Text Patterns' });
+    fireEvent.blur(chipEditor, { relatedTarget: patternInput });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit com.agilebits.onepassword7' })).toBeTruthy());
+    expect(screen.getByRole('textbox', { name: 'Text Patterns' })).toBe(patternInput);
+    expect(document.activeElement).toBe(patternInput);
+
+    // Editing chip A and directly clicking sibling chip B saves A and opens B in one click without racing blur.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit com.agilebits.onepassword7' }));
+    const chipEditorA = screen.getByRole<HTMLInputElement>('textbox', { name: 'Edit com.agilebits.onepassword7' });
+    fireEvent.change(chipEditorA, { target: { value: 'com.agilebits.onepassword9' } });
+    const siblingChipB = screen.getByRole('button', { name: 'Edit com.typeit4me.clipping' });
+    const downB = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    siblingChipB.dispatchEvent(downB);
+    expect(downB.defaultPrevented).toBe(true);
+    fireEvent.click(siblingChipB);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit com.agilebits.onepassword9' })).toBeTruthy());
+    expect(await screen.findByRole('textbox', { name: 'Edit com.typeit4me.clipping' })).toBeTruthy();
+
+    // Same-row '+' saves unsaved inline chip edit before opening Pasteboard Types composer.
+    const chipEditorB = screen.getByRole<HTMLInputElement>('textbox', { name: 'Edit com.typeit4me.clipping' });
+    fireEvent.change(chipEditorB, { target: { value: 'com.typeit4me.clipping2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Pasteboard Type' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit com.typeit4me.clipping2' })).toBeTruthy());
+    expect(await screen.findByRole('textbox', { name: 'Pasteboard Types' })).toBeTruthy();
+    bridge.invoke.mockImplementation(clipPrevInvoke);
   });
 });

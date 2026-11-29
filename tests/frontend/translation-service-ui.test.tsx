@@ -2,7 +2,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { bridge, calls, emit, mount } from './harness';
+import { bridge, calls, emit, flushFrames, mount } from './harness';
 import type { TranslationOutput } from '../../src/shared/contracts';
 
 const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
@@ -394,5 +394,65 @@ describe('translation engine settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
     fireEvent.click(within(screen.getByRole('region', { name: 'Translation' })).getByRole('button', { name: 'Restore Default Shortcuts' }));
     await waitFor(() => expect(calls('translation_shortcuts_restore')).toHaveLength(1));
+  });
+
+  it('keeps standalone translation focus and shortcuts alive after retry, disabling secondary language, or body focus', async () => {
+    bridge.snapshot.window.standaloneTranslationVisible = true;
+    bridge.snapshot.window.clipboardVisible = false;
+    bridge.snapshot.translationPreferences.primaryLanguage = 'zh-CN';
+    bridge.snapshot.translationPreferences.secondaryLanguage = 'ja';
+    let attempt = 0;
+    const origInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        attempt += 1;
+        if (attempt === 1) return Promise.reject('network_timeout');
+        return Promise.resolve({
+          text: 'hello',
+          sourceLanguage: 'en',
+          targetLanguages: ['zh-CN', 'ja'],
+          translations: ['你好', 'こんにちは'],
+          translation: { engine: 'google', requestedSource: 'auto', strategyVersion: 2 },
+        });
+      }
+      return origInvoke(name, args);
+    });
+    await mount('translation');
+    const sourceInput = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Source text' });
+    fireEvent.change(sourceInput, { target: { value: 'hello' } });
+    fireEvent.keyDown(sourceInput, { key: 'Enter', code: 'Enter', metaKey: true });
+    const retryGoogle = await screen.findByRole('button', { name: 'Retry with Google' });
+    act(() => retryGoogle.focus());
+    fireEvent.click(retryGoogle);
+    expect(document.activeElement).toBe(sourceInput);
+    await screen.findByText('你好');
+
+    // Selecting Secondary = None moves focus back to source input instead of leaving it in a hidden slot.
+    fireEvent.click(screen.getByRole('button', { name: /^Secondary language/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'None' }));
+    await waitFor(() => expect(document.activeElement).toBe(sourceInput));
+
+    // Opening a FloatingPanel language picker and clicking blank outside area restores focus after unmount.
+    const focusedSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      const primaryPicker = screen.getByRole('button', { name: /^Primary language/ });
+      fireEvent.click(primaryPicker);
+      expect(await screen.findByRole('dialog', { name: 'Primary language' })).toBeTruthy();
+      act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+      fireEvent.pointerDown(document.body);
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Primary language' })).toBeNull());
+      await flushFrames();
+      expect(document.activeElement).toBe(primaryPicker);
+    } finally {
+      focusedSpy.mockRestore();
+    }
+
+    // Even if focus slips to document.body, standalone window-level shortcuts (⌘1 copy / Esc hide) still fire.
+    act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(window, { key: '1', code: 'Digit1', metaKey: true });
+    await waitFor(() => expect(calls('translation_copy')).toHaveLength(1));
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation' }));
   });
 });

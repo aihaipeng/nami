@@ -168,7 +168,7 @@ describe('translation reliability', () => {
     expect(screen.queryByText('Partial second')).toBeNull();
   });
 
-  it('copies without a success message and only reports failures for the current draft', async () => {
+  it('copies without a success or bottom failure caption and keeps draft intact on failure', async () => {
     await mount(); submit('Text for copy');
     await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1'));
     await act(async () => { fireEvent.keyDown(source(), { key: '1', metaKey: true }); });
@@ -176,15 +176,16 @@ describe('translation reliability', () => {
     expect(screen.queryByText(/translation copied/)).toBeNull();
     expect(screen.queryByRole('progressbar')).toBeNull();
     bridge.invoke.mockRejectedValueOnce('clipboard_write');
-    fireEvent.keyDown(source(), { key: '1', metaKey: true });
-    await screen.findByText('Content was not copied. Try again.');
+    await act(async () => { fireEvent.keyDown(source(), { key: '1', metaKey: true }); });
+    expect(document.querySelector('.record-feedback')).toBeNull();
+    expect(screen.queryByText('Content was not copied. Try again.')).toBeNull();
     const invoke = bridge.invoke.getMockImplementation()!;
     let fail!: (reason: string) => void;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_copy' ? new Promise<void>((_, reject) => { fail = reject; }) : invoke(name, args));
     fireEvent.keyDown(source(), { key: '2', metaKey: true });
     fireEvent.change(source(), { target: { value: 'Different draft' } });
     await act(async () => fail('clipboard_write'));
-    expect(screen.queryByText('Content was not copied. Try again.')).toBeNull();
+    expect(document.querySelector('.record-feedback')).toBeNull();
   });
 
   it('uses the latest languages after rapid switches and ignores a late response', async () => {
