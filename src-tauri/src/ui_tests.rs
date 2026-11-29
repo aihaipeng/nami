@@ -1487,20 +1487,57 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             settle_chrome_dom(app)?;
             samples.push(check_right_control_dom(app, width)?);
         }
-        // Typing triggers 450ms auto-translate and transitions from empty state to 3-row master-detail.
+        // Reset to default width (760pt), then verify 450ms auto-translate transitions to pure-text master-detail with flat bottom bar and full language labels.
+        on_main(app, |app| {
+            reset_standalone(app, crate::model::STANDALONE_TRANSLATION_DEFAULT_WIDTH)
+        })?;
+        settle_chrome_dom(app)?;
         let expect_synthetic =
             std::env::var("NAMI_UI_TEST_CASE").as_deref() == Ok("translation-controls");
         evaluate_dom(app, "const input=document.querySelector('.source-input'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Synthetic clipboard Command-T'); input.dispatchEvent(new Event('input',{bubbles:true})); return true;")?;
         let transition_script = if expect_synthetic {
-            "const rows=[...document.querySelectorAll('.translation-result-row')]; const metaRows=document.querySelectorAll('.translation-detail .clipboard-detail-metadata > div').length; const detailText=document.querySelector('.translation-detail .clipboard-detail-text')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && metaRows === 3 && detailText.includes('Synthetic translation'), rowCount: rows.length, metaRows, detailText };"
+            "const rows=[...document.querySelectorAll('.translation-result-row')]; const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')]; const fullLangs=langs.length===3 && langs.every(el=>el.scrollWidth<=el.clientWidth+1); const pureDetail=!document.querySelector('.translation-detail-toolbar') && !document.querySelector('.translation-detail .clipboard-detail-metadata'); const footer=document.querySelector('.translation-footer'); const detailText=document.querySelector('.translation-detail .clipboard-detail-text')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && fullLangs && pureDetail && !!footer && !!footer.querySelector('[data-action=language] button') && !!footer.querySelector('.translation-footer-meta[data-action=engine] button.translation-footer-engine') && !footer.querySelector('.translation-footer-actions [data-action=engine]') && !!footer.querySelector('.history-shortcuts') && detailText.includes('Synthetic translation'), rowCount: rows.length, fullLangs, pureDetail, footerMeta: footer?.querySelector('.translation-footer-meta-text')?.textContent ?? '', detailText };"
         } else {
-            "const rows=[...document.querySelectorAll('.translation-result-row')]; const metaRows=document.querySelectorAll('.translation-detail .clipboard-detail-metadata > div').length; const alertText=document.querySelector('.translation-status [role=alert]')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && metaRows === 3 && alertText.length > 0, rowCount: rows.length, metaRows, alertText };"
+            "const rows=[...document.querySelectorAll('.translation-result-row')]; const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')]; const fullLangs=langs.length===3 && langs.every(el=>el.scrollWidth<=el.clientWidth+1); const pureDetail=!document.querySelector('.translation-detail-toolbar') && !document.querySelector('.translation-detail .clipboard-detail-metadata'); const footer=document.querySelector('.translation-footer'); const alertText=document.querySelector('.translation-status [role=alert]')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && fullLangs && pureDetail && !!footer && !!footer.querySelector('[data-action=language] button') && !!footer.querySelector('.translation-footer-meta[data-action=engine] button.translation-footer-engine') && !footer.querySelector('.translation-footer-actions [data-action=engine]') && !!footer.querySelector('.history-shortcuts') && alertText.length > 0, rowCount: rows.length, fullLangs, pureDetail, footerMeta: footer?.querySelector('.translation-footer-meta-text')?.textContent ?? '', alertText };"
         };
         samples.push(wait_dom(app, transition_script)?);
-        // Verify detail language dropdown has no None option and swaps primary/secondary on duplicate pick.
+        // Open shared shortcuts popover via Cmd+K, verify keycaps (Copy = ↵, Paste = ⌘↵, Switch Result = ↑ ↓) and viewport bounds, then dismiss with Escape.
+        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, bubbles: true, cancelable: true })); return true;")?;
+        wait_dom(
+            app,
+            "const panel=document.querySelector('.history-shortcuts-panel'); const rect=panel?.getBoundingClientRect(); const rows=[...(panel?.querySelectorAll('.history-shortcuts-row')??[])].map(r=>({label:r.querySelector('.history-shortcut-label')?.textContent,keys:[...r.querySelectorAll('kbd')].map(k=>k.textContent).join(' ')})); const copyRow=rows.find(r=>r.label==='Copy'); const pasteRow=rows.find(r=>r.label==='Paste'); const switchRow=rows.find(r=>r.label==='Switch Result'); return { ready: !!panel && !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && copyRow?.keys === '↵' && pasteRow?.keys === '⌘ ↵' && switchRow?.keys === '↑ ↓', copyKeys: copyRow?.keys, pasteKeys: pasteRow?.keys, switchKeys: switchRow?.keys };",
+        )?;
+        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true;")?;
+        wait_dom(
+            app,
+            "return { ready: !document.querySelector('.history-shortcuts-panel[role=dialog]') };",
+        )?;
+        // Clicking the bottom-left engine label opens the engine popover inside the viewport.
         evaluate_dom(
             app,
-            "document.querySelector('.translation-detail [data-action=language] button').click(); return true;",
+            "document.querySelector('.translation-footer-engine').click(); return true;",
+        )?;
+        wait_dom(
+            app,
+            "const panel=document.querySelector('.language-popover'); const rect=panel?.getBoundingClientRect(); return { ready: !!panel && !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && !!panel.querySelector('[role=option]') };",
+        )?;
+        evaluate_dom(app, "document.querySelector('.language-popover').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;")?;
+        wait_dom(
+            app,
+            "return { ready: !document.querySelector('.language-popover') };",
+        )?;
+        if expect_synthetic {
+            // While pinned, pressing Enter copies the active item, marks Copy done, and keeps the window open.
+            evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); return true;")?;
+            wait_dom(
+                app,
+                "return { ready: !!document.querySelector('.translation-footer [data-action=copy] button.record-copied') && !document.querySelector('.translation-panel')?.hidden };",
+            )?;
+        }
+        // Open flat footer language picker (no None option) and swap primary/secondary on duplicate pick.
+        evaluate_dom(
+            app,
+            "document.querySelector('.translation-footer [data-action=language] button').click(); return true;",
         )?;
         wait_dom(
             app,
@@ -1527,11 +1564,49 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             app,
             "return { ready: document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item === 'primary' };",
         )?;
-        // Clearing draft via Cmd+K returns cleanly to the empty state.
-        evaluate_dom(app, "const input=document.querySelector('.source-input'); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, bubbles: true, cancelable: true })); return true;")?;
+        if expect_synthetic {
+            // Unpin and press Enter: copying auto-hides the standalone translation window.
+            evaluate_dom(
+                app,
+                "document.querySelector('.translation-pin').click(); return true;",
+            )?;
+            wait_dom(
+                app,
+                "return { ready: document.querySelector('.translation-pin')?.getAttribute('aria-pressed') === 'false' };",
+            )?;
+            evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); return true;")?;
+            wait_dom(
+                app,
+                "return { ready: document.querySelector('.translation-panel')?.hidden === true };",
+            )?;
+            let hud = on_main(app, |_| {
+                crate::platform::test_copy_hud_snapshot()
+                    .ok_or_else(|| "missing native copy HUD panel after unpinned Enter".to_string())
+            })?;
+            if hud["visible"] != true
+                || hud["isKey"] != false
+                || hud["canBecomeKey"] != false
+                || hud["ignoresMouse"] != true
+                || hud["hidesOnDeactivate"] != false
+                || hud["level"] != 25
+                || hud["icon"] != "nami"
+                || hud["label"] != "Copied to Clipboard"
+                || hud["height"].as_f64().unwrap_or_default() < 45.0
+                || hud["width"].as_f64().unwrap_or_default() < 148.0
+            {
+                return Err(format!("native copy HUD invariant violated: {hud}"));
+            }
+            samples.push(hud);
+            on_main(app, |app| {
+                reset_standalone(app, crate::model::STANDALONE_TRANSLATION_DEFAULT_WIDTH)
+            })?;
+            settle_chrome_dom(app)?;
+        }
+        // Clearing input returns cleanly to the empty state and hides the footer.
+        evaluate_dom(app, "const input=document.querySelector('.source-input'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,''); input.dispatchEvent(new Event('input',{bubbles:true})); return true;")?;
         wait_dom(
             app,
-            "return { ready: document.querySelector('.source-input').value === '' && !!document.querySelector('.translation-empty') && document.querySelectorAll('.translation-result-row').length === 0 };",
+            "return { ready: document.querySelector('.source-input').value === '' && !!document.querySelector('.translation-empty') && !document.querySelector('.translation-footer') && document.querySelectorAll('.translation-result-row').length === 0 };",
         )?;
         // Narrow viewport (560px) keeps source language popover within bounds.
         on_main(app, |app| {
@@ -1582,13 +1657,13 @@ fn check_right_control_dom(app: &AppHandle, width: f64) -> Result<serde_json::Va
         const empty = document.querySelector('.translation-empty');
         const s = source.getBoundingClientRect(), i = input.getBoundingClientRect(), p = pin.getBoundingClientRect();
         const rows = [...document.querySelectorAll('.translation-result-row')];
-        const metaRows = document.querySelectorAll('.translation-detail .clipboard-detail-metadata > div').length;
+        const hasFooter = !!document.querySelector('.translation-footer');
         return {{ ready: Math.abs(innerWidth - {width}) < .01 && i.right <= s.left - 1 && s.right <= p.left + 1,
             width: innerWidth, native: document.documentElement.dataset.native,
             sourceVisible: getComputedStyle(source).visibility === 'visible' && s.width > 0,
             pinVisible: getComputedStyle(pin).visibility === 'visible' && p.width > 0,
             emptyVisible: !!empty && !!empty.querySelector('.translation-empty-art') && empty.querySelector('.translation-empty-label')?.textContent === 'No Results',
-            rowCount: rows.length, metaRows, sourceLabel: source.textContent }};
+            rowCount: rows.length, hasFooter, sourceLabel: source.textContent }};
     "#
     );
     let value = wait_dom(app, &script)?;
@@ -1596,7 +1671,7 @@ fn check_right_control_dom(app: &AppHandle, width: f64) -> Result<serde_json::Va
         || value["pinVisible"] != true
         || value["emptyVisible"] != true
         || value["rowCount"] != 0
-        || value["metaRows"] != 0
+        || value["hasFooter"] != false
     {
         return Err(format!(
             "standalone empty-state layout invariant violated: {value}"
