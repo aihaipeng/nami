@@ -356,52 +356,13 @@ pub(crate) fn is_valid_hex_hash(value: &str) -> bool {
 }
 
 pub(crate) fn normalize_link_url(raw: &str) -> Option<Url> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 4096 * 4
-        || trimmed.encode_utf16().count() > 4096
-        || trimmed.contains('\\')
-        || trimmed.chars().any(|ch| {
-            ch.is_control() || ch.is_whitespace() || matches!(ch, '\u{2028}' | '\u{2029}')
-        })
-    {
-        return None;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let has_scheme = lower.starts_with("http://") || lower.starts_with("https://");
-    let has_www = !has_scheme && lower.starts_with("www.");
-    if !has_scheme && !has_www {
-        return None;
-    }
-    if has_scheme {
-        let after_scheme = trimmed.split_once("://").map_or("", |(_, rest)| rest);
-        if after_scheme.starts_with('/') {
-            return None;
-        }
-    }
-    let candidate = if has_www {
-        format!("https://{trimmed}")
-    } else {
-        trimmed.to_string()
-    };
-    let mut url = Url::parse(&candidate).ok()?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
-    if !url.has_host() || !url.username().is_empty() || url.password().is_some() {
-        return None;
-    }
-    if has_www
-        && !url
-            .host_str()
-            .and_then(|host| host.strip_prefix("www."))
-            .is_some_and(|rest| rest.contains('.'))
-    {
+    let mut parsed = nami::clipboard::classify::parse_link(raw)?;
+    if !parsed.http_previewable {
         return None;
     }
     // Fragments are never sent over HTTP; strip before hashing or requesting.
-    url.set_fragment(None);
-    Some(url)
+    parsed.url.set_fragment(None);
+    Some(parsed.url)
 }
 
 pub(crate) fn detail_url_hash_for_text(text: &str) -> Option<String> {
@@ -539,6 +500,8 @@ fn is_valid_public_hostname(host: &str) -> bool {
         || lower.ends_with(".internal")
         || lower.ends_with(".arpa")
         || lower.ends_with(".localdomain")
+        || lower.ends_with(".test")
+        || lower.ends_with(".invalid")
     {
         return false;
     }
@@ -1981,11 +1944,23 @@ mod tests {
 
         assert!(normalize_link_url("https://user:pass@example.com").is_none());
         assert_eq!(
+            normalize_link_url("github.com/aihaipeng/nami#readme")
+                .as_ref()
+                .map(Url::as_str),
+            Some("https://github.com/aihaipeng/nami")
+        );
+        assert!(normalize_link_url("ftp://ftp.example.com/pub").is_none());
+        assert!(normalize_link_url("ftps://files.example.org/backup").is_none());
+        assert!(normalize_link_url("mailto:team@example.com").is_none());
+        assert!(normalize_link_url("README.md").is_none());
+        assert_eq!(
             canonical_favicon_host("Youtu.Be."),
             Some("youtube.com".to_string())
         );
         assert_eq!(canonical_favicon_host("localhost"), None);
         assert_eq!(canonical_favicon_host("192.168.1.1"), None);
+        assert_eq!(canonical_favicon_host("example.test"), None);
+        assert_eq!(canonical_favicon_host("foo.invalid"), None);
     }
 
     #[test]
