@@ -3167,7 +3167,7 @@ pub async fn clipboard_files(
     window: Webview,
     app: AppHandle,
     record_id: String,
-) -> Result<Vec<nami::clipboard::FileEntry>, String> {
+) -> Result<nami::clipboard::FilesPreviewSummary, String> {
     authorize(&window, &["clipboard", "translation"])?;
     let record_id_for_backfill = record_id.clone();
     let (record, directory_paths) = crate::clipboard_runtime::database(&app, move |database| {
@@ -3183,21 +3183,31 @@ pub async fn clipboard_files(
     if record.kind != "files" {
         return Err("invalid_argument".into());
     }
-    let (entries, updated_dirs) = tauri::async_runtime::spawn_blocking(move || {
-        let mut entries = nami::clipboard::file_entries_with_dirs(&record.text, &directory_paths)?;
+    let (summary, updated_dirs) = tauri::async_runtime::spawn_blocking(move || {
+        let (mut summary, targets) =
+            nami::clipboard::file_preview_summary_with_targets(&record.text, &directory_paths)?;
         let updated_dirs =
-            nami::clipboard::merge_observed_directory_paths(&directory_paths, &entries);
-        let single_existing_image = matches!(
-            entries.as_slice(),
-            [entry] if entry.exists && !entry.is_dir && entry.is_image
-        );
+            nami::clipboard::merge_observed_directory_paths(&directory_paths, &summary.entries);
+        let single_existing_image = summary.total_count == 1
+            && matches!(
+                summary.entries.as_slice(),
+                [entry] if entry.exists && !entry.is_dir && entry.is_image
+            );
         if !single_existing_image {
-            for entry in &mut entries {
-                entry.icon_data_url =
-                    platform::file_icon_data_url(&entry.path, entry.exists, entry.is_dir);
-            }
+            summary.stack_icons = targets
+                .into_iter()
+                .map(|target| nami::clipboard::FilesPreviewIcon {
+                    is_dir: target.is_dir,
+                    exists: target.exists,
+                    icon_data_url: platform::file_icon_data_url(
+                        &target.path,
+                        target.exists,
+                        target.is_dir,
+                    ),
+                })
+                .collect();
         }
-        Ok::<_, String>((entries, updated_dirs))
+        Ok::<_, String>((summary, updated_dirs))
     })
     .await
     .map_err(|_| "storage_worker")??;
@@ -3207,7 +3217,7 @@ pub async fn clipboard_files(
         })
         .await;
     }
-    Ok(entries)
+    Ok(summary)
 }
 
 #[tauri::command]

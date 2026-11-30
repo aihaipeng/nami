@@ -38,7 +38,7 @@ import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { recognizeClipboardText } from './contentRecognition';
 import { extractImagePalette } from './imagePalette';
 import { prepareSmartImageForEnlarge } from './imageDataExport';
-import { analyzeSmartDetail, type SmartImageData } from './smartDetail';
+import { analyzeSmartDetail, formatLocalTimestamp, type SmartImageData } from './smartDetail';
 import { resolveLanguage } from '../shared/i18n';
 import { MAX_SPEECH_UTF16_LEN, type ClipboardResult } from '../shared/contracts';
 import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
@@ -72,6 +72,12 @@ function richFormatLabel(format: NonNullable<ClipboardDetailData['richTextFormat
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes.toLocaleString('en')} B`;
   return bytes < 1024 * 1024 ? `${(bytes / 1024).toLocaleString('en', { maximumFractionDigits: 1 })} KB` : `${(bytes / (1024 * 1024)).toLocaleString('en', { maximumFractionDigits: 1 })} MB`;
+}
+
+function formatCopiedTime(value: string): string | null {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return formatLocalTimestamp(parsed);
 }
 
 function sameFileEntries(a: FileEntry[], b: FileEntry[]) {
@@ -678,6 +684,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         ? richFormatLabel(current.richTextFormat, t)
         : t('clipboardPlainText'))
     : null;
+  const copiedTimeLabel = current ? formatCopiedTime(current.date) : null;
   const toolbarModeKey = current?.id ?? '';
   const toolbarMode = smart?.kind === 'json'
     ? <div key={`${toolbarModeKey}:json`} className="clipboard-detail-mode" role="group" aria-label="JSON" data-tauri-drag-region="false">
@@ -811,11 +818,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">
         <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
+        {current.kind === 'files' && current.files.length > 1 && <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{current.files.length.toLocaleString('en')}</span></div>}
         {!showingImageText && current.width != null && current.height != null && <div><span>{t('clipboardDetailDimensions')}</span><span>{current.width} × {current.height}</span></div>}
         {!showingImageText && current.size != null && <div><span>{t('clipboardDetailSize')}</span><span>{formatSize(current.size)}</span></div>}
         {(current.kind === 'text' || showingImageText) && <div><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : Array.from(ocrText).length)?.toLocaleString('en')}</span></div>}
         {detailFormatLabel !== null && <div data-meta="format"><span>{t('clipboardDetailFormat')}</span><span title={detailFormatLabel}>{detailFormatLabel}</span></div>}
-      </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /></footer> : null}
+        {copiedTimeLabel !== null && <div data-meta="copied"><span>{t('clipboardDetailCopied')}</span><time dateTime={current.date}>{copiedTimeLabel}</time></div>}
+      </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /><div /></footer> : null}
     </>}
     {editing && <ClipboardEditor recordId={editing.id} t={t} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => {
       if (saved.kind === 'text') translationSession.invalidateIfTextChanged(editing.id, saved.text);

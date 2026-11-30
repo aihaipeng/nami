@@ -3437,7 +3437,12 @@ fn run_clipboard_media_layout(app: &AppHandle) -> DomCase {
     let mut samples = Vec::new();
     let root = std::env::temp_dir().join(format!("nami-media-ui-{}", uuid::Uuid::new_v4()));
     let result = (|| {
-        std::fs::create_dir_all(root.join("Folder")).map_err(|_| "fixture")?;
+        let folder = root.join("Folder");
+        let folder_two = root.join("FolderTwo");
+        let notes = root.join("Notes.txt");
+        std::fs::create_dir_all(&folder).map_err(|_| "fixture")?;
+        std::fs::create_dir_all(&folder_two).map_err(|_| "fixture")?;
+        std::fs::write(&notes, b"synthetic notes").map_err(|_| "fixture")?;
         let image = root.join("Preview.JPG");
         std::fs::write(
             &image,
@@ -3450,18 +3455,31 @@ fn run_clipboard_media_layout(app: &AppHandle) -> DomCase {
             include_bytes!("../../tests/fixtures/clipboard-wide.png"),
         )
         .map_err(|_| "fixture")?;
-        for (id, paths) in [
-            ("media-wide", vec![wide]),
-            ("media-image", vec![image.clone()]),
+        for (id, date, paths) in [
+            ("media-wide", "2099-01-01T00:00:07Z", vec![wide]),
+            ("media-image", "2099-01-01T00:00:06Z", vec![image.clone()]),
             (
                 "media-files",
+                "2099-01-01T00:00:05Z",
                 vec![
-                    image,
-                    root.join("Folder"),
+                    image.clone(),
+                    folder.clone(),
                     root.join("Missing.txt"),
                     root.join("Hidden.txt"),
                 ],
             ),
+            (
+                "media-folders",
+                "2099-01-01T00:00:04Z",
+                vec![folder.clone(), folder_two],
+            ),
+            (
+                "media-docs",
+                "2099-01-01T00:00:03Z",
+                vec![notes.clone(), image],
+            ),
+            ("media-single-folder", "2099-01-01T00:00:02Z", vec![folder]),
+            ("media-single-file", "2099-01-01T00:00:01Z", vec![notes]),
         ] {
             let text = serde_json::to_string(&paths).map_err(|_| "fixture")?;
             app.state::<AppState>()
@@ -3474,7 +3492,7 @@ fn run_clipboard_media_layout(app: &AppHandle) -> DomCase {
                     id: id.into(),
                     kind: "files".into(),
                     text: text.clone(),
-                    date: "2099-01-01T00:00:00Z".into(),
+                    date: date.into(),
                     is_favorite: false,
                     is_pinned: false,
                     source_app: None,
@@ -3486,6 +3504,7 @@ fn run_clipboard_media_layout(app: &AppHandle) -> DomCase {
             clipboard_host(app)?.show().map_err(|_| "window_show")?;
             Ok(())
         })?;
+        let mut loaded = false;
         for _ in 0..150 {
             let sample = evaluate_view_dom(
                 app,
@@ -3498,18 +3517,25 @@ if(!window.__namiPreviewBudgetCheck){
 }
 if(!window.__namiPreviewBudgetCheck.done)return {ready:false};
 const image=document.querySelector('[data-record-id="media-image"] .clipboard-image-preview > img');
-const files=document.querySelector('[data-record-id="media-files"] .clipboard-files');
 const wide=document.querySelector('[data-record-id="media-wide"] .clipboard-image-preview > img');
-if(!image?.naturalWidth||!wide?.naturalWidth||!files?.querySelector('img'))return {ready:false};
+const fileIds=['media-files','media-folders','media-docs','media-single-folder','media-single-file'];
+const fileEls=fileIds.map(id=>document.querySelector(`[data-record-id="${id}"] .clipboard-files`));
+if(!image?.naturalWidth||!wide?.naturalWidth||fileEls.some(el=>{const imgs=[...(el?.querySelectorAll('img.clipboard-file-icon-layer')??[])];return imgs.length===0||imgs.some(img=>!img.naturalWidth);}))return {ready:false};
 const wideRect=wide.getBoundingClientRect();
-const rect=image.getBoundingClientRect(),style=getComputedStyle(files),rows=[...files.querySelectorAll('.clipboard-file')];
-return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:{naturalWidth:wide.naturalWidth,naturalHeight:wide.naturalHeight,width:wideRect.width,height:wideRect.height,dpr:devicePixelRatio},csp:document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content??null,sourceScheme:image.src.split(':')[0],image:{width:rect.width,height:rect.height,maxHeight:getComputedStyle(image).maxHeight,ratio:image.naturalWidth/image.naturalHeight},gap:style.rowGap,rows:rows.map(row=>{const icon=row.querySelector('img,svg'),rect=icon.getBoundingClientRect(),name=row.querySelector('.clipboard-file-name');return {name:name.textContent,path:row.title,iconWidth:rect.width,iconHeight:rect.height,gap:getComputedStyle(row).columnGap,decoration:getComputedStyle(name).textDecorationLine,missing:row.dataset.missing};})};
+const rect=image.getBoundingClientRect();
+const summaries=Object.fromEntries(fileIds.map((id,idx)=>{
+  const rows=[...fileEls[idx].querySelectorAll('.clipboard-file')];
+  const row=rows[0],stack=row.querySelector('.clipboard-file-icon-stack'),stackRect=stack.getBoundingClientRect(),name=row.querySelector('.clipboard-file-name'),nameStyle=getComputedStyle(name);
+  const layers=[...stack.querySelectorAll('img.clipboard-file-icon-layer')].map(img=>({layer:Number(img.dataset.layer),isDir:img.dataset.isDir==='true',naturalWidth:img.naturalWidth,transform:getComputedStyle(img).transform}));
+  const items=[...name.querySelectorAll('.clipboard-file-name-item')].map(el=>({text:el.textContent,missing:el.dataset.missing??null,decoration:getComputedStyle(el).textDecorationLine}));
+  return [id,{rowCount:rows.length,icon:stack.dataset.fileIcon,stackCount:Number(stack.dataset.stackCount),iconWidth:stackRect.width,iconHeight:stackRect.height,gap:getComputedStyle(row).columnGap,path:row.title,missing:row.dataset.missing,text:name.textContent,whiteSpace:nameStyle.whiteSpace,textOverflow:nameStyle.textOverflow,layers,items}];
+}));
+return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:{naturalWidth:wide.naturalWidth,naturalHeight:wide.naturalHeight,width:wideRect.width,height:wideRect.height,dpr:devicePixelRatio},csp:document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content??null,sourceScheme:image.src.split(':')[0],image:{width:rect.width,height:rect.height,maxHeight:getComputedStyle(image).maxHeight,ratio:image.naturalWidth/image.naturalHeight},summaries};
 "#,
             )?;
             if sample["ready"] == true {
                 if sample["image"]["maxHeight"] != "64px"
                     || sample["image"]["height"].as_f64().unwrap_or(100.) > 64.1
-                    || sample["gap"] != "4px"
                     || sample["sourceScheme"] != "nami-media"
                     || sample["image"]["ratio"] != 2
                     || sample["budgetRejected"] != true
@@ -3538,31 +3564,143 @@ return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:
                 {
                     return Err(format!("image ratio: {sample}"));
                 }
-                let rows = sample["rows"].as_array().ok_or("file rows")?;
-                if rows.len() != 3
-                    || rows[0]["name"] != "Preview.JPG"
-                    || rows[1]["name"] != "Folder"
-                    || rows[2]["name"] != "Missing.txt"
-                    || rows[2]["decoration"] != "line-through"
-                    || rows[2]["missing"] != "true"
-                {
-                    return Err(format!("media file list: {sample}"));
-                }
-                for row in rows {
-                    if row["iconWidth"] != 20
-                        || row["iconHeight"] != 20
-                        || row["gap"] != "4px"
-                        || row["path"].as_str().unwrap_or_default().is_empty()
+                let summaries = &sample["summaries"];
+                for (id, expected_icon, expected_stack, expected_text, expect_title) in [
+                    (
+                        "media-files",
+                        "mixed",
+                        3,
+                        "Preview.JPG, Folder, Missing.txt, Hidden.txt",
+                        false,
+                    ),
+                    ("media-folders", "folders", 2, "Folder, FolderTwo", false),
+                    ("media-docs", "files", 2, "Notes.txt, Preview.JPG", false),
+                    ("media-single-folder", "folder", 1, "Folder", true),
+                    ("media-single-file", "file", 1, "Notes.txt", true),
+                ] {
+                    let row = &summaries[id];
+                    let layers = row["layers"].as_array().ok_or("icon stack layers")?;
+                    if row["rowCount"] != 1
+                        || row["icon"] != expected_icon
+                        || row["stackCount"] != expected_stack
+                        || layers.len() != expected_stack
+                        || layers
+                            .iter()
+                            .any(|layer| layer["naturalWidth"].as_u64().unwrap_or(0) < 40)
+                        || row["text"] != expected_text
+                        || row["iconWidth"] != 22
+                        || row["iconHeight"] != 22
+                        || row["gap"] != "6px"
+                        || row["whiteSpace"] != "nowrap"
+                        || row["textOverflow"] != "ellipsis"
+                        || row["path"].as_str().unwrap_or_default().is_empty() == expect_title
                     {
-                        return Err(format!("media file row: {sample}"));
+                        return Err(format!("media file summary ({id}): {sample}"));
                     }
                 }
+                let mixed_layers = summaries["media-files"]["layers"]
+                    .as_array()
+                    .ok_or("mixed icon layers")?;
+                let layer0 = mixed_layers
+                    .iter()
+                    .find(|layer| layer["layer"] == 0)
+                    .ok_or("mixed layer 0")?;
+                let layer1 = mixed_layers
+                    .iter()
+                    .find(|layer| layer["layer"] == 1)
+                    .ok_or("mixed layer 1")?;
+                if layer0["isDir"] != false || layer1["isDir"] != true {
+                    return Err(format!("media mixed layer order: {sample}"));
+                }
+                let mixed_items = summaries["media-files"]["items"]
+                    .as_array()
+                    .ok_or("mixed file items")?;
+                if mixed_items.len() != 4
+                    || mixed_items[0]["missing"].is_string()
+                    || mixed_items[1]["missing"].is_string()
+                    || mixed_items[2]["missing"] != "true"
+                    || mixed_items[2]["decoration"] != "line-through"
+                    || mixed_items[3]["missing"] != "true"
+                {
+                    return Err(format!("media mixed missing items: {sample}"));
+                }
                 samples.push(sample);
-                return Ok(());
+                loaded = true;
+                break;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        Err("clipboard media did not load".into())
+        if !loaded {
+            return Err("clipboard media did not load".into());
+        }
+        records_mode(app, "clipboard")?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"const btn=document.querySelector('.clipboard-panel .records-details');if(btn.getAttribute('aria-expanded')!=='true')btn.click();return true;"#,
+        )?;
+        wait_records(
+            app,
+            r#"return {ready:document.querySelector('.clipboard-panel .records-details')?.getAttribute('aria-expanded')==='true'};"#,
+        )?;
+        wait_dom(
+            app,
+            r#"return {ready:!!document.querySelector('.clipboard-detail .clipboard-detail-metadata')};"#,
+        )?;
+        for (record_id, expected_labels, expected_count) in [
+            (
+                "media-docs",
+                serde_json::json!(["Application", "Count", "Size", "Copied"]),
+                Some("2"),
+            ),
+            (
+                "media-files",
+                serde_json::json!(["Application", "Count", "Copied"]),
+                Some("4"),
+            ),
+            (
+                "media-single-file",
+                serde_json::json!(["Application", "Size", "Copied"]),
+                None,
+            ),
+        ] {
+            let id_json = serde_json::to_string(record_id).unwrap();
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                &format!(
+                    "window.__TAURI_INTERNALS__.invoke('clipboard_details_select',{{recordId:{id_json},browsing:true}});return true;"
+                ),
+            )?;
+            let expected_count_json = serde_json::to_string(&expected_count).unwrap();
+            let detail_sample = wait_dom(
+                app,
+                &format!(
+                    r#"
+const meta=document.querySelector('.clipboard-detail .clipboard-detail-metadata');
+if(!meta)return {{ready:false}};
+const labels=[...meta.children].map(e=>e.firstElementChild?.textContent);
+const count=meta.querySelector('[data-meta="count"] > span:last-child')?.textContent??null;
+const items=document.querySelectorAll('.clipboard-detail .clipboard-smart-file-item').length;
+const targetCount={expected_count_json};
+const ready=targetCount===null?(count===null&&items===1):(count===targetCount&&items===Number(targetCount));
+return {{ready,labels,count,items}};
+"#
+                ),
+            )?;
+            if detail_sample["labels"] != expected_labels {
+                return Err(format!(
+                    "media detail metadata ({record_id}): {detail_sample}"
+                ));
+            }
+            samples.push(detail_sample);
+        }
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"const btn=document.querySelector('.clipboard-panel .records-details');if(btn.getAttribute('aria-expanded')==='true')btn.click();return true;"#,
+        )?;
+        Ok(())
     })();
     let _ = std::fs::remove_dir_all(&root);
     DomCase {
@@ -8343,22 +8481,31 @@ const p=document.querySelector('.clipboard-detail'),text=p?.querySelector('.clip
 const metadata=p?.querySelector('.clipboard-detail-metadata'),actions=[...p?.querySelectorAll('.history-action:not([aria-hidden=true])')??[]].map(e=>e.dataset.action);
 const chars=metadata&&[...metadata.children].find(e=>e.firstElementChild?.textContent==='Characters')?.lastElementChild?.textContent;
 const format=metadata&&[...metadata.children].find(e=>e.firstElementChild?.textContent==='Format')?.lastElementChild?.textContent;
+const copiedEl=metadata?.querySelector('[data-meta="copied"] > time');
+const copied=copiedEl?.textContent??'';
+const copiedVisible=!!copiedEl&&getComputedStyle(copiedEl).display!=='none';
+const headingTimeEl=metadata?.querySelector('.history-row-heading time');
+const headingTimeHidden=!headingTimeEl||getComputedStyle(headingTimeEl).display==='none';
 const app=p?.querySelector('.clipboard-detail-metadata .history-languages')?.textContent;
 const scroller=p?.querySelector('.history-list'),scrollbar=p?.querySelector('[role=scrollbar]');
 const footerBounds=metadata?.getBoundingClientRect(),viewportBounds=p?.querySelector('.history-viewport')?.getBoundingClientRect();
 window.__detailInput??=document.querySelector('.source-input');window.__detailPane??=p;
-return {{ready:text==={expected}&&!!scrollbar&&actions.includes('speak')&&actions.includes('note'),length:text?.length,application:app,characters:Number(chars?.replaceAll(',','')),formattedCharacters:chars,format,actions,translationHidden:document.querySelector('.translation-panel')?.hidden,scrollbarHidden:!!scrollbar&&!scrollbar.classList.contains('visible'),overflow:scroller?.scrollHeight>scroller?.clientHeight,metadata:[...metadata?.children??[]].map(e=>e.firstElementChild?.textContent),icons:[...p?.querySelectorAll('.history-row-actions .history-symbol')??[]].map(e=>{{const r=e.getBoundingClientRect();return {{width:r.width,height:r.height}};}}),completeApplication:app==={application_json},footerBounds:footerBounds&&{{top:footerBounds.top,bottom:footerBounds.bottom}},viewportBottom:viewportBounds?.bottom,footerAligned:footerBounds?.bottom>innerHeight-80&&footerBounds.bottom<=innerHeight&&viewportBounds?.bottom<=footerBounds.top}};
+return {{ready:text==={expected}&&!!scrollbar&&actions.includes('speak')&&actions.includes('note'),length:text?.length,application:app,characters:Number(chars?.replaceAll(',','')),formattedCharacters:chars,format,copied,copiedFormatValid:/^\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}:\d{{2}}$/.test(copied),copiedVisible,headingTimeHidden,actions,translationHidden:document.querySelector('.translation-panel')?.hidden,scrollbarHidden:!!scrollbar&&!scrollbar.classList.contains('visible'),overflow:scroller?.scrollHeight>scroller?.clientHeight,metadata:[...metadata?.children??[]].map(e=>e.firstElementChild?.textContent),icons:[...p?.querySelectorAll('.history-row-actions .history-symbol')??[]].map(e=>{{const r=e.getBoundingClientRect();return {{width:r.width,height:r.height}};}}),completeApplication:app==={application_json},footerBounds:footerBounds&&{{top:footerBounds.top,bottom:footerBounds.bottom}},viewportBottom:viewportBounds?.bottom,footerAligned:footerBounds?.bottom>innerHeight-80&&footerBounds.bottom<=innerHeight&&viewportBounds?.bottom<=footerBounds.top}};
 "#
             ),
         )?;
         if first["characters"] != full_text.chars().count()
             || first["format"] != "Plain Text"
+            || first["copiedFormatValid"] != true
+            || first["copiedVisible"] != true
+            || first["headingTimeHidden"] != true
             || first["translationHidden"] != true
             || first["scrollbarHidden"] != true
             || first["overflow"] != true
             || first["footerAligned"] != true
             || first["completeApplication"] != true
-            || first["metadata"] != serde_json::json!(["Application", "Characters", "Format"])
+            || first["metadata"]
+                != serde_json::json!(["Application", "Characters", "Format", "Copied"])
             || first["actions"]
                 != serde_json::json!(["speak", "translate", "note", "favorite", "pin", "delete"])
             || first["icons"].as_array().is_none_or(|icons| {

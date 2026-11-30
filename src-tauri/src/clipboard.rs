@@ -3,9 +3,11 @@ pub mod rich_text;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Write, path::Path};
+use std::{collections::HashSet, fs::File, io::Write, path::Path};
 
 pub const MAX_FILE_COUNT: usize = 4096;
+pub const PREVIEW_FILE_LIMIT: usize = 24;
+const PREVIEW_CLASSIFY_STAT_LIMIT: usize = 256;
 pub const MAX_RICH_TEXT_BYTES: usize = 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -453,6 +455,32 @@ pub struct FileEntry {
     pub icon_data_url: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesPreviewIcon {
+    pub is_dir: bool,
+    pub exists: bool,
+    pub icon_data_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileIconTarget {
+    pub path: String,
+    pub exists: bool,
+    pub is_dir: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesPreviewSummary {
+    pub entries: Vec<FileEntry>,
+    pub total_count: usize,
+    pub has_files: bool,
+    pub has_folders: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack_icons: Vec<FilesPreviewIcon>,
+}
+
 pub fn detect_directory_paths(paths: &[String]) -> Vec<String> {
     let mut dirs = Vec::new();
     for path in paths {
@@ -493,6 +521,191 @@ pub fn merge_observed_directory_paths(
     (updated != saved).then_some(updated)
 }
 
+pub fn file_preview_summary(text: &str) -> Result<FilesPreviewSummary, String> {
+    file_preview_summary_with_dirs(text, &[])
+}
+
+pub fn file_preview_summary_with_dirs(
+    text: &str,
+    known_dirs: &[String],
+) -> Result<FilesPreviewSummary, String> {
+    file_preview_summary_with_targets(text, known_dirs).map(|(summary, _)| summary)
+}
+
+pub fn file_preview_summary_with_targets(
+    text: &str,
+    known_dirs: &[String],
+) -> Result<(FilesPreviewSummary, Vec<FileIconTarget>), String> {
+    let paths: Vec<String> = serde_json::from_str(text).map_err(|_| "storage_corrupt")?;
+    if paths.is_empty() || paths.len() > MAX_FILE_COUNT {
+        return Err("storage_corrupt".into());
+    }
+    for path in &paths {
+        let file = Path::new(path);
+        if !file.is_absolute() || path.contains('\0') {
+            return Err("storage_corrupt".into());
+        }
+    }
+    let known_dir_set: HashSet<&str> = known_dirs.iter().map(String::as_str).collect();
+    let total_count = paths.len();
+    let preview_len = total_count.min(PREVIEW_FILE_LIMIT);
+    let mut entries = Vec::with_capacity(preview_len);
+    let mut has_files = false;
+    let mut has_folders = false;
+
+    for path in paths.iter().take(preview_len) {
+        let entry = build_file_entry(path.clone(), &known_dir_set)?;
+        if entry.is_dir {
+            has_folders = true;
+        } else {
+            has_files = true;
+        }
+        entries.push(entry);
+    }
+
+    let first_is_dir = entries[0].is_dir;
+    let mut late_opposite: Option<FileIconTarget> = None;
+
+    if total_count > preview_len && !(has_files && has_folders) {
+        let rest = &paths[preview_len..];
+        let mut probed: [Option<usize>; 2] = [None, None];
+        let mut probe_count = 0usize;
+        let inspect = |path: &str| {
+            let metadata = std::fs::metadata(path).ok();
+            let exists = metadata.is_some();
+            let is_dir =
+                metadata.map_or_else(|| known_dir_set.contains(path), |meta| meta.is_dir());
+            (exists, is_dir)
+        };
+        let record_probe = |path: &str,
+                            exists: bool,
+                            is_dir: bool,
+                            has_files: &mut bool,
+                            has_folders: &mut bool,
+                            late_opposite: &mut Option<FileIconTarget>| {
+            if is_dir {
+                *has_folders = true;
+            } else {
+                *has_files = true;
+            }
+            if late_opposite.is_none() && is_dir != first_is_dir {
+                *late_opposite = Some(FileIconTarget {
+                    path: path.to_owned(),
+                    exists,
+                    is_dir,
+                });
+            }
+        };
+
+        if !has_folders {
+            if let Some((idx, path)) = rest
+                .iter()
+                .enumerate()
+                .find(|(_, path)| known_dir_set.contains(path.as_str()))
+            {
+                probed[probe_count] = Some(idx);
+                probe_count += 1;
+                let (exists, is_dir) = inspect(path);
+                record_probe(
+                    path,
+                    exists,
+                    is_dir,
+                    &mut has_files,
+                    &mut has_folders,
+                    &mut late_opposite,
+                );
+            }
+        }
+        if !has_files {
+            if let Some((idx, path)) = rest.iter().enumerate().find(|(idx, path)| {
+                !probed[..probe_count].contains(&Some(*idx))
+                    && !known_dir_set.contains(path.as_str())
+            }) {
+                probed[probe_count] = Some(idx);
+                probe_count += 1;
+                let (exists, is_dir) = inspect(path);
+                record_probe(
+                    path,
+                    exists,
+                    is_dir,
+                    &mut has_files,
+                    &mut has_folders,
+                    &mut late_opposite,
+                );
+            }
+        }
+
+        if !(has_files && has_folders) {
+            let mut stats = 0usize;
+            for (idx, path) in rest.iter().enumerate() {
+                if probed[..probe_count].contains(&Some(idx)) {
+                    continue;
+                }
+                if stats >= PREVIEW_CLASSIFY_STAT_LIMIT {
+                    break;
+                }
+                stats += 1;
+                let (exists, is_dir) = inspect(path);
+                record_probe(
+                    path,
+                    exists,
+                    is_dir,
+                    &mut has_files,
+                    &mut has_folders,
+                    &mut late_opposite,
+                );
+                if has_files && has_folders {
+                    break;
+                }
+            }
+        }
+    }
+
+    let entry_target = |entry: &FileEntry| FileIconTarget {
+        path: entry.path.clone(),
+        exists: entry.exists,
+        is_dir: entry.is_dir,
+    };
+    let mut stack_targets = Vec::with_capacity(entries.len().min(3));
+    stack_targets.push(entry_target(&entries[0]));
+    if entries.len() == 2 {
+        stack_targets.push(entry_target(&entries[1]));
+    } else if entries.len() >= 3 {
+        if has_files && has_folders {
+            if let Some(opp_idx) = entries
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find_map(|(idx, entry)| (entry.is_dir != first_is_dir).then_some(idx))
+            {
+                stack_targets.push(entry_target(&entries[opp_idx]));
+                let third_idx = if opp_idx == 1 { 2 } else { 1 };
+                stack_targets.push(entry_target(&entries[third_idx]));
+            } else if let Some(opp) = late_opposite {
+                stack_targets.push(opp);
+                stack_targets.push(entry_target(&entries[1]));
+            } else {
+                stack_targets.push(entry_target(&entries[1]));
+                stack_targets.push(entry_target(&entries[2]));
+            }
+        } else {
+            stack_targets.push(entry_target(&entries[1]));
+            stack_targets.push(entry_target(&entries[2]));
+        }
+    }
+
+    Ok((
+        FilesPreviewSummary {
+            entries,
+            total_count,
+            has_files,
+            has_folders,
+            stack_icons: Vec::new(),
+        },
+        stack_targets,
+    ))
+}
+
 pub fn file_entries(text: &str) -> Result<Vec<FileEntry>, String> {
     file_entries_with_dirs(text, &[])
 }
@@ -525,6 +738,41 @@ fn file_entries_with_limit(
     file_entries_from_paths_with_limit(paths, limit, known_dirs)
 }
 
+fn build_file_entry(path: String, known_dir_set: &HashSet<&str>) -> Result<FileEntry, String> {
+    let file = Path::new(&path);
+    if !file.is_absolute() || path.contains('\0') {
+        return Err("storage_corrupt".into());
+    }
+    let metadata = std::fs::metadata(file).ok();
+    let is_dir = match &metadata {
+        Some(value) => value.is_dir(),
+        None => known_dir_set.contains(path.as_str()),
+    };
+    let is_image = !is_dir
+        && file
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|extension| {
+                [
+                    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "heic",
+                    "heif", "avif", "svg", "apng",
+                ]
+                .contains(&extension.to_ascii_lowercase().as_str())
+            });
+    Ok(FileEntry {
+        name: file
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or(&path)
+            .to_owned(),
+        path,
+        exists: metadata.is_some(),
+        is_dir,
+        is_image,
+        icon_data_url: None,
+    })
+}
+
 fn file_entries_from_paths_with_limit(
     paths: Vec<String>,
     limit: usize,
@@ -533,43 +781,11 @@ fn file_entries_from_paths_with_limit(
     if paths.is_empty() || paths.len() > MAX_FILE_COUNT {
         return Err("storage_corrupt".into());
     }
+    let known_dir_set: HashSet<&str> = known_dirs.iter().map(String::as_str).collect();
     paths
         .into_iter()
         .take(limit)
-        .map(|path| {
-            let file = Path::new(&path);
-            if !file.is_absolute() || path.contains('\0') {
-                return Err("storage_corrupt".into());
-            }
-            let metadata = std::fs::metadata(file).ok();
-            let is_dir = match &metadata {
-                Some(value) => value.is_dir(),
-                None => known_dirs.iter().any(|dir| dir == &path),
-            };
-            let is_image = !is_dir
-                && file
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|extension| {
-                        [
-                            "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico",
-                            "heic", "heif", "avif", "svg", "apng",
-                        ]
-                        .contains(&extension.to_ascii_lowercase().as_str())
-                    });
-            Ok(FileEntry {
-                name: file
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or(&path)
-                    .to_owned(),
-                path,
-                exists: metadata.is_some(),
-                is_dir,
-                is_image,
-                icon_data_url: None,
-            })
-        })
+        .map(|path| build_file_entry(path, &known_dir_set))
         .collect()
 }
 
@@ -1046,6 +1262,94 @@ mod file_display_tests {
             file_entries(&serde_json::to_string(&paths).unwrap()).unwrap_err(),
             "storage_corrupt"
         );
+        assert_eq!(
+            file_preview_summary(&serde_json::to_string(&paths).unwrap()).unwrap_err(),
+            "storage_corrupt"
+        );
+        let trailing_invalid = vec![
+            std::env::temp_dir()
+                .join("a")
+                .to_string_lossy()
+                .into_owned(),
+            "relative.txt".into(),
+        ];
+        assert_eq!(
+            file_preview_summary(&serde_json::to_string(&trailing_invalid).unwrap()).unwrap_err(),
+            "storage_corrupt"
+        );
+    }
+
+    #[test]
+    fn file_preview_summary_classifies_single_multi_and_mixed_beyond_preview_limit() {
+        let root = std::env::temp_dir().join(format!("nami-file-summary-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file_a = root.join("alpha.txt");
+        let file_b = root.join("beta.txt");
+        let dir_a = root.join("folder-a");
+        let dir_b = root.join("folder-b");
+        std::fs::write(&file_a, b"a").unwrap();
+        std::fs::write(&file_b, b"b").unwrap();
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        let single_file =
+            file_preview_summary(&serde_json::to_string(&vec![&file_a]).unwrap()).unwrap();
+        assert_eq!(single_file.total_count, 1);
+        assert_eq!(single_file.entries.len(), 1);
+        assert!(single_file.has_files && !single_file.has_folders);
+
+        let single_folder =
+            file_preview_summary(&serde_json::to_string(&vec![&dir_a]).unwrap()).unwrap();
+        assert_eq!(single_folder.total_count, 1);
+        assert!(!single_folder.has_files && single_folder.has_folders);
+
+        let multi_files =
+            file_preview_summary(&serde_json::to_string(&vec![&file_a, &file_b]).unwrap()).unwrap();
+        assert_eq!(multi_files.total_count, 2);
+        assert!(multi_files.has_files && !multi_files.has_folders);
+
+        let multi_folders =
+            file_preview_summary(&serde_json::to_string(&vec![&dir_a, &dir_b]).unwrap()).unwrap();
+        assert_eq!(multi_folders.total_count, 2);
+        assert!(!multi_folders.has_files && multi_folders.has_folders);
+
+        // Mixed where the first PREVIEW_FILE_LIMIT entries are files and a folder comes later.
+        let mut mixed_late_dir: Vec<String> = (0..PREVIEW_FILE_LIMIT)
+            .map(|i| {
+                let p = root.join(format!("f-{i}.txt"));
+                std::fs::write(&p, b"x").unwrap();
+                p.to_string_lossy().into_owned()
+            })
+            .collect();
+        let late_dir_str = dir_a.to_string_lossy().into_owned();
+        mixed_late_dir.push(late_dir_str.clone());
+        let mixed_json = serde_json::to_string(&mixed_late_dir).unwrap();
+
+        let (with_known, known_targets) =
+            file_preview_summary_with_targets(&mixed_json, std::slice::from_ref(&late_dir_str))
+                .unwrap();
+        assert_eq!(with_known.total_count, PREVIEW_FILE_LIMIT + 1);
+        assert_eq!(with_known.entries.len(), PREVIEW_FILE_LIMIT);
+        assert!(with_known.has_files && with_known.has_folders);
+        assert_eq!(known_targets.len(), 3);
+        assert!(!known_targets[0].is_dir);
+        assert!(known_targets[1].is_dir);
+        assert_eq!(known_targets[1].path, late_dir_str);
+        assert!(!known_targets[2].is_dir);
+
+        // Legacy fallback with empty known_dirs still detects the late folder on disk.
+        let without_known = file_preview_summary_with_dirs(&mixed_json, &[]).unwrap();
+        assert_eq!(without_known.total_count, PREVIEW_FILE_LIMIT + 1);
+        assert!(without_known.has_files && without_known.has_folders);
+
+        // Deleted late folder preserved via known_dirs still classifies as mixed.
+        std::fs::remove_dir_all(&dir_a).unwrap();
+        let deleted_known =
+            file_preview_summary_with_dirs(&mixed_json, std::slice::from_ref(&late_dir_str))
+                .unwrap();
+        assert!(deleted_known.has_files && deleted_known.has_folders);
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
