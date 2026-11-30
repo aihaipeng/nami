@@ -2,7 +2,7 @@ import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
 import type { MessageKey } from '../shared/i18n';
 
 export type LocationBusyKind = 'openData' | 'changeData' | 'resetData' | 'openLog';
-export type CleanupBusyKind = 'preview' | 'apply';
+export type CleanupBusyKind = 'preview-policy' | 'preview-manual' | 'apply';
 export type BackupBusyKind = 'export' | 'pick' | 'unlock' | 'import-merge' | 'import-replace';
 
 export type BackupStatus =
@@ -13,6 +13,7 @@ export interface StorageTaskSnapshot {
   locationBusy: LocationBusyKind | null;
   locationFeedback?: { key: MessageKey; error?: boolean };
   cleanupBusy: CleanupBusyKind | null;
+  cleanupFeedback?: { message: MessageKey; error?: boolean };
   backupBusy: BackupBusyKind | null;
   backupStatus: BackupStatus | null;
   backupError: MessageKey | null;
@@ -23,6 +24,7 @@ export class StorageTaskStore {
     locationBusy: null,
     locationFeedback: undefined,
     cleanupBusy: null,
+    cleanupFeedback: undefined,
     backupBusy: null,
     backupStatus: null,
     backupError: null,
@@ -55,6 +57,10 @@ export class StorageTaskStore {
     this.update({ cleanupBusy: value });
   }
 
+  setCleanupFeedback(value: { message: MessageKey; error?: boolean } | undefined) {
+    this.update({ cleanupFeedback: value });
+  }
+
   setBackupBusy(value: BackupBusyKind | null) {
     this.update({ backupBusy: value });
   }
@@ -78,8 +84,8 @@ export class StorageTaskStore {
     ) {
       return true;
     }
-    if (cleanupBusy === 'apply') return true;
-    if (cleanupBusy === 'preview' && !allowMountedPreviewFlush) return true;
+    if (cleanupBusy === 'apply' || cleanupBusy === 'preview-manual') return true;
+    if (cleanupBusy === 'preview-policy' && !allowMountedPreviewFlush) return true;
     return false;
   }
 }

@@ -15,6 +15,9 @@ export function TranslationProxySettings({ t, preferences, native, command, stor
   const inFlight = useRef<Promise<void> | null>(null);
   const queued = useRef<{ enabled?: boolean; url: string } | null>(null);
   const autoSaveTimer = useRef<number | null>(null);
+  const draftSeq = useRef(0);
+  const savedUrlRef = useRef(preferences.proxyUrl);
+  savedUrlRef.current = preferences.proxyUrl;
   const value = draft ?? preferences.proxyUrl;
   const url = value.trim();
   const changed = url !== preferences.proxyUrl;
@@ -34,7 +37,7 @@ export function TranslationProxySettings({ t, preferences, native, command, stor
     clearAutoSave();
     const targetUrl = (urlOverride ?? url).trim();
     const targetCredentials = proxyContainsCredentials(targetUrl);
-    const targetChanged = targetUrl !== preferences.proxyUrl;
+    const targetChanged = targetUrl !== savedUrlRef.current;
     if (storageUnavailable || (enabled === undefined && !targetChanged) || (targetCredentials && enabled !== false)) return;
     if (pending.current) {
       queued.current = { enabled, url: targetUrl };
@@ -50,8 +53,9 @@ export function TranslationProxySettings({ t, preferences, native, command, stor
         while (nextOp) {
           const current = nextOp;
           nextOp = null;
+          const savedSeq = draftSeq.current;
           const disablingWithValidChange = current.enabled === false
-            && current.url !== preferences.proxyUrl
+            && current.url !== savedUrlRef.current
             && proxyUrlLooksValid(current.url);
           const patch = current.enabled === false
             ? (disablingWithValidChange ? { proxyEnabled: false, proxyUrl: current.url } : { proxyEnabled: false })
@@ -60,13 +64,20 @@ export function TranslationProxySettings({ t, preferences, native, command, stor
           try {
             if (native) await invoke('translation_preferences_set', patch);
             else await command('translation_preferences_set', patch);
-            setDraft(null);
+            if ('proxyUrl' in patch && patch.proxyUrl !== undefined) {
+              savedUrlRef.current = patch.proxyUrl;
+            }
+            if (!queued.current && autoSaveTimer.current === null && draftSeq.current === savedSeq) {
+              setDraft(null);
+            }
           } catch (error) {
             if (disablingWithValidChange && (error === 'proxy_credentials' || error === 'proxy_url')) {
               try {
                 if (native) await invoke('translation_preferences_set', { proxyEnabled: false });
                 else await command('translation_preferences_set', { proxyEnabled: false });
-                setDraft(null);
+                if (!queued.current && autoSaveTimer.current === null && draftSeq.current === savedSeq) {
+                  setDraft(null);
+                }
               } catch (fallbackError) {
                 setError(fallbackError === 'proxy_credentials' ? 'proxyCredentials' : fallbackError === 'proxy_url' ? 'proxyUrlInvalid' : 'proxySaveFailed');
               }
@@ -112,6 +123,7 @@ export function TranslationProxySettings({ t, preferences, native, command, stor
   useEffect(() => registerSettingsFlush(() => flushRef.current()), []);
 
   function handleChange(nextRaw: string) {
+    draftSeq.current += 1;
     setDraft(nextRaw);
     setError(null);
     clearAutoSave();

@@ -4,6 +4,7 @@ import {
   buildOffsets,
   computeScrollTargetForIndex,
   computeVirtualWindow,
+  findIndexAtOffset,
   ROW_GAP_PX,
   VIRTUALIZE_THRESHOLD,
 } from './virtualList';
@@ -11,6 +12,7 @@ import {
 export interface HistoryListHandle {
   scrollToId: (id: string, behavior?: ScrollBehavior) => boolean;
   syncScroll: () => void;
+  visibleStartId: () => string | null;
 }
 
 export interface VirtualItemsConfig<T> {
@@ -328,7 +330,34 @@ export function HistoryList<T = never>({
     syncScroll() {
       measureRef.current();
     },
-  }), [virtualItems, virtual.virtualized, virtual.start, virtual.end, idToIndex, ids, memoizedOffsets, fallbackHeight, itemsOffsetTop, list]);
+    visibleStartId() {
+      const scroller = list.current;
+      if (!scroller) return null;
+      const scrollTop = scroller.scrollTop;
+      if (itemsOffsetTop > 0 && scrollTop < itemsOffsetTop && pinnedList.current) {
+        const pinnedRows = pinnedList.current.querySelectorAll<HTMLElement>('.history-row:not([hidden])');
+        for (const row of pinnedRows) {
+          if (row.offsetTop + row.offsetHeight > scrollTop && row.dataset.recordId) {
+            return row.dataset.recordId;
+          }
+        }
+        const firstPinned = pinnedRows[0]?.dataset.recordId;
+        if (firstPinned) return firstPinned;
+      }
+      if (virtualItems && ids.length > virtualThreshold) {
+        const offsets = memoizedOffsets ?? buildOffsets(ids, heightsRef.current, fallbackHeight);
+        const index = findIndexAtOffset(offsets, Math.max(0, scrollTop - itemsOffsetTop));
+        return ids[Math.min(ids.length - 1, Math.max(0, index))] ?? null;
+      }
+      const rows = scroller.querySelectorAll<HTMLElement>('.history-items > .history-row:not([hidden])');
+      for (const row of rows) {
+        if (row.offsetTop + row.offsetHeight > scrollTop && row.dataset.recordId) {
+          return row.dataset.recordId;
+        }
+      }
+      return rows[0]?.dataset.recordId ?? null;
+    },
+  }), [virtualItems, virtual.virtualized, virtual.start, virtual.end, idToIndex, ids, memoizedOffsets, fallbackHeight, virtualThreshold, itemsOffsetTop, list, pinnedList]);
 
   useLayoutEffect(() => {
     syncContentPadding();

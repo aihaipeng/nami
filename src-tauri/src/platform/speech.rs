@@ -192,6 +192,7 @@ fn handle_utterance_event(utterance_ptr: usize, finished: bool) {
             engine.teardown_synthesizer();
             SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
             engine.state = SpeechState::idle();
+            engine.session_id = 0;
             Some(engine.state.clone())
         })
     });
@@ -400,6 +401,14 @@ pub fn speech_bump_generation() -> u64 {
     SPEECH_SESSION.fetch_add(1, Ordering::SeqCst) + 1
 }
 
+fn should_teardown_for_stop(
+    engine_session_id: u64,
+    engine_active: bool,
+    stop_session: u64,
+) -> bool {
+    engine_active && engine_session_id < stop_session
+}
+
 pub fn speech_start_on_main(
     prepared: PreparedSpeech,
     expected_generation: u64,
@@ -407,22 +416,37 @@ pub fn speech_start_on_main(
     if SPEECH_SESSION.load(Ordering::SeqCst) != expected_generation {
         return Err("cancelled".into());
     }
+    let mut notify_idle = false;
     let state = autoreleasepool(|_| {
         with_engine(|engine| {
             // Dekker fence: publish SPEAKING_ACTIVE before checking session so a concurrent
             // speech_stop() either observes active=true or advances session before our check.
             SPEAKING_ACTIVE.store(true, Ordering::SeqCst);
-            if SPEECH_SESSION.load(Ordering::SeqCst) != expected_generation {
-                SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+            let current_session = SPEECH_SESSION.load(Ordering::SeqCst);
+            if current_session != expected_generation {
+                let engine_active = engine.synthesizer.is_some() || engine.state.speaking;
+                if should_teardown_for_stop(engine.session_id, engine_active, current_session) {
+                    engine.teardown_synthesizer();
+                    engine.state = SpeechState::idle();
+                    engine.session_id = 0;
+                    notify_idle = true;
+                }
+                if !engine.state.speaking {
+                    SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+                }
                 return Err("cancelled".into());
             }
+            let was_speaking = engine.state.speaking;
             engine.teardown_synthesizer();
+            engine.state = SpeechState::idle();
+            engine.session_id = 0;
             let session_id = expected_generation;
 
             let synthesizer: Option<Retained<AnyObject>> =
                 unsafe { msg_send![class!(AVSpeechSynthesizer), new] };
             let Some(synthesizer) = synthesizer else {
                 SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+                notify_idle = was_speaking;
                 return Err("speech_unavailable".to_string());
             };
             unsafe {
@@ -439,6 +463,8 @@ pub fn speech_start_on_main(
                 engine.teardown_synthesizer();
                 SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
                 engine.state = SpeechState::idle();
+                engine.session_id = 0;
+                notify_idle = was_speaking;
                 return Err(error);
             }
 
@@ -446,6 +472,8 @@ pub fn speech_start_on_main(
                 engine.teardown_synthesizer();
                 SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
                 engine.state = SpeechState::idle();
+                engine.session_id = 0;
+                notify_idle = was_speaking;
                 return Err("cancelled".into());
             }
 
@@ -453,11 +481,21 @@ pub fn speech_start_on_main(
             engine.state = next_state.clone();
             Ok(next_state)
         })
-    })?;
-    if SPEECH_SESSION.load(Ordering::SeqCst) == expected_generation {
-        notify_state(state.clone());
+    });
+    match state {
+        Ok(state) => {
+            if SPEECH_SESSION.load(Ordering::SeqCst) == expected_generation {
+                notify_state(state.clone());
+            }
+            Ok(state)
+        }
+        Err(error) => {
+            if notify_idle {
+                notify_state(SpeechState::idle());
+            }
+            Err(error)
+        }
     }
-    Ok(state)
 }
 
 pub fn speech_stop() {
@@ -471,6 +509,7 @@ pub fn speech_stop() {
             with_engine(|engine| {
                 engine.teardown_synthesizer();
                 engine.state = SpeechState::idle();
+                engine.session_id = 0;
             });
         });
         notify_state(SpeechState::idle());
@@ -478,9 +517,11 @@ pub fn speech_stop() {
         super::defer_on_main(move || {
             let should_notify = autoreleasepool(|_| {
                 with_engine(|engine| {
-                    if SPEECH_SESSION.load(Ordering::SeqCst) == stop_session {
+                    let engine_active = engine.synthesizer.is_some() || engine.state.speaking;
+                    if should_teardown_for_stop(engine.session_id, engine_active, stop_session) {
                         engine.teardown_synthesizer();
                         engine.state = SpeechState::idle();
+                        engine.session_id = 0;
                         true
                     } else {
                         false
@@ -518,7 +559,7 @@ pub fn open_speech_settings() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::SPEECH_SETTINGS_URLS;
+    use super::{should_teardown_for_stop, SPEECH_SETTINGS_URLS};
 
     #[test]
     fn speech_settings_urls_target_accessibility_settings_extension() {
@@ -531,5 +572,18 @@ mod tests {
                 "x-apple.systempreferences:com.apple.Accessibility-Settings.extension"
             ));
         }
+    }
+
+    #[test]
+    fn stop_teardown_cleans_older_sessions_even_after_subsequent_stops_without_touching_newer() {
+        // Active session 5 invalidated by stop 6 (even if stop 7 / failed bump 8 happened later).
+        assert!(should_teardown_for_stop(5, true, 6));
+        assert!(should_teardown_for_stop(5, true, 7));
+        // Already-idle engine needs no teardown or duplicate idle notification.
+        assert!(!should_teardown_for_stop(5, false, 6));
+        assert!(!should_teardown_for_stop(0, false, 6));
+        // Newer session already started on main thread (>= stop_session) must not be disturbed.
+        assert!(!should_teardown_for_stop(6, true, 6));
+        assert!(!should_teardown_for_stop(8, true, 6));
     }
 }

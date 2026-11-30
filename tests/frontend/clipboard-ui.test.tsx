@@ -4419,21 +4419,29 @@ describe('clipboard open target', () => {
     fireEvent.scroll(scroller);
     await waitFor(() => expect(document.querySelector('[data-record-id="item-0"]')).toBeNull());
 
-    // Switch to Images and back to All -> scrollTop must stay restored at 900px, not jump back to 0.
+    // Switch to Images and back to All -> scrollTop must stay restored at 900px, and focus must land on the restored visible row (not item-0 or document.body).
     fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
     await waitFor(() => expect(row('item-39')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: 'All clipboard records' }));
     await waitFor(() => expect(currentScrollTop).toBe(900));
-    await act(async () => {});
+    await waitFor(() => {
+      const activeRow = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.history-row');
+      expect(activeRow?.dataset.recordId).toBeTruthy();
+      expect(activeRow?.dataset.recordId).not.toBe('item-0');
+    });
     expect(currentScrollTop).toBe(900);
     expect(document.querySelector('[data-record-id="item-0"]')).toBeNull();
+    const focusedId = (document.activeElement as HTMLElement).closest<HTMLElement>('.history-row')!.dataset.recordId!;
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: focusedId, action: 'activate' }));
   });
 
-  it('reuses stable note preview cache across refreshes, keeps brief-inactive file image previews warm, and localizes zh-CN chrome a11y labels (C9, C10, C12)', async () => {
+  it('reuses stable note preview cache across refreshes, invalidates stale note previews after remote/local edits past summary length, keeps brief-inactive file image previews warm, and localizes zh-CN chrome a11y labels (C9, C10, C12)', async () => {
     bridge.snapshot.locale = 'zh-CN';
-    const hugeBody = 'X'.repeat(6000);
+    const prefix = 'P'.repeat(260);
+    let noteBody = `${prefix}${'X'.repeat(5740)}`;
     records = [
-      { id: 'note-1', kind: 'text', title: 'Pinned Note', text: 'Note summary', date: '2026-11-30T12:00:00Z', isFavorite: false, isPinned: true },
+      { id: 'note-1', kind: 'text', title: 'Pinned Note', text: prefix.slice(0, 256), date: '2026-11-30T12:00:00Z', isFavorite: false, isPinned: true },
       { id: 'file-img', kind: 'files', text: '["/synthetic/pic.png"]', date: '2026-11-30T11:59:00Z', isFavorite: false, isPinned: false },
     ];
     const baseInvoke = bridge.invoke.getMockImplementation()!;
@@ -4444,7 +4452,7 @@ describe('clipboard open target', () => {
           id: 'note-1',
           kind: 'text',
           title: 'Pinned Note',
-          text: hugeBody,
+          text: noteBody,
           date: '2026-11-30T12:00:00Z',
           isFavorite: false,
           isPinned: true,
@@ -4465,18 +4473,26 @@ describe('clipboard open target', () => {
     expect(await screen.findByRole('menu', { name: '操作' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
 
-    // C9: Note hover fetches detail once, truncates oversized preview, and survives new record object references.
+    // C9: Note hover fetches detail once, truncates oversized preview, and survives routine background refreshes.
     fireEvent.mouseEnter(row('note-1'));
     await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-content')?.textContent?.length).toBeLessThan(5000));
     expect(row('note-1').querySelector('.clipboard-record-content')?.textContent?.endsWith('…')).toBe(true);
     expect(calls('clipboard_record_detail')).toHaveLength(1);
     fireEvent.mouseLeave(row('note-1'));
-    // Trigger refresh creating fresh object instances with identical id/date/text.
     await emit('clipboard_changed', { revision: 2 });
     await act(async () => {});
     fireEvent.mouseEnter(row('note-1'));
     await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
     expect(calls('clipboard_record_detail')).toHaveLength(1);
+    fireEvent.mouseLeave(row('note-1'));
+
+    // C9: Remote edit beyond the 256-char summary emits immediate clipboard_changed -> invalidates cached note body.
+    noteBody = `${prefix}UPDATED_TAIL`;
+    await emit('clipboard_changed', { revision: 3, immediate: true });
+    await act(async () => {});
+    fireEvent.mouseEnter(row('note-1'));
+    await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-content')?.textContent).toContain('UPDATED_TAIL'));
+    expect(calls('clipboard_record_detail')).toHaveLength(2);
 
     // C10: Brief inactivity (< 20s) keeps single-image file <ImagePreview> mounted instead of flashing white.
     await waitFor(() => expect(row('file-img').querySelector('.clipboard-image-preview img')).toBeTruthy());

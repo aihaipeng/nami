@@ -1190,6 +1190,19 @@ async fn stage_global_shortcuts(
     .await?
 }
 
+fn emit_clipboard_binding_changed(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let clipboard = state.clipboard_shortcut.lock().unwrap().clone();
+    let _ = app.emit(
+        "clipboard_binding_changed",
+        serde_json::json!({
+            "binding": clipboard.binding,
+            "enabled": clipboard.enabled,
+            "shortcutErrors": state.shortcut_errors.lock().unwrap().clone(),
+        }),
+    );
+}
+
 async fn commit_preferences(
     app: &AppHandle,
     preferences: crate::translation::Preferences,
@@ -1209,6 +1222,7 @@ async fn commit_preferences(
         publish_preferences(&app, &preferences)?;
         if sync_shortcuts {
             crate::sync_global_shortcuts(&app);
+            emit_clipboard_binding_changed(&app);
         }
         Ok(())
     })
@@ -1573,15 +1587,8 @@ pub async fn translation_shortcuts_restore(
     })
     .await??;
     crate::clipboard_runtime::sync_pin_paste_keys(&app).await?;
-    if let Some(clipboard) = published_clipboard {
-        let _ = app.emit(
-            "clipboard_binding_changed",
-            serde_json::json!({
-                "binding": clipboard.binding,
-                "enabled": clipboard.enabled,
-                "shortcutErrors": state.shortcut_errors.lock().unwrap().clone(),
-            }),
-        );
+    if published_clipboard.is_some() || sync_globals {
+        emit_clipboard_binding_changed(&app);
     }
     Ok(())
 }

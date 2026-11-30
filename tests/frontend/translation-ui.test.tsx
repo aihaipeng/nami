@@ -395,9 +395,11 @@ describe('language dropdown and menu keyboard behavior', () => {
     expect(screen.getByRole('dialog', { name: 'Source language' })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('dialog', { name: 'Source language' }), { key: 'Escape' });
 
-    // T11: CSS .source-input pads horizontally by 8px to match its 8px horizontal fade mask,
-    // and pointerdown inside the left 24px edge without pointer movement does not hijack selection.
+    // T8 & T11: CSS .source-bar > .language-picker caps at 200px to match native MAX_SOURCE_BUTTON_WIDTH,
+    // .source-input pads horizontally by 8px to match its 8px fade mask, and pointerdown inside the left 24px
+    // edge without pointer movement does not hijack selection.
     const styles = readFileSync('src/styles.css', 'utf8');
+    expect(styles).toMatch(/\.source-bar\s*>\s*\.language-picker\s*\{[^}]*max-width:\s*200px/);
     expect(styles).toMatch(/\.source-input\s*\{[^}]*padding:\s*3px\s+8px/);
     const input = source();
     fireEvent.change(input, { target: { value: 'Hello world sample' } });
@@ -422,12 +424,26 @@ describe('language dropdown and menu keyboard behavior', () => {
     await windowState({ standaloneTranslationVisible: true, standaloneFocus: 2 });
     expect(document.activeElement).toBe(input);
 
-    // T12: Cmd+K clears draft and results and keeps focus in source input.
+    // T12: Cmd+K clears draft and results and keeps focus in source input when not bound to a user shortcut.
     fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
     await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1'));
     fireEvent.keyDown(input, { key: 'k', code: 'KeyK', metaKey: true });
     expect(input.value).toBe('');
     expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('');
     expect(document.activeElement).toBe(input);
+
+    // T12: A user shortcut explicitly bound to Cmd+K (e.g. pin) takes precedence over built-in clearDraft.
+    fireEvent.change(input, { target: { value: 'Keep this text' } });
+    await emit('translation_preferences_changed', {
+      ...bridge.snapshot.translationPreferences,
+      shortcuts: {
+        ...bridge.snapshot.translationPreferences.shortcuts,
+        pin: { code: 'KeyK', modifiers: ['meta'] },
+      },
+    });
+    const pinsBefore = calls('window_pin').length;
+    fireEvent.keyDown(input, { key: 'k', code: 'KeyK', metaKey: true });
+    expect(calls('window_pin')).toHaveLength(pinsBefore + 1);
+    expect(input.value).toBe('Keep this text');
   });
 });

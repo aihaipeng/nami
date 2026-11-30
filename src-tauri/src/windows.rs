@@ -2023,6 +2023,9 @@ pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
     }
     let state = app.state::<AppState>();
     if state.settings_closing.swap(true, Ordering::SeqCst) {
+        if state.storage_task_active.load(Ordering::SeqCst) > 0 {
+            return Ok(());
+        }
         return hide(app, "settings");
     }
     let generation = state
