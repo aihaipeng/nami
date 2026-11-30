@@ -38,6 +38,7 @@ export function HistoryList<T = never>({
   active = true,
   scrollOnly = false,
   scrollLabel = 'Scroll records',
+  pinnedLabel = 'Pinned records',
 }: {
   list: RefObject<HTMLDivElement | null>;
   pinnedList: RefObject<HTMLDivElement | null>;
@@ -52,6 +53,7 @@ export function HistoryList<T = never>({
   active?: boolean;
   scrollOnly?: boolean;
   scrollLabel?: string;
+  pinnedLabel?: string;
 }) {
   const listId = useId();
   const [scrollbarVisible, setScrollbarVisible] = useState(false);
@@ -113,12 +115,18 @@ export function HistoryList<T = never>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [heightRevision, resetKey],
   );
+  const memoizedOffsets = useMemo(
+    () => (virtualItems && ids.length > virtualThreshold ? buildOffsets(ids, heightsRef.current, fallbackHeight) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [Boolean(virtualItems), ids, heightRevision, fallbackHeight, virtualThreshold],
+  );
   const itemsOffsetTop = layout.pinnedOffset;
   const relativeScrollTop = Math.max(0, layout.windowTop - itemsOffsetTop);
   const virtual = useMemo(() => (virtualItems
     ? computeVirtualWindow({
       ids,
       heights: heightsRef.current,
+      offsets: memoizedOffsets,
       fallbackHeight,
       scrollTop: relativeScrollTop,
       viewportHeight: layout.height,
@@ -126,10 +134,11 @@ export function HistoryList<T = never>({
     })
     : { virtualized: false, start: 0, end: 0, visibleStart: 0, paddingTop: 0, paddingBottom: 0, totalHeight: 0 }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ), [Boolean(virtualItems), ids, heightRevision, fallbackHeight, relativeScrollTop, layout.height, virtualThreshold]);
+  ), [Boolean(virtualItems), ids, memoizedOffsets, fallbackHeight, relativeScrollTop, layout.height, virtualThreshold]);
   const virtualMetaRef = useRef({
     hasVirtual: Boolean(virtualItems),
     ids,
+    offsets: memoizedOffsets,
     fallbackHeight,
     threshold: virtualThreshold,
     virtual,
@@ -137,22 +146,50 @@ export function HistoryList<T = never>({
   virtualMetaRef.current = {
     hasVirtual: Boolean(virtualItems),
     ids,
+    offsets: memoizedOffsets,
     fallbackHeight,
     threshold: virtualThreshold,
     virtual,
   };
+  const contentPaddingRef = useRef(0);
+  const lastScrollbarDomRef = useRef({ max: -1, now: -1, thumbSize: -1, translateY: -1 });
+
+  function syncContentPadding() {
+    if (!content.current) {
+      contentPaddingRef.current = 0;
+      return;
+    }
+    const style = getComputedStyle(content.current);
+    contentPaddingRef.current = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+  }
 
   function syncScrollbarDom(metrics: typeof scrollRef.current) {
     const max = Math.max(0, metrics.content - metrics.height);
     const thumbSize = Math.min(metrics.track, Math.max(24, metrics.track * metrics.height / Math.max(1, metrics.content)));
     const travelRange = metrics.track - thumbSize;
+    const roundedMax = Math.round(max);
+    const roundedNow = Math.round(metrics.top);
+    const translateY = max ? metrics.top / max * travelRange : 0;
+    const prev = lastScrollbarDomRef.current;
     if (scrollbarRef.current) {
-      scrollbarRef.current.setAttribute('aria-valuemax', String(Math.round(max)));
-      scrollbarRef.current.setAttribute('aria-valuenow', String(Math.round(metrics.top)));
+      if (prev.max !== roundedMax) {
+        scrollbarRef.current.setAttribute('aria-valuemax', String(roundedMax));
+        prev.max = roundedMax;
+      }
+      if (prev.now !== roundedNow) {
+        scrollbarRef.current.setAttribute('aria-valuenow', String(roundedNow));
+        prev.now = roundedNow;
+      }
     }
     if (thumbRef.current) {
-      thumbRef.current.style.height = `${thumbSize}px`;
-      thumbRef.current.style.transform = `translateY(${max ? metrics.top / max * travelRange : 0}px)`;
+      if (prev.thumbSize !== thumbSize) {
+        thumbRef.current.style.height = `${thumbSize}px`;
+        prev.thumbSize = thumbSize;
+      }
+      if (prev.translateY !== translateY) {
+        thumbRef.current.style.transform = `translateY(${translateY}px)`;
+        prev.translateY = translateY;
+      }
     }
   }
 
@@ -168,9 +205,7 @@ export function HistoryList<T = never>({
     let overflow = currentOverflow;
     if (height > 0) {
       if (pinnedHeight > 0) {
-        const style = content.current ? getComputedStyle(content.current) : null;
-        const padding = (parseFloat(style?.paddingTop ?? '') || 0) + (parseFloat(style?.paddingBottom ?? '') || 0);
-        overflow = pinnedHeight + padding >= height;
+        overflow = pinnedHeight + contentPaddingRef.current >= height;
       } else overflow = false;
     }
     const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
@@ -183,7 +218,6 @@ export function HistoryList<T = never>({
       overflow,
     };
     scrollRef.current = next;
-    syncScrollbarDom(next);
 
     const hasScrollbar = maxTop > 0;
     const meta = virtualMetaRef.current;
@@ -193,6 +227,7 @@ export function HistoryList<T = never>({
       const candidate = computeVirtualWindow({
         ids: meta.ids,
         heights: heightsRef.current,
+        offsets: meta.offsets,
         fallbackHeight: meta.fallbackHeight,
         scrollTop: Math.max(0, next.top - next.pinnedOffset),
         viewportHeight: next.height,
@@ -203,6 +238,7 @@ export function HistoryList<T = never>({
         || candidate.end !== meta.virtual.end
         || candidate.visibleStart !== meta.virtual.visibleStart;
     }
+    syncScrollbarDom(next);
     setLayout((old) => {
       if (
         old.height === next.height
@@ -234,7 +270,9 @@ export function HistoryList<T = never>({
     const scroller = list.current;
     const rows = container.querySelectorAll<HTMLElement>(':scope > .history-row:not([hidden])');
     if (rows.length === 0) return;
-    const offsets = virtual.virtualized ? buildOffsets(ids, heightsRef.current, fallbackHeight) : null;
+    const offsets = virtual.virtualized
+      ? (memoizedOffsets ?? buildOffsets(ids, heightsRef.current, fallbackHeight))
+      : null;
     let changed = false;
     let scrollCorrection = 0;
     for (const row of rows) {
@@ -277,7 +315,7 @@ export function HistoryList<T = never>({
       const index = idToIndex.get(id);
       const scroller = list.current;
       if (index === undefined || !scroller) return false;
-      const offsets = buildOffsets(ids, heightsRef.current, fallbackHeight);
+      const offsets = memoizedOffsets ?? buildOffsets(ids, heightsRef.current, fallbackHeight);
       const target = computeScrollTargetForIndex(offsets, index, scroller.scrollTop, scroller.clientHeight, itemsOffsetTop);
       if (target !== null) {
         scroller.scrollTo({ top: target, behavior });
@@ -290,9 +328,10 @@ export function HistoryList<T = never>({
     syncScroll() {
       measureRef.current();
     },
-  }), [virtualItems, virtual.virtualized, virtual.start, virtual.end, idToIndex, ids, fallbackHeight, itemsOffsetTop, list]);
+  }), [virtualItems, virtual.virtualized, virtual.start, virtual.end, idToIndex, ids, memoizedOffsets, fallbackHeight, itemsOffsetTop, list]);
 
   useLayoutEffect(() => {
+    syncContentPadding();
     const owner = layout.overflow ? frame.current : content.current;
     if (owner && list.current && owner !== list.current) {
       owner.scrollTop = scrollRef.current.top;
@@ -306,7 +345,9 @@ export function HistoryList<T = never>({
   }, [active, layout.overflow, visibleList, ids, virtual.start, virtual.end, virtual.virtualized, pinnedCount, resetKey, scrollOnly, scrollOnly ? children : null]);
 
   useLayoutEffect(() => {
+    syncContentPadding();
     const observer = new ResizeObserver(() => {
+      syncContentPadding();
       measureRef.current();
       measureRowsRef.current();
     });
@@ -362,7 +403,9 @@ export function HistoryList<T = never>({
   }
   function handleScroll(event: UIEvent<HTMLDivElement>) {
     if (event.currentTarget !== list.current) return;
-    measure(); if (active) { onScroll?.(); onNearEnd(event.currentTarget); }
+    // Read-phase listeners run before measure() mutates scrollbar styles to avoid forced reflow.
+    if (active) { onScroll?.(); onNearEnd(event.currentTarget); }
+    measure();
   }
 
   const retainAllItems = virtualItems?.allItems !== undefined
@@ -385,7 +428,7 @@ export function HistoryList<T = never>({
     if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.nativeEvent.isComposing && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'].includes(event.key)) showScrollbar();
   }}>
     <div ref={frame} id={layout.overflow ? listId : undefined} className={`history-list-frame${layout.overflow ? ' history-list' : ''}`} data-overflow={layout.overflow} onScroll={handleScroll}>
-      <div ref={pinnedList} className={`history-pinned${pinnedCount ? '' : ' empty'}`} data-overflow={layout.overflow} role={pinnedCount ? 'region' : undefined} aria-label={pinnedCount ? 'Pinned records' : undefined}>{pinned}</div>
+      <div ref={pinnedList} className={`history-pinned${pinnedCount ? '' : ' empty'}`} data-overflow={layout.overflow} role={pinnedCount ? 'region' : undefined} aria-label={pinnedCount ? pinnedLabel : undefined}>{pinned}</div>
       <div ref={content} id={layout.overflow ? undefined : listId} className={`history-unpinned${layout.overflow ? '' : ' history-list'}`} onScroll={handleScroll}>
         <div
           ref={itemsRef}

@@ -22,8 +22,14 @@ export function SettingHintTip({ label, text, conflict, className = '', width = 
       data-conflict={conflict || undefined} aria-label={label} aria-describedby={open ? id : undefined} aria-expanded={open}
       onMouseEnter={(event) => { if (!isWindowHoverSuppressed(event.nativeEvent) && event.buttons === 0) setHoverOpen(true); }}
       onMouseLeave={close}
+      onMouseDown={(event) => {
+        // Keep focus on any active settings input so clicking the hint never triggers premature onBlur saves/resets.
+        event.preventDefault();
+      }}
       onClick={(event) => {
-        event.currentTarget.focus({ preventScroll: true });
+        const active = document.activeElement;
+        const editingInput = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
+        if (!editingInput) event.currentTarget.focus({ preventScroll: true });
         if (clickOpen) close();
         else { setClickOpen(true); setHoverOpen(false); }
       }}

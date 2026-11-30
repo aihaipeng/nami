@@ -161,12 +161,12 @@
   html[data-native-history=true] .translation-clip { flex: 1; }
   html[data-native-history=true] .translation-panel { width: 100%; }
   html:not([data-native-history=true]) .history-clip { transition: width .28s cubic-bezier(.33, 0, .67, 1); }
-  .translation-panel { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; height: 100%; background: transparent; }
+  .translation-panel { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; height: 100%; background: transparent; user-select: none; -webkit-user-select: none; }
   .source-bar { display: flex; align-items: center; gap: 0; padding: 8px 24px 0 14px; height: 40px; flex-shrink: 0; }
   .icon-button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex: 0 0 24px; padding: 4px; border-radius: 7px; color: hsl(var(--muted-foreground)); }
   .icon-button[aria-pressed=true] { color: hsl(var(--foreground)); background: hsl(var(--foreground) / .1); }
   .history-trigger, .history-trigger:hover, .history-trigger:active, .history-trigger[aria-pressed=true] { background: transparent; }
-  .source-input { flex: 1; height: 32px; min-height: 32px; padding: 3px 0; margin-left: 10px; margin-right: 2px; border: 0; border-radius: 0; background: transparent; font-size: 18px; line-height: 26px; resize: none; overflow-x: auto; overflow-y: hidden; white-space: pre; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); }
+  .source-input { flex: 1; height: 32px; min-height: 32px; padding: 3px 0; margin-left: 10px; margin-right: 2px; border: 0; border-radius: 0; background: transparent; font-size: 18px; line-height: 26px; resize: none; overflow-x: auto; overflow-y: hidden; white-space: pre; scrollbar-width: none; user-select: text; -webkit-user-select: text; -webkit-mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); }
   .source-input::-webkit-scrollbar { display: none; }
   .source-bar > .language-picker { flex-shrink: 0; max-width: 360px; }
   /* Viewport anchors avoid parent reflow moving right-edge controls during native left resize. */
@@ -176,7 +176,7 @@
   .language-picker > span { overflow: hidden; text-overflow: ellipsis; }
   .language-picker > svg { width: 10px; height: 10px; color: hsl(var(--muted-foreground)); }
   .result-columns { display: flex; flex: 1; min-height: 0; margin: 8px 0 12px; }
-  .result-column { flex: 1; min-width: 0; position: relative; overflow: auto; padding: 8px 24px; font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-mask-image: linear-gradient(to bottom, transparent, black 8px, black calc(100% - 8px), transparent); mask-image: linear-gradient(to bottom, transparent, black 8px, black calc(100% - 8px), transparent); }
+  .result-column { flex: 1; min-width: 0; position: relative; overflow: auto; padding: 8px 24px; font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; -webkit-mask-image: linear-gradient(to bottom, transparent, black 8px, black calc(100% - 8px), transparent); mask-image: linear-gradient(to bottom, transparent, black 8px, black calc(100% - 8px), transparent); }
   .result-error { display: grid; justify-items: start; gap: 4px; }
   .result-error [role=alert] { color: hsl(var(--destructive)); }
   .result-error button, .translation-status button { border-radius: 6px; padding: 4px 8px; background: hsl(var(--foreground) / .05); }

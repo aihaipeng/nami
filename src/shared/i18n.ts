@@ -448,6 +448,8 @@ export const messages = {
   imageClipboardRecordsAria: ['图片剪贴板记录', 'Image clipboard records'],
   fileClipboardRecordsAria: ['文件剪贴板记录', 'File clipboard records'],
   scrollRecordsAria: ['滚动记录列表', 'Scroll records'],
+  scrollNamedAria: ['滚动{label}', 'Scroll {label}'],
+  pinnedRecordsAria: ['置顶记录', 'Pinned records'],
   imageUnavailableAria: ['图片不可用', 'Image unavailable'],
   filesUnavailableAria: ['文件不可用', 'Files unavailable'],
   rowNoteDescription: ['备注：{title}', 'Note: {title}'],

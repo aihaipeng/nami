@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+// @ts-expect-error Node built-in used by Vitest without @types/node in browser tsconfig.
+import { readFileSync } from 'node:fs';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount, windowState } from './harness';
@@ -2759,4 +2761,21 @@ it('rejects stale speech_speak completion after idle event and keeps voice cache
     resolveSpeak({ speaking: true, scope: 'clipboard', recordId: 'first', tab: 'detail' });
   });
   expect(within(pane()).getByRole('button', { name: 'Speak text' }).getAttribute('aria-pressed')).toBe('false');
+});
+
+it('uses Mail icon and Open Email label for email targets and isolates detail chrome selection in CSS (C11, C12)', async () => {
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    text: 'hello@example.com',
+    openTargetKind: 'email',
+  };
+  direct();
+  const emailBtn = await within(pane()).findByRole('button', { name: 'Open Email' });
+  expect(emailBtn.querySelector('svg.lucide-mail')).toBeTruthy();
+  expect(within(pane()).queryByRole('button', { name: 'Open target' })).toBeNull();
+  const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
+  expect(clipboardCss).toMatch(/\.clipboard-detail\.history-panel\s*\{[^}]*user-select:\s*none/);
+  expect(clipboardCss).toMatch(/\.clipboard-detail-text\s*\{[^}]*user-select:\s*text/);
 });

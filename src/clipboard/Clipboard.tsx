@@ -24,7 +24,7 @@ import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
 import { clearMediaSessionCache, ClipboardMedia } from './ClipboardMedia';
-import { ClipboardNotePreview } from './ClipboardNotePreview';
+import { clearNotePreviewCache, ClipboardNotePreview } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardEditor } from './ClipboardEditor';
@@ -397,12 +397,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, [closeMenu]);
   useEffect(() => {
     clearMediaSessionCache();
+    clearNotePreviewCache();
     ++operation.current;
     ++processingRevision.current;
     pendingCategoryFocus.current = null;
     setKindFilter(null); setProcessing(null); setPastingOcr(false);
     setEditing(null); closeMenu(); setPendingDelete(null); setRevealed(null); setSession((value) => value + 1);
-    return () => { clearMediaSessionCache(); };
+    return () => { clearMediaSessionCache(); clearNotePreviewCache(); };
   }, [snapshot.window.recordsSession, closeMenu]);
   useEffect(() => { if (!active) { ++operation.current; ++processingRevision.current; pendingCategoryFocus.current = null; setEditing(null); closeMenu(); setPendingDelete(null); setRevealed(null); setProcessing(null); setPastingOcr(false); setSession((value) => value + 1); } }, [active, closeMenu]);
   useRecordsOpenFocus(search, active, snapshot.window.clipboardVisible, snapshot.window.recordsFocus, snapshot.clipboardControls.recordsOpenFocus === 'list',
@@ -1034,6 +1035,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       onScrollOwnerChange={restoreScroll}
       active={active}
       scrollLabel={t('scrollRecordsAria')}
+      pinnedLabel={t('pinnedRecordsAria')}
       onScroll={() => { cancelHoverPreview(); remember(); clipboard.refreshDeferred(); }}
       list={list}
       pinnedList={pinnedList}
