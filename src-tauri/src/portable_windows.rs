@@ -325,15 +325,22 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     let window = create(app, target)?;
     let was_hidden = window.is_visible().ok() != Some(true);
     if target != "settings" {
-        {
+        let left_standalone = {
             let state = app.state::<AppState>();
             let mut regions = state.windows.lock().unwrap();
+            let was_standalone = regions.standalone_translation_visible;
             if target == "translation" {
                 regions.summon_standalone_translation();
             } else {
                 regions.show_clipboard();
                 regions.records_focus += 1;
             }
+            was_standalone && !regions.standalone_translation_visible
+        };
+        if left_standalone {
+            app.state::<AppState>()
+                .standalone_translation
+                .bump_revision();
         }
         apply_translation(app)?;
         if was_hidden {
@@ -346,7 +353,11 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     window.show().map_err(|_| "window_show")?;
     #[cfg(feature = "ui-tests")]
     if std::env::var_os("NAMI_UI_TEST_REPORT").is_some() {
-        return emit_state(app);
+        return if target == "settings" {
+            emit_state(app)
+        } else {
+            Ok(())
+        };
     }
     window.set_focus().map_err(|_| "window_focus")?;
     if let Some(view) = app.get_webview(if target == "clipboard" {
@@ -356,7 +367,11 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     }) {
         view.set_focus().map_err(|_| "window_focus")?;
     }
-    emit_state(app)
+    if target == "settings" {
+        emit_state(app)
+    } else {
+        Ok(())
+    }
 }
 
 #[allow(dead_code)]
@@ -417,12 +432,12 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
     match region {
         "translation" | "clipboard" => {
             platform::speech_stop();
+            let state = app.state::<AppState>();
+            state.standalone_translation.bump_revision();
             if region == "clipboard" {
-                app.state::<AppState>()
-                    .operation
-                    .fetch_add(1, Ordering::SeqCst);
+                state.operation.fetch_add(1, Ordering::SeqCst);
             }
-            app.state::<AppState>().windows.lock().unwrap().dismiss();
+            state.windows.lock().unwrap().dismiss();
             apply_translation(app)
         }
         "settings" => {

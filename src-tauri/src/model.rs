@@ -519,11 +519,17 @@ impl WindowState {
     }
 
     pub fn clamp_right_panes_to_available(&mut self, max_total_width: f64) {
-        if !self.clipboard_visible
-            || !self.clipboard_detail_visible
-            || !max_total_width.is_finite()
-            || max_total_width <= 0.0
-        {
+        if !max_total_width.is_finite() || max_total_width <= 0.0 {
+            return;
+        }
+        if self.standalone_translation_visible {
+            let min_width = self.standalone_translation_min_width();
+            if self.translation_width > max_total_width {
+                self.translation_width = max_total_width.max(min_width).round();
+            }
+            return;
+        }
+        if !self.clipboard_visible || !self.clipboard_detail_visible {
             return;
         }
         let available_right = (max_total_width - self.clipboard_width).max(0.0);
@@ -755,6 +761,21 @@ mod tests {
             state.clipboard_width + state.right_target_width()
         );
         assert!(state.clipboard_detail_width >= CLIPBOARD_DETAIL_MIN_WIDTH);
+    }
+
+    #[test]
+    fn clamp_right_panes_clamps_standalone_translation_width_to_available() {
+        let mut state = WindowState::default();
+        state.summon_standalone_translation();
+        state.translation_width = 1600.0;
+        state.clamp_right_panes_to_available(1100.0);
+        assert_eq!(state.translation_width, 1100.0);
+        state.secondary_enabled = true;
+        state.clamp_right_panes_to_available(400.0);
+        assert_eq!(
+            state.translation_width,
+            state.standalone_translation_min_width()
+        );
     }
 
     #[test]

@@ -130,7 +130,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
       }
     }}
     onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing) return;
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); restoreFocus(); }
       if (event.key === 'Tab') {
         if (!dismissOnSettingsScroll) event.preventDefault();
