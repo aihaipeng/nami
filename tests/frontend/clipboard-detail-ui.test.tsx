@@ -3206,3 +3206,87 @@ it('ignores legacy rich HTML on pure link records and renders standalone Title c
   expect(within(detail).queryByRole('group', { name: 'Preview Format' })).toBeNull();
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Color');
 });
+
+it('detail view skips network link preview for ftp:// and mailto:, previews bare domains, and keeps filenames/package versions as Text', async () => {
+  const sampleDate = '2026-12-02T12:00:00Z';
+  const original = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_link_preview_get') {
+      return { title: 'GitHub Bare Domain', imageUrl: null };
+    }
+    return original(name, args);
+  });
+
+  // 1. ftp:// is classified as Link (no translate, no characters) and must NEVER trigger clipboard_link_preview_get.
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'link',
+    text: 'ftp://ftp.example.com/pub/release.tar.gz',
+    characterCount: 40,
+    date: sampleDate,
+  };
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('translation');
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('ftp://ftp.example.com/pub/release.tar.gz'));
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Link');
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+  expect(within(detail).queryByRole('button', { name: 'Translate' })).toBeNull();
+  await new Promise((resolve) => window.setTimeout(resolve, 260));
+  expect(calls('clipboard_link_preview_get')).toHaveLength(0);
+
+  // 2. mailto: is classified as Email (no translate, no characters, no link preview).
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'email',
+    text: 'mailto:team@example.com',
+    characterCount: 23,
+    date: sampleDate,
+  };
+  await emit('clipboard_changed', 2);
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('mailto:team@example.com'));
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Email');
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+  expect(within(detail).queryByRole('button', { name: 'Translate' })).toBeNull();
+  await new Promise((resolve) => window.setTimeout(resolve, 260));
+  expect(calls('clipboard_link_preview_get')).toHaveLength(0);
+
+  // 3. Bare domain github.com/aihaipeng/nami triggers link preview and renders webpage Title card.
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'link',
+    text: 'github.com/aihaipeng/nami',
+    characterCount: 25,
+    date: sampleDate,
+  };
+  await emit('clipboard_changed', 3);
+  await waitFor(() => expect(calls('clipboard_link_preview_get')).toHaveLength(1));
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('GitHub Bare Domain'));
+
+  // 4. Conflicting filename README.md and package version react@19.3.1 remain Text with Characters and Translate.
+  for (const [rev, sample] of [[4, 'README.md'], [5, 'react@19.3.1']] as const) {
+    records[1] = {
+      ...first(),
+      id: 'first',
+      kind: 'text',
+      textSubtype: undefined,
+      text: sample,
+      characterCount: sample.length,
+      date: sampleDate,
+    };
+    await emit('clipboard_changed', rev);
+    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(sample));
+    expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
+    expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeTruthy();
+    expect(within(detail).getByRole('button', { name: 'Translate' })).toBeTruthy();
+  }
+});

@@ -305,6 +305,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       : (current.textSubtype ?? null))
     : null;
   const isLinkRecord = current?.kind === 'text' && effectiveTextSubtype === 'link';
+  const isHttpLinkRecord = isLinkRecord
+    && (recognizedText?.match.kind === 'link' ? recognizedText.match.httpPreviewable : true);
   const hasRichPreview = Boolean(current?.kind === 'text' && current.richTextHtml && effectiveTextSubtype === null);
   const showingRich = hasRichPreview && textViewMode === 'rich';
   const displayedText = current?.kind === 'text' && !showingRich && smart?.kind === 'json'
@@ -702,7 +704,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const showToolbarPaste = switchingCold ? Boolean(retainedActions?.showPaste) : Boolean(derivedActionText !== null && canPasteDerived);
   const showToolbarSpeak = switchingCold ? Boolean(retainedActions?.showSpeak) : canSpeakDetail;
   const showToolbarTranslate = switchingCold ? Boolean(retainedActions?.showTranslate) : Boolean(canTranslate);
-  const linkPreviewKey = active && native && linkPreviewEnabled && isLinkRecord && current && !translateActive
+  const linkPreviewKey = active && native && linkPreviewEnabled && isHttpLinkRecord && current && !translateActive
     ? `${current.id}:${current.text}`
     : null;
   useEffect(() => {

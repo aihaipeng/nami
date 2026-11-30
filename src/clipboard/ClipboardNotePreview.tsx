@@ -4,9 +4,14 @@ import { motion, useReducedMotion } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import type { Translate } from '../shared/i18n';
-import { ClipboardRowTypeIcon, ClipboardTextPreview, collapseSingleLine } from './ClipboardTextPreview';
-import { recognizeClipboardText } from './contentRecognition';
+import {
+  ClipboardRowTypeIcon,
+  ClipboardTextPreview,
+  collapseSingleLine,
+  resolveListTextDisplay,
+} from './ClipboardTextPreview';
 import type { FaviconProvider } from './linkPreview';
+import { TEXT_SUMMARY_MAX_CHARS } from './openTarget';
 import type { ClipboardRecord } from './useClipboard';
 
 const MAX_NOTE_PREVIEW_CACHE = 128;
@@ -79,9 +84,11 @@ export function ClipboardNotePreview({
   media?: ReactNode;
   t?: Translate;
 }) {
-  const recognizedSummary = useMemo(
-    () => (record.kind === 'text' ? recognizeClipboardText(record.text) : null),
-    [record.kind, record.text],
+  const summaryDisplay = useMemo(
+    () => (record.kind === 'text'
+      ? resolveListTextDisplay(record.text, record.textSubtype, [...record.text].length >= TEXT_SUMMARY_MAX_CHARS)
+      : null),
+    [record.kind, record.text, record.textSubtype],
   );
   const cacheVersion = useSyncExternalStore(subscribeNotePreviewCache, getNotePreviewVersion, getNotePreviewVersion);
   const cacheKey = `${record.id}:${record.date}:${record.text}`;
@@ -133,8 +140,10 @@ export function ClipboardNotePreview({
       <span className="clipboard-row-entry">
         <ClipboardRowTypeIcon
           kind={record.kind}
-          match={recognizedSummary?.match}
+          match={summaryDisplay?.match}
           textSubtype={record.textSubtype}
+          linkHost={summaryDisplay?.linkParts?.canonicalHost}
+          linkHttpPreviewable={summaryDisplay?.linkParts?.httpPreviewable}
           native={native}
           active={active}
           linkPreviewEnabled={linkPreviewEnabled}

@@ -1,7 +1,7 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Code2, Folder, Image, Type } from 'lucide-react';
 import { BuiltinBrandIcon, resolveBuiltinBrand } from './BrandIcons';
-import { recognizeClipboardText, type RecognizedText } from './contentRecognition';
+import { isCodeText, recognizeClipboardText, type RecognizedText, type TextRecognitionResult } from './contentRecognition';
 import {
   canonicalFaviconHost,
   getFaviconEpoch,
@@ -11,7 +11,84 @@ import {
   useFaviconStatus,
   type FaviconProvider,
 } from './linkPreview';
+import { extractTruncatedLinkDisplay, type TruncatedLinkDisplay } from './textClassify';
 import type { ClipboardTextSubtype } from './useClipboard';
+
+export interface ListTextDisplay {
+  recognized: TextRecognitionResult;
+  match: RecognizedText;
+  linkParts: TruncatedLinkDisplay | null;
+}
+
+/**
+ * Resolves a list-row text summary against backend `textSubtype`:
+ * - When a 256-char summary carries no backend `textSubtype`, suppresses link/email/color
+ *   false upgrades so truncated multi-line text never renders as a Link in the list.
+ * - When backend verified `textSubtype === 'link'`, preserves host/preview metadata even if
+ *   the summary was truncated mid-path or mid-query.
+ */
+export function resolveListTextDisplay(
+  text: string,
+  textSubtype: ClipboardTextSubtype | undefined,
+  summaryTruncated: boolean,
+): ListTextDisplay {
+  const recognized = recognizeClipboardText(text);
+  const { leading, trimmed, trailing } = recognized;
+  const suppressedByTruncation = textSubtype === undefined
+    && summaryTruncated
+    && (recognized.match.kind === 'link' || recognized.match.kind === 'email' || recognized.match.kind === 'color');
+  const match: RecognizedText = suppressedByTruncation
+    ? (isCodeText(trimmed) ? { kind: 'code' } : { kind: 'plain' })
+    : recognized.match;
+
+  let linkParts: TruncatedLinkDisplay | null = null;
+  if (match.kind === 'link') {
+    linkParts = {
+      leading,
+      trailing,
+      prefix: match.prefix,
+      host: match.host,
+      rest: match.rest,
+      canonicalHost: match.canonicalHost,
+      httpPreviewable: match.httpPreviewable,
+    };
+  } else if (textSubtype === 'link') {
+    linkParts = extractTruncatedLinkDisplay(text);
+  }
+
+  return { recognized, match, linkParts };
+}
+
+function renderListTextContent(text: string, display: ListTextDisplay): ReactNode {
+  const { recognized: { leading, trimmed, trailing }, match, linkParts } = display;
+  if (match.kind === 'color') {
+    return <>{collapseSingleLine(leading)}{trimmed}{collapseSingleLine(trailing)}</>;
+  }
+  if (linkParts) {
+    return (
+      <>
+        {collapseSingleLine(linkParts.leading)}
+        {linkParts.prefix && <span className="clipboard-link-muted">{linkParts.prefix}</span>}
+        <span className="clipboard-link-host">{linkParts.host}</span>
+        {linkParts.rest && <span className="clipboard-link-rest">{linkParts.rest}</span>}
+        {collapseSingleLine(linkParts.trailing)}
+      </>
+    );
+  }
+  if (match.kind === 'email') {
+    return (
+      <>
+        {collapseSingleLine(leading)}
+        {match.prefix && <span className="clipboard-link-muted">{match.prefix}</span>}
+        <span className="clipboard-link-host">{match.local}</span>
+        <span className="clipboard-link-muted">@</span>
+        <span>{match.domain}</span>
+        {collapseSingleLine(trailing)}
+      </>
+    );
+  }
+  return collapseSingleLine(text);
+}
 
 export function collapseSingleLine(text: string): string {
   return text.replace(/[\r\n]+/g, ' ');
@@ -45,22 +122,24 @@ function useIconVisible(enabled: boolean) {
 
 const LinkRowIcon = memo(function LinkRowIcon({
   rawHost,
+  httpPreviewable = true,
   native,
   active,
   linkPreviewEnabled,
   faviconProvider,
 }: {
   rawHost: string | null;
+  httpPreviewable?: boolean;
   native: boolean;
   active: boolean;
   linkPreviewEnabled: boolean;
   faviconProvider: FaviconProvider;
 }) {
   const canonicalHost = useMemo(
-    () => (rawHost ? canonicalFaviconHost(rawHost) : null),
-    [rawHost],
+    () => (httpPreviewable && rawHost ? canonicalFaviconHost(rawHost) : null),
+    [httpPreviewable, rawHost],
   );
-  const allowVisual = linkPreviewEnabled && faviconProvider !== 'none';
+  const allowVisual = httpPreviewable && linkPreviewEnabled && faviconProvider !== 'none';
   const builtinBrand = allowVisual ? resolveBuiltinBrand(canonicalHost) : null;
   const shouldFetchRemote = allowVisual && !builtinBrand && native && active && canonicalHost !== null;
   const { ref, visible } = useIconVisible(shouldFetchRemote);
@@ -206,6 +285,8 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
   kind,
   match,
   textSubtype,
+  linkHost,
+  linkHttpPreviewable,
   native = false,
   active = true,
   linkPreviewEnabled = true,
@@ -214,6 +295,8 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
   kind: 'text' | 'image' | 'files';
   match?: RecognizedText;
   textSubtype?: ClipboardTextSubtype;
+  linkHost?: string | null;
+  linkHttpPreviewable?: boolean;
   native?: boolean;
   active?: boolean;
   linkPreviewEnabled?: boolean;
@@ -247,9 +330,14 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
   }
 
   if (match?.kind === 'link' || textSubtype === 'link') {
+    const rawHost = linkHost !== undefined ? linkHost : (match?.kind === 'link' ? match.canonicalHost : null);
+    const httpPreviewable = linkHttpPreviewable !== undefined
+      ? linkHttpPreviewable
+      : (match?.kind === 'link' ? match.httpPreviewable : true);
     return (
       <LinkRowIcon
-        rawHost={match?.kind === 'link' ? match.host : null}
+        rawHost={rawHost}
+        httpPreviewable={httpPreviewable}
         native={native}
         active={active}
         linkPreviewEnabled={linkPreviewEnabled}
@@ -283,6 +371,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   as = 'span',
   layout = 'detail',
   textSubtype,
+  summaryTruncated = false,
   native = false,
   active = true,
   linkPreviewEnabled = true,
@@ -294,36 +383,26 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   as?: 'span' | 'div';
   layout?: 'list' | 'detail';
   textSubtype?: ClipboardTextSubtype;
+  summaryTruncated?: boolean;
   native?: boolean;
   active?: boolean;
   linkPreviewEnabled?: boolean;
   faviconProvider?: FaviconProvider;
   'data-tauri-drag-region'?: string;
 }) {
-  const { leading, trimmed, trailing, match } = useMemo(() => recognizeClipboardText(text), [text]);
+  const listDisplay = useMemo(
+    () => (layout === 'list' ? resolveListTextDisplay(text, textSubtype, summaryTruncated) : null),
+    [layout, text, textSubtype, summaryTruncated],
+  );
+  const detailRecognized = useMemo(
+    () => (layout === 'list' ? null : recognizeClipboardText(text)),
+    [layout, text],
+  );
   const Tag = as;
-  const effectiveKind = match.kind !== 'plain' ? match.kind : textSubtype;
 
-  if (layout === 'list') {
-    const content = match.kind === 'color'
-      ? <>{collapseSingleLine(leading)}{trimmed}{collapseSingleLine(trailing)}</>
-      : match.kind === 'link'
-        ? <>
-          {collapseSingleLine(leading)}
-          {match.prefix && <span className="clipboard-link-muted">{match.prefix}</span>}
-          <span className="clipboard-link-host">{match.host}</span>
-          {match.rest && <span className="clipboard-link-rest">{match.rest}</span>}
-          {collapseSingleLine(trailing)}
-        </>
-        : match.kind === 'email'
-          ? <>
-            {collapseSingleLine(leading)}
-            <span className="clipboard-link-host">{match.local}</span>
-            <span className="clipboard-link-muted">@</span>
-            <span>{match.domain}</span>
-            {collapseSingleLine(trailing)}
-          </>
-          : collapseSingleLine(text);
+  if (listDisplay) {
+    const { match, linkParts } = listDisplay;
+    const effectiveKind = textSubtype ?? (match.kind !== 'plain' ? match.kind : undefined);
 
     return (
       <Tag className="clipboard-row-entry" data-content-kind={effectiveKind} data-tauri-drag-region={dragRegion}>
@@ -331,18 +410,21 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
           kind="text"
           match={match}
           textSubtype={textSubtype}
+          linkHost={linkParts?.canonicalHost}
+          linkHttpPreviewable={linkParts?.httpPreviewable}
           native={native}
           active={active}
           linkPreviewEnabled={linkPreviewEnabled}
           faviconProvider={faviconProvider}
         />
         <span className={`${className} clipboard-row-entry-text`} data-content-kind={effectiveKind}>
-          {content}
+          {renderListTextContent(text, listDisplay)}
         </span>
       </Tag>
     );
   }
 
+  const { leading, trimmed, trailing, match } = detailRecognized!;
   const kind = match.kind === 'plain' ? undefined : match.kind;
 
   if (match.kind === 'color') {
@@ -377,6 +459,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
     return (
       <Tag className={className} data-content-kind={kind} data-tauri-drag-region={dragRegion}>
         {leading}
+        {match.prefix && <span className="clipboard-link-muted">{match.prefix}</span>}
         <span className="clipboard-link-host">{match.local}</span>
         <span className="clipboard-link-muted">@</span>
         <span>{match.domain}</span>
