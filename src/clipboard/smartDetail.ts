@@ -12,6 +12,7 @@ import {
   type SmartMath,
   type SmartNumber,
 } from './smartMath';
+import { parseClipboardLink, parseClipboardLinkTrimmed, trimClassifyNoiseBounds } from './textClassify';
 
 export {
   computeNextCronRuns,
@@ -518,21 +519,9 @@ function isTrackingParam(key: string): boolean {
 }
 
 export function parseSmartUrl(trimmed: string): SmartUrl | null {
-  if (!trimmed || trimmed.length > 8192 || CONTROL_RE.test(trimmed) || /\s/.test(trimmed) || trimmed.includes('\\')) return null;
-  const lower = trimmed.toLowerCase();
-  const hasScheme = lower.startsWith('http://') || lower.startsWith('https://');
-  const hasWww = !hasScheme && lower.startsWith('www.');
-  if (!hasScheme && !hasWww) return null;
-  if (hasScheme && trimmed[trimmed.indexOf('://') + 3] === '/') return null;
-
-  let url: URL;
-  try {
-    url = new URL(hasWww ? `https://${trimmed}` : trimmed);
-  } catch {
-    return null;
-  }
-  if (!url.hostname || url.username || url.password) return null;
-  if (hasWww && !url.hostname.slice(4).includes('.')) return null;
+  const parsed = parseClipboardLinkTrimmed(trimmed);
+  if (!parsed || !parsed.httpPreviewable) return null;
+  const { url } = parsed;
 
   const allParams = Array.from(url.searchParams.entries());
   let removedTrackingCount = 0;
@@ -1016,7 +1005,7 @@ export function parseSmartImageData(trimmed: string): SmartImageData | null {
 
 export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {
   if (!raw || raw.length > MAX_SMART_TEXT_CHARS) return null;
-  const trimmed = raw.trim();
+  const { trimmed } = trimClassifyNoiseBounds(raw);
   if (!trimmed) return null;
   return parseSmartColor(trimmed)
     ?? parseSmartTimestamp(trimmed)
@@ -1034,19 +1023,6 @@ export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {
 }
 
 export function isOpenableQrLink(raw: string): boolean {
-  const value = raw.trim();
-  if (!value || value.length > 4096 || CONTROL_RE.test(value) || /\s/.test(value) || value.includes('\\')) return false;
-  const lower = value.toLowerCase();
-  const hasScheme = lower.startsWith('http://') || lower.startsWith('https://');
-  const hasWww = !hasScheme && lower.startsWith('www.');
-  if (!hasScheme && !hasWww) return false;
-  if (hasScheme && value[value.indexOf('://') + 3] === '/') return false;
-  try {
-    const url = new URL(hasWww ? `https://${value}` : value);
-    if (!url.hostname || url.username || url.password) return false;
-    if (hasWww && !url.hostname.slice(4).includes('.')) return false;
-    return true;
-  } catch {
-    return false;
-  }
+  const parsed = parseClipboardLink(raw);
+  return Boolean(parsed?.httpPreviewable);
 }

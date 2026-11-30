@@ -56,6 +56,8 @@ export function canonicalFaviconHost(rawHost: string): string | null {
     || host.endsWith('.internal')
     || host.endsWith('.arpa')
     || host.endsWith('.localdomain')
+    || host.endsWith('.test')
+    || host.endsWith('.invalid')
   ) {
     return null;
   }
