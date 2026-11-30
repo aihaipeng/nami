@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { File, Folder, Image } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
@@ -9,11 +9,76 @@ import type { ClipboardRecord } from './useClipboard';
 const fallbackTranslate = translator('en');
 
 export interface FileEntry { path: string; name: string; exists: boolean; isDir: boolean; isImage: boolean; iconDataUrl: string | null }
+export interface FilesPreviewIcon { isDir: boolean; exists: boolean; iconDataUrl: string | null }
+export interface FilesPreviewPayload { entries: FileEntry[]; totalCount: number; hasFiles: boolean; hasFolders: boolean; stackIcons?: FilesPreviewIcon[] }
+export type FilesIconKind = 'file' | 'folder' | 'files' | 'folders' | 'mixed';
+type FilesPreviewResponse = FilesPreviewPayload | FileEntry[];
 export const IMAGE_HIBERNATE_MS = 20_000;
 
 const MAX_SESSION_MEDIA_CACHE = 256;
-const filesPreviewCache = new Map<string, FileEntry[]>();
+const filesPreviewCache = new Map<string, FilesPreviewPayload>();
 const warmImageUrls = new Map<string, string>();
+
+function normalizeFilesPreview(value: FilesPreviewResponse): FilesPreviewPayload {
+  if (Array.isArray(value)) {
+    return {
+      entries: value,
+      totalCount: value.length,
+      hasFiles: value.some((entry) => !entry.isDir),
+      hasFolders: value.some((entry) => entry.isDir),
+    };
+  }
+  return value;
+}
+
+export function resolveFilesIconKind(
+  payload: Pick<FilesPreviewPayload, 'entries' | 'totalCount' | 'hasFiles' | 'hasFolders'>,
+): FilesIconKind {
+  const count = Math.max(payload.totalCount, payload.entries.length);
+  const hasFiles = payload.hasFiles || payload.entries.some((entry) => !entry.isDir);
+  const hasFolders = payload.hasFolders || payload.entries.some((entry) => entry.isDir);
+  if (count <= 1) {
+    return hasFolders && !hasFiles ? 'folder' : 'file';
+  }
+  if (hasFiles && hasFolders) return 'mixed';
+  return hasFolders ? 'folders' : 'files';
+}
+
+function resolveStackIcons(payload: FilesPreviewPayload): FilesPreviewIcon[] {
+  if (payload.stackIcons && payload.stackIcons.length > 0) {
+    return payload.stackIcons.slice(0, 3);
+  }
+  const { entries } = payload;
+  if (entries.length === 0) return [];
+  const toIcon = (entry: FileEntry): FilesPreviewIcon => ({
+    isDir: entry.isDir,
+    exists: entry.exists,
+    iconDataUrl: entry.iconDataUrl,
+  });
+  const total = Math.max(payload.totalCount, entries.length);
+  if (total === 1) return [toIcon(entries[0])];
+  if (total === 2 && entries.length >= 2) return [toIcon(entries[0]), toIcon(entries[1])];
+
+  const first = entries[0];
+  const hasFiles = payload.hasFiles || entries.some((entry) => !entry.isDir);
+  const hasFolders = payload.hasFolders || entries.some((entry) => entry.isDir);
+  const icons: FilesPreviewIcon[] = [toIcon(first)];
+  if (hasFiles && hasFolders) {
+    const oppIndex = entries.findIndex((entry, index) => index > 0 && entry.isDir !== first.isDir);
+    if (oppIndex > 0) {
+      icons.push(toIcon(entries[oppIndex]));
+      const thirdIndex = oppIndex === 1 ? 2 : 1;
+      if (entries[thirdIndex]) icons.push(toIcon(entries[thirdIndex]));
+    } else {
+      icons.push({ isDir: !first.isDir, exists: true, iconDataUrl: null });
+      if (entries[1]) icons.push(toIcon(entries[1]));
+    }
+  } else {
+    if (entries[1]) icons.push(toIcon(entries[1]));
+    if (entries[2]) icons.push(toIcon(entries[2]));
+  }
+  return icons.slice(0, 3);
+}
 
 function putBounded<V>(map: Map<string, V>, key: string, value: V) {
   map.delete(key);
@@ -157,13 +222,113 @@ export function FileIcon({ entry }: { entry: FileEntry }) {
   return entry.iconDataUrl && !failed ? <img src={entry.iconDataUrl} decoding="async" alt="" onError={() => setFailed(true)} /> : entry.isDir ? <Folder aria-hidden="true" /> : <File aria-hidden="true" />;
 }
 
-export function FileList({ entries, onReveal, revealLabel }: { entries: FileEntry[]; onReveal?: (index: number) => void; revealLabel?: string }) {
-  return <span className="clipboard-files">{entries.map((entry, index) => {
-    const content = <><FileIcon entry={entry} /><span className="clipboard-file-name">{entry.name}</span></>;
-    const props = { className: 'clipboard-file', title: entry.path, 'data-missing': !entry.exists };
-    return onReveal ? <button key={index} type="button" className="clipboard-file" data-missing={!entry.exists} data-tooltip={revealLabel ?? entry.path} aria-label={`${revealLabel}: ${entry.name}`} disabled={!entry.exists} onClick={() => onReveal(index)}>{content}</button>
-      : <span key={index} {...props}>{content}</span>;
-  })}</span>;
+function FallbackLayerIcon({ isDir, layer }: { isDir: boolean; layer: number }) {
+  const id = useId();
+  const docFront = `${id}-doc`;
+  const docFold = `${id}-fold`;
+  const folderTab = `${id}-tab`;
+  const folderFront = `${id}-folder`;
+  return <svg
+    className="clipboard-file-icon-layer"
+    data-layer={layer}
+    data-is-dir={isDir}
+    viewBox="0 0 24 24"
+    fill="none"
+    aria-hidden="true"
+  >
+    <defs>
+      <linearGradient id={docFront} x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#FFFFFF" />
+        <stop offset="100%" stopColor="#EFF3F7" />
+      </linearGradient>
+      <linearGradient id={docFold} x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stopColor="#E4EAF2" />
+        <stop offset="100%" stopColor="#CBD5E1" />
+      </linearGradient>
+      <linearGradient id={folderTab} x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#4DB5FF" />
+        <stop offset="100%" stopColor="#2B8EE8" />
+      </linearGradient>
+      <linearGradient id={folderFront} x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#82D4FF" />
+        <stop offset="52%" stopColor="#4DB4FC" />
+        <stop offset="100%" stopColor="#3296F0" />
+      </linearGradient>
+    </defs>
+    {isDir ? <>
+      <path d="M 3.8 4.4 H 8.7 C 9.55 4.4 10.15 4.8 10.7 5.5 L 11.25 6.2 C 11.55 6.55 11.95 6.75 12.45 6.75 H 20.2 A 2 2 0 0 1 22.2 8.75 V 18.2 A 2 2 0 0 1 20.2 20.2 H 3.8 A 2 2 0 0 1 1.8 18.2 V 6.4 A 2 2 0 0 1 3.8 4.4 Z" fill={`url(#${folderTab})`} />
+      <rect x="1.8" y="7.7" width="20.4" height="12.5" rx="2" fill={`url(#${folderFront})`} stroke="rgba(18, 92, 168, 0.3)" strokeWidth="0.7" />
+      <path d="M 3.3 8.45 H 20.7" stroke="#D2EEFF" strokeOpacity="0.82" strokeWidth="0.8" strokeLinecap="round" />
+    </> : <>
+      <path d="M 6.2 2.2 H 14.5 L 19.4 7.1 V 19.8 A 1.9 1.9 0 0 1 17.5 21.7 H 6.2 A 1.9 1.9 0 0 1 4.3 19.8 V 4.1 A 1.9 1.9 0 0 1 6.2 2.2 Z" fill={`url(#${docFront})`} stroke="rgba(71, 85, 105, 0.32)" strokeWidth="0.7" />
+      <path d="M 14.5 2.2 V 5.7 A 1.4 1.4 0 0 0 15.9 7.1 H 19.4 Z" fill={`url(#${docFold})`} stroke="rgba(71, 85, 105, 0.22)" strokeWidth="0.55" strokeLinejoin="round" />
+    </>}
+  </svg>;
+}
+
+function StackLayerIcon({ item, layer }: { item: FilesPreviewIcon; layer: number }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [item.iconDataUrl]);
+  if (item.iconDataUrl && !failed) {
+    return <img
+      className="clipboard-file-icon-layer"
+      data-layer={layer}
+      data-is-dir={item.isDir}
+      src={item.iconDataUrl}
+      decoding="async"
+      alt=""
+      onError={() => setFailed(true)}
+    />;
+  }
+  return <FallbackLayerIcon isDir={item.isDir} layer={layer} />;
+}
+
+export function FilesIconStack({ kind, icons }: { kind: FilesIconKind; icons: FilesPreviewIcon[] }) {
+  const layers = icons.slice(0, 3);
+  const paintOrder = layers.map((item, layer) => ({ item, layer })).reverse();
+  return <span
+    className="clipboard-file-icon-stack"
+    data-file-icon={kind}
+    data-stack-count={layers.length}
+    aria-hidden="true"
+  >
+    {paintOrder.map(({ item, layer }) => <StackLayerIcon key={`${layer}:${item.isDir}:${item.iconDataUrl ?? 'fallback'}`} item={item} layer={layer} />)}
+  </span>;
+}
+
+export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons }: {
+  entries: FileEntry[];
+  totalCount?: number;
+  hasFiles?: boolean;
+  hasFolders?: boolean;
+  stackIcons?: FilesPreviewIcon[];
+}) {
+  if (entries.length === 0) return <span className="clipboard-files" />;
+  const resolvedTotal = Math.max(totalCount ?? entries.length, entries.length);
+  const payload: FilesPreviewPayload = {
+    entries,
+    totalCount: resolvedTotal,
+    hasFiles: hasFiles ?? entries.some((entry) => !entry.isDir),
+    hasFolders: hasFolders ?? entries.some((entry) => entry.isDir),
+    stackIcons,
+  };
+  const kind = resolveFilesIconKind(payload);
+  const icons = resolveStackIcons(payload);
+  const allMissing = resolvedTotal === entries.length && entries.every((entry) => !entry.exists);
+  const single = resolvedTotal === 1 ? entries[0] : null;
+  const hasMore = resolvedTotal > entries.length;
+  return <span className="clipboard-files" data-file-kind={kind}>
+    <span className="clipboard-file" title={single?.path} data-missing={allMissing}>
+      <FilesIconStack kind={kind} icons={icons} />
+      <span className="clipboard-file-name">
+        {entries.map((entry, index) => <Fragment key={`${index}:${entry.path}`}>
+          {index > 0 && ', '}
+          <span className="clipboard-file-name-item" data-missing={!entry.exists || undefined}>{entry.name}</span>
+        </Fragment>)}
+        {hasMore && ', …'}
+      </span>
+    </span>
+  </span>;
 }
 
 type MediaProps = { record: ClipboardRecord; native: boolean; active: boolean; maxDisplayHeight?: number; t?: Translate };
@@ -175,7 +340,7 @@ export function isSingleImage(entries: FileEntry[]) {
 function FilesPreview({ record, native, active, maxDisplayHeight = DEFAULT_CLIPBOARD_IMAGE_HEIGHT, t = fallbackTranslate }: MediaProps) {
   const { element, visible } = useVisible(native && active);
   const cacheKey = `${record.id}:${record.text}`;
-  const [entries, setEntries] = useState<FileEntry[] | null>(() => (native ? filesPreviewCache.get(cacheKey) ?? null : null));
+  const [preview, setPreview] = useState<FilesPreviewPayload | null>(() => (native ? filesPreviewCache.get(cacheKey) ?? null : null));
   const [failed, setFailed] = useState(false);
   const staleAfterInactive = useRef(false);
   useEffect(() => {
@@ -186,37 +351,38 @@ function FilesPreview({ record, native, active, maxDisplayHeight = DEFAULT_CLIPB
       // 20s image hibernation window can work; reclaim file metadata once hibernated.
       const timer = window.setTimeout(() => {
         filesPreviewCache.delete(cacheKey);
-        setEntries(null);
+        setPreview(null);
       }, IMAGE_HIBERNATE_MS);
       return () => window.clearTimeout(timer);
     }
     const needsRevalidate = staleAfterInactive.current;
     const cached = native ? filesPreviewCache.get(cacheKey) : undefined;
     if (cached && !needsRevalidate) {
-      setEntries(cached);
+      setPreview(cached);
       setFailed(false);
       return;
     }
     if (cached) {
-      setEntries(cached);
+      setPreview(cached);
       setFailed(false);
     }
     if (!native || !visible) return;
     let disposed = false;
     setFailed(false);
-    void invoke<FileEntry[]>('clipboard_files', { recordId: record.id }).then((files) => {
+    void invoke<FilesPreviewResponse>('clipboard_files', { recordId: record.id }).then((response) => {
       if (disposed) return;
+      const next = normalizeFilesPreview(response);
       staleAfterInactive.current = false;
-      putBounded(filesPreviewCache, cacheKey, files);
-      setEntries(files);
+      putBounded(filesPreviewCache, cacheKey, next);
+      setPreview(next);
     }).catch(() => {
       if (disposed) return;
       if (!cached) setFailed(true);
     });
     return () => { disposed = true; };
   }, [native, visible, active, record.id, cacheKey]);
-  const files = entries && <FileList entries={entries} />;
-  return <span ref={element} className="clipboard-media">{failed ? <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><File /></span> : !entries ? <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span> : isSingleImage(entries) ? <ImagePreview recordId={record.id} native={native} active={active} maxDisplayHeight={maxDisplayHeight} fallback={files} t={t} /> : files}</span>;
+  const files = preview && <FileList entries={preview.entries} totalCount={preview.totalCount} hasFiles={preview.hasFiles} hasFolders={preview.hasFolders} stackIcons={preview.stackIcons} />;
+  return <span ref={element} className="clipboard-media">{failed ? <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><File /></span> : !preview ? <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span> : preview.totalCount === 1 && isSingleImage(preview.entries) ? <ImagePreview recordId={record.id} native={native} active={active} maxDisplayHeight={maxDisplayHeight} fallback={files} t={t} /> : files}</span>;
 }
 
 export function ClipboardMedia(props: MediaProps) {

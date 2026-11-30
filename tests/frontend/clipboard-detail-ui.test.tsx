@@ -8,6 +8,7 @@ import { ClipboardDetail, type ClipboardDetailData } from '../../src/clipboard/C
 import { sanitizeRichHtmlFragment } from '../../src/clipboard/ClipboardRichText';
 import { useRecordPointer } from '../../src/shared/recordFocus';
 import { computeVectorRasterSize, decodeUtf8Base64, prepareSmartImageForEnlarge, sizeSvgMarkup } from '../../src/clipboard/imageDataExport';
+import { formatLocalTimestamp } from '../../src/clipboard/smartDetail';
 import { listen } from '@tauri-apps/api/event';
 import { translator } from '../../src/shared/i18n';
 
@@ -414,10 +415,12 @@ describe('clipboard details', () => {
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
-  it('shows every file and only the applicable size metadata', async () => {
+  it('shows every file and only the applicable count and size metadata', async () => {
     records[1] = { ...first(), kind: 'files', text: '[]', characterCount: null, size: 1536 * 1024, files: Array.from({ length: 5 }, (_, i) => ({ path: `/tmp/file-${i}.txt`, name: `file-${i}.txt`, exists: true, isDir: false, isImage: false, iconDataUrl: null })) };
     direct();
     await waitFor(() => expect(pane().querySelectorAll('.clipboard-file')).toHaveLength(5));
+    expect(within(pane()).getByText('Count')).toBeTruthy();
+    expect(pane().querySelector('.clipboard-detail-metadata [data-meta="count"] > span:last-child')?.textContent).toBe('5');
     expect(within(pane()).getByText('Size')).toBeTruthy();
     expect(within(pane()).getByText('1.5 MB')).toBeTruthy();
     expect(within(pane()).queryByText('Characters')).toBeNull();
@@ -2811,4 +2814,147 @@ it('uses Mail icon and Open Email label for email targets and isolates detail ch
   const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
   expect(clipboardCss).toMatch(/\.clipboard-detail\.history-panel\s*\{[^}]*user-select:\s*none/);
   expect(clipboardCss).toMatch(/\.clipboard-detail-text\s*\{[^}]*user-select:\s*text/);
+});
+
+it('displays full local Copied timestamp row at the bottom of detail metadata across kinds and locales', async () => {
+  const sampleDate = '2026-11-16T09:05:07Z';
+  const expectedTime = formatLocalTimestamp(new Date(sampleDate));
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    text: 'Timestamp metadata sample',
+    characterCount: 25,
+    date: sampleDate,
+  };
+  const rendered = direct();
+
+  const metadataLabels = (root: HTMLElement) => Array.from(root.querySelectorAll('.clipboard-detail-metadata > div > span:first-child'), (el) => el.textContent);
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Characters', 'Format', 'Copied']));
+  const copiedTime = pane().querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')!;
+  expect(copiedTime).toBeTruthy();
+  expect(copiedTime.getAttribute('datetime')).toBe(sampleDate);
+  expect(copiedTime.textContent).toBe(expectedTime);
+  expect(copiedTime.getAttribute('title')).toBeNull();
+
+  // Image record shows Copied on both Image and Text (OCR) tabs.
+  const imageDate = '2025-02-03T14:25:36Z';
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'image',
+    text: '',
+    date: imageDate,
+    width: 640,
+    height: 480,
+    size: 4096,
+    characterCount: null,
+    imageIndexStatus: 'indexed',
+    ocrText: 'Recognized OCR text',
+  };
+  await emit('clipboard_changed', 2);
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Dimensions', 'Size', 'Copied']));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(formatLocalTimestamp(new Date(imageDate)));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Text' }));
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Characters', 'Copied']));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(formatLocalTimestamp(new Date(imageDate)));
+
+  // Single file record omits Count and shows Copied below Size.
+  const filesDate = '2024-07-08T01:02:03Z';
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: '[]',
+    date: filesDate,
+    width: null,
+    height: null,
+    size: 2048,
+    characterCount: null,
+    files: [{ path: '/tmp/report.pdf', name: 'report.pdf', exists: true, isDir: false, isImage: false, iconDataUrl: null }],
+  };
+  await emit('clipboard_changed', 3);
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Size', 'Copied']));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="count"]')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(formatLocalTimestamp(new Date(filesDate)));
+
+  // Multi-file record shows Count right below Application (keeping at most 4 rows with Size and Copied).
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: '[]',
+    date: filesDate,
+    width: null,
+    height: null,
+    size: 4096,
+    characterCount: null,
+    files: [
+      { path: '/tmp/a.txt', name: 'a.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+      { path: '/tmp/b.txt', name: 'b.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+      { path: '/tmp/c.txt', name: 'c.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+    ],
+  };
+  await emit('clipboard_changed', 4);
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Count', 'Size', 'Copied']));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="count"] > span:last-child')?.textContent).toBe('3');
+
+  // Multi-folder / mixed record without total size shows Count and Copied.
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: '[]',
+    date: filesDate,
+    width: null,
+    height: null,
+    size: null,
+    characterCount: null,
+    files: [
+      { path: '/tmp/opencode', name: 'opencode', exists: true, isDir: true, isImage: false, iconDataUrl: null },
+      { path: '/tmp/Nami', name: 'Nami', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+    ],
+  };
+  await emit('clipboard_changed', 5);
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Count', 'Copied']));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="count"] > span:last-child')?.textContent).toBe('2');
+
+  // Invalid date omits the Copied row cleanly instead of rendering NaN.
+  records[1] = { ...first(), id: 'first', kind: 'text', text: 'Invalid timestamp record', size: null, files: [], characterCount: 24, date: 'not-a-date' };
+  await emit('clipboard_changed', 6);
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Characters', 'Format']));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="copied"]')).toBeNull();
+
+  // Simplified Chinese renders 复制时间 and 数量.
+  rendered.unmount();
+  records[1] = { ...first(), id: 'first', kind: 'text', text: '中文时间测试', characterCount: 6, date: sampleDate };
+  const zhSnapshot = {
+    ...bridge.snapshot,
+    locale: 'zh-CN' as const,
+    window: { ...bridge.snapshot.window, clipboardVisible: true, clipboardDetailVisible: true, clipboardDetailId: 'first' },
+  };
+  render(<ClipboardDetail snapshot={zhSnapshot} native t={translator('zh-CN')} command={async () => {}} activity={vi.fn()} />);
+  const zhPane = screen.getByRole('region', { name: '剪贴板详情' });
+  await waitFor(() => expect(metadataLabels(zhPane)).toEqual(['来源应用', '字符数', '格式', '复制时间']));
+  expect(zhPane.querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(expectedTime);
+
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: '[]',
+    date: filesDate,
+    width: null,
+    height: null,
+    size: 4096,
+    characterCount: null,
+    files: [
+      { path: '/tmp/opencode', name: 'opencode', exists: true, isDir: true, isImage: false, iconDataUrl: null },
+      { path: '/tmp/Nami', name: 'Nami', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+      { path: '/tmp/LenSnip', name: 'LenSnip', exists: true, isDir: true, isImage: false, iconDataUrl: null },
+    ],
+  };
+  await emit('clipboard_changed', 7);
+  await waitFor(() => expect(metadataLabels(zhPane)).toEqual(['来源应用', '数量', '大小', '复制时间']));
+  expect(zhPane.querySelector('.clipboard-detail-metadata [data-meta="count"] > span:last-child')?.textContent).toBe('3');
 });

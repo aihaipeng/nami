@@ -2772,28 +2772,149 @@ describe('database clipboard history', () => {
     expect(row('stale-page')).toBeNull();
   });
 
-  it('renders native file icons, basenames, full-path tooltips and missing states instead of path summaries', async () => {
-    records = [{ ...records[0], kind: 'files', text: 'truncated path summary' }];
-    const entries = [
-      { path: '/synthetic/report.pdf', name: 'report.pdf', exists: true, isDir: false, isImage: false, iconDataUrl: 'data:image/png;base64,aWNvbg==' },
-      { path: '/synthetic/folder', name: 'folder', exists: true, isDir: true, isImage: false, iconDataUrl: null },
-      { path: '/synthetic/deleted-folder', name: 'deleted-folder', exists: false, isDir: true, isImage: false, iconDataUrl: null },
-      { path: '/synthetic/missing.png', name: 'missing.png', exists: false, isDir: false, isImage: true, iconDataUrl: null },
+  it('renders single-line comma-joined filenames with fanned native icon stacks and missing states', async () => {
+    records = [
+      { ...records[0], id: 'single-file', kind: 'files', text: 'truncated path summary' },
+      { ...records[0], id: 'single-folder', kind: 'files', text: 'folder summary' },
+      { ...records[0], id: 'multi-files', kind: 'files', text: 'files summary' },
+      { ...records[0], id: 'multi-folders', kind: 'files', text: 'folders summary' },
+      { ...records[0], id: 'mixed-items', kind: 'files', text: 'mixed summary' },
+      { ...records[0], id: 'truncated-mixed', kind: 'files', text: 'many summary' },
     ];
+    const fileIcon = 'data:image/png;base64,ZmlsZQ==';
+    const folderIcon = 'data:image/png;base64,Zm9sZGVy';
+    const payloads: Record<string, unknown> = {
+      'single-file': {
+        entries: [{ path: '/synthetic/report.pdf', name: 'report.pdf', exists: true, isDir: false, isImage: false, iconDataUrl: null }],
+        totalCount: 1,
+        hasFiles: true,
+        hasFolders: false,
+        stackIcons: [{ isDir: false, exists: true, iconDataUrl: fileIcon }],
+      },
+      'single-folder': {
+        entries: [{ path: '/synthetic/deleted-folder', name: 'deleted-folder', exists: false, isDir: true, isImage: false, iconDataUrl: null }],
+        totalCount: 1,
+        hasFiles: false,
+        hasFolders: true,
+        stackIcons: [{ isDir: true, exists: false, iconDataUrl: null }],
+      },
+      'multi-files': {
+        entries: [
+          { path: '/synthetic/alpha.txt', name: 'alpha.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+          { path: '/synthetic/beta.pdf', name: 'beta.pdf', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+        ],
+        totalCount: 2,
+        hasFiles: true,
+        hasFolders: false,
+        stackIcons: [
+          { isDir: false, exists: true, iconDataUrl: fileIcon },
+          { isDir: false, exists: true, iconDataUrl: fileIcon },
+        ],
+      },
+      'multi-folders': {
+        entries: [
+          { path: '/synthetic/opencode', name: 'opencode', exists: true, isDir: true, isImage: false, iconDataUrl: null },
+          { path: '/synthetic/LenSnip', name: 'LenSnip', exists: true, isDir: true, isImage: false, iconDataUrl: null },
+        ],
+        totalCount: 2,
+        hasFiles: false,
+        hasFolders: true,
+        stackIcons: [
+          { isDir: true, exists: true, iconDataUrl: folderIcon },
+          { isDir: true, exists: true, iconDataUrl: folderIcon },
+        ],
+      },
+      'mixed-items': {
+        entries: [
+          { path: '/synthetic/opencode', name: 'opencode', exists: true, isDir: true, isImage: false, iconDataUrl: null },
+          { path: '/synthetic/Nami', name: 'Nami', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+          { path: '/synthetic/missing.png', name: 'missing.png', exists: false, isDir: false, isImage: true, iconDataUrl: null },
+        ],
+        totalCount: 3,
+        hasFiles: true,
+        hasFolders: true,
+        stackIcons: [
+          { isDir: true, exists: true, iconDataUrl: folderIcon },
+          { isDir: false, exists: true, iconDataUrl: fileIcon },
+          { isDir: false, exists: false, iconDataUrl: fileIcon },
+        ],
+      },
+      'truncated-mixed': {
+        entries: [
+          { path: '/synthetic/one.txt', name: 'one.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+          { path: '/synthetic/two.txt', name: 'two.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+        ],
+        totalCount: 30,
+        hasFiles: true,
+        hasFolders: true,
+        stackIcons: [
+          { isDir: false, exists: true, iconDataUrl: fileIcon },
+          { isDir: true, exists: true, iconDataUrl: folderIcon },
+          { isDir: false, exists: true, iconDataUrl: fileIcon },
+        ],
+      },
+    };
     const original = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => name === 'clipboard_files' ? entries : original(name, args));
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => (
+      name === 'clipboard_files' ? payloads[(args as { recordId: string }).recordId] : original(name, args)
+    ));
     await mount('clipboard');
     await screen.findByText('report.pdf');
-    expect(row('first').querySelectorAll('.clipboard-file')).toHaveLength(4);
-    expect(row('first').querySelector('[title="/synthetic/report.pdf"] img')?.getAttribute('src')).toBe(entries[0].iconDataUrl);
-    expect(screen.getByText('folder').parentElement?.title).toBe('/synthetic/folder');
-    const deletedFolder = screen.getByText('deleted-folder').parentElement!;
-    expect(deletedFolder.dataset.missing).toBe('true');
-    expect(deletedFolder.querySelector('svg.lucide-folder')).not.toBeNull();
-    expect(deletedFolder.querySelector('svg.lucide-file')).toBeNull();
-    expect(screen.getByText('missing.png').parentElement?.dataset.missing).toBe('true');
-    expect(screen.getByText('missing.png').parentElement?.querySelector('svg.lucide-file')).not.toBeNull();
+
+    // Every file record renders exactly one line regardless of item count.
+    for (const id of Object.keys(payloads)) {
+      expect(row(id).querySelectorAll('.clipboard-file')).toHaveLength(1);
+    }
+
+    // 1) Single file renders 1 native icon layer
+    const singleFileStack = row('single-file').querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
+    expect(singleFileStack.dataset.fileIcon).toBe('file');
+    expect(singleFileStack.dataset.stackCount).toBe('1');
+    expect(singleFileStack.querySelector('img.clipboard-file-icon-layer[data-layer="0"]')?.getAttribute('src')).toBe(fileIcon);
+    expect(row('single-file').querySelector('.clipboard-file')?.getAttribute('title')).toBe('/synthetic/report.pdf');
+    expect(row('single-file').querySelector('.clipboard-file-name')?.textContent).toBe('report.pdf');
     expect(screen.queryByText('truncated path summary')).toBeNull();
+
+    // 2) Single deleted folder falls back cleanly to SVG layer when iconDataUrl is null
+    const singleFolder = row('single-folder').querySelector<HTMLElement>('.clipboard-file')!;
+    expect(singleFolder.dataset.missing).toBe('true');
+    expect(singleFolder.querySelector('.clipboard-file-icon-stack')?.getAttribute('data-file-icon')).toBe('folder');
+    expect(singleFolder.querySelector('svg.clipboard-file-icon-layer[data-is-dir="true"]')).not.toBeNull();
+    expect(singleFolder.querySelector('.clipboard-file-name')?.textContent).toBe('deleted-folder');
+
+    // 3) Multiple files render 2 stacked native icon layers
+    const multiFilesStack = row('multi-files').querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
+    expect(multiFilesStack.dataset.fileIcon).toBe('files');
+    expect(multiFilesStack.dataset.stackCount).toBe('2');
+    expect(multiFilesStack.querySelectorAll('img.clipboard-file-icon-layer')).toHaveLength(2);
+    expect(row('multi-files').querySelector('.clipboard-file-name')?.textContent).toBe('alpha.txt, beta.pdf');
+    expect(row('multi-files').querySelector('.clipboard-file')?.getAttribute('title')).toBeNull();
+
+    // 4) Multiple folders render 2 stacked folder icon layers
+    const multiFoldersStack = row('multi-folders').querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
+    expect(multiFoldersStack.dataset.fileIcon).toBe('folders');
+    expect(multiFoldersStack.dataset.stackCount).toBe('2');
+    expect(multiFoldersStack.querySelectorAll('img.clipboard-file-icon-layer[data-is-dir="true"]')).toHaveLength(2);
+    expect(row('multi-folders').querySelector('.clipboard-file-name')?.textContent).toBe('opencode, LenSnip');
+
+    // 5) Mixed files + folders render 3 fanned layers (folder front, file peeking top-right) + per-item missing state
+    const mixedRow = row('mixed-items').querySelector<HTMLElement>('.clipboard-file')!;
+    expect(mixedRow.dataset.missing).toBe('false');
+    const mixedStack = mixedRow.querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
+    expect(mixedStack.dataset.fileIcon).toBe('mixed');
+    expect(mixedStack.dataset.stackCount).toBe('3');
+    expect(mixedStack.querySelector('img[data-layer="0"]')?.getAttribute('data-is-dir')).toBe('true');
+    expect(mixedStack.querySelector('img[data-layer="1"]')?.getAttribute('data-is-dir')).toBe('false');
+    expect(mixedRow.querySelector('.clipboard-file-name')?.textContent).toBe('opencode, Nami, missing.png');
+    expect(within(mixedRow).getByText('missing.png').getAttribute('data-missing')).toBe('true');
+    expect(within(mixedRow).getByText('opencode').getAttribute('data-missing')).toBeNull();
+
+    // 6) Mixed classification from items beyond preview slice + trailing ellipsis
+    const truncStack = row('truncated-mixed').querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
+    expect(truncStack.dataset.fileIcon).toBe('mixed');
+    expect(truncStack.dataset.stackCount).toBe('3');
+    expect(truncStack.querySelector('img[data-layer="1"]')?.getAttribute('data-is-dir')).toBe('true');
+    expect(row('truncated-mixed').querySelector('.clipboard-file-name')?.textContent).toBe('one.txt, two.txt, …');
     expect(calls('clipboard_image')).toHaveLength(0);
   });
 
@@ -2810,10 +2931,11 @@ describe('database clipboard history', () => {
     expect(calls('clipboard_image')).toHaveLength(0);
     fireEvent.error(image);
     await screen.findByText('image.png');
+    expect(row('first').querySelector('.clipboard-file-icon-stack[data-file-icon="file"]')).not.toBeNull();
     expect(row('first').querySelector('.clipboard-file')?.getAttribute('title')).toBe('/synthetic/image.png');
   });
 
-  it('keeps multiple images as a file list and shares the same media renderer with titled records', async () => {
+  it('keeps multiple images as a single-line file summary and shares the same media renderer with titled records', async () => {
     records = [{ ...records[0], kind: 'files', title: 'Media note' }];
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => name === 'clipboard_files' ? ['a.png', 'b.png'].map((name) => ({ path: `/synthetic/${name}`, name, exists: true, isDir: false, isImage: true, iconDataUrl: null })) : original(name, args));
@@ -2821,7 +2943,9 @@ describe('database clipboard history', () => {
     await screen.findByText('a.png');
     fireEvent.mouseEnter(row('first'));
     expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true');
-    expect(row('first').querySelectorAll('.clipboard-file')).toHaveLength(2);
+    expect(row('first').querySelectorAll('.clipboard-file')).toHaveLength(1);
+    expect(row('first').querySelector('.clipboard-file-icon-stack[data-file-icon="files"]')).not.toBeNull();
+    expect(row('first').querySelector('.clipboard-file-name')?.textContent).toBe('a.png, b.png');
     expect(calls('clipboard_image')).toHaveLength(0);
     expect(calls('clipboard_record_detail')).toHaveLength(0);
   });

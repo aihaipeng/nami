@@ -301,6 +301,7 @@ pub fn test_verify_tray_disk_usage_kvo() -> Result<(), String> {
 
 const MAX_CLIPBOARD_FOCUS_SOURCES: usize = 32;
 const APP_ICON_SIZE: usize = 40;
+const FILE_ICON_SIZE: usize = 64;
 const APP_ICON_CACHE_MAX_ENTRIES: usize = 128;
 const APP_ICON_POSITIVE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const APP_ICON_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
@@ -3252,7 +3253,7 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
             .or_else(|| msg_send![class!(UTType), typeWithIdentifier: ns_string!("public.data")])?;
         let icon: Option<Retained<AnyObject>> = msg_send![workspace, iconForContentType: &*ut_type];
         let icon = icon?;
-        render_icon_png(&icon, APP_ICON_SIZE)
+        render_icon_png(&icon, FILE_ICON_SIZE)
             .as_deref()
             .map(png_bytes_data_url)
     });
@@ -3285,7 +3286,7 @@ pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<Stri
     let rendered = objc2::rc::autoreleasepool(|_| unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
         let ns_path = NSString::from_str(path);
-        application_thumbnail(workspace, &ns_path).or_else(|| {
+        file_thumbnail(workspace, &ns_path).or_else(|| {
             let tiff = file_icon_tiff(workspace, &ns_path)?;
             let bitmap: Option<Retained<AnyObject>> =
                 msg_send![class!(NSBitmapImageRep), imageRepWithData: &*tiff];
@@ -3323,12 +3324,15 @@ fn folder_icon_data_url() -> Option<String> {
                 let icon: Option<Retained<AnyObject>> =
                     msg_send![workspace, iconForContentType: &*ut_type];
                 let icon = icon?;
-                image_thumbnail(&icon).or_else(|| {
-                    let tiff: Option<Retained<NSData>> = msg_send![&*icon, TIFFRepresentation];
-                    let bitmap: Option<Retained<AnyObject>> =
-                        msg_send![class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
-                    bitmap_png(&*bitmap?).map(|data| png_data_url(&data))
-                })
+                render_icon_png(&icon, FILE_ICON_SIZE)
+                    .as_deref()
+                    .map(png_bytes_data_url)
+                    .or_else(|| {
+                        let tiff: Option<Retained<NSData>> = msg_send![&*icon, TIFFRepresentation];
+                        let bitmap: Option<Retained<AnyObject>> =
+                            msg_send![class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
+                        bitmap_png(&*bitmap?).map(|data| png_data_url(&data))
+                    })
             })
         })
         .clone()
@@ -3402,8 +3406,10 @@ unsafe fn application_thumbnail_png(workspace: *mut AnyObject, path: &NSString) 
     render_icon_png(&icon, APP_ICON_SIZE)
 }
 
-unsafe fn application_thumbnail(workspace: *mut AnyObject, path: &NSString) -> Option<String> {
-    application_thumbnail_png(workspace, path)
+unsafe fn file_thumbnail(workspace: *mut AnyObject, path: &NSString) -> Option<String> {
+    let icon: Option<Retained<AnyObject>> = msg_send![workspace, iconForFile: path];
+    let icon = icon?;
+    render_icon_png(&icon, FILE_ICON_SIZE)
         .as_deref()
         .map(png_bytes_data_url)
 }
@@ -3468,12 +3474,6 @@ unsafe fn render_icon_png(icon: &AnyObject, px: usize) -> Option<Vec<u8>> {
     let bitmap: Option<Retained<AnyObject>> = msg_send![bitmap, initWithCGImage: image];
     let png = bitmap_png(&*bitmap?)?;
     super::clipboard_image_preview(png.as_bytes_unchecked(), px as u32).ok()
-}
-
-unsafe fn image_thumbnail(icon: &AnyObject) -> Option<String> {
-    render_icon_png(icon, APP_ICON_SIZE)
-        .as_deref()
-        .map(png_bytes_data_url)
 }
 
 unsafe fn file_icon_tiff(workspace: *mut AnyObject, path: &NSString) -> Option<Retained<NSData>> {

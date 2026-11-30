@@ -46,10 +46,17 @@ def test_translation_results_use_the_clipboard_detail_font():
     assert f'font-family: {family}' in records
 
 
-def test_detail_metadata_height_stays_three_rows():
+def test_detail_metadata_height_stays_four_rows():
     clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
-    assert 'height: calc(10px + 16px * 3 + 5px * 2)' in clipboard
+    assert 'height: calc(10px + 16px * 4 + 5px * 3)' in clipboard
     assert '.clipboard-detail-metadata { position: relative; flex: 0 0 auto;' in clipboard
+    assert '.clipboard-detail-metadata .history-row-heading time { display: none; }' in clipboard
+    assert '.clipboard-detail-metadata time { display: none; }' not in clipboard
+    assert (
+        '.clipboard-detail-metadata > div > time:last-child,\n'
+        '.clipboard-detail-metadata > div[data-meta="count"] > span:last-child '
+        '{ font-variant-numeric: tabular-nums; }'
+    ) in clipboard
 
 
 def test_detail_key_value_fields_use_shared_grid_with_left_aligned_keys_and_values():
