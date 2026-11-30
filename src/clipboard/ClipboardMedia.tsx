@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { File, Folder, Image } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
+import { DEFAULT_CLIPBOARD_IMAGE_HEIGHT } from '../shared/clipboardShortcuts';
 import { translator, type Translate } from '../shared/i18n';
 import type { ClipboardRecord } from './useClipboard';
 
@@ -165,13 +166,13 @@ export function FileList({ entries, onReveal, revealLabel }: { entries: FileEntr
   })}</span>;
 }
 
-type MediaProps = { record: ClipboardRecord; native: boolean; active: boolean; t?: Translate };
+type MediaProps = { record: ClipboardRecord; native: boolean; active: boolean; maxDisplayHeight?: number; t?: Translate };
 
 export function isSingleImage(entries: FileEntry[]) {
   return entries.length === 1 && entries[0].exists && !entries[0].isDir && entries[0].isImage;
 }
 
-function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaProps) {
+function FilesPreview({ record, native, active, maxDisplayHeight = DEFAULT_CLIPBOARD_IMAGE_HEIGHT, t = fallbackTranslate }: MediaProps) {
   const { element, visible } = useVisible(native && active);
   const cacheKey = `${record.id}:${record.text}`;
   const [entries, setEntries] = useState<FileEntry[] | null>(() => (native && active ? filesPreviewCache.get(cacheKey) ?? null : null));
@@ -200,9 +201,12 @@ function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaPr
     return () => { disposed = true; };
   }, [native, visible, active, record.id, cacheKey]);
   const files = entries && <FileList entries={entries} />;
-  return <span ref={element} className="clipboard-media">{failed ? <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><File /></span> : !entries ? <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span> : isSingleImage(entries) ? <ImagePreview recordId={record.id} native={native} active={active} maxDisplayHeight={64} fallback={files} t={t} /> : files}</span>;
+  return <span ref={element} className="clipboard-media">{failed ? <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><File /></span> : !entries ? <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span> : isSingleImage(entries) ? <ImagePreview recordId={record.id} native={native} active={active} maxDisplayHeight={maxDisplayHeight} fallback={files} t={t} /> : files}</span>;
 }
 
 export function ClipboardMedia(props: MediaProps) {
-  return props.record.kind === 'image' ? <ImagePreview recordId={props.record.id} native={props.native} active={props.active} maxDisplayHeight={64} t={props.t} /> : <FilesPreview {...props} />;
+  const maxDisplayHeight = props.maxDisplayHeight ?? DEFAULT_CLIPBOARD_IMAGE_HEIGHT;
+  return props.record.kind === 'image'
+    ? <ImagePreview recordId={props.record.id} native={props.native} active={props.active} maxDisplayHeight={maxDisplayHeight} t={props.t} />
+    : <FilesPreview {...props} maxDisplayHeight={maxDisplayHeight} />;
 }
