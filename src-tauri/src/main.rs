@@ -4,6 +4,7 @@ mod clipboard_preferences;
 mod clipboard_runtime;
 mod clipboard_text;
 mod commands;
+mod link_preview;
 mod media;
 #[cfg(all(feature = "ui-tests", feature = "portable-ui"))]
 mod portable_ui_tests;
@@ -96,6 +97,7 @@ pub struct AppState {
     clipboard_dragging: AtomicBool,
     clipboard_writes: tokio::sync::Mutex<()>,
     verified_image_cache: std::sync::Arc<clipboard_detail::VerifiedImageCache>,
+    link_preview: link_preview::LinkPreviewRuntime,
     // The lock admits one Vision job before loading its image, for QR, OCR and indexing.
     vision_work: std::sync::Arc<tokio::sync::Mutex<clipboard_text::ImageTextCache>>,
     image_text_operation: AtomicU64,
@@ -201,6 +203,7 @@ impl Default for AppState {
             verified_image_cache: std::sync::Arc::new(
                 clipboard_detail::VerifiedImageCache::default(),
             ),
+            link_preview: link_preview::LinkPreviewRuntime::default(),
             vision_work: Default::default(),
             image_text_operation: AtomicU64::new(0),
             enlarged_preview_operation: AtomicU64::new(0),
@@ -532,6 +535,9 @@ fn main() {
             commands::clipboard_record_process,
             commands::clipboard_translation_take,
             commands::clipboard_record_update,
+            commands::clipboard_link_favicons_prefetch,
+            commands::clipboard_link_preview_get,
+            commands::clipboard_link_preview_cancel,
             commands::clipboard_recording_type_set,
             clipboard_preferences::clipboard_capture_set,
             clipboard_preferences::clipboard_capture_limits_set,
@@ -545,6 +551,7 @@ fn main() {
             clipboard_preferences::clipboard_ignored_regex_add,
             clipboard_preferences::clipboard_ignored_regex_remove,
             clipboard_preferences::clipboard_behavior_set,
+            clipboard_preferences::clipboard_link_preview_set,
             clipboard_preferences::clipboard_search_set,
             clipboard_preferences::records_open_focus_set,
             clipboard_preferences::records_preview_lines_set,

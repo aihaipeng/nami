@@ -367,6 +367,15 @@ pub fn records_details_toggle(
         return Err("invalid_argument".into());
     }
     windows::toggle_record_details(&app, record_id)?;
+    let detail_visible = app
+        .state::<AppState>()
+        .windows
+        .lock()
+        .unwrap()
+        .clipboard_detail_visible;
+    if !detail_visible {
+        app.state::<AppState>().link_preview.cancel_detail();
+    }
     if return_focus == Some(true) {
         let target = {
             let regions = app.state::<AppState>();
@@ -415,6 +424,7 @@ pub fn clipboard_details_select(
     };
     if changed {
         platform::speech_stop();
+        state.link_preview.cancel_detail();
         state
             .enlarged_preview_operation
             .fetch_add(1, Ordering::SeqCst);
@@ -2295,14 +2305,16 @@ pub async fn clipboard_record_detail(
             }
         }
         if platform::capabilities().speech {
-            let speech_source =
-                if detail.kind == "text" && !matches!(detail.open_target_kind, Some(Some(_))) {
-                    Some(detail.text.as_str())
-                } else if detail.kind == "image" {
-                    detail.ocr_text.as_deref()
-                } else {
-                    None
-                };
+            let speech_source = if detail.kind == "text"
+                && detail.text_subtype.is_none()
+                && !matches!(detail.open_target_kind, Some(Some(_)))
+            {
+                Some(detail.text.as_str())
+            } else if detail.kind == "image" {
+                detail.ocr_text.as_deref()
+            } else {
+                None
+            };
             detail.speech_language = Some(
                 speech_source
                     .filter(|text| {
@@ -2918,38 +2930,57 @@ pub async fn clipboard_record_update(
     let _write = state.clipboard_writes.lock().await;
     let root = crate::clipboard_runtime::image_root(&app)?;
     let deleting = action == "delete";
-    let (invalidated_id, deleted_had_files, pin_paste_keys) =
+    let (invalidated_id, deleted_had_files, removed_link_text, pin_paste_keys) =
         crate::clipboard_runtime::database(&app, move |database| {
             if action == "edit" {
-                let text_changed = text.as_deref().is_some_and(|next| {
+                let previous_text = text.as_deref().and_then(|next| {
                     database
                         .clipboard_record(&record_id)
                         .ok()
-                        .is_some_and(|existing| existing.kind == "text" && existing.text != next)
+                        .filter(|existing| existing.kind == "text" && existing.text != next)
+                        .map(|existing| existing.text)
                 });
+                let text_changed = previous_text.is_some();
                 database.clipboard_edit(
                     &record_id,
                     title.as_deref().ok_or("invalid_argument")?,
                     text.as_deref(),
                 )?;
-                Ok((text_changed.then_some(record_id), false, None))
+                Ok((
+                    text_changed.then_some(record_id),
+                    false,
+                    previous_text,
+                    None,
+                ))
             } else {
                 if title.is_some() || text.is_some() {
                     return Err("invalid_argument".into());
                 }
-                let had_files = action == "delete"
-                    && database
-                        .clipboard_record(&record_id)
-                        .ok()
-                        .is_some_and(|existing| existing.kind == "files");
+                let deleted_record = (action == "delete")
+                    .then(|| database.clipboard_record(&record_id).ok())
+                    .flatten();
+                let had_files = deleted_record
+                    .as_ref()
+                    .is_some_and(|existing| existing.kind == "files");
+                let deleted_text = deleted_record
+                    .filter(|existing| existing.kind == "text")
+                    .map(|existing| existing.text);
                 database.clipboard_update(&record_id, &action)?;
                 let keys = matches!(action.as_str(), "pin" | "delete")
                     .then(|| database.clipboard_pin_paste_keys())
                     .transpose()?;
-                Ok(((action == "delete").then_some(record_id), had_files, keys))
+                Ok((
+                    (action == "delete").then_some(record_id),
+                    had_files,
+                    deleted_text,
+                    keys,
+                ))
             }
         })
         .await?;
+    if let Some(old_text) = removed_link_text {
+        crate::link_preview::remove_detail_cache_for_text(&app, &old_text);
+    }
     if let Some(invalidated_id) = invalidated_id {
         let (is_current_detail, active_changed, exited_translate) = {
             let mut regions = state.windows.lock().unwrap();
@@ -2989,6 +3020,43 @@ pub async fn clipboard_record_update(
         }
     }
     Ok(ClipboardRecordUpdateResult { pin_paste_keys })
+}
+
+#[tauri::command]
+pub async fn clipboard_link_favicons_prefetch(
+    window: Webview,
+    app: AppHandle,
+    hosts: Vec<String>,
+) -> Result<crate::link_preview::FaviconPrefetchResult, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    Ok(crate::link_preview::prefetch_favicons(&app, hosts))
+}
+
+#[tauri::command]
+pub async fn clipboard_link_preview_get(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+) -> Result<crate::link_preview::LinkPreviewResult, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    if record_id.is_empty() || record_id.len() > 160 {
+        return Err("invalid_argument".into());
+    }
+    let record = crate::clipboard_runtime::database(&app, move |database| {
+        database.clipboard_record(&record_id)
+    })
+    .await?;
+    if record.kind != "text" {
+        return Ok(crate::link_preview::LinkPreviewResult::default());
+    }
+    Ok(crate::link_preview::load_detail_preview(&app, &record.text).await)
+}
+
+#[tauri::command]
+pub fn clipboard_link_preview_cancel(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    app.state::<AppState>().link_preview.cancel_detail();
+    Ok(())
 }
 
 #[tauri::command]

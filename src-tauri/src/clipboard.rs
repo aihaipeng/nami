@@ -1,3 +1,4 @@
+pub mod classify;
 pub mod open_target;
 pub mod rich_text;
 
@@ -366,6 +367,9 @@ pub struct ClipboardSummary {
     pub title: String,
     pub id: String,
     pub kind: String,
+    /// Detected mutually-exclusive subtype for `kind = "text"` (`link` / `email` / `color`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_subtype: Option<String>,
     pub text: String,
     pub date: String,
     pub is_favorite: bool,
@@ -418,6 +422,8 @@ pub struct ClipboardDetail {
     pub title: String,
     pub text: String,
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_subtype: Option<String>,
     pub id: String,
     pub date: String,
     pub is_favorite: bool,

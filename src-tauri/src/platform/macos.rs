@@ -3975,6 +3975,41 @@ pub(crate) fn start_clipboard_drag(
         .map_err(|_| "clipboard_drag_failed".into())
 }
 
+pub(crate) fn has_system_proxy() -> bool {
+    use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
+    use std::{ffi::c_void, ptr::NonNull};
+
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    unsafe extern "C" {
+        fn SCDynamicStoreCopyProxies(store: *const c_void) -> *const CFDictionary;
+    }
+
+    let Some(ptr) = NonNull::new(unsafe { SCDynamicStoreCopyProxies(std::ptr::null()) }.cast_mut())
+    else {
+        return false;
+    };
+    let dict: CFRetained<CFDictionary> = unsafe { CFRetained::from_raw(ptr) };
+    let dict: CFRetained<CFDictionary<CFString, CFType>> =
+        unsafe { CFRetained::cast_unchecked(dict) };
+    for key in [
+        "HTTPEnable",
+        "HTTPSEnable",
+        "SOCKSEnable",
+        "ProxyAutoConfigEnable",
+        "ProxyAutoDiscoveryEnable",
+    ] {
+        let cf_key = CFString::from_str(key);
+        if dict
+            .get(&cf_key)
+            .and_then(|value| value.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
+            == Some(1)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::{choose_clipboard_target, choose_selection_target, paste_chord, Target};

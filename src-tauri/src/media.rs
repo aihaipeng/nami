@@ -278,12 +278,14 @@ pub(crate) fn prune_stale_caches(
     let Ok(cache_root) = app.path().app_cache_dir() else {
         return (0, 0);
     };
-    prune_stale_caches_in(
+    let (removed, bytes) = prune_stale_caches_in(
         &cache_root,
         referenced_images,
         std::time::Duration::from_secs(60),
         drag_max_age,
-    )
+    );
+    let (lp_removed, lp_bytes) = crate::link_preview::prune_caches(app);
+    (removed + lp_removed, bytes.saturating_add(lp_bytes))
 }
 
 fn prune_stale_caches_in(
@@ -728,6 +730,12 @@ enum MediaRoute {
     Icon {
         source_app_id: i64,
     },
+    Favicon {
+        host: String,
+    },
+    LinkPreview {
+        hash: String,
+    },
 }
 
 fn percent_decode(input: &str) -> Option<String> {
@@ -805,12 +813,30 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
         }
         return Ok(MediaRoute::Icon { source_app_id });
     }
+    if let Some(raw_host) = path.strip_prefix("/favicon/") {
+        if raw_host.is_empty() || raw_host.contains('/') {
+            return Err(400);
+        }
+        let host = percent_decode(raw_host).ok_or(400u16)?;
+        let canonical = crate::link_preview::canonical_favicon_host(&host).ok_or(400u16)?;
+        return Ok(MediaRoute::Favicon { host: canonical });
+    }
+    if let Some(raw_hash) = path.strip_prefix("/link-preview/") {
+        if !crate::link_preview::is_valid_hex_hash(raw_hash) {
+            return Err(400);
+        }
+        return Ok(MediaRoute::LinkPreview {
+            hash: raw_hash.to_string(),
+        });
+    }
     Err(404)
 }
 
 fn authorize_media_request(webview_label: &str, route: &MediaRoute) -> bool {
     match route {
-        MediaRoute::Image { .. } => matches!(webview_label, "clipboard" | "translation"),
+        MediaRoute::Image { .. } | MediaRoute::Favicon { .. } | MediaRoute::LinkPreview { .. } => {
+            matches!(webview_label, "clipboard" | "translation")
+        }
         MediaRoute::Icon { .. } => {
             matches!(webview_label, "clipboard" | "translation" | "settings")
         }
@@ -826,15 +852,23 @@ fn empty_response(status: u16) -> tauri::http::Response<Vec<u8>> {
         .unwrap()
 }
 
-fn png_response(bytes: Vec<u8>, cache_control: &str) -> tauri::http::Response<Vec<u8>> {
+fn image_response(
+    bytes: Vec<u8>,
+    mime: &str,
+    cache_control: &str,
+) -> tauri::http::Response<Vec<u8>> {
     tauri::http::Response::builder()
         .status(200)
-        .header("Content-Type", "image/png")
+        .header("Content-Type", mime)
         .header("Cache-Control", cache_control)
         .header("Access-Control-Allow-Origin", "*")
         .header("X-Content-Type-Options", "nosniff")
         .body(bytes)
         .unwrap()
+}
+
+fn png_response(bytes: Vec<u8>, cache_control: &str) -> tauri::http::Response<Vec<u8>> {
+    image_response(bytes, "image/png", cache_control)
 }
 
 pub(crate) fn handle_uri_scheme_request(
@@ -886,6 +920,32 @@ pub(crate) fn handle_uri_scheme_request(
                     _ => 500,
                 }),
             },
+            MediaRoute::Favicon { host } => {
+                let app_for_read = app.clone();
+                let hit = tauri::async_runtime::spawn_blocking(move || {
+                    crate::link_preview::read_cached_favicon(&app_for_read, &host)
+                })
+                .await
+                .ok()
+                .flatten();
+                match hit {
+                    Some((bytes, mime)) => image_response(bytes, mime, "private, max-age=3600"),
+                    None => empty_response(404),
+                }
+            }
+            MediaRoute::LinkPreview { hash } => {
+                let app_for_read = app.clone();
+                let hit = tauri::async_runtime::spawn_blocking(move || {
+                    crate::link_preview::read_cached_preview_image(&app_for_read, &hash)
+                })
+                .await
+                .ok()
+                .flatten();
+                match hit {
+                    Some((bytes, mime)) => image_response(bytes, mime, "no-store"),
+                    None => empty_response(404),
+                }
+            }
         };
         responder.respond(response);
     });
@@ -923,6 +983,26 @@ mod tests {
             parse_media_route(&icon_uri),
             Ok(MediaRoute::Icon { source_app_id: 42 })
         );
+        let favicon_uri: tauri::http::Uri = "nami-media://localhost/favicon/Wallhaven.CC"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            parse_media_route(&favicon_uri),
+            Ok(MediaRoute::Favicon {
+                host: "wallhaven.cc".into()
+            })
+        );
+        let sample_hash = "a".repeat(64);
+        let preview_uri: tauri::http::Uri =
+            format!("nami-media://localhost/link-preview/{sample_hash}?v=123")
+                .parse()
+                .unwrap();
+        assert_eq!(
+            parse_media_route(&preview_uri),
+            Ok(MediaRoute::LinkPreview {
+                hash: sample_hash.clone()
+            })
+        );
         for bad in [
             "nami-media://localhost/image/rec-1?w=0",
             "nami-media://localhost/image/rec-1?w=127",
@@ -933,12 +1013,39 @@ mod tests {
             "nami-media://localhost/image/..",
             "nami-media://localhost/icon/0",
             "nami-media://localhost/icon/-1",
+            "nami-media://localhost/favicon/localhost",
+            "nami-media://localhost/favicon/127.0.0.1",
+            "nami-media://localhost/favicon/192.168.1.1",
+            "nami-media://localhost/link-preview/not-a-hash",
+            "nami-media://localhost/link-preview/..%2Fsecret",
         ] {
             let uri: tauri::http::Uri = bad.parse().unwrap();
             assert_eq!(parse_media_route(&uri), Err(400), "must reject {bad}");
         }
         let unknown: tauri::http::Uri = "nami-media://localhost/other/1".parse().unwrap();
         assert_eq!(parse_media_route(&unknown), Err(404));
+        assert!(authorize_media_request(
+            "clipboard",
+            &MediaRoute::Favicon {
+                host: "github.com".into()
+            }
+        ));
+        assert!(!authorize_media_request(
+            "settings",
+            &MediaRoute::Favicon {
+                host: "github.com".into()
+            }
+        ));
+        assert!(authorize_media_request(
+            "translation",
+            &MediaRoute::LinkPreview { hash: sample_hash }
+        ));
+        assert!(!authorize_media_request(
+            "settings",
+            &MediaRoute::LinkPreview {
+                hash: "b".repeat(64)
+            }
+        ));
         assert!(authorize_media_request(
             "clipboard",
             &MediaRoute::Image {

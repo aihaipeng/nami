@@ -266,6 +266,10 @@ pub(crate) fn app_is_active() -> bool {
     false
 }
 
+pub(crate) fn has_system_proxy() -> bool {
+    false
+}
+
 pub(crate) fn defer_on_main(work: impl FnOnce() + Send + 'static) {
     work();
 }

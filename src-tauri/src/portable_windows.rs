@@ -473,6 +473,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
             state.standalone_translation.bump_revision();
             if region == "clipboard" {
                 state.operation.fetch_add(1, Ordering::SeqCst);
+                state.link_preview.on_clipboard_hidden();
             }
             state.windows.lock().unwrap().dismiss();
             apply_translation(app)

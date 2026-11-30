@@ -135,6 +135,7 @@ pub(crate) async fn payload(
         };
         let formatting = if matches!(mode, PayloadMode::Restore { plain_text: false })
             && record.kind == "text"
+            && clipboard::classify::classify_text_subtype(&record.text).is_none()
         {
             database.clipboard_text_formatting(&id)?
         } else {
@@ -763,15 +764,19 @@ fn payload_exceeds_capture_limits(
     match payload {
         platform::ClipboardPayload::Text(text) => limits.exceeds_text(text.len()),
         platform::ClipboardPayload::RichText { text, formatting } => {
-            limits.exceeds_text(text.len())
-                || formatting
-                    .html
-                    .as_deref()
-                    .is_some_and(|bytes| limits.exceeds_text(bytes.len()))
-                || formatting
-                    .rtf
-                    .as_deref()
-                    .is_some_and(|bytes| limits.exceeds_text(bytes.len()))
+            if clipboard::classify::classify_text_subtype(text).is_some() {
+                limits.exceeds_text(text.len())
+            } else {
+                limits.exceeds_text(text.len())
+                    || formatting
+                        .html
+                        .as_deref()
+                        .is_some_and(|bytes| limits.exceeds_text(bytes.len()))
+                    || formatting
+                        .rtf
+                        .as_deref()
+                        .is_some_and(|bytes| limits.exceeds_text(bytes.len()))
+            }
         }
         platform::ClipboardPayload::Image { bytes, .. } => limits.exceeds_image(bytes.len()),
         platform::ClipboardPayload::Files(_) | platform::ClipboardPayload::FilesImage { .. } => {
@@ -852,9 +857,14 @@ fn persist_capture_with(
             if !types.text {
                 return Ok(false);
             }
-            let fingerprint = rich.fingerprint(&text);
-            formatting = Some(rich);
-            ("text", text, None, fingerprint)
+            if clipboard::classify::classify_text_subtype(&text).is_some() {
+                let fingerprint = clipboard::fingerprint("text", text.as_bytes());
+                ("text", text, None, fingerprint)
+            } else {
+                let fingerprint = rich.fingerprint(&text);
+                formatting = Some(rich);
+                ("text", text, None, fingerprint)
+            }
         }
         platform::ClipboardPayload::Files(paths)
         | platform::ClipboardPayload::FilesImage { paths, .. } => {
@@ -2356,5 +2366,107 @@ mod tests {
             changed_payload(8, true),
             serde_json::json!({ "revision": 8, "immediate": true })
         );
+    }
+
+    #[test]
+    fn structured_text_subtypes_strip_rich_formatting_and_deduplicate_with_plain_text() {
+        let dir = std::env::temp_dir().join(format!("nami-link-strip-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let types = RecordingTypes::default();
+        let link = "https://github.com/anomalyco/opencode";
+
+        for (version, sample, html) in [
+            (1, link, format!(r#"<a href="{link}">{link}</a>"#)),
+            (
+                2,
+                "team@example.com",
+                r#"<a href="mailto:team@example.com">team@example.com</a>"#.to_string(),
+            ),
+            (
+                3,
+                "#ff6b00",
+                r#"<span style="color:#ff6b00;background:#1e1e1e">#ff6b00</span>"#.to_string(),
+            ),
+        ] {
+            let rich_formatting = ClipboardTextFormatting {
+                html: Some(html.into_bytes()),
+                rtf: Some(format!(r#"{{\rtf1 {sample}}}"#).into_bytes()),
+            };
+            let mut captured_has_formatting = true;
+            let mut captured_fingerprint = String::new();
+            assert!(persist_capture_with(
+                &dir,
+                platform::ClipboardCapture {
+                    version,
+                    payload: platform::ClipboardPayload::RichText {
+                        text: sample.into(),
+                        formatting: rich_formatting,
+                    },
+                    source_app: None,
+                },
+                types,
+                |record, _, formatting, _| {
+                    captured_has_formatting = formatting.is_some();
+                    captured_fingerprint = record.fingerprint.clone();
+                    Ok(())
+                },
+            )
+            .unwrap());
+            assert!(
+                !captured_has_formatting,
+                "expected formatting stripped for {sample}"
+            );
+            assert_eq!(
+                captured_fingerprint,
+                clipboard::fingerprint("text", sample.as_bytes()),
+                "expected plain-text fingerprint for {sample}"
+            );
+        }
+
+        // Oversized HTML on a link/email/color does not trip capture size limits when plain text fits.
+        let tiny_limit = clipboard::CaptureSizeLimits {
+            max_text_bytes: Some(64),
+            max_image_bytes: None,
+            skip_over_hard_limit: true,
+        };
+        for sample in [link, "team@example.com", "rgb(14, 165, 233)"] {
+            assert!(!payload_exceeds_capture_limits(
+                &platform::ClipboardPayload::RichText {
+                    text: sample.into(),
+                    formatting: ClipboardTextFormatting {
+                        html: Some(vec![b'a'; 256]),
+                        rtf: None,
+                    },
+                },
+                tiny_limit,
+            ));
+        }
+
+        // Hyperlink with descriptive anchor text is NOT a structured subtype and preserves rich formatting.
+        let mut anchor_has_formatting = false;
+        assert!(persist_capture_with(
+            &dir,
+            platform::ClipboardCapture {
+                version: 4,
+                payload: platform::ClipboardPayload::RichText {
+                    text: "OpenCode Repository".into(),
+                    formatting: ClipboardTextFormatting {
+                        html: Some(
+                            format!(r#"<a href="{link}">OpenCode Repository</a>"#).into_bytes()
+                        ),
+                        rtf: None,
+                    },
+                },
+                source_app: None,
+            },
+            types,
+            |_, _, formatting, _| {
+                anchor_has_formatting = formatting.is_some();
+                Ok(())
+            },
+        )
+        .unwrap());
+        assert!(anchor_has_formatting);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

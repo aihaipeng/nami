@@ -81,6 +81,11 @@ fn eligible(record: &ClipboardRecord) -> Result<(), String> {
     if !["text", "image"].contains(&record.kind.as_str()) {
         return Err("invalid_argument".into());
     }
+    if record.kind == "text"
+        && nami::clipboard::classify::classify_text_subtype(&record.text).is_some()
+    {
+        return Err("invalid_argument".into());
+    }
     Ok(())
 }
 
@@ -805,6 +810,11 @@ mod tests {
         assert!(eligible(&record).is_ok());
         record.is_favorite = true;
         assert!(eligible(&record).is_ok());
+        for excluded in ["https://example.test/docs", "team@example.test", "#ff6b00"] {
+            record.text = excluded.into();
+            assert_eq!(eligible(&record), Err("invalid_argument".into()));
+        }
+        record.text = "Synthetic text".into();
         assert!(revalidate(&record, "text", "synthetic").is_ok());
         record.fingerprint = "edited-text".into();
         assert_eq!(
