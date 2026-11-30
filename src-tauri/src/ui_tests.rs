@@ -3313,18 +3313,25 @@ if(!unhandled)throw Error('list must not handle the retired record copy shortcut
 return {copyShortcutUnhandled:true};
 "#)?);
     verify_record_beam_motion(app, samples)?;
-    for (label, active) in [("Favorite", true), ("Remove favorite", false)] {
-        evaluate_view_dom(app, "clipboard", &format!("window.__star=document.querySelector('[data-record-id=action-feedback] [data-action=favorite] .history-symbol');document.querySelector('[data-record-id=action-feedback] [aria-label=\"{label}\"]').click();return true;"))?;
+    for (label, active) in [("Favorite", true), ("Unfavorite", false)] {
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.querySelector('[data-record-id=action-feedback]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:40,clientY:100}));return true;"#,
+        )?;
+        wait_records(
+            app,
+            &format!(
+                r#"const item=[...document.querySelectorAll('[role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent==={label:?});if(!item)return {{ready:false}};item.click();return {{ready:true}};"#
+            ),
+        )?;
         let favorite = wait_records(
             app,
             &format!(
-                r#"const row=document.querySelector('[data-record-id=action-feedback]'),button=row.querySelector('[data-action=favorite] button'),icon=button.querySelector('.history-symbol'),done=button.classList.contains('record-copied')&&!!button.querySelector('.copy-success');return {{ready:button.getAttribute('aria-pressed')==='{active}'&&!!icon,same:icon===window.__star,symbol:icon?icon.dataset.symbol:null,done,beams:document.querySelectorAll('[role=progressbar]').length}};"#
+                r#"const row=document.querySelector('[data-record-id=action-feedback]'),select=row?.querySelector('.history-row-select'),desc=select?.getAttribute('aria-description')??'',hasFav=desc.includes('Favorite');return {{ready:!document.querySelector('[role=menu]')&&hasFav==={active},favorite:hasFav,beams:document.querySelectorAll('[role=progressbar]').length}};"#
             ),
         )?;
-        if (!active && favorite["same"] != true)
-            || favorite["symbol"] != "star"
-            || favorite["beams"] != 0
-        {
+        if favorite["beams"] != 0 {
             return Err(format!("favorite feedback: {favorite}"));
         }
         samples.push(favorite);
@@ -3366,10 +3373,16 @@ if(row.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyD',key:'d',metaKey:tr
 return true;
 "#,
         )?;
-        samples.push(wait_records(app, &format!(r#"
-const button=document.querySelector('[data-record-id=action-feedback] [data-action=favorite] button');
-return {{ready:button?.getAttribute('aria-pressed')==='{active}',keyboardFavorite:{active}}};
-"#))?);
+        samples.push(wait_records(
+            app,
+            &format!(
+                r#"
+const select=document.querySelector('[data-record-id=action-feedback] .history-row-select');
+const hasFav=(select?.getAttribute('aria-description')??'').includes('Favorite');
+return {{ready:hasFav==={active},keyboardFavorite:{active}}};
+"#
+            ),
+        )?);
     }
     verify_direct_delete(app, "clipboard", samples)?;
     Ok(())
@@ -3395,27 +3408,15 @@ fn run_clipboard_action_timing(app: &AppHandle) -> DomCase {
                 "clipboard",
                 r#"
 const panel=document.querySelector('.clipboard-panel');if(!panel)return {ready:false};
-const row=document.createElement('article');row.className='history-row';
-row.innerHTML='<button class="history-row-select">Synthetic timing fixture</button><time>12:00</time><div class="history-row-actions"><button>Note</button></div>';
-panel.append(row);const actions=row.querySelector('.history-row-actions'),time=row.querySelector('time');
-const read=()=>({duration:getComputedStyle(actions).transitionDuration,delay:getComputedStyle(actions).transitionDelay,easing:getComputedStyle(actions).transitionTimingFunction,timeDuration:getComputedStyle(time).transitionDuration});
-const idle=read();row.querySelector('button').focus();const focused=row.matches(':focus-within'),active=read();row.remove();return {ready:true,idle,active,focused};
+const rows=[...panel.querySelectorAll('.history-row:not([hidden])')];
+return {ready:true,headerless:rows.every(row=>!row.querySelector('.history-row-heading')&&!row.querySelector('.history-row-actions')&&!row.querySelector('time')),rowCount:rows.length};
 "#,
             )?;
             if sample["ready"] == true {
-                if sample["idle"]["duration"] != "0.15s, 0.15s, 0.15s"
-                    || sample["active"]["duration"] != "0.15s"
-                    || sample["focused"] != true
-                {
-                    return Err(format!("clipboard action timing: {sample}"));
-                }
-                for state in ["idle", "active"] {
-                    if sample[state]["delay"] != "0s, 0s, 0s"
-                        || sample[state]["easing"] != "ease-out, ease-out, ease"
-                        || sample[state]["timeDuration"] != "0.15s"
-                    {
-                        return Err(format!("clipboard action transition: {sample}"));
-                    }
+                if sample["headerless"] != true {
+                    return Err(format!(
+                        "clipboard rows must omit headers and inline actions: {sample}"
+                    ));
                 }
                 samples.push(sample);
                 verify_clipboard_action_feedback(app, &mut samples)?;
@@ -3829,7 +3830,11 @@ return {ready:true,headings:card.querySelectorAll('h1,h2,h3').length,hints:card.
                     evaluate_view_dom(
                         app,
                         "clipboard",
-                        r#"document.querySelector('[data-record-id="editor-layout"] [data-action="note"] button').click();return true;"#,
+                        r#"document.querySelector('[data-record-id="editor-layout"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:60,clientY:100}));return true;"#,
+                    )?;
+                    wait_records(
+                        app,
+                        r#"const item=[...document.querySelectorAll('[role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent==='Note');if(!item)return {ready:false};item.click();return {ready:true};"#,
                     )?;
                     wait_records(app, "const input=document.querySelector('.clipboard-editor input');return {ready:!!input&&!input.disabled};")?;
                     let title = serde_json::to_string(title).map_err(|_| "fixture")?;
@@ -3949,15 +3954,13 @@ const icon=e=>{const s=getComputedStyle(e),i=e.querySelector('.history-symbol')|
 const row=p.querySelector('.history-items .history-row:not([hidden])')||p.querySelector('.history-row:not([hidden])');
 const search=p.querySelector('.history-search'),input=search.querySelector('input'),footer=p.querySelector('.history-footer'),scroller=p.querySelector('[role=scrollbar]');
 const probe=row.cloneNode(true);probe.classList.remove('selected','context-target');probe.removeAttribute('data-record-target');p.append(probe);const ordinaryBackground=getComputedStyle(probe).backgroundColor;probe.classList.add('selected');const detailBackground=getComputedStyle(probe).backgroundColor;probe.setAttribute('data-record-target','true');const targetBackground=getComputedStyle(probe).backgroundColor;probe.remove();
-const label=row.querySelector('.history-languages'),labelStyle=getComputedStyle(label);
 return {ready:true,kind:p.id==='translation-history'?'translation':'clipboard',panel:nodeId(p),width:p.getBoundingClientRect().width,
 rows:[...p.querySelectorAll('.history-row:not([hidden])')].map(r=>({id:r.dataset.recordId,node:nodeId(r),selected:r.classList.contains('selected'),pinned:r.classList.contains('pinned')})),
 search:{...box(search),border:getComputedStyle(search).borderTopWidth,radius:getComputedStyle(search).borderRadius,shadow:getComputedStyle(search).boxShadow,font:getComputedStyle(input).fontSize,caret:getComputedStyle(input).caretColor},query:input.value,
 toolbar:[...p.querySelectorAll('.history-toolbar > button')].map(b=>({...box(b),...icon(b),pressed:b.getAttribute('aria-pressed'),expanded:b.getAttribute('aria-expanded'),disabled:b.disabled})),
-actions:[...row.querySelectorAll('.history-row-actions button:not([aria-hidden="true"])')].map(icon),actionDuration:getComputedStyle(row.querySelector('.history-row-actions')).transitionDuration,
-labelColor:labelStyle.color,labelFill:labelStyle.webkitTextFillColor,targetBackground,detailBackground,ordinaryBackground,
-timeDuration:getComputedStyle(row.querySelector('time')).transitionDuration,previewFont:getComputedStyle(row.querySelector('.history-preview')).fontSize,
-origin:{...box(row.querySelector('.history-origin')),fit:getComputedStyle(row.querySelector('.history-origin')).objectFit,radius:getComputedStyle(row.querySelector('.history-origin')).borderRadius},
+hasRowHeading:!!row.querySelector('.history-row-heading'),hasRowActions:!!row.querySelector('.history-row-actions'),hasRowTime:!!row.querySelector('time'),
+targetBackground,detailBackground,ordinaryBackground,
+previewFont:getComputedStyle(row.querySelector('.history-preview')).fontSize,
 footer:{...box(footer),star:icon(footer.querySelector('.history-favorites')),keyboard:icon(footer.querySelector('.history-shortcuts')),count:footer.querySelector('.history-record-count').textContent},
 scrollbar:scroller?{...box(scroller),visible:scroller.classList.contains('visible'),transition:getComputedStyle(scroller.firstElementChild).transitionDuration}:null,
 mask:getComputedStyle(p.querySelector('.history-list')).webkitMaskImage,error:document.querySelector('.global-error')?.textContent};
@@ -3973,12 +3976,16 @@ fn verify_direct_delete(
     } else {
         "#translation-history"
     };
-    let before = evaluate_view_dom(
+    evaluate_view_dom(
         app,
         "clipboard",
         &format!(
-            r#"const p=document.querySelector('{selector}'),b=p.querySelector('.history-items .history-delete:not(:disabled)');if(!b)throw Error('missing delete');const red=document.createElement('span');red.style.color='var(--history-red)';b.parentElement.append(red);const expected=getComputedStyle(red).color;red.remove();const color=getComputedStyle(b).color;window.__deleteRecord=b.closest('[data-record-id]').dataset.recordId;b.click();return {{color,expected}};"#
+            r#"const p=document.querySelector('{selector}'),row=p.querySelector('.history-items .history-row:not([hidden])');if(!row)throw Error('missing row');window.__deleteRecord=row.dataset.recordId;row.dispatchEvent(new MouseEvent('contextmenu',{{bubbles:true,cancelable:true,clientX:60,clientY:100}}));return true;"#
         ),
+    )?;
+    let before = wait_records(
+        app,
+        r#"const menu=document.querySelector('.record-context-menu'),b=menu?.querySelector('.clipboard-menu-delete:not(:disabled)');if(!b)return {ready:false};const red=document.createElement('span');red.style.color='var(--history-red)';menu.append(red);const expected=getComputedStyle(red).color;red.remove();const color=getComputedStyle(b).color;b.click();return {ready:true,color,expected};"#,
     )?;
     if before["color"] != before["expected"] {
         return Err(format!(
@@ -5303,8 +5310,9 @@ return {ready:rows.length===2&&rows.some(row=>row.dataset.recordId==='p1-pinned'
             app,
             "clipboard",
             r#"
-const heading=document.querySelector('[data-record-id="p1-favorite"] .history-row-heading');
-window.__quickPasteIconWidth=heading.querySelector('.history-origin').getBoundingClientRect().width;
+const favRow=document.querySelector('[data-record-id="p1-favorite"]');
+if(favRow.querySelector('.history-row-heading')||favRow.querySelector('.history-row-actions'))throw Error('row must omit header and actions');
+window.__quickPasteRowHeight=favRow.getBoundingClientRect().height;
 document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Meta',code:'MetaLeft',metaKey:true,bubbles:true}));
 return true;
 "#,
@@ -5313,7 +5321,12 @@ return true;
 const hints=[...document.querySelectorAll('.clipboard-quick-paste-hint')];
 const pinnedHint=hints.find(node=>node.closest('[data-record-id]')?.dataset.recordId==='p1-pinned');
 const favHint=hints.find(node=>node.closest('[data-record-id]')?.dataset.recordId==='p1-favorite');
-return {ready:hints.length===2&&pinnedHint?.textContent==='B'&&favHint?.textContent==='1'&&favHint.getBoundingClientRect().width===window.__quickPasteIconWidth, action:'Command badges identify pinned letter and unpinned digit without changing width'};
+const favRow=document.querySelector('[data-record-id="p1-favorite"]');
+const rowBox=favRow.getBoundingClientRect();
+const hintBox=favHint?.getBoundingClientRect();
+const rightAligned=hintBox&&hintBox.right<=rowBox.right&&hintBox.left>rowBox.left+rowBox.width/2;
+const verticallyCentered=hintBox&&Math.abs((hintBox.top+hintBox.height/2)-(rowBox.top+rowBox.height/2))<=2;
+return {ready:hints.length===2&&pinnedHint?.textContent==='B'&&favHint?.textContent==='1'&&rightAligned&&verticallyCentered&&Math.abs(rowBox.height-window.__quickPasteRowHeight)<=0.5, action:'Command badges float right-centered without shifting row height'};
 "#)?);
         evaluate_view_dom(
             app,
@@ -5322,7 +5335,7 @@ return {ready:hints.length===2&&pinnedHint?.textContent==='B'&&favHint?.textCont
 document.activeElement.dispatchEvent(new KeyboardEvent('keyup',{key:'Meta',code:'MetaLeft',bubbles:true}));return true;
 "#,
         )?;
-        samples.push(wait_records(app, r#"return {ready:!document.querySelector('.clipboard-quick-paste-hint'),action:'Command release restores source icon'};"#)?);
+        samples.push(wait_records(app, r#"return {ready:!document.querySelector('.clipboard-quick-paste-hint'),action:'Command release clears quick-paste badges'};"#)?);
         for plain_mode in [false, true] {
             if plain_mode {
                 set_test_paste_format(app, true)?;
@@ -5510,8 +5523,7 @@ const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]
 "#)?);
         samples.push(wait_records(app, r#"
 const row=document.querySelector('.clipboard-panel [data-record-id="translate-hotkey"]');
-const translate=row?.querySelector('[aria-label="Translate"]');
-return {ready:!!row&&!!translate&&row.dataset.translating===undefined&&translate.getAttribute('aria-pressed')===null&&!translate.classList.contains('record-active'),action:'Clipboard row stays stateless during active detail translation',record:row?.dataset.recordId};
+return {ready:!!row&&!row.querySelector('.history-row-actions')&&row.dataset.translating===undefined,action:'Clipboard row stays headerless and stateless during active detail translation',record:row?.dataset.recordId};
 "#)?);
         // Clicking/focusing the Detail pane must still route Command-T to clipboard translation.
         on_main(app, |app| {
@@ -5616,7 +5628,7 @@ fn run_clipboard_shortcuts_smoke(app: &AppHandle) -> DomCase {
                 &format!(
                     r#"
 const panel=document.querySelector('.clipboard-panel'),search=panel?.querySelector('input[type=search]'),row=panel?.querySelector('[data-keyboard-current]'),
-    marked=(name)=>row?.querySelector(`[data-action=${{name}}] button`)?.getAttribute('aria-pressed')==='true',
+    marked=(name)=>name==='pin'?!!row?.classList.contains('pinned'):(row?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Favorite'),
     focused=document.activeElement===search,keys=window.__smokeKeys,count=panel?.querySelector('.history-record-count')?.textContent;
 return {{ready:({predicate}),action:{action:?},record:row?.dataset.recordId,focused,activeTag:document.activeElement?.tagName,activeRow:document.activeElement?.closest('[data-record-id]')?.dataset.recordId,editor:!!document.querySelector('.clipboard-editor'),keys:keys?.slice(-2),count}};
 "#
@@ -6718,21 +6730,13 @@ fn records_pointer_view(
     placed: &Placed,
 ) -> Result<(), String> {
     const STATE: &str = r#"
-// On the frame focus enters a record, read the strip of the record the pointer rests on. A strip that fades
-// out stays visible and takes the click for the length of the fade.
-if(!window.__recordsPointerHandoffInstalled){window.__recordsPointerHandoffInstalled=true;addEventListener('focusin',event=>{window.__recordsPointerHandoff=event.target.closest?.('.history-row')?[...document.querySelectorAll('.history-row:hover:not(:focus-within) .history-row-actions')].map(strip=>{const style=getComputedStyle(strip),rect=strip.getBoundingClientRect(),hit=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);return {record:strip.closest('.history-row').dataset.recordId,visibility:style.visibility,opacity:style.opacity,duration:style.transitionDuration,clickable:strip.contains(hit)};}):null;},true);}
 const rows=[...p.querySelectorAll('.history-row:not([hidden])')];
-const shown=rows.filter(row=>{const style=getComputedStyle(row.querySelector('.history-row-actions'));return style.visibility==='visible'&&style.opacity!=='0';}).map(row=>row.dataset.recordId);
+const headerless=rows.every(row=>!row.querySelector('.history-row-heading')&&!row.querySelector('.history-row-actions')&&!row.querySelector('time'));
 const hovered=rows.filter(row=>row.matches(':hover')).map(row=>row.dataset.recordId);
-// Action strips fade over 150ms. A finished transition leaves getAnimations before its last frame is styled,
-// so the end values have to be reached as well.
-const idle=row=>row.getAnimations({subtree:true}).every(animation=>animation.playState!=='running'&&animation.playState!=='pending');
-const faded=row=>{const opacity=getComputedStyle(row.querySelector('.history-row-actions')).opacity;return opacity==='0'||opacity==='1';};
-const settled=rows.every(row=>idle(row)&&faded(row));
 const target=[...p.querySelectorAll('[data-record-target]')].map(row=>row.dataset.recordId);
 const focus=document.activeElement?.closest('.history-row')?.dataset.recordId??null;
 const focusReady=p.hasAttribute('data-focus-ready');
-const state={focusReady,handoff:window.__recordsPointerHandoff??null,order:rows.map(row=>row.dataset.recordId),target,shown,hovered,settled,focus};
+const state={focusReady,headerless,order:rows.map(row=>row.dataset.recordId),target,hovered,focus};
 "#;
     let mut read = |phase: &str, ready: &str| -> Result<serde_json::Value, String> {
         let script = format!(
@@ -6758,7 +6762,10 @@ const state={focusReady,handoff:window.__recordsPointerHandoff??null,order:rows.
         &format!("document.querySelector('{panel} .history-search input')"),
         placed,
     )?;
-    read("pointer leaves the records", "hovered.length===0&&settled")?;
+    read(
+        "pointer leaves the records",
+        "hovered.length===0&&headerless",
+    )?;
     require_pointer_at(parked)?;
     let resting = move_pointer_to(
         app,
@@ -6767,7 +6774,7 @@ const state={focusReady,handoff:window.__recordsPointerHandoff??null,order:rows.
     )?;
     let state = read(
         "pointer rests on the second record",
-        "hovered.length===1&&settled&&focusReady",
+        "hovered.length===1&&headerless&&focusReady",
     )?;
     require_pointer_at(resting)?;
     require(
@@ -6775,32 +6782,22 @@ const state={focusReady,handoff:window.__recordsPointerHandoff??null,order:rows.
         &state,
         "hover must leave the focus in the search field",
     )?;
-    require(
-        state["shown"] == state["hovered"],
-        &state,
-        "hover alone must reveal one action strip",
-    )?;
     let state = read(
         "the record under the pointer takes the target",
-        "hovered.length===1&&target.length===1&&target[0]===hovered[0]&&settled",
+        "hovered.length===1&&target.length===1&&target[0]===hovered[0]",
     )?;
     require_pointer_at(resting)?;
     let rested = state["hovered"].clone();
     post_records_key(app, 125, 0, "\u{f701}", "\u{f701}", false)?;
-    let state = read(
+    read(
         "ArrowDown moves from search to the record under the pointer",
-        "focus!==null&&focus===hovered[0]&&settled",
+        "focus!==null&&focus===hovered[0]&&target.length===1&&target[0]===focus",
     )?;
     require_pointer_at(resting)?;
-    require(
-        state["shown"] == state["hovered"],
-        &state,
-        "the record under the pointer must be the only action strip",
-    )?;
     post_records_key(app, 125, 0, "\u{f701}", "\u{f701}", false)?;
     let state = read(
         "ArrowDown moves to the next record while the pointer rests",
-        "focus!==null&&focus!==hovered[0]&&settled",
+        "focus!==null&&focus!==hovered[0]&&target.length===1&&target[0]===focus",
     )?;
     require_pointer_at(resting)?;
     require(
@@ -6808,40 +6805,16 @@ const state={focusReady,handoff:window.__recordsPointerHandoff??null,order:rows.
         &state,
         "the pointer must still rest on the previous record",
     )?;
-    require(
-        state["shown"]
-            .as_array()
-            .is_some_and(|shown| shown.len() == 1)
-            && state["shown"][0] == state["focus"],
-        &state,
-        "the keyboard record must be the only action strip",
-    )?;
-    // Focus has just left the record the pointer rests on. Its strip must be gone on that frame, not fading.
-    let handoff = state["handoff"]
-        .as_array()
-        .filter(|strips| strips.len() == 1)
-        .ok_or_else(|| {
-            format!("the resting record must report its action strip as focus leaves it: {state}")
-        })?;
-    require(
-        handoff[0]["record"] == state["hovered"][0]
-            && handoff[0]["visibility"] == "hidden"
-            && handoff[0]["opacity"] == "0"
-            && handoff[0]["duration"] == "0s"
-            && handoff[0]["clickable"] == false,
-        &state,
-        "the resting record must hide its action strip at once when focus moves to another",
-    )?;
     post_records_key(app, 126, 0, "\u{f700}", "\u{f700}", false)?;
     let state = read(
         "ArrowUp returns to the record under the pointer",
-        "focus!==null&&focus===hovered[0]&&settled",
+        "focus!==null&&focus===hovered[0]&&target.length===1&&target[0]===focus",
     )?;
     require_pointer_at(resting)?;
     require(
-        state["shown"] == state["hovered"],
+        state["headerless"] == true,
         &state,
-        "the record under the pointer must be the only action strip",
+        "clipboard rows must stay headerless during keyboard and pointer navigation",
     )
 }
 
@@ -9153,38 +9126,25 @@ return {{ready:Math.abs(p.getBoundingClientRect().width-{width})<.1,width:p.getB
             "clipboard",
             r#"document.querySelector('.clipboard-panel [aria-label="File clipboard records"]').click();const input=document.querySelector('.clipboard-panel .history-search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));return true;"#,
         )?;
-        let actions = wait_records_attempts(
+        let rows_check = wait_records_attempts(
             app,
             r#"
 const p=document.querySelector('.clipboard-panel'),rows=[...p.querySelectorAll('.history-row:not([hidden])')];
-const actions=id=>[...p.querySelectorAll(`[data-record-id="${id}"] .history-action:not([aria-hidden=true])`)].map(a=>a.dataset.action);
-const text=actions('kind-text-favorite'),image=actions('kind-image-text'),blank=actions('kind-image-blank'),files=actions('kind-files');
-return {ready:rows.length===5&&text.includes('translate')&&!image.includes('translate')&&!image.includes('ocr'),text,image,blank,files,icons:[...p.querySelectorAll('.history-action .history-symbol')].map(i=>({width:getComputedStyle(i).width,height:getComputedStyle(i).height}))};
+const headerless=rows.every(row=>!row.querySelector('.history-row-heading')&&!row.querySelector('.history-action'));
+const icons=[...p.querySelectorAll('.history-toolbar .history-symbol, .history-footer .history-symbol')].map(i=>({width:getComputedStyle(i).width,height:getComputedStyle(i).height}));
+return {ready:rows.length===5&&headerless,rowCount:rows.length,headerless,icons};
 "#,
             1500,
         )?;
-        for (key, expected) in [
-            (
-                "text",
-                vec!["translate", "note", "favorite", "pin", "delete"],
-            ),
-            ("image", vec!["note", "favorite", "pin", "delete"]),
-            ("blank", vec!["note", "favorite", "pin", "delete"]),
-            ("files", vec!["note", "favorite", "pin", "delete"]),
-        ] {
-            if actions[key] != serde_json::json!(expected) {
-                return Err(format!("clipboard text actions: {actions}"));
-            }
-        }
-        if actions["icons"]
+        if rows_check["icons"]
             .as_array()
             .unwrap()
             .iter()
             .any(|icon| icon["width"] != "14px" || icon["height"] != "14px")
         {
-            return Err(format!("record icon sizing: {actions}"));
+            return Err(format!("record icon sizing: {rows_check}"));
         }
-        samples.push(actions);
+        samples.push(rows_check);
         for id in ["kind-image-text", "kind-image-blank"] {
             evaluate_view_dom(
                 app,
@@ -9263,9 +9223,12 @@ return {ready:image&&!status&&!index&&!ocr&&!translate,image,status,index,ocr,tr
         )?;
         samples.push(wait_records(app, r#"
 const p=document.querySelector('.clipboard-panel');
-const actions=id=>[...p.querySelectorAll(`[data-record-id="${id}"] .history-row-actions button:not([aria-hidden=true])`)].map(button=>button.getAttribute('aria-label'));
-const text=actions('kind-text-favorite'),ordinary=actions('kind-text-ordinary'),image=actions('kind-image-text');
-return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.includes('Translate')&&image.includes('Favorite')&&!image.includes('Translate')&&!image.includes('Extract text'),text,ordinary,image};
+const row=id=>p.querySelector(`[data-record-id="${id}"]`);
+const ids=['kind-text-favorite','kind-text-ordinary','kind-image-text'];
+const headerless=ids.every(id=>row(id)&&!row(id).querySelector('.history-row-heading')&&!row(id).querySelector('.history-row-actions'));
+const textFav=(row('kind-text-favorite')?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Favorite');
+const imageFav=(row('kind-image-text')?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Favorite');
+return {ready:headerless&&textFav&&imageFav,headerless,textFav,imageFav};
 "#)?);
         on_main(app, |app| {
             let state = app.state::<AppState>();
@@ -9292,7 +9255,11 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"document.querySelector('.clipboard-panel [data-record-id="kind-text-favorite"] [aria-label="Translate"]').click();return true;"#,
+            r#"document.querySelector('.clipboard-panel [data-record-id="kind-text-favorite"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:100,clientY:120}));return true;"#,
+        )?;
+        wait_records(
+            app,
+            r#"const item=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent?.trim()==='Translate');if(!item)return {ready:false};item.click();return {ready:true};"#,
         )?;
         samples.push(wait_dom(app, r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),error=pane?.querySelector('[role=alert]')?.textContent,tabs=[...(pane?.querySelectorAll('.clipboard-translate-tabs button')??[])].map(b=>b.dataset.tab);return {ready:!!pane&&error==='translation_network_disabled_in_tests'&&tabs.join(',')==='primary,secondary,source',error,tabs};"#)?);
         let translated = wait_dom(
@@ -9351,12 +9318,19 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
         }
         crate::clipboard_runtime::changed(app)?;
         records_mode(app, "clipboard")?;
-        samples.push(wait_records_attempts(app, r#"
-const p=document.querySelector('.clipboard-panel');
-const actions=id=>[...p.querySelectorAll(`[data-record-id="${id}"] .history-row-actions button:not([aria-hidden=true])`)].map(button=>button.getAttribute('aria-label'));
-const image=actions('kind-image-file'),multiple=actions('kind-multiple-files');
-return {ready:[image,multiple].every(actions=>actions.includes('Note')&&actions.includes('Favorite')&&!actions.includes('Copy')&&!actions.includes('Translate')&&!actions.includes('Extract text')),image,multiple};
-"#, 1500)?);
+        for id in ["kind-image-file", "kind-multiple-files"] {
+            samples.push(wait_records_attempts(
+                app,
+                &format!(
+                    r#"const row=document.querySelector('.clipboard-panel [data-record-id="{id}"]');if(!row)return {{ready:false}};if(row.querySelector('.history-row-actions'))throw Error('file row must omit inline actions');const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());if(items.length>0){{const ok=items.includes('Note')&&items.includes('Favorite')&&!items.includes('Copy')&&!items.includes('Translate')&&!items.includes('Extract Text');document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{{key:'Escape',code:'Escape',bubbles:true,cancelable:true}}));return {{ready:ok,id:'{id}',items}};}}row.dispatchEvent(new MouseEvent('contextmenu',{{bubbles:true,cancelable:true,clientX:120,clientY:120}}));return {{ready:false}};"#
+                ),
+                1500,
+            )?);
+            wait_records(
+                app,
+                "return {ready:!document.querySelector('.record-context-menu')};",
+            )?;
+        }
         evaluate_view_dom(
             app,
             "clipboard",
@@ -10970,7 +10944,11 @@ fn run_clipboard_translate(app: &AppHandle) -> DomCase {
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"document.querySelector('[data-record-id="translate-first"] [aria-label="Translate"]').click();return true;"#,
+            r#"document.querySelector('[data-record-id="translate-first"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:80,clientY:100}));return true;"#,
+        )?;
+        wait_records(
+            app,
+            r#"const item=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent?.trim()==='Translate');if(!item)return {ready:false};item.click();return {ready:true};"#,
         )?;
         wait_motion(app)?;
         samples.push(wait_dom(
@@ -10984,7 +10962,7 @@ return {ready:!!pane&&pane.getBoundingClientRect().width>=360&&actions.join(',')
         )?);
         samples.push(wait_records(
             app,
-            r#"const row=document.querySelector('[data-record-id="translate-first"]'),btn=row?.querySelector('[aria-label="Translate"]');return {ready:!!row&&!!btn&&row.dataset.translating===undefined&&btn.getAttribute('aria-pressed')===null&&!btn.classList.contains('record-active'),statelessListRow:true};"#,
+            r#"const row=document.querySelector('[data-record-id="translate-first"]');return {ready:!!row&&!row.querySelector('.history-row-actions')&&row.dataset.translating===undefined,statelessListRow:true};"#,
         )?);
         {
             let state = app.state::<AppState>();
@@ -11221,7 +11199,11 @@ return true;
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"document.querySelector('[data-record-id="translate-first"] [aria-label="Translate"]').click();return true;"#,
+            r#"document.querySelector('[data-record-id="translate-first"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:80,clientY:100}));return true;"#,
+        )?;
+        wait_records(
+            app,
+            r#"const item=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent?.trim()==='Translate');if(!item)return {ready:false};item.click();return {ready:true};"#,
         )?;
         samples.push(wait_dom(
             app,
@@ -11246,7 +11228,7 @@ return true;
         )?);
         samples.push(wait_records(
             app,
-            r#"const row=document.querySelector('[data-record-id="translate-first"]'),btn=row?.querySelector('[aria-label="Translate"]');return {ready:!!row&&!!btn&&row.dataset.translating===undefined&&btn.getAttribute('aria-pressed')===null,closedByBackButton:true};"#,
+            r#"const row=document.querySelector('[data-record-id="translate-first"]');return {ready:!!row&&!row.querySelector('.history-row-actions')&&row.dataset.translating===undefined,closedByBackButton:true};"#,
         )?);
         // 5. Reopen Translate from detail toolbar (verifying direct clean Back icon without green checkmark),
         //    open engine dropdown, verify Cmd+W preserved, 1st Esc closes dropdown, 2nd Esc exits Translate to preview,
