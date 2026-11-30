@@ -132,6 +132,15 @@ describe('native view connection and feedback', () => {
     expect((source() as HTMLTextAreaElement).value).toBe('Preserve during resize');
   });
 
+  it('updates document appearance immediately on native appearance events', async () => {
+    await mount();
+    expect(document.documentElement.dataset.appearance).toBe('system');
+    await emit('appearance_changed', 'dark');
+    expect(document.documentElement.dataset.appearance).toBe('dark');
+    await emit('appearance_changed', 'light');
+    expect(document.documentElement.dataset.appearance).toBe('light');
+  });
+
   it('unsubscribes all native listeners when a view is removed', async () => {
     const view = await mount();
     expect(bridge.listeners.get('storage_error')?.size).toBe(1);
@@ -139,9 +148,10 @@ describe('native view connection and feedback', () => {
     expect(bridge.listeners.get('launch_at_login_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_binding_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_controls_changed')?.size).toBe(1);
+    expect(bridge.listeners.get('appearance_changed')?.size).toBe(1);
     expect(bridge.listeners.get('window_position_mode_changed')?.size).toBe(1);
     expect(bridge.listeners.get('translation_preferences_changed')?.size).toBe(2);
-    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(14);
+    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(15);
     view.unmount(); await act(async () => {});
     expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(0);
   });

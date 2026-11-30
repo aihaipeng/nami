@@ -84,3 +84,44 @@ def test_loading_glow_pulses_in_place_and_reduced_motion_stops_it():
     reduced = next(block for block in styles.split('@media (prefers-reduced-motion: reduce)') if '.activity-beam { transition: none; }' in block)
     assert '.activity-beam { transition: none; }' in reduced
     assert '.activity-beam > span { animation: none; opacity: .7; }' in reduced
+
+
+def test_paper_and_graphite_palette_is_unified_across_css_and_native():
+    styles = (ROOT / 'src/styles.css').read_text()
+    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
+    settings = (ROOT / 'src/settings/settings.css').read_text()
+    windows = (ROOT / 'src-tauri/src/windows.rs').read_text()
+    macos = (ROOT / 'src-tauri/src/platform/macos.rs').read_text()
+    assert '@supports (color: -apple-system-label)' not in styles
+    assert '--background: 42.9 22.6% 93.9%;' in styles
+    assert '--background: 40 7.3% 8%;' in styles
+    assert '--foreground: 0 0% 0%;' in styles
+    assert '--foreground: 0 0% 100%;' in styles
+    assert ':root[data-appearance="dark"]' in styles
+    assert ':root:not([data-appearance="light"])' in styles
+    assert '--record-favorite-color: #906102;' in styles
+    assert '--record-favorite-color: #E0A23A;' in styles
+    assert '--record-success-color: #248A3D;' in styles
+    assert '--record-success-color: #30D158;' in styles
+    assert '.clipboard-link-muted, .clipboard-link-rest, .clipboard-link-host { color: var(--history-label); }' in clipboard
+    assert '--settings-sidebar: 237 235 230;' in settings
+    assert '--settings-page: 243 241 236;' in settings
+    assert '--settings-card: 248 247 244;' in settings
+    assert ':root[data-appearance="dark"] .settings-shell' in settings
+    assert '(22.0 / 255.0, 21.0 / 255.0, 19.0 / 255.0)' in windows
+    assert '(243.0 / 255.0, 241.0 / 255.0, 236.0 / 255.0)' in windows
+    assert 'let alpha = if reduced { 1.0_f64 } else { 0.0_f64 };' in windows
+    assert '--glass-surface: hsl(var(--background) / .72);' in styles
+    assert '--glass-surface: hsl(var(--background) / .62);' in styles
+    assert '--popover: 0 0% 98%;' in styles
+    assert '--popover-glass: hsl(var(--popover) / .84);' in styles
+    assert '--muted-foreground: 0 0% 0% / .75;' in styles
+    assert '--placeholder-foreground: hsl(var(--foreground) / .55);' in styles
+    assert '--row-target-bg: hsl(var(--foreground) / .09);' in styles
+    assert '--popover: 0 0% 15%;' in styles
+    assert '--popover-glass: hsl(var(--popover) / .82);' in styles
+    assert '--muted-foreground: 0 0% 100% / .78;' in styles
+    assert '--placeholder-foreground: hsl(var(--foreground) / .58);' in styles
+    assert '--row-target-bg: hsl(var(--foreground) / .11);' in styles
+    assert 'pub fn apply_app_appearance(mode: nami::model::AppearanceMode)' in macos
+

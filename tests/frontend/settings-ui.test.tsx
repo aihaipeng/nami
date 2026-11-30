@@ -86,6 +86,25 @@ describe('Settings', () => {
     expect(screen.queryByRole('button', { name: /^Window Position:/i })).toBeNull();
   });
 
+  it('persists appearance via appearance_set, syncs document attribute on events, and guards on storageError', async () => {
+    bridge.snapshot.appearance = 'dark';
+    const view = await mount('settings');
+    const picker = screen.getByRole('button', { name: /^Appearance:/i });
+    expect(picker.textContent).toContain('Dark');
+    expect(document.documentElement.dataset.appearance).toBe('dark');
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole('option', { name: 'Light' }));
+    expect(calls('appearance_set').at(-1)?.[1]).toEqual({ mode: 'light' });
+    await emit('appearance_changed', 'system');
+    expect(screen.getByRole('button', { name: /^Appearance:/i }).textContent).toContain('Follow system');
+    expect(document.documentElement.dataset.appearance).toBe('system');
+    view.unmount();
+
+    bridge.snapshot.storageError = 'storage_unavailable';
+    await mount('settings');
+    expect(screen.queryByRole('button', { name: /^Appearance:/i })).toBeNull();
+  });
+
   it('exports backups, previews and applies merge/replace imports, and handles errors and unsupported hosts', async () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {

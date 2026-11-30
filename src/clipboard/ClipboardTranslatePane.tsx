@@ -193,10 +193,10 @@ export function ClipboardDetailTranslate({
     : [];
 
   const languagePackAction = (error: string | null | undefined) => capabilities.appleTranslation && appleLanguagePackMissing(error) &&
-    <button type="button" data-tooltip={t('openTranslationLanguages')} onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button>;
+    <button type="button" onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button>;
   const retryCurrent = !partial && failedRequest &&
-    <button type="button" data-tooltip={t(retrying ? 'translationRetrying' : 'retry')} disabled={retrying || !!snapshot.storageError} onClick={() => { stopSpeech(); if (recordId) session.retryTranslation(recordId, failedRequest.engine); }}>{t(retrying ? 'translationRetrying' : 'retry')}</button>;
-  const retryElsewhere = retryServices.map(({ code, retry }) => <button key={code} type="button" data-tooltip={t(retry)} disabled={retrying || !!snapshot.storageError} onClick={() => { stopSpeech(); if (recordId) session.retryTranslation(recordId, code); }}>
+    <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => { stopSpeech(); if (recordId) session.retryTranslation(recordId, failedRequest.engine); }}>{t(retrying ? 'translationRetrying' : 'retry')}</button>;
+  const retryElsewhere = retryServices.map(({ code, retry }) => <button key={code} type="button" disabled={retrying || !!snapshot.storageError} onClick={() => { stopSpeech(); if (recordId) session.retryTranslation(recordId, code); }}>
     {t(retry)}
   </button>);
 
@@ -235,9 +235,9 @@ export function ClipboardDetailTranslate({
     : currentTab === 'secondary'
       ? secondaryLabel
       : primaryLabel;
-  const sourceTabTooltip = `${t('translateTabSource')} · ${sourceDisplayLabel}`;
-  const primaryTabTooltip = `${t('translateTabPrimary')} · ${primaryLabel}`;
-  const secondaryTabTooltip = `${t('translateTabSecondary')} · ${secondaryLabel}`;
+  const sourceTabTooltip = sourceDisplayLabel;
+  const primaryTabTooltip = primaryLabel;
+  const secondaryTabTooltip = secondaryLabel;
   const canCopy = native && Boolean(displayedText.trim()) && capabilities.clipboardWrite;
   const canPaste = native && Boolean(displayedText.trim()) && capabilities.autoPaste && capabilities.clipboardWrite;
   const activeSpeechLanguage = currentTab === 'source'
@@ -413,7 +413,7 @@ export function ClipboardDetailTranslate({
           {activePartialError && <div className="result-error">
             <span role="alert">{activePartialError}</span>
             {languagePackAction(activePartialError)}
-            <button type="button" data-tooltip={t(retrying ? 'translationRetrying' : 'retry')} disabled={retrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId); }}>{t(retrying ? 'translationRetrying' : 'retry')}</button>
+            <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId); }}>{t(retrying ? 'translationRetrying' : 'retry')}</button>
             {retryElsewhere}
           </div>}
           {taskStatus && !activeResult && !activePartialError && <div className="translation-status">

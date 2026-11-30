@@ -3,6 +3,7 @@ import { defaultClipboardShortcuts, type ClipboardControls } from './clipboardSh
 import { defaultClipboardBinding, defaultTranslationShortcuts, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from './shortcuts';
 
 export type Locale = 'system' | 'zh-CN' | 'en';
+export type AppearanceMode = 'system' | 'light' | 'dark';
 export type WindowPositionMode = 'lastPosition' | 'center' | 'mouse' | 'cursor';
 export type Region = 'translation' | 'clipboard' | 'settings';
 export type WindowTarget = Region;
@@ -102,6 +103,7 @@ export function translationShortcutEnabled(preferences: TranslationPreferences, 
 export interface AppSnapshot {
   capabilities: PlatformCapabilities;
   locale: Locale;
+  appearance: AppearanceMode;
   windowPositionMode: WindowPositionMode;
   launchAtLogin: boolean;
   translationEngine: TranslationEngine;
@@ -127,6 +129,7 @@ export interface ClipboardResult {
 export const initialSnapshot: AppSnapshot = {
   capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, appleTranslation: false, speech: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, accessibilityPermission: false, primaryModifier: 'control' },
   locale: 'en',
+  appearance: 'system',
   windowPositionMode: 'lastPosition',
   launchAtLogin: false,
   translationEngine: 'edge',
