@@ -4,10 +4,10 @@ import { FloatingPanel, restorePanelFocus } from './FloatingPanel';
 import { normalizeSearchText } from './languages';
 import type { Translate } from './i18n';
 
-export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName, selectFocusTarget, showTooltip = true }: {
+export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, disabled = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName, selectFocusTarget, showTooltip = true }: {
   value: string; onChange: (value: string) => void; label: string; items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean }[];
   t: Translate; side?: 'top' | 'bottom'; open: boolean; onOpenChange: (open: boolean) => void; searchable?: boolean; id?: string; capsule?: boolean; settings?: boolean; menuWidth?: number;
-  hiddenTrigger?: boolean; description?: string; valueLabel?: string; iconTrigger?: ReactNode; triggerTitle?: string; triggerClassName?: string; selectFocusTarget?: RefObject<HTMLElement | null>; showTooltip?: boolean;
+  hiddenTrigger?: boolean; disabled?: boolean; description?: string; valueLabel?: string; iconTrigger?: ReactNode; triggerTitle?: string; triggerClassName?: string; selectFocusTarget?: RefObject<HTMLElement | null>; showTooltip?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(value);
@@ -70,13 +70,13 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
   }
 
   return <>
-    <button ref={trigger} id={triggerId} type="button" className={triggerClassName ? (open ? `${triggerClassName} record-active` : triggerClassName) : iconTrigger ? (open ? 'icon-button record-active' : 'icon-button') : settings ? 'language-picker settings-dropdown' : capsule ? 'language-picker dropdown-capsule' : 'language-picker'} aria-label={`${label}: ${selected}`}
+    <button ref={trigger} id={triggerId} type="button" disabled={disabled} className={triggerClassName ? (open ? `${triggerClassName} record-active` : triggerClassName) : iconTrigger ? (open ? 'icon-button record-active' : 'icon-button') : settings ? 'language-picker settings-dropdown' : capsule ? 'language-picker dropdown-capsule' : 'language-picker'} aria-label={`${label}: ${selected}`}
       aria-hidden={hiddenTrigger || undefined} inert={hiddenTrigger} tabIndex={hiddenTrigger ? -1 : undefined}
       data-tooltip={showTooltip && !settings && !open ? (triggerTitle ?? description) : undefined}
       data-tooltip-side={showTooltip && !settings ? side : undefined}
       aria-description={description} aria-haspopup="dialog" aria-expanded={open}
       onPointerDown={(event) => { pointer.current = { x: event.clientX, y: event.clientY }; }}
-      onClick={() => onOpenChange(!open)}>
+      onClick={() => { if (!disabled) onOpenChange(!open); }}>
       {iconTrigger ?? <><span>{selected}</span><ChevronDown aria-hidden="true" /></>}
     </button>
     {open && <FloatingPanel anchor={trigger} onClose={() => onOpenChange(false)} label={label} role="dialog" width={menuWidth} side={side} className={settings ? 'language-popover settings-popover' : 'language-popover'} dismissOnSettingsScroll={settings}>

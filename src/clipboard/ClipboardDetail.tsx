@@ -6,7 +6,6 @@ import type { ViewProps } from '../App';
 import { RecordActions } from '../shared/RecordActions';
 import { RecordHeading } from '../shared/RecordHeading';
 import { ActivityBeam } from '../shared/ActivityBeam';
-import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { HistoryList } from '../shared/HistoryList';
 import { CLIPBOARD_DETAIL_ACTION_EVENT } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
@@ -30,11 +29,18 @@ import {
   ClipboardNumberCard,
   ClipboardTimestampCard,
   ClipboardUrlCard,
-  formatImageDataMeta,
+  resolveImageDataDimensions,
   type ImageDataViewMode,
   type JsonViewMode,
 } from './ClipboardSmartDetail';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
+import {
+  clearDetailLinkPreviewCache,
+  getCachedDetailLinkPreview,
+  LINK_PREVIEW_DWELL_MS,
+  putCachedDetailLinkPreview,
+  type LinkPreviewData,
+} from './linkPreview';
 import { recognizeClipboardText } from './contentRecognition';
 import { extractImagePalette } from './imagePalette';
 import { prepareSmartImageForEnlarge } from './imageDataExport';
@@ -42,7 +48,7 @@ import { analyzeSmartDetail, formatLocalTimestamp, type SmartImageData } from '.
 import { resolveLanguage } from '../shared/i18n';
 import { MAX_SPEECH_UTF16_LEN, type ClipboardResult } from '../shared/contracts';
 import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
-import type { ClipboardRecord } from './useClipboard';
+import { classifyRecordTextSubtype, type ClipboardRecord, type ClipboardTextSubtype } from './useClipboard';
 import './clipboard.css';
 
 export interface ClipboardDetailData extends ClipboardRecord {
@@ -60,14 +66,6 @@ export interface ClipboardDetailData extends ClipboardRecord {
 }
 
 const QR_PREVIEW_DWELL_MS = 150;
-
-function richFormatLabel(format: NonNullable<ClipboardDetailData['richTextFormat']>, t: ViewProps['t']) {
-  return format === 'html+rtf'
-    ? t('clipboardDetailRichFormatBoth')
-    : format === 'html'
-      ? t('clipboardDetailRichFormatHtml')
-      : t('clipboardDetailRichFormatRtf');
-}
 
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes.toLocaleString('en')} B`;
@@ -133,6 +131,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
   const [resolvedSpeech, setResolvedSpeech] = useState<{ key: string; language: string | null } | null>(null);
+  const [linkPreview, setLinkPreview] = useState<{ key: string; data: LinkPreviewData } | null>(null);
+  const [linkPreviewLoading, setLinkPreviewLoading] = useState(false);
+  const [linkPreviewImageFailed, setLinkPreviewImageFailed] = useState(false);
+  const linkPreviewEnabled = snapshot.clipboardControls.linkPreviewEnabled !== false;
   const operation = useRef(0);
   const processing = useRef(false);
   const enlargingRef = useRef(false);
@@ -168,15 +170,31 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       detailCacheRef.current.clear();
       paletteCacheRef.current.clear();
       speechLanguageCacheRef.current.clear();
+      clearDetailLinkPreviewCache();
       setResolvedSpeech(null);
+      setLinkPreview(null);
+      setLinkPreviewLoading(false);
+      setLinkPreviewImageFailed(false);
     }
   }, [active, snapshot.window.recordsSession]);
   useEffect(() => {
     detailCacheRef.current.clear();
     paletteCacheRef.current.clear();
     speechLanguageCacheRef.current.clear();
+    clearDetailLinkPreviewCache();
     setResolvedSpeech(null);
+    setLinkPreview(null);
+    setLinkPreviewLoading(false);
+    setLinkPreviewImageFailed(false);
   }, [snapshot.window.recordsSession]);
+  useEffect(() => {
+    if (!linkPreviewEnabled) {
+      clearDetailLinkPreviewCache();
+      setLinkPreview(null);
+      setLinkPreviewLoading(false);
+      setLinkPreviewImageFailed(false);
+    }
+  }, [linkPreviewEnabled]);
   useEffect(() => () => {
     if (paletteTimerRef.current !== null) {
       window.clearTimeout(paletteTimerRef.current);
@@ -277,7 +295,17 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const current = shown?.id === id ? shown : null;
   const singleImage = shown?.kind === 'image' || shown?.kind === 'files' && isSingleImage(shown.files);
   const smart = useMemo(() => (current?.kind === 'text' ? analyzeSmartDetail(current.text) : null), [current?.kind, current?.text]);
-  const hasRichPreview = Boolean(current?.kind === 'text' && current.richTextHtml);
+  const recognizedText = useMemo(
+    () => (current?.kind === 'text' ? recognizeClipboardText(current.text) : null),
+    [current?.kind, current?.text],
+  );
+  const effectiveTextSubtype: ClipboardTextSubtype | null = current?.kind === 'text'
+    ? (recognizedText?.match.kind === 'link' || recognizedText?.match.kind === 'email' || recognizedText?.match.kind === 'color'
+      ? recognizedText.match.kind
+      : (current.textSubtype ?? null))
+    : null;
+  const isLinkRecord = current?.kind === 'text' && effectiveTextSubtype === 'link';
+  const hasRichPreview = Boolean(current?.kind === 'text' && current.richTextHtml && effectiveTextSubtype === null);
   const showingRich = hasRichPreview && textViewMode === 'rich';
   const displayedText = current?.kind === 'text' && !showingRich && smart?.kind === 'json'
     ? (jsonMode === 'pretty' ? smart.pretty : jsonMode === 'minified' ? smart.minified : current.text)
@@ -480,11 +508,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const ocrText = current?.kind === 'image' ? (current.ocrText ?? '') : '';
   const hasOcrText = Boolean(ocrText.trim());
   const showingImageText = Boolean(current?.kind === 'image' && hasOcrText && imageViewMode === 'text');
-  const canTranslate = current?.kind === 'text' ? Boolean(current.text.trim()) : showingImageText;
-  const recognizedText = useMemo(
-    () => (current?.kind === 'text' ? recognizeClipboardText(current.text) : null),
-    [current?.kind, current?.text],
-  );
+  const canTranslate = current?.kind === 'text'
+    ? Boolean(current.text.trim()) && effectiveTextSubtype === null
+    : showingImageText;
   const ocrSmart = useMemo(
     () => (current?.kind === 'image' && hasOcrText ? analyzeSmartDetail(ocrText) : null),
     [current?.kind, hasOcrText, ocrText],
@@ -510,7 +536,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   });
   const speakProbeText = !translateActive && current && !loading
     ? (current.kind === 'text'
-      ? (smart === null && recognizedText?.match.kind === 'plain' && effectiveOpenTarget === null ? current.text : '')
+      ? (effectiveTextSubtype === null && smart === null && recognizedText?.match.kind === 'plain' && effectiveOpenTarget === null ? current.text : '')
       : current.kind === 'image' && hasOcrText
         ? (ocrSmart === null && ocrRecognized?.match.kind === 'plain' ? ocrText : '')
         : '')
@@ -670,20 +696,98 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     kind: toolbarOpenTargetKind,
     label: toolbarOpenTargetKind === 'file' ? t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')
       : toolbarOpenTargetKind === 'link' ? t('clipboardQrOpenLink') : t('clipboardOpenEmail'),
-    tooltip: toolbarOpenTargetKind === 'email' ? t('clipboardOpenEmail') : undefined,
     onClick: () => openCurrentTarget(),
   } : undefined;
   const showToolbarCopy = switchingCold ? Boolean(retainedActions?.showCopy) : Boolean(derivedActionText !== null && canCopyDerived);
   const showToolbarPaste = switchingCold ? Boolean(retainedActions?.showPaste) : Boolean(derivedActionText !== null && canPasteDerived);
   const showToolbarSpeak = switchingCold ? Boolean(retainedActions?.showSpeak) : canSpeakDetail;
   const showToolbarTranslate = switchingCold ? Boolean(retainedActions?.showTranslate) : Boolean(canTranslate);
-  const detailFormatLabel = current?.kind === 'text'
-    ? (smart?.kind === 'imageData' && !showingRich
-      ? formatImageDataMeta(smart, imageDataDims)
-      : current.richTextFormat
-        ? richFormatLabel(current.richTextFormat, t)
-        : t('clipboardPlainText'))
+  const linkPreviewKey = active && native && linkPreviewEnabled && isLinkRecord && current && !translateActive
+    ? `${current.id}:${current.text}`
     : null;
+  useEffect(() => {
+    setLinkPreviewImageFailed(false);
+    if (!linkPreviewKey || !current) {
+      setLinkPreview(null);
+      setLinkPreviewLoading(false);
+      return;
+    }
+    const cached = getCachedDetailLinkPreview(linkPreviewKey);
+    if (cached) {
+      setLinkPreview({ key: linkPreviewKey, data: cached });
+      setLinkPreviewLoading(false);
+      return;
+    }
+    setLinkPreview(null);
+    setLinkPreviewLoading(false);
+    let disposed = false;
+    let started = false;
+    const recordId = current.id;
+    const keyAtStart = linkPreviewKey;
+    const timer = window.setTimeout(() => {
+      if (disposed) return;
+      started = true;
+      setLinkPreviewLoading(true);
+      void invoke<LinkPreviewData>('clipboard_link_preview_get', { recordId })
+        .then((result) => {
+          if (disposed) return;
+          const normalized: LinkPreviewData = {
+            title: typeof result?.title === 'string' && result.title.trim() ? result.title.trim() : null,
+            imageUrl: typeof result?.imageUrl === 'string' && result.imageUrl ? result.imageUrl : null,
+          };
+          putCachedDetailLinkPreview(keyAtStart, normalized);
+          setLinkPreview({ key: keyAtStart, data: normalized });
+        })
+        .catch(() => {
+          if (!disposed) setLinkPreview(null);
+        })
+        .finally(() => {
+          if (!disposed) setLinkPreviewLoading(false);
+        });
+    }, LINK_PREVIEW_DWELL_MS);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      if (started) {
+        void invoke('clipboard_link_preview_cancel').catch(() => {});
+      }
+    };
+  }, [linkPreviewKey, current?.id]);
+  const activeLinkPreview = linkPreviewKey && linkPreview?.key === linkPreviewKey ? linkPreview.data : null;
+  const activeLinkPreviewImage = activeLinkPreview?.imageUrl && !linkPreviewImageFailed ? activeLinkPreview.imageUrl : null;
+  const activeLinkPreviewTitle = activeLinkPreview?.title ?? null;
+  const detailTypeLabel = !current
+    ? null
+    : current.kind === 'image'
+      ? t('clipboardImage')
+      : current.kind === 'files'
+        ? t(current.files.length > 1 ? 'clipboardFiles' : 'clipboardFile')
+        : effectiveTextSubtype === 'link'
+          ? t('clipboardFormatLink')
+          : effectiveTextSubtype === 'email'
+            ? t('clipboardFormatEmail')
+            : effectiveTextSubtype === 'color'
+              ? t('clipboardFormatColor')
+              : t('text');
+  const detailDimensions = showingImageText
+    ? null
+    : current?.width != null && current?.height != null
+      ? { width: current.width, height: current.height }
+      : smart?.kind === 'imageData' && !showingRich
+        ? resolveImageDataDimensions(smart, imageDataDims)
+        : null;
+  const detailBytesLabel = showingImageText
+    ? null
+    : current?.size != null
+      ? formatSize(current.size)
+      : smart?.kind === 'imageData' && !showingRich
+        ? formatSize(smart.estimatedBytes)
+        : null;
+  const detailSizeLabel = detailDimensions && detailBytesLabel
+    ? `${detailDimensions.width} × ${detailDimensions.height} · ${detailBytesLabel}`
+    : detailDimensions
+      ? `${detailDimensions.width} × ${detailDimensions.height}`
+      : detailBytesLabel;
   const copiedTimeLabel = current ? formatCopiedTime(current.date) : null;
   const toolbarModeKey = current?.id ?? '';
   const toolbarMode = smart?.kind === 'json'
@@ -770,11 +874,11 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       session={translationSession}
       onExitTranslate={exitDetailMode}
     /> : <>
-      <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging)} />
+      <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
         {shown && <RecordActions detailMode recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} deleteLabel={t('deleteClipboard')}
-          tooltipSide="bottom" onOpenTarget={openTargetAction}
+          onOpenTarget={openTargetAction}
           onCopy={showToolbarCopy ? () => (derivedActionText !== null ? copyDerivedText(derivedActionText, derivedCopySourceId) : false) : undefined}
           onPaste={showToolbarPaste ? () => (derivedActionText !== null && current ? pasteDerivedText(derivedActionText, current.id) : false) : undefined}
           onSpeak={showToolbarSpeak ? { speaking: isSpeakingDetail, label: t('speakText'), disabled: busy, onClick: toggleDetailSpeech } : undefined}
@@ -785,28 +889,40 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <HistoryList scrollOnly active={active} scrollLabel={t('scrollRecordsAria')} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
         {current ? <div className="clipboard-detail-content" key={current.id}>
           {current.kind === 'text'
-            ? (showingRich && current.richTextHtml
-              ? <ClipboardRichText html={current.richTextHtml} />
-              : <>
-                {smart?.kind === 'imageData' && imageDataMode === 'preview'
-                  ? <ClipboardImageDataPreview
-                    imageData={smart}
-                    canEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome}
-                    onEnlarge={(img) => enlargeSmartImage(smart, img)}
-                    onDimensions={setImageDataDims}
-                    t={t}
-                  />
-                  : <ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
-                {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
-                {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
-                {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
-                {smart?.kind === 'url' && <ClipboardUrlCard url={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
-                {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
-                {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
-                {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
-                {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
-                {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
-              </>)
+            ? <>
+              {activeLinkPreviewImage && <div className="clipboard-link-preview-stage" data-tauri-drag-region="false">
+                <img
+                  src={activeLinkPreviewImage}
+                  alt={activeLinkPreviewTitle ?? ''}
+                  decoding="async"
+                  draggable={false}
+                  className="clipboard-link-preview-image"
+                  onError={() => setLinkPreviewImageFailed(true)}
+                />
+              </div>}
+              {showingRich && current.richTextHtml
+                ? <ClipboardRichText html={current.richTextHtml} />
+                : <>
+                  {smart?.kind === 'imageData' && imageDataMode === 'preview'
+                    ? <ClipboardImageDataPreview
+                      imageData={smart}
+                      canEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome}
+                      onEnlarge={(img) => enlargeSmartImage(smart, img)}
+                      onDimensions={setImageDataDims}
+                      t={t}
+                    />
+                    : <ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                  {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
+                  {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
+                  {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
+                  {(smart?.kind === 'url' || Boolean(activeLinkPreviewTitle)) && <ClipboardUrlCard url={smart?.kind === 'url' ? smart : null} title={activeLinkPreviewTitle} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+                  {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
+                  {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
+                  {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
+                  {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
+                  {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
+                </>}
+            </>
             : showingImageText
               ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div>
               : singleImage
@@ -818,11 +934,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">
         <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
+        {detailTypeLabel !== null && <div data-meta="type"><span>{t('clipboardDetailType')}</span><span title={detailTypeLabel}>{detailTypeLabel}</span></div>}
         {current.kind === 'files' && current.files.length > 1 && <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{current.files.length.toLocaleString('en')}</span></div>}
-        {!showingImageText && current.width != null && current.height != null && <div><span>{t('clipboardDetailDimensions')}</span><span>{current.width} × {current.height}</span></div>}
-        {!showingImageText && current.size != null && <div><span>{t('clipboardDetailSize')}</span><span>{formatSize(current.size)}</span></div>}
-        {(current.kind === 'text' || showingImageText) && <div><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : Array.from(ocrText).length)?.toLocaleString('en')}</span></div>}
-        {detailFormatLabel !== null && <div data-meta="format"><span>{t('clipboardDetailFormat')}</span><span title={detailFormatLabel}>{detailFormatLabel}</span></div>}
+        {detailSizeLabel !== null && <div data-meta="size"><span>{t('clipboardDetailSize')}</span><span title={detailSizeLabel}>{detailSizeLabel}</span></div>}
+        {((current.kind === 'text' && effectiveTextSubtype === null) || showingImageText) && <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : Array.from(ocrText).length)?.toLocaleString('en')}</span></div>}
         {copiedTimeLabel !== null && <div data-meta="copied"><span>{t('clipboardDetailCopied')}</span><time dateTime={current.date}>{copiedTimeLabel}</time></div>}
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /><div /></footer> : null}
     </>}
@@ -837,6 +952,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
             ? {
               text: saved.text,
               characterCount: Array.from(saved.text).length,
+              textSubtype: classifyRecordTextSubtype(saved.text),
               ...(saved.text !== value.text ? { speechLanguage: undefined } : {}),
             }
             : {}),
@@ -846,6 +962,5 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       });
     }} onReturnFocus={() => { returnFocusAction.current = 'note'; }} />}
     {confirmDelete && current && <ClipboardDeleteConfirm t={t} native={native} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} description={markedDeleteDescription(t, current)} onCancel={() => { returnFocusAction.current = 'delete'; setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
-    <ActionTooltipHost />
   </section>;
 });

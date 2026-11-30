@@ -1,5 +1,6 @@
 import { translationShortcutEnabled, type AppSnapshot } from './contracts';
 import type { ClipboardSearchOptions } from './clipboardSearch';
+import type { FaviconProvider } from '../clipboard/linkPreview';
 import type { MessageKey } from './i18n';
 import { bindingFromEvent, editsText, globalTranslationActions, recordWindowActions, sameBinding, type KeyBinding } from './shortcuts';
 
@@ -33,6 +34,8 @@ export type ClipboardControls = {
   imageHeight?: number;
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
+  linkPreviewEnabled?: boolean;
+  faviconProvider?: FaviconProvider;
   shortcuts: Record<ClipboardRecordAction, RecordShortcut>;
 };
 

@@ -151,7 +151,7 @@ export const initialSnapshot: AppSnapshot = {
   clipboardRecordingTypes: { text: true, image: true, files: true },
   clipboardBinding: defaultClipboardBinding,
   clipboardShortcutEnabled: true,
-  clipboardControls: { recordsOpenFocus: 'list', previewLines: { clipboard: 3 }, imageHeight: 64, hoverPreviewEnabled: false, hoverPreviewDelayMs: 1000, shortcuts: defaultClipboardShortcuts('control') },
+  clipboardControls: { recordsOpenFocus: 'list', previewLines: { clipboard: 3 }, imageHeight: 64, hoverPreviewEnabled: false, hoverPreviewDelayMs: 1000, linkPreviewEnabled: true, faviconProvider: 'direct', shortcuts: defaultClipboardShortcuts('control') },
   accessibility: false,
   shortcutErrors: [],
   window: {

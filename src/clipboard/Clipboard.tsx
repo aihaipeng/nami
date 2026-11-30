@@ -6,7 +6,6 @@ import { invoke } from '@tauri-apps/api/core';
 import type { ViewProps } from '../App';
 import type { ClipboardResult } from '../shared/contracts';
 import { ActivityBeam } from '../shared/ActivityBeam';
-import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { isWindowHoverSuppressed, subscribeWindowMove } from '../shared/windowMoveGuard';
 import { RecordToolbar } from '../shared/RecordToolbar';
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
@@ -24,6 +23,8 @@ import { HistoryFooter } from '../shared/HistoryFooter';
 import { clearMediaSessionCache, ClipboardMedia } from './ClipboardMedia';
 import { clearNotePreviewCache, ClipboardNotePreview, invalidateNotePreview } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
+import { recognizeClipboardText } from './contentRecognition';
+import { applyFaviconUpdate, resetFaviconSessionCache, type FaviconProvider } from './linkPreview';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardEditor } from './ClipboardEditor';
 import { ClipboardMenu } from './ClipboardMenu';
@@ -63,6 +64,8 @@ const ClipboardRow = memo(function ClipboardRow({
   revealed,
   draggable,
   imageHeight,
+  linkPreviewEnabled,
+  faviconProvider,
   t,
   handlersRef,
 }: {
@@ -80,6 +83,8 @@ const ClipboardRow = memo(function ClipboardRow({
   revealed: boolean;
   draggable: boolean;
   imageHeight: number;
+  linkPreviewEnabled: boolean;
+  faviconProvider: FaviconProvider;
   t: ViewProps['t'];
   handlersRef: RefObject<ClipboardRowHandlers>;
 }) {
@@ -125,7 +130,11 @@ const ClipboardRow = memo(function ClipboardRow({
       aria-haspopup="menu"
       onClick={() => handlersRef.current.onClickRow(record.id)}
     >
-      {record.title ? <ClipboardNotePreview record={record} revealed={revealed} native={native} media={media} t={t} /> : media ? media : <ClipboardTextPreview text={historyPreview(record.text)} className="history-preview history-text-preview" />}
+      {record.title
+        ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} faviconProvider={faviconProvider} media={media} t={t} />
+        : media
+          ? media
+          : <ClipboardTextPreview layout="list" text={historyPreview(record.text)} textSubtype={record.textSubtype} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} faviconProvider={faviconProvider} className="history-preview history-text-preview" />}
     </button>
     {quickHint !== undefined && <span className="clipboard-quick-paste-hint" aria-hidden="true">{quickHint}</span>}
   </article>;
@@ -141,6 +150,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const [revealed, setRevealed] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
   const [resumingCapture, setResumingCapture] = useState(false);
+  const [filterDismiss, setFilterDismiss] = useState(0);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number; seq: number; openTargetKind: TextOpenTargetKind | null } | null>(null);
   const menuSeq = useRef(0);
   const closeMenu = useCallback(() => {
@@ -172,6 +182,28 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const wasDetailVisible = useRef(snapshot.window.clipboardDetailVisible);
   const hoverPreviewEnabled = Boolean(snapshot.clipboardControls.hoverPreviewEnabled);
   const hoverPreviewDelayMs = snapshot.clipboardControls.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
+  const linkPreviewEnabled = snapshot.clipboardControls.linkPreviewEnabled !== false;
+  const faviconProvider: FaviconProvider = snapshot.clipboardControls.faviconProvider ?? 'direct';
+  const prevLinkPreviewConfig = useRef({ linkPreviewEnabled, faviconProvider });
+  useEffect(() => {
+    const prev = prevLinkPreviewConfig.current;
+    if (prev.linkPreviewEnabled !== linkPreviewEnabled || prev.faviconProvider !== faviconProvider) {
+      prevLinkPreviewConfig.current = { linkPreviewEnabled, faviconProvider };
+      resetFaviconSessionCache(true);
+    }
+  }, [linkPreviewEnabled, faviconProvider]);
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    let remove: (() => void) | undefined;
+    void listen<{ host: string; ready: boolean }>('clipboard_favicon_updated', ({ payload }) => {
+      if (!disposed && payload?.host) applyFaviconUpdate(payload.host, Boolean(payload.ready));
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else remove = unlisten;
+    }).catch(() => {});
+    return () => { disposed = true; remove?.(); };
+  }, [native]);
   const cancelHoverPreview = useCallback(() => {
     if (hoverPreviewTimer.current !== null) {
       window.clearTimeout(hoverPreviewTimer.current);
@@ -191,7 +223,14 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   useEffect(() => {
     if (menu && !menuRecord) closeMenu();
   }, [menu, menuRecord, closeMenu]);
-  const canTranslateRecord = (record: ClipboardRecord) => record.kind === 'text' && Boolean(record.text.trim());
+  const canTranslateRecord = (record: ClipboardRecord) => {
+    if (record.kind !== 'text' || !record.text.trim()) return false;
+    if (record.textSubtype === 'link' || record.textSubtype === 'email' || record.textSubtype === 'color') return false;
+    // Summaries >= 256 chars may be truncated multi-line text; rely on backend textSubtype there.
+    if ([...record.text].length >= 256) return true;
+    const matchKind = recognizeClipboardText(record.text).match.kind;
+    return matchKind !== 'link' && matchKind !== 'email' && matchKind !== 'color';
+  };
   const selection = snapshot.window.clipboardDetailVisible ? snapshot.window.clipboardDetailId : selected;
   const visibleIds = useMemo(() => new Set(records.map(({ id }) => id)), [records]);
   const ordinary = useMemo(() => records.filter((record) => !record.isPinned), [records]);
@@ -687,7 +726,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
 
   const handleClipboardKeyDown = useEffectEvent((key: KeyboardEvent) => {
     if (!active || menuOpen || editorBlocked || pendingDelete || key.defaultPrevented || composing.current || key.isComposing || key.keyCode === 229 || key.key === 'Dead') return;
-    if (document.querySelector('.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .clipboard-navigation-confirm, .clipboard-delete-confirm')) return;
+    if (document.querySelector('.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .history-filter-popover, .clipboard-navigation-confirm, .clipboard-delete-confirm')) return;
     const target = key.target;
     const fromPage = target === document.body || target === document.documentElement || target === document || target === window;
     if (!fromPage && !(target instanceof Node && panel.current?.contains(target))) return;
@@ -730,7 +769,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (categoryDirection) {
       key.preventDefault();
       if (key.repeat) return;
-      const categories = [null, 'favorites', 'text', 'image', 'files'] as const;
+      const categories = [null, 'favorites', 'text', 'image', 'files', 'link', 'email', 'color'] as const;
       const categoryIndex = categories.indexOf(favoritesOnly ? 'favorites' : kindFilter);
       const next = categories[(categoryIndex + (categoryDirection > 0 ? 1 : categories.length - 1)) % categories.length];
       applyCategoryFilter(next === 'favorites', next === 'favorites' ? null : next, { focusFirst: true, scrollToFirst: true });
@@ -933,7 +972,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     : (selected ?? (query.trim() ? keyboardId : null)));
   const draggableRows = native && snapshot.capabilities.clipboardDrag && !editorBlocked && !menuOpen;
   const showHintsNow = active && showQuickPasteHints && !menuOpen && !editorBlocked && !pendingDelete;
-  const previewLines = snapshot.clipboardControls.previewLines?.clipboard;
   const imageHeight = normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight);
 
   function row(record: ClipboardRecord, tabbable: boolean) {
@@ -958,14 +996,31 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       revealed={revealed === record.id}
       draggable={draggableRows}
       imageHeight={record.kind === 'text' ? DEFAULT_CLIPBOARD_IMAGE_HEIGHT : imageHeight}
+      linkPreviewEnabled={linkPreviewEnabled}
+      faviconProvider={faviconProvider}
       t={t}
       handlersRef={rowHandlersRef}
     />;
   }
-  return <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={{ '--history-preview-lines': previewLines, '--clipboard-image-height': `${imageHeight}px` } as CSSProperties} aria-label={t('clipboard')}>
+  return <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={{ '--clipboard-image-height': `${imageHeight}px` } as CSSProperties} aria-label={t('clipboard')}>
     <ActivityBeam label={t('working')} active={active && (clipboard.showActivity || pastingOcr || processing !== null)} />
     <div className="drag-strip" data-tauri-drag-region />
-    <RecordToolbar t={t} snapshot={snapshot} command={command} query={query} onQuery={setQuery} search={search} onDetailsToggle={() => { void toggleDetails(); }} searchHint={windowShortcut('focusSearch')} pinHint={windowShortcut('pin')} />
+    <RecordToolbar
+      t={t}
+      snapshot={snapshot}
+      command={command}
+      query={query}
+      onQuery={setQuery}
+      search={search}
+      onDetailsToggle={() => { void toggleDetails(); }}
+      searchHint={windowShortcut('focusSearch')}
+      pinHint={windowShortcut('pin')}
+      active={active && !menuOpen && !editorBlocked && !pendingDelete}
+      favoritesOnly={favoritesOnly}
+      kind={kindFilter}
+      onFilterChange={(nextFavorites, nextKind) => { applyCategoryFilter(nextFavorites, nextKind); }}
+      dismissSignal={filterDismiss}
+    />
     {clipboard.error && <p role="alert" className="history-error">{t(clipboard.searchError === 'invalidRegex' ? 'clipboardSearchInvalidRegex' : clipboard.searchError === 'tooBroad' ? 'clipboardSearchTooBroad' : 'nativeError')}
       {!clipboard.searchError && <> <button type="button" onClick={() => void clipboard.refresh()}>{t('retry')}</button></>}
     </p>}
@@ -986,12 +1041,12 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         itemKey: clipboardRecordKey,
         renderItem: row,
         tabStopId: pinned.some(({ id }) => id === keyboardId) ? undefined : keyboardId,
-        resetKey: `${previewLines ?? 3}:${imageHeight}`,
+        resetKey: String(imageHeight),
       }}
       onNearEnd={loadNearEnd}
     >
       {!clipboard.loading && !clipboard.error && !records.length && <div className="history-empty clipboard-empty" role="status">
-        <p>{query ? t('clipboardNoMatches') : favoritesOnly ? t('clipboardFavoritesEmpty') : kindFilter ? t(kindFilter === 'text' ? 'clipboardTextEmpty' : kindFilter === 'image' ? 'clipboardImagesEmpty' : 'clipboardFilesEmpty') : !snapshot.capabilities.clipboardWrite ? t('platformUnavailable') : snapshot.clipboardCaptureEnabled ? t('clipboardEmpty') : t('clipboardRecordingPaused')}</p>
+        <p>{query ? t('clipboardNoMatches') : favoritesOnly ? t('clipboardFavoritesEmpty') : kindFilter ? t(kindFilter === 'text' ? 'clipboardTextEmpty' : kindFilter === 'image' ? 'clipboardImagesEmpty' : kindFilter === 'files' ? 'clipboardFilesEmpty' : kindFilter === 'link' ? 'clipboardLinksEmpty' : kindFilter === 'email' ? 'clipboardEmailsEmpty' : 'clipboardColorsEmpty') : !snapshot.capabilities.clipboardWrite ? t('platformUnavailable') : snapshot.clipboardCaptureEnabled ? t('clipboardEmpty') : t('clipboardRecordingPaused')}</p>
         {!query && !favoritesOnly && !kindFilter && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite && !snapshot.clipboardCaptureEnabled && <button type="button" disabled={resumingCapture} onClick={() => {
           if (resumingCapture) return;
           setResumingCapture(true);
@@ -999,7 +1054,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         }}>{t('clipboardResumeRecording')}</button>}
       </div>}
     </HistoryList>
-    <HistoryFooter key={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={favoritesOnly} onFavorites={() => { applyCategoryFilter(kindFilter !== null || !favoritesOnly, null); }} kind={kindFilter} onKindChange={(next) => { applyCategoryFilter(false, next); }} total={clipboard.page.totalRecords} clipboard shortcutsHint={windowShortcut('showShortcuts')} />
+    <HistoryFooter key={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={favoritesOnly} kind={kindFilter} total={clipboard.page.totalRecords} clipboard shortcutsHint={windowShortcut('showShortcuts')} onShortcutsOpen={() => { setFilterDismiss((value) => value + 1); }} />
     {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} openTargetKind={menu.openTargetKind} canPaste={native && snapshot.capabilities.autoPaste} canTranslate={canTranslateRecord(menuRecord)} translateDisabled={processing !== null || !usableShortcut('translate')} canOpenTarget={usableShortcut('openTarget')} t={t} deleteBusy={processing === menuRecord.id} onClose={closeMenu} onReturnFocus={(action) => focusRow(menuRecord.id, action !== 'translate')} onAction={(action) => {
       closeMenu();
       if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths' || action === 'pasteOcr') void useRecord(menuRecord.id, action);
@@ -1010,6 +1065,5 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }} />}
     {editing && <ClipboardEditor recordId={editing.id} t={t} saveRecord={(payload) => clipboard.saveEdit(editing.id, payload)} onClose={() => setEditing(null)} onSaved={(detail) => { invalidateNotePreview(editing.id); clipboard.applyEdit(editing.id, detail); }} onReturnFocus={() => { editorReturn.current = { kind: 'row', id: editing.id }; }} />}
     {pendingDelete && <ClipboardDeleteConfirm t={t} native={native} description={markedDeleteDescription(t, pendingDelete.record)} onCancel={() => { const pending = pendingDelete; setPendingDelete(null); editorReturn.current = pending.returnToSearch ? { kind: 'search' } : { kind: 'row', id: pending.record.id }; }} onConfirm={() => { const pending = pendingDelete; setPendingDelete(null); if (pending.returnToSearch) editorReturn.current = { kind: 'search' }; commitDelete(pending.record, pending.source); }} />}
-    <ActionTooltipHost />
   </section>;
 }
