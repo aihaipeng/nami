@@ -4891,4 +4891,57 @@ describe('clipboard open target', () => {
     selectFooterFilter('text');
     await waitFor(() => expect([...listRows()].map((el) => (el as HTMLElement).dataset.recordId).sort()).toEqual(['link-row', 'plain-row']));
   });
+
+  it('prevents truncated plain summaries from rendering as links, preserves long link hosts, and skips favicons for ftp/bare-conflicting names', async () => {
+    const truncatedPlainSummary = `https://multiline.example.com/${'a'.repeat(226)}`;
+    expect([...truncatedPlainSummary].length).toBe(256);
+    const truncatedTrueLink = `https://docs.example.com/wiki/Rust_(${'b'.repeat(220)}`;
+    expect([...truncatedTrueLink].length).toBe(256);
+
+    records = [
+      { id: 'truncated-plain', kind: 'text', text: truncatedPlainSummary, date: '2026-12-02T10:05:00Z', isFavorite: false, isPinned: false },
+      { id: 'truncated-link', kind: 'text', textSubtype: 'link', text: truncatedTrueLink, date: '2026-12-02T10:04:00Z', isFavorite: false, isPinned: false },
+      { id: 'ftp-link', kind: 'text', textSubtype: 'link', text: 'ftp://ftp.example.com/pub/archive.tar.gz', date: '2026-12-02T10:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'bare-gh', kind: 'text', textSubtype: 'link', text: 'github.com/aihaipeng/nami', date: '2026-12-02T10:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'mailto-row', kind: 'text', textSubtype: 'email', text: 'mailto:team@example.com', date: '2026-12-02T10:01:00Z', isFavorite: false, isPinned: false },
+      { id: 'pkg-ver', kind: 'text', text: 'react@19.3.1', date: '2026-12-02T10:00:30Z', isFavorite: false, isPinned: false },
+      { id: 'readme-md', kind: 'text', text: 'README.md', date: '2026-12-02T10:00:00Z', isFavorite: false, isPinned: false },
+    ];
+
+    const original = bridge.invoke.getMockImplementation()!;
+    const prefetchedHosts: string[] = [];
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_link_favicons_prefetch') {
+        const hosts = (args as { hosts: string[] }).hosts;
+        prefetchedHosts.push(...hosts);
+        return { ready: [], missing: hosts };
+      }
+      return original(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(7));
+
+    // Truncated plain multi-line summary (no backend textSubtype) stays plain Text, never Link.
+    expect(row('truncated-plain').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
+    expect(row('truncated-plain').querySelector('.clipboard-link-host')).toBeNull();
+
+    // Backend-verified >256-char Link keeps host highlight and fetches favicon despite unbalanced truncated tail.
+    expect(row('truncated-link').querySelector('.clipboard-link-host')?.textContent).toBe('docs.example.com');
+    await waitFor(() => expect(prefetchedHosts).toContain('docs.example.com'));
+
+    // ftp:// is a Link with fallback link icon and must never request favicons; truncated plain must not either.
+    expect(row('ftp-link').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('link');
+    expect(row('ftp-link').querySelector('.clipboard-link-host')?.textContent).toBe('ftp.example.com');
+    expect(prefetchedHosts).not.toContain('ftp.example.com');
+    expect(prefetchedHosts).not.toContain('multiline.example.com');
+
+    // Bare domain github.com uses built-in GitHub brand icon; mailto: uses modern email icon; README.md & react@19.3.1 stay Text.
+    expect(row('bare-gh').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('brand');
+    expect(row('bare-gh').querySelector('.clipboard-link-host')?.textContent).toBe('github.com');
+    expect(row('mailto-row').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('email');
+    expect(row('mailto-row').querySelector('.history-text-preview')?.textContent).toBe('mailto:team@example.com');
+    expect(row('pkg-ver').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
+    expect(row('readme-md').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
+  });
 });
