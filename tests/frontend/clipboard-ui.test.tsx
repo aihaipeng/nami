@@ -4318,4 +4318,71 @@ describe('clipboard open target', () => {
       vi.useRealTimers();
     }
   });
+
+  it('reconciles pin paste keys and enforces page tail bounds during scrolled in-place pin/unpin/delete patches', async () => {
+    let pinKeys = [{ id: 'pinned-old', key: 'B' }];
+    records = [
+      { id: 'pinned-old', kind: 'text', text: 'Old pinned', date: '2026-01-01T00:00:00Z', isFavorite: false, isPinned: true, pinPasteKey: 'B' },
+      { id: 'recent-1', kind: 'text', text: 'Recent 1', date: '2026-11-30T10:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'recent-2', kind: 'text', text: 'Recent 2', date: '2026-11-30T09:00:00Z', isFavorite: false, isPinned: false },
+    ];
+    queryHandler = async () => ({
+      records: structuredClone(records),
+      pinPasteKeys: structuredClone(pinKeys),
+      cursor,
+      hasMore: true,
+      totalRecords: 50,
+    });
+    const defaultInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_record_update') {
+        const { recordId, action } = args as { recordId: string; action: string };
+        if (action === 'pin' && recordId === 'recent-1') {
+          pinKeys = [{ id: 'pinned-old', key: 'B' }, { id: 'recent-1', key: 'E' }];
+        } else if (action === 'pin' && recordId === 'pinned-old') {
+          pinKeys = [{ id: 'recent-1', key: 'E' }];
+        } else if (action === 'delete' && recordId === 'recent-1') {
+          pinKeys = [];
+        }
+        return Promise.resolve({ pinPasteKeys: structuredClone(pinKeys) });
+      }
+      return defaultInvoke(name, args);
+    });
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(3));
+
+    const search = screen.getByRole('searchbox');
+    const pressMeta = (code: string) => fireEvent.keyDown(search, { key: code.slice(3).toLowerCase(), code, metaKey: true });
+
+    // Scroll down so updates take the deferred in-place patch path.
+    const scroller = document.querySelector<HTMLElement>('.history-list')!;
+    Object.defineProperty(scroller, 'scrollTop', { value: 120, writable: true, configurable: true });
+    fireEvent.scroll(scroller);
+
+    // 1) Pin recent-1 while scrolled -> receives 'E' badge when holding Meta and ⌘E quick-pastes recent-1.
+    fireEvent.click(within(row('recent-1')).getByRole('button', { name: 'Pin record' }));
+    await waitFor(() => expect(row('recent-1').classList.contains('pinned')).toBe(true));
+    fireEvent.keyDown(search, { key: 'Meta', code: 'MetaLeft', metaKey: true });
+    expect(row('recent-1').querySelector('.clipboard-quick-paste-hint')?.textContent).toBe('E');
+    expect(row('recent-1').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+E');
+    pressMeta('KeyE');
+    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'recent-1', action: 'paste' });
+    fireEvent.keyUp(search, { key: 'Meta', code: 'MetaLeft', metaKey: false });
+
+    // 2) Unpin pinned-old (date 2026-01-01 < tail 2026-11-30 with hasMore=true) -> removed from current page & ⌘B no longer pastes it.
+    fireEvent.click(within(row('pinned-old')).getByRole('button', { name: 'Unpin record' }));
+    await waitFor(() => expect(document.querySelector('[data-record-id="pinned-old"]')).toBeNull());
+    const usesBeforeB = calls('clipboard_record_use').length;
+    pressMeta('KeyB');
+    expect(calls('clipboard_record_use')).toHaveLength(usesBeforeB);
+
+    // 3) Delete pinned recent-1 -> ⌘E no longer hits the deleted record.
+    fireEvent.click(within(row('recent-1')).getByRole('button', { name: 'Delete clipboard record' }));
+    await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(document.querySelector('[data-record-id="recent-1"]')).toBeNull());
+    const usesBeforeE = calls('clipboard_record_use').length;
+    pressMeta('KeyE');
+    expect(calls('clipboard_record_use')).toHaveLength(usesBeforeE);
+  });
 });

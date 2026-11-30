@@ -345,19 +345,7 @@ pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
             failures.push(shortcut.to_string());
         }
     }
-    {
-        let mut errors = state.shortcut_errors.lock().unwrap();
-        errors.retain(|error| {
-            !previous
-                .iter()
-                .any(|shortcut| shortcut.to_string() == *error)
-        });
-        for failure in failures {
-            if !errors.contains(&failure) {
-                errors.push(failure);
-            }
-        }
-    }
+    *state.shortcut_errors.lock().unwrap() = failures;
     *state.registered_shortcuts.lock().unwrap() = desired;
 }
 
@@ -457,7 +445,7 @@ fn main() {
                             Ok(())
                         };
                         if let Err(code) = result {
-                            state.shortcut_errors.lock().unwrap().push(code);
+                            eprintln!("Nami global shortcut dispatch: {code}");
                         }
                     });
                 })
@@ -750,43 +738,23 @@ fn main() {
                         });
                     } else if id == "translation" {
                         if let Err(code) = selection::show_blank(app) {
-                            app.state::<AppState>()
-                                .shortcut_errors
-                                .lock()
-                                .unwrap()
-                                .push(code);
+                            eprintln!("Nami tray translation: {code}");
                         }
                     } else if id == "selection" {
                         selection::prepare_selected(app);
                         if let Err(code) = selection::show_selected(app, false) {
-                            app.state::<AppState>()
-                                .shortcut_errors
-                                .lock()
-                                .unwrap()
-                                .push(code);
+                            eprintln!("Nami tray selection: {code}");
                         }
                     } else if id == "disk_usage" {
                         if let Err(code) = tray_menu::open_storage_settings(app) {
-                            app.state::<AppState>()
-                                .shortcut_errors
-                                .lock()
-                                .unwrap()
-                                .push(code);
+                            eprintln!("Nami tray disk usage: {code}");
                         }
                     } else if id == "settings" {
                         if let Err(code) = records_runtime::open_settings_window(app) {
-                            app.state::<AppState>()
-                                .shortcut_errors
-                                .lock()
-                                .unwrap()
-                                .push(code);
+                            eprintln!("Nami tray settings: {code}");
                         }
                     } else if let Err(code) = windows::show(app, id) {
-                        app.state::<AppState>()
-                            .shortcut_errors
-                            .lock()
-                            .unwrap()
-                            .push(code);
+                        eprintln!("Nami tray show {id}: {code}");
                     }
                 });
             #[cfg(target_os = "macos")]

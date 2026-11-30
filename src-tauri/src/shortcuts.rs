@@ -144,7 +144,10 @@ impl TranslationShortcuts {
             shortcuts.open_translation = shortcuts.selection.clone();
         }
         for action in TRANSLATION_ACTIONS {
-            if shortcuts.get(action).is_some_and(is_native_close_binding) {
+            if shortcuts.get(action).is_some_and(|binding| {
+                is_native_close_binding(binding)
+                    || (action.is_global() && validate_global_binding(binding).is_err())
+            }) {
                 shortcuts.set(action, None);
             }
         }
@@ -791,11 +794,25 @@ pub fn blocked_pin_paste_letters(
     blocked
 }
 
+fn is_function_key(code: &str) -> bool {
+    code.strip_prefix('F')
+        .and_then(|digits| digits.parse::<u8>().ok())
+        .is_some_and(|number| (1..=24).contains(&number))
+}
+
+fn validate_global_binding(binding: &KeyBinding) -> Result<(), String> {
+    if binding.modifiers.is_empty() && !is_function_key(&binding.code) {
+        return Err("shortcut_global_modifier".into());
+    }
+    Ok(())
+}
+
 pub fn validate_clipboard_binding(
     binding: KeyBinding,
     shortcuts: &TranslationShortcuts,
 ) -> Result<KeyBinding, String> {
     let binding = normalize_binding(binding)?;
+    validate_global_binding(&binding)?;
     validate_window_reservation(&binding)?;
     translation_conflict(shortcuts, None, &binding)?;
     Ok(binding)
@@ -809,6 +826,9 @@ pub fn assign_shortcut(
 ) -> Result<TranslationShortcuts, String> {
     let binding = binding.map(normalize_binding).transpose()?;
     if let Some(binding) = &binding {
+        if action.is_global() {
+            validate_global_binding(binding)?;
+        }
         validate_window_reservation(binding)?;
         if action.is_global() || is_general_window_action(action) {
             validate_quick_paste_reservation(binding)?;
@@ -1722,5 +1742,48 @@ mod tests {
             only_window.translate,
             Some(KeyBinding::new("KeyZ", &["alt"]))
         );
+    }
+
+    #[test]
+    fn global_shortcuts_reject_bare_escape_and_non_function_keys() {
+        let shortcuts = TranslationShortcuts::defaults("meta");
+        for code in ["Escape", "KeyA", "Space", "Enter", "Backspace"] {
+            let bare = KeyBinding::new(code, &[]);
+            assert_eq!(
+                validate_clipboard_binding(bare.clone(), &shortcuts),
+                Err("shortcut_global_modifier".into())
+            );
+            for action in [ShortcutAction::OpenTranslation, ShortcutAction::Selection] {
+                assert_eq!(
+                    assign_shortcut(&shortcuts, action, Some(bare.clone()), None),
+                    Err("shortcut_global_modifier".into())
+                );
+            }
+        }
+        assert!(validate_clipboard_binding(KeyBinding::new("F6", &[]), &shortcuts).is_ok());
+        assert!(assign_shortcut(
+            &shortcuts,
+            ShortcutAction::Selection,
+            Some(KeyBinding::new("F8", &[])),
+            None
+        )
+        .is_ok());
+        assert!(validate_clipboard_binding(KeyBinding::new("KeyL", &["alt"]), &shortcuts).is_ok());
+
+        let legacy_json = serde_json::json!({
+            "selection": { "code": "Escape", "modifiers": [] },
+            "openTranslation": { "code": "KeyA", "modifiers": [] },
+            "translate": { "code": "Enter", "modifiers": ["meta"] },
+            "copyPrimary": { "code": "Digit1", "modifiers": ["meta"] },
+            "copySecondary": { "code": "Digit2", "modifiers": ["meta"] },
+            "pin": { "code": "KeyP", "modifiers": ["meta"] }
+        })
+        .to_string();
+        let loaded = TranslationShortcuts::from_store(
+            |key| (key == "translation_shortcuts").then(|| legacy_json.clone()),
+            "meta",
+        );
+        assert_eq!(loaded.selection, None);
+        assert_eq!(loaded.open_translation, None);
     }
 }

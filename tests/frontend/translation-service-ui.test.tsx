@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+// @ts-expect-error Vitest runs in Node; the app's TypeScript configuration includes browser types only.
+import { readFileSync } from 'node:fs';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -121,7 +123,10 @@ describe('live translation bridge', () => {
     await user.click(screen.getByRole('option', { name: 'None' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
     expect(calls('translation_run')[1][1]?.targets).toEqual(['en']);
-    await user.click(screen.getByRole('button', { name: 'Secondary language: None' }));
+    const secondaryOffButton = screen.getByRole('button', { name: 'Secondary language: None' });
+    expect(secondaryOffButton.closest('.secondary-off')).toBeTruthy();
+    expect(readFileSync('src/styles.css', 'utf8')).not.toMatch(/\.secondary-off\s*\{\s*display:\s*none\s*;?\s*\}/);
+    await user.click(secondaryOffButton);
     await user.click(screen.getByRole('option', { name: 'French' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
     expect(calls('translation_run')[2][1]?.targets).toEqual(['en', 'fr']);

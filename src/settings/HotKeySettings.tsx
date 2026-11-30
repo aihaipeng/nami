@@ -126,8 +126,8 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
     : recording?.action === 'global' ? canRecordClipboard : canManageClipboard;
 
   function commitRecording(binding: KeyBinding | null) {
-    if (recording?.domain === 'translation') void saveTranslation(recording.action, { binding });
-    else if (recording?.domain === 'clipboard') void saveClipboard(recording.action, { binding });
+    if (recording?.domain === 'translation') return saveTranslation(recording.action, { binding });
+    if (recording?.domain === 'clipboard') return saveClipboard(recording.action, { binding });
   }
 
   return <div className="settings-sections hotkey-settings">
