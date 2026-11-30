@@ -848,6 +848,7 @@ pub fn sync_settings_title(app: &AppHandle) {
                     let _: () = objc2::msg_send![divider, setAccessibilityLabel: &*label];
                 }
             }
+            native_controls::sync_accessibility_label(app, &stage);
         }
     }
 }

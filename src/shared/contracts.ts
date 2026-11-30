@@ -50,6 +50,7 @@ export interface WindowState {
   clipboardDetailTranslate?: boolean;
   recordsSession?: number;
   recordsFocus?: number;
+  standaloneFocus?: number;
   standaloneTranslationVisible: boolean;
   clipboardVisible: boolean;
   clipboardDetailVisible: boolean;

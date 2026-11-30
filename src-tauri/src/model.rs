@@ -220,6 +220,7 @@ pub struct WindowState {
     pub records_editor_open: bool,
     pub records_session: u64,
     pub records_focus: u64,
+    pub standalone_focus: u64,
     #[serde(skip)]
     pub records_open: bool,
     pub standalone_translation_visible: bool,
@@ -257,6 +258,7 @@ impl Default for WindowState {
             records_editor_open: false,
             records_session: 0,
             records_focus: 0,
+            standalone_focus: 0,
             records_open: false,
             standalone_translation_visible: false,
             clipboard_visible: false,
@@ -323,6 +325,7 @@ impl WindowState {
         self.set_clipboard_detail_visible(false);
         self.select_clipboard_detail(None);
         self.standalone_translation_visible = true;
+        self.standalone_focus += 1;
     }
 
     pub fn show_clipboard(&mut self) {
@@ -956,5 +959,16 @@ mod tests {
         assert_eq!(AppearanceMode::System.as_str(), "system");
         assert_eq!(AppearanceMode::Light.as_str(), "light");
         assert_eq!(AppearanceMode::Dark.as_str(), "dark");
+    }
+
+    #[test]
+    fn summon_standalone_translation_increments_focus_counter_even_when_visible() {
+        let mut state = WindowState::default();
+        assert_eq!(state.standalone_focus, 0);
+        state.summon_standalone_translation();
+        assert!(state.standalone_translation_visible);
+        assert_eq!(state.standalone_focus, 1);
+        state.summon_standalone_translation();
+        assert_eq!(state.standalone_focus, 2);
     }
 }
