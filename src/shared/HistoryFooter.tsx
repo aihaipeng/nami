@@ -222,9 +222,9 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
   </div>;
 }
 
-export function HistoryFooter({ t, snapshot, command, native, active, search, total, clipboard = false, favoritesOnly = false, onFavorites, kind = null, onKindChange, shortcutsHint }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
+export function HistoryFooter({ t, snapshot, command, native, active, search, total, clipboard = false, favoritesOnly = false, onFavorites, kind = null, shortcutsHint, onShortcutsOpen }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
   active: boolean; search: RefObject<HTMLInputElement | null>; total: number; clipboard?: boolean; favoritesOnly?: boolean; onFavorites?: () => void;
-  kind?: ClipboardKind | null; onKindChange?: (kind: ClipboardKind | null) => void; shortcutsHint?: string;
+  kind?: ClipboardKind | null; shortcutsHint?: string; onShortcutsOpen?: () => void;
 }) {
   const [panelState, setPanelState] = useState<'closed' | 'open' | 'closing'>('closed');
   const panelStateRef = useRef(panelState);
@@ -250,6 +250,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     outsideSwallower.current?.swallow();
   }
   function openPopover() {
+    onShortcutsOpen?.();
     clearOutsideSwallow();
     window.clearTimeout(closeTimer.current);
     closeTimer.current = undefined;
@@ -274,9 +275,11 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   }
   useEffect(() => () => { window.clearTimeout(closeTimer.current); clearOutsideSwallow(); }, []);
   useEffect(() => {
-    if (!active && panelStateRef.current !== 'closed') {
-      previousFocus.current = null;
-      closePopover(true);
+    if (!active) {
+      if (panelStateRef.current !== 'closed') {
+        previousFocus.current = null;
+        closePopover(true);
+      }
     }
   }, [active]);
   function restorePreviousFocus() {
@@ -294,7 +297,21 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     if (!active) { filterAnnounce.current = false; setAnnouncement(''); return; }
     if (previous && (previous.favoritesOnly !== favoritesOnly || previous.kind !== kind)) filterAnnounce.current = true;
     if (!filterAnnounce.current) return;
-    const filterName = favoritesOnly ? t('clipboardCleanupFavorites') : kind === 'text' ? t('text') : kind === 'image' ? t('clipboardImages') : kind === 'files' ? t('clipboardFiles') : t('clipboardAllRecords');
+    const filterName = favoritesOnly
+      ? t('clipboardCleanupFavorites')
+      : kind === 'text'
+        ? t('text')
+        : kind === 'image'
+          ? t('clipboardImages')
+          : kind === 'files'
+            ? t('clipboardFiles')
+            : kind === 'link'
+              ? t('clipboardLinks')
+              : kind === 'email'
+                ? t('clipboardEmails')
+                : kind === 'color'
+                  ? t('clipboardColors')
+                  : t('clipboardAllRecords');
     setAnnouncement(`${filterName}, ${recordCountText}`);
   }, [active, favoritesOnly, kind, recordCountText, t]);
   useEffect(() => {
@@ -360,6 +377,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     if (shortcut.action === 'pin') void command('window_pin', { region: 'clipboard', pinned: !state.clipboardPinned });
     else if (shortcut.action === 'focusSearch') {
       previousFocus.current = null;
+      onShortcutsOpen?.();
       closePopover(true);
       search.current?.focus({ preventScroll: true });
       search.current?.select();
@@ -405,13 +423,11 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   }}>
     <span className="history-record-count">{recordCountText}</span>
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
-    <div className="history-filters" role="group" aria-label={t('filterRecordsAria')}>
-      {onKindChange && <button type="button" className="icon-button history-all" aria-label={t('allClipboardRecordsAria')} data-tooltip={t('clipboardFilterAll')} aria-pressed={!favoritesOnly && kind === null} onClick={() => { if (favoritesOnly || kind !== null) onKindChange(null); }}><HistoryIcon name="list.bullet" /></button>}
-      {onFavorites && <button type="button" className={`icon-button history-favorites${favoritesOnly ? ' record-favorite' : ''}`} aria-label={t(clipboard ? 'favoriteClipboardRecordsAria' : 'favoriteHistoryAria')} data-tooltip={t('clipboardCleanupFavorites')} aria-pressed={favoritesOnly} onClick={onFavorites}><HistoryIcon name="star" /></button>}
-      {onKindChange && <span className="history-kinds">{(['text', 'image', 'files'] as const).map((value) => <button key={value} type="button" className="icon-button history-kind" aria-label={t(value === 'text' ? 'textClipboardRecordsAria' : value === 'image' ? 'imageClipboardRecordsAria' : 'fileClipboardRecordsAria')} data-tooltip={t(value === 'text' ? 'text' : value === 'image' ? 'clipboardImages' : 'clipboardFiles')} aria-pressed={kind === value} onClick={() => onKindChange(kind === value ? null : value)}><HistoryIcon name={value} /></button>)}</span>}
-    </div>
-    <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={open ? undefined : t('hotKey')} aria-expanded={open} aria-keyshortcuts={shortcutsHint ? `Meta+${shortcutsHint}` : undefined} onClick={() => { previousFocus.current = null; if (open) closePopover(); else openPopover(); }}>{shortcutsHint ? <span className="history-command-hint" aria-hidden="true">{shortcutsHint}</span> : <HistoryIcon name="keyboard" />}</button>
-    <ActionTooltipHost />
+    {!clipboard && onFavorites && <div className="history-filters" role="group" aria-label={t('filterRecordsAria')}>
+      <button type="button" className={`icon-button history-favorites${favoritesOnly ? ' record-favorite' : ''}`} aria-label={t('favoriteHistoryAria')} data-tooltip={t('clipboardCleanupFavorites')} aria-pressed={favoritesOnly} onClick={onFavorites}><HistoryIcon name="star" /></button>
+    </div>}
+    <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={clipboard || open ? undefined : t('hotKey')} aria-expanded={open} aria-keyshortcuts={shortcutsHint ? `Meta+${shortcutsHint}` : undefined} onClick={() => { previousFocus.current = null; if (open) closePopover(); else openPopover(); }}>{shortcutsHint ? <span className="history-command-hint" aria-hidden="true">{shortcutsHint}</span> : <HistoryIcon name="keyboard" />}</button>
+    {!clipboard && <ActionTooltipHost />}
     {mounted && <ShortcutsPopover
       panelRef={popover}
       label={t('hotKey')}

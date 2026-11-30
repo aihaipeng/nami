@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { clearNotePreviewCache } from './ClipboardNotePreview';
+import { recognizeClipboardText } from './contentRecognition';
+
+export type ClipboardTextSubtype = 'link' | 'email' | 'color';
+export type ClipboardFilterKind = 'text' | 'image' | 'files' | 'link' | 'email' | 'color';
 
 export interface ClipboardRecord {
   title?: string;
@@ -11,6 +15,7 @@ export interface ClipboardRecord {
   hasRichText?: boolean;
   id: string;
   kind: 'text' | 'image' | 'files';
+  textSubtype?: ClipboardTextSubtype;
   text: string;
   date: string;
   isFavorite: boolean;
@@ -19,9 +24,22 @@ export interface ClipboardRecord {
   sourceApp?: { name: string; iconDataUrl?: string | null } | null;
   imagePath?: string | null;
 }
-export type ClipboardKind = ClipboardRecord['kind'];
+export type ClipboardKind = ClipboardFilterKind;
+export function recordFilterKind(record: Pick<ClipboardRecord, 'kind' | 'textSubtype'>): ClipboardFilterKind {
+  return record.kind === 'text' && record.textSubtype ? record.textSubtype : record.kind;
+}
+export function classifyRecordTextSubtype(text: string): ClipboardTextSubtype | undefined {
+  const matchKind = recognizeClipboardText(text).match.kind;
+  return matchKind === 'link' || matchKind === 'email' || matchKind === 'color' ? matchKind : undefined;
+}
 const cacheKey = (kind: ClipboardKind | null, favorites: boolean) => `${kind ?? 'all'}:${favorites}`;
-const matchesCache = (record: ClipboardRecord, key: string) => key === cacheKey(record.kind, false) || (record.isFavorite && key === cacheKey(record.kind, true)) || key === cacheKey(null, false) || (record.isFavorite && key === cacheKey(null, true));
+const matchesCache = (record: ClipboardRecord, key: string) => {
+  const filterKind = recordFilterKind(record);
+  return key === cacheKey(filterKind, false)
+    || (record.isFavorite && key === cacheKey(filterKind, true))
+    || key === cacheKey(null, false)
+    || (record.isFavorite && key === cacheKey(null, true));
+};
 export interface ClipboardCursor { pinned: boolean; createdAt: number; sequence: number }
 export interface ClipboardPage { records: ClipboardRecord[]; pinPasteKeys?: { id: string; key: string }[]; cursor: ClipboardCursor | null; hasMore: boolean; totalRecords: number }
 interface ClipboardWirePage extends Omit<ClipboardPage, 'records'> {
@@ -337,7 +355,7 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
       const sourcePage = !query && defaultPage.current?.revision === defaultRevision.current
         ? defaultPage.current.page
         : latest.current;
-      const filtered = sourcePage.records.filter((record) => (!favoritesOnly || record.isFavorite) && (!kind || record.kind === kind));
+      const filtered = sourcePage.records.filter((record) => (!favoritesOnly || record.isFavorite) && (!kind || recordFilterKind(record) === kind));
       const preview = { ...latest.current, records: filtered, totalRecords: sourcePage.hasMore ? latest.current.totalRecords : filtered.length, cursor: null, hasMore: false };
       latest.current = preview;
       setPage(preview);
@@ -501,7 +519,13 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     if (!active.current || !previous) return;
     const needle = filters.current.query.trim().toLowerCase();
     const matches = previous.imageTextMatch || detail.text.toLowerCase().includes(needle) || detail.title.toLowerCase().includes(needle);
-    const updated = { ...previous, title: detail.title, text: [...detail.text].slice(0, 256).join('') };
+    const nextSubtype = previous.kind === 'text' ? classifyRecordTextSubtype(detail.text) : undefined;
+    const updated: ClipboardRecord = {
+      ...previous,
+      title: detail.title,
+      text: [...detail.text].slice(0, 256).join(''),
+      ...(nextSubtype ? { textSubtype: nextSubtype } : { textSubtype: undefined }),
+    };
     if (defaultPage.current) defaultPage.current.page = { ...defaultPage.current.page, records: defaultPage.current.page.records.map((record) => record.id === recordId ? updated : record) };
     if (filters.current.searchKey) {
       pages.current.clear(); invalidPages.current.clear();
@@ -511,13 +535,24 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     }
     const patch = (cached: ClipboardPage, key: string): ClipboardPage => {
       const before = matchesCache(previous, key);
-      const after = before && matches;
+      const after = matchesCache(updated, key) && matches;
       const records = cached.records.flatMap((record) => record.id !== recordId ? [record] : after ? [updated] : []);
       const totalRecords = cached.totalRecords + Number(after) - Number(before);
       return { ...cached, records, totalRecords, hasMore: cached.hasMore && records.length < totalRecords };
     };
-    for (const [key, cached] of pages.current) pages.current.set(key, patch(cached, key));
-    latest.current = pages.current.get(cacheKey(filters.current.kind, filters.current.favoritesOnly)) ?? patch(latest.current, cacheKey(filters.current.kind, filters.current.favoritesOnly));
+    for (const [key, cached] of [...pages.current.entries()]) {
+      const before = matchesCache(previous, key);
+      const after = matchesCache(updated, key) && matches;
+      if (!before && after) {
+        // Reclassified record now belongs to a cached category whose exact sort slot is owned by SQLite.
+        pages.current.delete(key);
+        invalidPages.current.delete(key);
+        continue;
+      }
+      pages.current.set(key, patch(cached, key));
+    }
+    const currentKey = cacheKey(filters.current.kind, filters.current.favoritesOnly);
+    latest.current = pages.current.get(currentKey) ?? patch(latest.current, currentKey);
     setPage(latest.current);
   }
 

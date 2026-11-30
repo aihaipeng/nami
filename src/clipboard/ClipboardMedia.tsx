@@ -337,7 +337,124 @@ export function isSingleImage(entries: FileEntry[]) {
   return entries.length === 1 && entries[0].exists && !entries[0].isDir && entries[0].isImage;
 }
 
-function FilesPreview({ record, native, active, maxDisplayHeight = DEFAULT_CLIPBOARD_IMAGE_HEIGHT, t = fallbackTranslate }: MediaProps) {
+export function abbreviateHomePath(rawPath: string): string {
+  const macMatch = /^\/Users\/[^/]+(\/.*)?$/.exec(rawPath);
+  if (macMatch) return macMatch[1] ? `~${macMatch[1]}` : '~';
+  const linuxMatch = /^\/home\/[^/]+(\/.*)?$/.exec(rawPath);
+  if (linuxMatch) return linuxMatch[1] ? `~${linuxMatch[1]}` : '~';
+  const winMatch = /^[A-Za-z]:\\Users\\[^\\]+(\\.*)?$/.exec(rawPath);
+  if (winMatch) return winMatch[1] ? `~${winMatch[1]}` : '~';
+  return rawPath;
+}
+
+export function splitMiddleEllipsisPath(rawPath: string): { dir: string; tail: string } {
+  const display = abbreviateHomePath(rawPath);
+  const lastSlash = Math.max(display.lastIndexOf('/'), display.lastIndexOf('\\'));
+  if (lastSlash <= 0) return { dir: '', tail: display };
+  return {
+    dir: display.slice(0, lastSlash),
+    tail: display.slice(lastSlash),
+  };
+}
+
+function SingleImageFileThumb({
+  recordId,
+  native,
+  active,
+  visible,
+  fallback,
+}: {
+  recordId: string;
+  native: boolean;
+  active: boolean;
+  visible: boolean;
+  fallback: ReactNode;
+}) {
+  const [mediaActive, setMediaActive] = useState(active);
+  const mediaActiveRef = useRef(mediaActive);
+  mediaActiveRef.current = mediaActive;
+  useEffect(() => {
+    if (active) {
+      setMediaActive(true);
+      return;
+    }
+    if (!mediaActive) return;
+    const timer = window.setTimeout(() => setMediaActive(false), IMAGE_HIBERNATE_MS);
+    return () => window.clearTimeout(timer);
+  }, [active, mediaActive]);
+
+  const cacheKey = `${recordId}:file-thumb`;
+  const [src, setSrc] = useState<string | null>(() => (native && active ? warmImageUrls.get(cacheKey) ?? null : null));
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setSrc(native && mediaActiveRef.current ? warmImageUrls.get(cacheKey) ?? null : null);
+    setFailed(false);
+  }, [recordId, cacheKey, native]);
+
+  useEffect(() => {
+    if (!mediaActive) {
+      warmImageUrls.delete(cacheKey);
+      setSrc(null);
+      setFailed(false);
+    }
+  }, [mediaActive, cacheKey]);
+
+  useEffect(() => {
+    if (!native || !mediaActive || !visible) return;
+    const next = mediaImageUrl(recordId, 128, 64);
+    setFailed(false);
+    setSrc((current) => (current === next ? current : next));
+  }, [native, mediaActive, visible, recordId]);
+
+  if (!native || failed) return <>{fallback}</>;
+  if (!src) return <span className="clipboard-row-icon clipboard-row-icon-loading" aria-hidden="true" />;
+  return <span className="clipboard-file-thumb" aria-hidden="true">
+    <img
+      src={src}
+      alt=""
+      decoding="async"
+      draggable={false}
+      onLoad={() => { putBounded(warmImageUrls, cacheKey, src); }}
+      onError={() => { warmImageUrls.delete(cacheKey); setSrc(null); setFailed(true); }}
+    />
+  </span>;
+}
+
+function SingleImageFileRow({
+  recordId,
+  entry,
+  icons,
+  native,
+  active,
+  visible,
+}: {
+  recordId: string;
+  entry: FileEntry;
+  icons: FilesPreviewIcon[];
+  native: boolean;
+  active: boolean;
+  visible: boolean;
+}) {
+  const { dir, tail } = splitMiddleEllipsisPath(entry.path);
+  return <span className="clipboard-files" data-file-kind="image-file">
+    <span className="clipboard-file" title={entry.path} data-missing={!entry.exists}>
+      <SingleImageFileThumb
+        recordId={recordId}
+        native={native}
+        active={active}
+        visible={visible}
+        fallback={<FilesIconStack kind="file" icons={icons} />}
+      />
+      <span className="clipboard-file-name clipboard-file-path-line">
+        {dir && <span className="clipboard-file-path-dir">{dir}</span>}
+        <span className="clipboard-file-path-tail" data-has-dir={dir ? 'true' : undefined}>{tail}</span>
+      </span>
+    </span>
+  </span>;
+}
+
+function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaProps) {
   const { element, visible } = useVisible(native && active);
   const cacheKey = `${record.id}:${record.text}`;
   const [preview, setPreview] = useState<FilesPreviewPayload | null>(() => (native ? filesPreviewCache.get(cacheKey) ?? null : null));
@@ -347,8 +464,8 @@ function FilesPreview({ record, native, active, maxDisplayHeight = DEFAULT_CLIPB
     if (!active) {
       staleAfterInactive.current = true;
       setFailed(false);
-      // Keep mounted entries (and child <ImagePreview>) warm across brief inactivity so the
-      // 20s image hibernation window can work; reclaim file metadata once hibernated.
+      // Keep mounted entries warm across brief inactivity so the 20s hibernation window works;
+      // reclaim file metadata once hibernated.
       const timer = window.setTimeout(() => {
         filesPreviewCache.delete(cacheKey);
         setPreview(null);
@@ -381,8 +498,20 @@ function FilesPreview({ record, native, active, maxDisplayHeight = DEFAULT_CLIPB
     });
     return () => { disposed = true; };
   }, [native, visible, active, record.id, cacheKey]);
-  const files = preview && <FileList entries={preview.entries} totalCount={preview.totalCount} hasFiles={preview.hasFiles} hasFolders={preview.hasFolders} stackIcons={preview.stackIcons} />;
-  return <span ref={element} className="clipboard-media">{failed ? <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><File /></span> : !preview ? <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span> : preview.totalCount === 1 && isSingleImage(preview.entries) ? <ImagePreview recordId={record.id} native={native} active={active} maxDisplayHeight={maxDisplayHeight} fallback={files} t={t} /> : files}</span>;
+  const singleImageEntry = preview && preview.totalCount === 1 && isSingleImage(preview.entries) ? preview.entries[0] : null;
+  const content = !preview
+    ? <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span>
+    : singleImageEntry
+      ? <SingleImageFileRow
+        recordId={record.id}
+        entry={singleImageEntry}
+        icons={resolveStackIcons(preview)}
+        native={native}
+        active={active}
+        visible={visible}
+      />
+      : <FileList entries={preview.entries} totalCount={preview.totalCount} hasFiles={preview.hasFiles} hasFolders={preview.hasFolders} stackIcons={preview.stackIcons} />;
+  return <span ref={element} className="clipboard-media">{failed ? <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><File /></span> : content}</span>;
 }
 
 export function ClipboardMedia(props: MediaProps) {

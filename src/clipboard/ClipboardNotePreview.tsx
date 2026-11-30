@@ -1,10 +1,12 @@
 // Adapted from EcoPaste NoteContentSwitcher; retains Nami's lazy content loading. See licenses/EcoPaste.txt.
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import type { Translate } from '../shared/i18n';
-import { ClipboardTextPreview } from './ClipboardTextPreview';
+import { ClipboardRowTypeIcon, ClipboardTextPreview, collapseSingleLine } from './ClipboardTextPreview';
+import { recognizeClipboardText } from './contentRecognition';
+import type { FaviconProvider } from './linkPreview';
 import type { ClipboardRecord } from './useClipboard';
 
 const MAX_NOTE_PREVIEW_CACHE = 128;
@@ -58,7 +60,29 @@ export function clearNotePreviewCache() {
   notifyNotePreviewCache();
 }
 
-export function ClipboardNotePreview({ record, revealed, native, media, t }: { record: ClipboardRecord; revealed: boolean; native: boolean; media?: ReactNode; t?: Translate }) {
+export function ClipboardNotePreview({
+  record,
+  revealed,
+  native,
+  active = true,
+  linkPreviewEnabled = true,
+  faviconProvider = 'direct',
+  media,
+  t,
+}: {
+  record: ClipboardRecord;
+  revealed: boolean;
+  native: boolean;
+  active?: boolean;
+  linkPreviewEnabled?: boolean;
+  faviconProvider?: FaviconProvider;
+  media?: ReactNode;
+  t?: Translate;
+}) {
+  const recognizedSummary = useMemo(
+    () => (record.kind === 'text' ? recognizeClipboardText(record.text) : null),
+    [record.kind, record.text],
+  );
   const cacheVersion = useSyncExternalStore(subscribeNotePreviewCache, getNotePreviewVersion, getNotePreviewVersion);
   const cacheKey = `${record.id}:${record.date}:${record.text}`;
   const stateKey = `${cacheVersion}:${cacheKey}`;
@@ -105,7 +129,20 @@ export function ClipboardNotePreview({ record, revealed, native, media, t }: { r
   }, [record.id, record.kind, cacheKey, stateKey, revealed, native]);
   const text = resolvedText ?? '';
   return <motion.span className="clipboard-record-body" data-expanded={expanded} initial={false} animate={{ height }} transition={transition}>
-    <motion.span ref={title} className="clipboard-record-title" aria-hidden={expanded} initial={false} animate={{ opacity: expanded ? 0 : 1 }} transition={transition}>{record.title}</motion.span>
+    <motion.span ref={title} className="clipboard-record-title" aria-hidden={expanded} initial={false} animate={{ opacity: expanded ? 0 : 1 }} transition={transition}>
+      <span className="clipboard-row-entry">
+        <ClipboardRowTypeIcon
+          kind={record.kind}
+          match={recognizedSummary?.match}
+          textSubtype={record.textSubtype}
+          native={native}
+          active={active}
+          linkPreviewEnabled={linkPreviewEnabled}
+          faviconProvider={faviconProvider}
+        />
+        <span className="clipboard-row-entry-text">{collapseSingleLine(record.title ?? '')}</span>
+      </span>
+    </motion.span>
     <ActivityBeam label={t ? t('working') : 'Working'} active={revealed && !ready} />
     <motion.span ref={content} className="clipboard-record-content" aria-hidden={!expanded} initial={false} animate={{ opacity: expanded ? 1 : 0 }} transition={transition}><span className="clipboard-record-original">
       {failedKey === stateKey ? <span role="alert">{t ? t('clipboardNoteLoadError') : 'Could not load content. Hover again to retry.'}</span> : record.kind !== 'text' ? media : <ClipboardTextPreview text={text} className="history-preview history-text-preview" />}

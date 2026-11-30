@@ -2,6 +2,46 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, 
 import { createPortal } from 'react-dom';
 
 let pendingOutsideFocusFrame = 0;
+let activeOutsideSwallowCleanup: (() => void) | undefined;
+
+function clearOutsideSwallow() {
+  activeOutsideSwallowCleanup?.();
+  activeOutsideSwallowCleanup = undefined;
+}
+
+function swallowOutsideGesture() {
+  clearOutsideSwallow();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => {
+    window.clearTimeout(timer);
+    document.removeEventListener('mousedown', stop, true);
+    document.removeEventListener('click', stop, true);
+    document.removeEventListener('auxclick', stop, true);
+    document.removeEventListener('contextmenu', stop, true);
+    document.removeEventListener('pointerup', onPointerUp, true);
+    document.removeEventListener('pointercancel', onPointerUp, true);
+    document.removeEventListener('pointerdown', clear, true);
+    if (activeOutsideSwallowCleanup === clear) activeOutsideSwallowCleanup = undefined;
+  };
+  const stop = (ev: Event) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.type === 'click' || ev.type === 'auxclick' || ev.type === 'contextmenu') clear();
+  };
+  const onPointerUp = () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(clear, 0);
+  };
+  document.addEventListener('mousedown', stop, true);
+  document.addEventListener('click', stop, true);
+  document.addEventListener('auxclick', stop, true);
+  document.addEventListener('contextmenu', stop, true);
+  document.addEventListener('pointerup', onPointerUp, true);
+  document.addEventListener('pointercancel', onPointerUp, true);
+  document.addEventListener('pointerdown', clear, true);
+  timer = window.setTimeout(clear, 400);
+  activeOutsideSwallowCleanup = clear;
+}
 
 export function restorePanelFocus(trigger: HTMLElement | null) {
   if (trigger?.isConnected && !trigger.closest('[inert], [hidden]')
@@ -21,9 +61,9 @@ export function panelHorizontalPosition(anchorLeft: number, width: number, visib
   return { left: Math.max(visibleLeft + 8, Math.min(anchorLeft, visibleLeft + visibleWidth - maxWidth - 8)), maxWidth };
 }
 
-export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label, role, width, side, children, className = '', dismissOnSettingsScroll = false }: {
+export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label, role, width, side, align = 'start', swallowOutside = false, children, className = '', dismissOnSettingsScroll = false }: {
   anchor: RefObject<HTMLElement | null>; returnFocus?: RefObject<HTMLElement | null>; onClose: () => void; id?: string; label?: string;
-  role: 'dialog' | 'menu' | 'tooltip'; width: number; side: 'top' | 'bottom'; children: ReactNode; className?: string; dismissOnSettingsScroll?: boolean;
+  role: 'dialog' | 'menu' | 'tooltip'; width: number; side: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; swallowOutside?: boolean; children: ReactNode; className?: string; dismissOnSettingsScroll?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -54,8 +94,14 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
       const effectiveHeight = maxHeight !== undefined ? Math.min(height, maxHeight) : height;
       const desired = resolvedSide === 'top' ? rect.top - effectiveHeight - 6 : rect.bottom + 6;
       const measuredWidth = role === 'tooltip' && boxWidth > 0 ? Math.min(width, Math.ceil(boxWidth)) : width;
-      const horizontal = panelHorizontalPosition(rect.left, measuredWidth, visibleLeft, visibleWidth);
-      const originX = Math.max(0, Math.min(measuredWidth, rect.left - horizontal.left));
+      const desiredLeft = align === 'center'
+        ? rect.left + rect.width / 2 - measuredWidth / 2
+        : align === 'end'
+          ? rect.right - measuredWidth
+          : rect.left;
+      const horizontal = panelHorizontalPosition(desiredLeft, measuredWidth, visibleLeft, visibleWidth);
+      const anchorPoint = align === 'start' ? rect.left : rect.left + rect.width / 2;
+      const originX = Math.max(0, Math.min(measuredWidth, anchorPoint - horizontal.left));
       const next = {
         left: horizontal.left,
         maxWidth: Math.min(width, visibleWidth - 16),
@@ -79,12 +125,18 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
     observer.observe(element);
     place();
     if (role !== 'tooltip') {
+      clearOutsideSwallow();
       cancelAnimationFrame(pendingOutsideFocusFrame);
       pendingOutsideFocusFrame = 0;
       (element.querySelector<HTMLElement>('input') ?? element.querySelector<HTMLElement>('[data-active=true]') ?? element.querySelector<HTMLElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
     }
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !element.contains(event.target) && !trigger.contains(event.target)) {
+        if (swallowOutside) {
+          event.preventDefault();
+          event.stopPropagation();
+          swallowOutsideGesture();
+        }
         const target = returnFocus.current;
         close.current();
         if (role !== 'tooltip') {
@@ -108,7 +160,12 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
         else restoreFocus();
       }
     };
+    const openSize = { width: innerWidth, height: innerHeight };
     const dismiss = () => close.current();
+    const dismissOnResize = () => {
+      if (innerWidth === openSize.width && innerHeight === openSize.height) return;
+      close.current();
+    };
     const settingsScroll = dismissOnSettingsScroll ? trigger.closest('.settings-content') : null;
     const dismissForScroll = () => {
       const ownedFocus = element.contains(document.activeElement);
@@ -119,7 +176,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
     document.addEventListener('pointerdown', outside, true);
     window.addEventListener('keydown', onEscape, true);
     window.addEventListener('blur', dismiss);
-    window.addEventListener('resize', dismiss);
+    window.addEventListener('resize', dismissOnResize);
     window.addEventListener('nami:window-moved', dismiss);
     return () => {
       observer.disconnect();
@@ -127,10 +184,10 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
       document.removeEventListener('pointerdown', outside, true);
       window.removeEventListener('keydown', onEscape, true);
       window.removeEventListener('blur', dismiss);
-      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('resize', dismissOnResize);
       window.removeEventListener('nami:window-moved', dismiss);
     };
-  }, [anchor, side, width, role, dismissOnSettingsScroll]);
+  }, [anchor, side, align, swallowOutside, width, role, dismissOnSettingsScroll]);
 
   function restoreFocus() {
     close.current();

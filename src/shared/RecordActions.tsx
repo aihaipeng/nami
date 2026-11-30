@@ -9,14 +9,14 @@ import { useActionDone } from './useActionDone';
 type ActionOutcome = boolean | void | Promise<boolean | void>;
 const DETAIL_ACTION_EASE = [0.22, 1, 0.36, 1] as const;
 
-export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onCopy, onPaste, onSpeak, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, tooltipSide, recordId }: Pick<ViewProps, 't' | 'native'> & {
+export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onCopy, onPaste, onSpeak, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
   favorite: boolean; pinned: boolean; deleteLabel: string;
-  onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; tooltip?: string; onClick: () => ActionOutcome };
+  onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; onClick: () => ActionOutcome };
   onCopy?: () => ActionOutcome;
   onPaste?: () => ActionOutcome;
-  onSpeak?: { speaking: boolean; label: string; tooltip?: string; disabled?: boolean; onClick: () => void };
+  onSpeak?: { speaking: boolean; label: string; disabled?: boolean; onClick: () => void };
   onUpdate: (action: 'favorite' | 'pin' | 'delete') => ActionOutcome;
-  onTranslate?: () => ActionOutcome; translateActive?: boolean; onNote?: () => void; busy?: boolean; deleteBusy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; detailMode?: boolean; tabIndex?: number; tooltipSide?: 'top' | 'bottom'; recordId?: string;
+  onTranslate?: () => ActionOutcome; translateActive?: boolean; onNote?: () => void; busy?: boolean; deleteBusy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; detailMode?: boolean; tabIndex?: number; recordId?: string;
 }) {
   const { doneKey, run, clear } = useActionDone(recordId);
   const wasTranslateActive = useRef(translateActive);
@@ -31,7 +31,6 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     id: 'translate',
     key: detailMode && translateActive ? 'translate-back' : 'translate',
     label: detailMode && translateActive ? t('back') : t('translateActionAria'),
-    tooltip: detailMode && translateActive ? t('back') : t('translation'),
     description: detailMode && translateActive ? undefined : t('clipboardTranslatePrivacy'),
     ...(detailMode && translateActive ? { customIcon: <Undo2 aria-hidden="true" /> } : { icon: 'languages' as const }),
     disabled: busy,
@@ -44,7 +43,6 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     ...(onOpenTarget ? [{
       id: 'openTarget',
       label: onOpenTarget.label,
-      tooltip: onOpenTarget.tooltip ?? onOpenTarget.label,
       customIcon: onOpenTarget.kind === 'file'
         ? <FolderOpen aria-hidden="true" />
         : onOpenTarget.kind === 'email'
@@ -52,12 +50,11 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
           : <ExternalLink aria-hidden="true" />,
       onClick: () => { void run('openTarget', onOpenTarget.onClick); },
     }] : []),
-    ...(onCopy ? [{ id: 'copy', label: t('copy'), tooltip: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true }); } }] : []),
-    ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), tooltip: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true }); } }] : []),
+    ...(onCopy ? [{ id: 'copy', label: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true }); } }] : []),
+    ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true }); } }] : []),
     ...(onSpeak ? [{
       id: 'speak',
       label: onSpeak.speaking ? t('stopSpeaking') : onSpeak.label,
-      tooltip: onSpeak.speaking ? t('stopSpeaking') : (onSpeak.tooltip ?? onSpeak.label),
       customIcon: onSpeak.speaking ? <Square className="speech-stop-icon" aria-hidden="true" /> : <Volume2 aria-hidden="true" />,
       pressed: onSpeak.speaking,
       disabled: onSpeak.disabled,
@@ -67,10 +64,10 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
   ];
   const trailingActions = [
     ...(!detailMode ? translateAction : []),
-    ...(onNote ? [{ id: 'note', label: t('noteActionAria'), tooltip: t('recordNote'), icon: 'note' as const, onClick: onNote }] : []),
-    { id: 'favorite', label: favorite ? t('unfavorite') : t('favorite'), tooltip: favorite ? t('unfavorite') : t('favorite'), icon: 'star' as const, pressed: favorite, onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite }); } },
-    { id: 'pin', label: pinned ? t('unpinRecord') : t('pinRecord'), tooltip: pinned ? t('unpinRecord') : t('pinRecord'), icon: pinned ? 'pin.fill' as const : 'pin' as const, pressed: pinned, onClick: () => { void run('pin', () => onUpdate('pin'), { animate: !pinned }); } },
-    ...(!animatedDelete && (!protectedRecord || retainDelete) ? [{ id: 'delete', label: deleteLabel, tooltip: t('clipboardDeleteConfirm'), icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } }] : []),
+    ...(onNote ? [{ id: 'note', label: t('noteActionAria'), icon: 'note' as const, onClick: onNote }] : []),
+    { id: 'favorite', label: favorite ? t('unfavorite') : t('favorite'), icon: 'star' as const, pressed: favorite, onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite }); } },
+    { id: 'pin', label: pinned ? t('unpinRecord') : t('pinRecord'), icon: pinned ? 'pin.fill' as const : 'pin' as const, pressed: pinned, onClick: () => { void run('pin', () => onUpdate('pin'), { animate: !pinned }); } },
+    ...(!animatedDelete && (!protectedRecord || retainDelete) ? [{ id: 'delete', label: deleteLabel, icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } }] : []),
   ];
   type AnyAction = typeof leadingActions[number] | typeof trailingActions[number];
   const renderButton = (action: AnyAction) => {
@@ -83,7 +80,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
       action.id === 'speak' && onSpeak?.speaking && 'speech-active',
       done && 'record-copied',
     ].filter(Boolean).join(' ');
-    return <ActionButton className={className} data-tooltip={action.tooltip} data-tooltip-side={tooltipSide} aria-label={action.label} aria-description={description}
+    return <ActionButton className={className} aria-label={action.label} aria-description={description}
       tabIndex={tabIndex} aria-pressed={'pressed' in action ? action.pressed : undefined} disabled={!native || ('disabled' in action && action.disabled)} onClick={action.onClick}>{done ? <CircleCheck className="copy-success" aria-hidden="true" /> : 'customIcon' in action ? action.customIcon : <HistoryIcon name={action.icon} />}</ActionButton>;
   };
   const trailingButtons = trailingActions.map((action) => <span key={'key' in action ? action.key : action.id} className="history-action" data-action={action.id}>{renderButton(action)}</span>);
@@ -106,7 +103,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
         initial={reduceMotion ? false : { opacity: 0, scale: .9, width: 0, x: 4 }}
         animate={{ opacity: 1, scale: 1, width: 24, x: 0 }}
         exit={reduceMotion ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: .9, width: 0, x: 4 }}
-        transition={{ duration: reduceMotion ? 0 : .16, ease: 'easeOut' }}>{renderButton({ id: 'delete', label: deleteLabel, tooltip: t('clipboardDeleteConfirm'), icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } })}</motion.span>}
+        transition={{ duration: reduceMotion ? 0 : .16, ease: 'easeOut' }}>{renderButton({ id: 'delete', label: deleteLabel, icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } })}</motion.span>}
     </AnimatePresence>}
   </div>;
 }
