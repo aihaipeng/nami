@@ -2340,3 +2340,38 @@ it('re-sanitizes rich text contrast dynamically when explicit appearance changes
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).toContain('color:#000000'));
   expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('color:#ffffff');
 });
+
+it('wraps orphan rich-text list items into ul without double-wrapping valid lists', async () => {
+  expect(sanitizeRichHtmlFragment('<li>Alpha</li>\n<li>Beta</li>', false))
+    .toBe('<ul><li>Alpha</li>\n<li>Beta</li></ul>');
+  expect(sanitizeRichHtmlFragment('<section><li>Alpha</li></section><section><li>Beta</li></section><p>After</p><li>Gamma</li>', false))
+    .toBe('<ul><li>Alpha</li><li>Beta</li></ul><p>After</p><ul><li>Gamma</li></ul>');
+  expect(sanitizeRichHtmlFragment('<div><li>Nested</li></div><blockquote><li>Quoted</li></blockquote>', false))
+    .toBe('<div><ul><li>Nested</li></ul></div><blockquote><ul><li>Quoted</li></ul></blockquote>');
+  expect(sanitizeRichHtmlFragment('<ul><li>Parent<ul><li>Child</li></ul></li></ul><ol><li>One</li><li>Two</li></ol><ul><div><li>Kept</li></div></ul>', false))
+    .toBe('<ul><li>Parent<ul><li>Child</li></ul></li></ul><ol><li>One</li><li>Two</li></ol><ul><div><li>Kept</li></div></ul>');
+
+  records = [{ ...first(), kind: 'text', text: 'Alpha\nBeta', isPinned: true }];
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_record_detail') {
+      const record = first();
+      return {
+        ...record,
+        width: null,
+        height: null,
+        size: null,
+        characterCount: record.text.length,
+        richTextFormat: 'html',
+        richTextHtml: '<li><code>database/clipboard.rs</code>: first</li><li><code>main.rs</code>: second</li>',
+        files: [],
+      };
+    }
+    return baseInvoke(name, args);
+  });
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelectorAll('.clipboard-detail-rich > ul > li')).toHaveLength(2));
+  expect(pane().querySelectorAll('.clipboard-detail-rich > li')).toHaveLength(0);
+});
