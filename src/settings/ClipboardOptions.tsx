@@ -1,8 +1,15 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { AppWindow, Plus, X } from 'lucide-react';
+import { AppWindow, FileText, Image, Plus, X } from 'lucide-react';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
-import { DEFAULT_HOVER_PREVIEW_DELAY_MS, MAX_HOVER_PREVIEW_DELAY_MS } from '../shared/clipboardShortcuts';
+import {
+  DEFAULT_HOVER_PREVIEW_DELAY_MS,
+  DEFAULT_MAX_IMAGE_CAPTURE_MB,
+  DEFAULT_MAX_TEXT_CAPTURE_MB,
+  MAX_HOVER_PREVIEW_DELAY_MS,
+  MAX_IMAGE_CAPTURE_MB,
+  MAX_TEXT_CAPTURE_MB,
+} from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SETTINGS_AUTO_SAVE_DELAY_MS, registerSettingsFlush } from './autoSave';
 import { SettingHintTip } from './SettingHintTip';
@@ -17,6 +24,8 @@ type Options = {
   pasteAsPlainText: boolean;
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
+  maxTextSizeMb?: number;
+  maxImageSizeMb?: number;
 };
 const UNIVERSAL_CLIPBOARD_TYPE = 'com.apple.is-remote-clipboard';
 
@@ -539,6 +548,218 @@ function ExcludedAppIcon({ url }: { url?: string }) {
 
 export function ClipboardSettingTip({ label, text }: { label: string; text: string }) {
   return <SettingHintTip label={label} text={text} className="clipboard-tip-trigger" width={220} />;
+}
+
+function CaptureSizeLimitRow({
+  id,
+  icon: Icon,
+  label,
+  help,
+  unit,
+  saved,
+  max,
+  available,
+  ready,
+  t,
+  onSave,
+  onError,
+}: {
+  id: string;
+  icon: typeof FileText;
+  label: string;
+  help: string;
+  unit: string;
+  saved: number;
+  max: number;
+  available: boolean;
+  ready: boolean;
+  t: Translate;
+  onSave: (value: number) => Promise<void>;
+  onError: (failed: boolean) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const saving = useRef(false);
+  const pending = useRef<number | null>(null);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const autoSaveTimer = useRef<number | null>(null);
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
+  const onSaveRef = useRef(onSave);
+  onSaveRef.current = onSave;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
+  const trimmed = draft?.trim() ?? '';
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+  const valid = Number.isInteger(parsed) && parsed >= 0 && parsed <= max;
+  const invalid = draft !== null && !valid;
+
+  function clearAutoSave() {
+    if (autoSaveTimer.current !== null) {
+      window.clearTimeout(autoSaveTimer.current);
+      autoSaveTimer.current = null;
+    }
+  }
+
+  useEffect(() => () => clearAutoSave(), []);
+
+  async function flush() {
+    if (saving.current) {
+      if (inFlight.current) await inFlight.current;
+      return;
+    }
+    let task!: Promise<void>;
+    task = (async () => {
+      saving.current = true;
+      try {
+        while (pending.current !== null) {
+          const value = pending.current;
+          pending.current = null;
+          if (value === savedRef.current) continue;
+          await onSaveRef.current(value);
+          savedRef.current = value;
+        }
+        if (pending.current === null && autoSaveTimer.current === null) {
+          setDraft(null);
+        }
+      } catch {
+        onErrorRef.current(true);
+      } finally {
+        saving.current = false;
+        if (inFlight.current === task) inFlight.current = null;
+      }
+    })();
+    inFlight.current = task;
+    await task;
+    if (pending.current !== null) await flush();
+  }
+
+  const flushRef = useRef<() => 'ok' | Promise<'ok'>>(() => 'ok');
+  flushRef.current = () => {
+    if (available && ready && draft !== null && valid && parsed !== savedRef.current) {
+      clearAutoSave();
+      pending.current = parsed;
+      return flush().then(() => 'ok');
+    }
+    if (inFlight.current) {
+      return inFlight.current.then(() => 'ok');
+    }
+    return 'ok';
+  };
+  useEffect(() => registerSettingsFlush(() => flushRef.current()), []);
+
+  function edit(raw: string) {
+    setDraft(raw);
+    onError(false);
+    clearAutoSave();
+    const nextTrimmed = raw.trim();
+    if (!/^\d+$/.test(nextTrimmed)) return;
+    const value = Number(nextTrimmed);
+    if (!Number.isInteger(value) || value < 0 || value > max) return;
+    if (value === savedRef.current) return;
+    autoSaveTimer.current = window.setTimeout(() => {
+      autoSaveTimer.current = null;
+      pending.current = value;
+      void flush();
+    }, SETTINGS_AUTO_SAVE_DELAY_MS);
+  }
+
+  return <div className="settings-field">
+    <Icon className="clipboard-setting-icon" aria-hidden="true" />
+    <div className="settings-shortcut-name">
+      <label className="settings-field-content" htmlFor={id}>{label}</label>
+      <SettingHintTip label={t('shortcutHintLabel').replace('{title}', label)} text={help} />
+    </div>
+    {available && ready ? <div className="settings-history-limit">
+      <input id={id} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={3} className="settings-text-input"
+        value={draft ?? String(saved)} aria-invalid={invalid || undefined} aria-description={help}
+        onChange={(event) => edit(event.target.value)}
+        onBlur={() => {
+          if (draft === null) return;
+          clearAutoSave();
+          if (!valid || parsed === savedRef.current) {
+            setDraft(null);
+          } else {
+            pending.current = parsed;
+            void flush();
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            clearAutoSave();
+            setDraft(null);
+            onError(false);
+          } else if (event.key === 'Enter' && valid && parsed !== savedRef.current) {
+            event.preventDefault();
+            clearAutoSave();
+            pending.current = parsed;
+            void flush();
+          } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            event.preventDefault();
+            const step = event.shiftKey ? 10 : 1;
+            const base = valid ? parsed : savedRef.current;
+            const next = Math.min(max, Math.max(0, base + (event.key === 'ArrowUp' ? step : -step)));
+            edit(String(next));
+          }
+        }} />
+      <span className="settings-input-unit">{unit}</span>
+    </div> : <span className="settings-badge">—</span>}
+  </div>;
+}
+
+export function ClipboardCaptureSizeLimits({ t, state, available, locale }: {
+  t: Translate;
+  state: OptionsState;
+  available: boolean;
+  locale: string;
+}) {
+  const [saveError, setSaveError] = useState(false);
+  useEffect(() => { setSaveError(false); }, [locale]);
+  const options = state.options;
+  const maxTextSizeMb = options?.maxTextSizeMb ?? DEFAULT_MAX_TEXT_CAPTURE_MB;
+  const maxImageSizeMb = options?.maxImageSizeMb ?? DEFAULT_MAX_IMAGE_CAPTURE_MB;
+
+  async function saveTextLimit(value: number) {
+    await invoke('clipboard_capture_limits_set', { maxTextSizeMb: value });
+    state.setOptions((previous) => previous && { ...previous, maxTextSizeMb: value });
+  }
+
+  async function saveImageLimit(value: number) {
+    await invoke('clipboard_capture_limits_set', { maxImageSizeMb: value });
+    state.setOptions((previous) => previous && { ...previous, maxImageSizeMb: value });
+  }
+
+  return <div className="clipboard-capture-limits" data-disabled={!available || undefined}>
+    <CaptureSizeLimitRow
+      id="clipboard-max-text-size"
+      icon={FileText}
+      label={t('clipboardMaxTextSize')}
+      help={t('clipboardMaxTextSizeHelp')}
+      unit={t('storageUnitMb')}
+      saved={maxTextSizeMb}
+      max={MAX_TEXT_CAPTURE_MB}
+      available={available}
+      ready={Boolean(options)}
+      t={t}
+      onSave={saveTextLimit}
+      onError={setSaveError}
+    />
+    <CaptureSizeLimitRow
+      id="clipboard-max-image-size"
+      icon={Image}
+      label={t('clipboardMaxImageSize')}
+      help={t('clipboardMaxImageSizeHelp')}
+      unit={t('storageUnitMb')}
+      saved={maxImageSizeMb}
+      max={MAX_IMAGE_CAPTURE_MB}
+      available={available}
+      ready={Boolean(options)}
+      t={t}
+      onSave={saveImageLimit}
+      onError={setSaveError}
+    />
+    {saveError && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
+  </div>;
 }
 
 export function ClipboardReuseSettings({ t, state, available, platformAvailable, storageUnavailable = false, locale }: {
