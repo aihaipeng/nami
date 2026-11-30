@@ -906,12 +906,17 @@ impl HistoryDatabase {
                     Some(payload) => Some(resolve_source_app(&tx, payload)?),
                     None => None,
                 };
+                let text_subtype = (kind == "text")
+                    .then(|| crate::clipboard::classify::classify_text_subtype(&text))
+                    .flatten()
+                    .unwrap_or("");
                 tx.execute(
-                    "INSERT INTO clipboard_records(id, kind, summary, title, date, created_at, is_favorite, is_pinned, source_app_id, image_path, fingerprint)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    "INSERT INTO clipboard_records(id, kind, text_subtype, summary, title, date, created_at, is_favorite, is_pinned, source_app_id, image_path, fingerprint)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         id,
                         kind,
+                        text_subtype,
                         summary,
                         title,
                         date,
