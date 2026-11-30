@@ -214,17 +214,46 @@ impl ClipboardOptions {
             .any(|entry| entry == kind)
     }
 
+    pub(crate) fn text_filter_snapshot(&self) -> (bool, Vec<regex::Regex>) {
+        (self.ignore_secrets, self.compiled_regexps.clone())
+    }
+
+    #[cfg(test)]
     pub(crate) fn ignores_text(&self, text: &str) -> bool {
-        (self.ignore_secrets && nami::clipboard::matches_secret_pattern(text))
-            || self
-                .compiled_regexps
-                .iter()
-                .any(|regex| regex.is_match(text))
+        matches_text_filter(self.ignore_secrets, &self.compiled_regexps, text)
     }
 
     pub(crate) fn capture_size_limits(&self) -> nami::clipboard::CaptureSizeLimits {
         nami::clipboard::CaptureSizeLimits::from_mb(self.max_text_size_mb, self.max_image_size_mb)
     }
+}
+
+const MAX_IGNORE_REGEX_SCAN_BYTES: usize = 256 * 1024;
+
+fn bounded_regex_haystack(text: &str) -> &str {
+    if text.len() <= MAX_IGNORE_REGEX_SCAN_BYTES {
+        return text;
+    }
+    let mut end = MAX_IGNORE_REGEX_SCAN_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+pub(crate) fn matches_text_filter(
+    ignore_secrets: bool,
+    regexps: &[regex::Regex],
+    text: &str,
+) -> bool {
+    if ignore_secrets && nami::clipboard::matches_secret_pattern(text) {
+        return true;
+    }
+    if regexps.is_empty() {
+        return false;
+    }
+    let haystack = bounded_regex_haystack(text);
+    regexps.iter().any(|regex| regex.is_match(haystack))
 }
 
 fn valid_bundle_id(id: &str) -> bool {
@@ -916,7 +945,12 @@ pub(crate) async fn storage_usage_snapshot(
 pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<StorageInfo, String> {
     authorize(&window, &["settings"])?;
     let state = app.state::<AppState>();
-    let cached = *state.tray_storage_snapshot.lock().unwrap();
+    let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
+    let cached = if state.tray_disk_revision.load(Ordering::SeqCst) == current_rev {
+        *state.tray_storage_snapshot.lock().unwrap()
+    } else {
+        None
+    };
     if let Some(usage) = cached {
         let policy = database(&app, |db| db.clipboard_history_policy()).await?;
         return Ok(StorageInfo {
@@ -928,6 +962,10 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
             auto_cleanup_interval_hours: policy.auto_cleanup_interval_hours,
         });
     }
+    let generation = state
+        .tray_disk_refresh_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
     let revision = state.clipboard_revision.load(Ordering::SeqCst);
     let (mut breakdown, policy) = database(&app, move |db| {
         Ok((
@@ -945,10 +983,14 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
         bytes: breakdown.total_bytes(),
         breakdown,
     };
-    *state.tray_storage_snapshot.lock().unwrap() = Some(usage);
-    state.tray_disk_revision.store(revision, Ordering::SeqCst);
-    let sync_app = app.clone();
-    let _ = on_main(&app, move |_| crate::tray_menu::sync(&sync_app)).await;
+    if state.tray_disk_refresh_generation.load(Ordering::SeqCst) == generation
+        && state.clipboard_revision.load(Ordering::SeqCst) == revision
+    {
+        *state.tray_storage_snapshot.lock().unwrap() = Some(usage);
+        state.tray_disk_revision.store(revision, Ordering::SeqCst);
+        let sync_app = app.clone();
+        let _ = on_main(&app, move |_| crate::tray_menu::sync(&sync_app)).await;
+    }
     Ok(StorageInfo {
         bytes: usage.bytes,
         breakdown: usage.breakdown,
@@ -974,6 +1016,7 @@ pub async fn records_cleanup_preview(
     policy: Option<HistoryPolicy>,
 ) -> Result<CleanupPreview, String> {
     authorize(&window, &["settings"])?;
+    let _task_guard = crate::StorageTaskGuard::new(&app);
     let root = image_root(&app).ok();
     database(&app, move |db| {
         db.records_cleanup_preview_with_media(policy, root.as_deref())
@@ -993,12 +1036,14 @@ pub async fn records_cleanup_apply(
     if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("invalid_argument".into());
     }
+    let _task_guard = crate::StorageTaskGuard::new(&app);
     let categories = categories.unwrap_or(0);
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let result = cleanup_locked(&app, policy, categories, Some(token), true).await?;
     if let Some(policy) = policy {
         state.clipboard_options.lock().unwrap().history_policy = policy;
+        *state.last_heavy_retention_sweep.lock().unwrap() = None;
         state.cleanup_schedule_notify.notify_one();
     }
     Ok(result)
@@ -1101,8 +1146,42 @@ pub(crate) async fn retry_image_deletions_locked(
     Ok(failed)
 }
 
-pub(crate) async fn enforce_history_locked(app: &AppHandle) {
-    enforce_history(app, false).await;
+const LIVE_CAPTURE_HEAVY_RETENTION_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(30);
+
+pub(crate) async fn enforce_history_live_capture_locked(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let policy = state.clipboard_options.lock().unwrap().history_policy;
+    let has_heavy = policy.max_age_days.is_some() || policy.max_storage_mb.is_some();
+    let effective_policy = if has_heavy {
+        let now = std::time::Instant::now();
+        let mut last = state.last_heavy_retention_sweep.lock().unwrap();
+        let run_heavy = last.is_none_or(|previous| {
+            now.duration_since(previous) >= LIVE_CAPTURE_HEAVY_RETENTION_INTERVAL
+        });
+        if run_heavy {
+            *last = Some(now);
+            policy
+        } else if policy.limit > 0 {
+            HistoryPolicy {
+                limit: policy.limit,
+                max_age_days: None,
+                max_storage_mb: None,
+                auto_cleanup_interval_hours: policy.auto_cleanup_interval_hours,
+            }
+        } else {
+            return;
+        }
+    } else {
+        policy
+    };
+    match cleanup_locked(app, Some(effective_policy), 0, None, false).await {
+        Ok(result) if result.media_cleanup_failed => {
+            eprintln!("Nami clipboard maintenance: clipboard_cleanup_failed")
+        }
+        Err(error) => eprintln!("Nami clipboard maintenance: {error}"),
+        _ => (),
+    }
 }
 
 pub(crate) async fn enforce_history(app: &AppHandle, notify: bool) {
@@ -1366,5 +1445,19 @@ mod tests {
             let loaded = ClipboardOptions::load(&db).unwrap();
             assert_eq!(loaded.max_image_size_mb, expected, "image stored {stored}");
         }
+    }
+
+    #[test]
+    fn text_filter_caps_regex_haystack_safely_at_utf8_boundary() {
+        let regex = vec![regex::Regex::new("NEEDLE").unwrap()];
+        // 3-byte UTF-8 characters crossing the 256 KiB boundary must not panic and must cap scanning.
+        let mut oversized = "汉".repeat((MAX_IGNORE_REGEX_SCAN_BYTES / 3) + 16);
+        assert!(oversized.len() > MAX_IGNORE_REGEX_SCAN_BYTES);
+        oversized.push_str("NEEDLE");
+        assert!(!matches_text_filter(false, &regex, &oversized));
+
+        let mut within_cap = "汉".repeat(128);
+        within_cap.push_str("NEEDLE");
+        assert!(matches_text_filter(false, &regex, &within_cap));
     }
 }

@@ -941,6 +941,15 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
                   clearDelayAutoSave();
                   pendingDelay.current = parsedDelay;
                   void flushDelay();
+                } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  const step = event.shiftKey ? 10 : 1;
+                  const base = delayValid ? parsedDelay : savedDelayRef.current;
+                  const next = Math.min(
+                    MAX_HOVER_PREVIEW_DELAY_MS,
+                    Math.max(0, base + (event.key === 'ArrowUp' ? step : -step)),
+                  );
+                  editDelay(String(next));
                 }
               }} />
             <span className="settings-input-unit">ms</span>

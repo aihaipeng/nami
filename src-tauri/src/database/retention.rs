@@ -17,7 +17,7 @@ pub(super) fn candidates() -> &'static str {
         SELECT sequence FROM (SELECT sequence FROM clipboard_records WHERE ?1 IS NOT NULL AND is_favorite=0 AND is_pinned=0
             ORDER BY created_at DESC,sequence DESC LIMIT -1 OFFSET COALESCE(?1,0))
         UNION
-        SELECT sequence FROM clipboard_records WHERE ?3 IS NOT NULL AND is_favorite=0 AND is_pinned=0 AND unixepoch(date,'subsec') < ?3/1000.0
+        SELECT sequence FROM clipboard_records WHERE ?3 IS NOT NULL AND is_favorite=0 AND is_pinned=0 AND date < ?4 AND unixepoch(date,'subsec') < ?3/1000.0
     )"
 }
 
@@ -25,13 +25,20 @@ pub(super) fn cleanup_parameters(
     policy: Option<HistoryPolicy>,
     categories: u8,
     now: i64,
-) -> (Option<u32>, u8, Option<i64>) {
+) -> (Option<u32>, u8, Option<i64>, Option<String>) {
+    let cutoff_ms = policy
+        .and_then(|value| value.max_age_days)
+        .map(|days| now - i64::from(days) * 86_400_000);
+    // +1 day slack guarantees index range covers any RFC3339 timezone offset before exact unixepoch check.
+    let cutoff_iso_upper = cutoff_ms.and_then(|ms| {
+        chrono::DateTime::from_timestamp_millis(ms.saturating_add(86_400_000))
+            .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    });
     (
         policy.and_then(|value| (value.limit > 0).then_some(value.limit)),
         categories,
-        policy
-            .and_then(|value| value.max_age_days)
-            .map(|days| now - i64::from(days) * 86_400_000),
+        cutoff_ms,
+        cutoff_iso_upper,
     )
 }
 
@@ -48,7 +55,7 @@ pub(super) fn check_cleanup(
     connection: &Connection,
     ctx: CleanupContext<'_>,
     expected: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Option<Vec<i64>>, String> {
     validate_scope(ctx.policy)?;
     if (ctx.policy.is_some() && ctx.categories != 0)
         || (ctx.policy.is_none() && (expected.is_none() || !(1..=7).contains(&ctx.categories)))
@@ -56,11 +63,13 @@ pub(super) fn check_cleanup(
         return Err("invalid_argument".into());
     }
     if let Some(expected) = expected {
-        if cleanup_preview(connection, ctx)?.token != expected {
+        let (preview, sequences) = cleanup_preview_with_sequences(connection, ctx)?;
+        if preview.token != expected {
             return Err("clipboard_cleanup_changed".into());
         }
+        return Ok(sequences);
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(super) fn persist_limit(
@@ -255,6 +264,13 @@ fn cleanup_preview(
     connection: &Connection,
     ctx: CleanupContext<'_>,
 ) -> Result<CleanupPreview, String> {
+    cleanup_preview_with_sequences(connection, ctx).map(|(preview, _)| preview)
+}
+
+fn cleanup_preview_with_sequences(
+    connection: &Connection,
+    ctx: CleanupContext<'_>,
+) -> Result<(CleanupPreview, Option<Vec<i64>>), String> {
     let scoped = ctx.policy.is_some();
     let mut hash = Sha256::new();
     hash.update([u8::from(ctx.policy.is_none())]);
@@ -279,6 +295,7 @@ fn cleanup_preview(
     );
     let mut counts = [0; 3];
     let mut count = 0;
+    let mut scoped_sequences = None;
 
     if scoped {
         let sequences = clipboard_cleanup_sequences(
@@ -288,12 +305,13 @@ fn cleanup_preview(
                 ..ctx
             },
         )?;
-        for sequence in sequences {
+        for &sequence in &sequences {
             hash.update(sequence.to_le_bytes());
             hash.update([0u8]);
             counts[0] += 1;
             count += 1;
         }
+        scoped_sequences = Some(sequences);
     } else {
         let mut query = connection
             .prepare_cached("SELECT sequence, is_favorite + 2 * is_pinned FROM clipboard_records ORDER BY sequence")
@@ -316,11 +334,14 @@ fn cleanup_preview(
             count += 1;
         }
     }
-    Ok(CleanupPreview {
-        count,
-        token: format!("{:x}", hash.finalize()),
-        categories: (!scoped).then_some(counts),
-    })
+    Ok((
+        CleanupPreview {
+            count,
+            token: format!("{:x}", hash.finalize()),
+            categories: (!scoped).then_some(counts),
+        },
+        scoped_sequences,
+    ))
 }
 
 impl HistoryDatabase {
@@ -373,5 +394,39 @@ impl HistoryDatabase {
                 storage_budget_override: Some(budget_bytes),
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn age_retention_query_uses_covering_date_index_and_decimal_storage_budget() {
+        let db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let policy = HistoryPolicy {
+            limit: 500,
+            max_age_days: Some(7),
+            max_storage_mb: Some(100),
+            auto_cleanup_interval_hours: 1,
+        };
+        assert_eq!(policy.max_storage_bytes(), Some(100_000_000));
+
+        let sql = format!(
+            "EXPLAIN QUERY PLAN {} SELECT sequence FROM cleanup ORDER BY sequence",
+            candidates()
+        );
+        let mut stmt = db.connection.prepare(&sql).unwrap();
+        let params = cleanup_parameters(Some(policy), 0, 1_767_225_600_000);
+        let plan: Vec<String> = stmt
+            .query_map(params, |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("COVERING INDEX clipboard_retention_date")),
+            "expected retention age query to seek covering index clipboard_retention_date, got: {plan:?}"
+        );
     }
 }

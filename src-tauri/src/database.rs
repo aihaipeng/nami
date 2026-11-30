@@ -3,8 +3,9 @@ mod clipboard;
 mod retention;
 
 pub use backup::{
-    decrypt_backup_file, encrypt_backup_file, inspect_backup, inspect_backup_with_password,
-    is_encrypted_backup, BackupImportMode, BackupImportReport, BackupSummary, TempFileGuard,
+    decrypt_backup_file, encrypt_backup_file, finalize_backup_snapshot, inspect_backup,
+    inspect_backup_with_password, is_encrypted_backup, prepare_backup_import, BackupImportMode,
+    BackupImportReport, BackupSummary, PreparedBackupImport, TempFileGuard,
     MAX_BACKUP_PASSWORD_BYTES,
 };
 pub use clipboard::{

@@ -596,13 +596,23 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
             {
                 continue;
             }
-            let capture_ignored = {
+            let (capture_limits, ignore_secrets, ignore_regexps) = {
                 let options = state.clipboard_options.lock().unwrap();
-                payload_exceeds_capture_limits(&capture.payload, options.capture_size_limits())
-                    || payload_ignored_by_text_rules(&capture.payload, |text| {
-                        options.ignores_text(text)
-                    })
+                let (ignore_secrets, ignore_regexps) = options.text_filter_snapshot();
+                (
+                    options.capture_size_limits(),
+                    ignore_secrets,
+                    ignore_regexps,
+                )
             };
+            let capture_ignored = payload_exceeds_capture_limits(&capture.payload, capture_limits)
+                || payload_ignored_by_text_rules(&capture.payload, |text| {
+                    crate::clipboard_preferences::matches_text_filter(
+                        ignore_secrets,
+                        &ignore_regexps,
+                        text,
+                    )
+                });
             if capture_ignored {
                 acknowledge(&state.clipboard_version, baseline, capture.version);
                 failure = None;
@@ -678,7 +688,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
             .map_err(|_| "storage_worker".to_owned())
             .and_then(|result| result);
             if matches!(result, Ok((true, _))) {
-                crate::clipboard_preferences::enforce_history_locked(&app).await;
+                crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
             }
             if let Ok((_, Some(id))) = &result {
                 if state.image_index_jobs.lock().unwrap().start(id) {

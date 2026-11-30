@@ -1727,4 +1727,137 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByRole('textbox', { name: '文本最大收录大小' })).toBeNull();
     expect(screen.queryByRole('textbox', { name: '图片最大收录大小' })).toBeNull();
   });
+
+  it('prevents stale records_storage_info from overwriting newer records_storage_changed updates (S2)', async () => {
+    let resolveSlowStorage!: (value: unknown) => void;
+    let infoCalls = 0;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'records_storage_info') {
+        infoCalls += 1;
+        if (infoCalls === 1) {
+          return new Promise((resolve) => { resolveSlowStorage = resolve; });
+        }
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    await waitFor(() => expect(infoCalls).toBe(1));
+
+    // A live storage update arrives before the slow initial records_storage_info resolves.
+    await emit('records_storage_changed', {
+      bytes: 120_000,
+      breakdown: {
+        text: { bytes: 80_000, count: 2 },
+        image: { bytes: 40_000, count: 1 },
+        files: { bytes: 0, count: 0 },
+      },
+    });
+    await act(async () => {
+      resolveSlowStorage({
+        bytes: 9_800_000,
+        limit: 250,
+        maxAgeDays: 14,
+        autoCleanupIntervalHours: 2,
+        breakdown: {
+          text: { bytes: 9_800_000, count: 99 },
+          image: { bytes: 0, count: 0 },
+          files: { bytes: 0, count: 0 },
+        },
+      });
+    });
+
+    // Fresh bytes from records_storage_changed win while policy fields from records_storage_info still hydrate.
+    expect(await screen.findByText('120 KB')).toBeTruthy();
+    expect(screen.getByText('80 KB')).toBeTruthy();
+    expect(screen.queryByText('9.8 MB')).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' }).value).toBe('250');
+  });
+
+  it('preserves backup busy state across tab switches and blocks closing while a heavy storage task runs (S5)', async () => {
+    let resolveExport!: (value: unknown) => void;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'backup_export') {
+        return new Promise((resolve) => { resolveExport = resolve; });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await openStorageSettings();
+    fireEvent.click(screen.getByRole('button', { name: 'Export Backup' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Export Backup' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Export' }));
+    await waitFor(() => expect(calls('backup_export')).toHaveLength(1));
+
+    // Switch away to General while backup export is still running.
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
+
+    // Closing Settings while on General tab is still blocked until the heavy task finishes.
+    await emit('settings_before_close', undefined);
+    await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: false }));
+
+    // Returning to Storage still displays Exporting… and prevents re-entry.
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const exportingBtn = await screen.findByRole('button', { name: 'Exporting…' });
+    expect(exportingBtn.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(exportingBtn);
+    expect(calls('backup_export')).toHaveLength(1);
+
+    // Once export resolves, status is shown and closing is permitted again.
+    await act(async () => {
+      resolveExport({ exportedAt: '2026-12-01T00:00:00Z', clipboardCount: 12, imageCount: 3, fileSize: 4096 });
+    });
+    expect(await screen.findByRole('status')).toBeTruthy();
+    await emit('settings_before_close', undefined);
+    await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
+  });
+
+  it('trims retention drafts and supports Arrow/Shift+Arrow stepping on retention and preview delay inputs (S12)', async () => {
+    await openStorageSettings();
+    const age = screen.getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
+    const limit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' });
+    const storageLimit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Storage Limit' });
+    const interval = screen.getByRole<HTMLInputElement>('textbox', { name: 'Auto Cleanup Interval' });
+
+    // Whitespace-padded retention values are accepted instead of marked invalid.
+    fireEvent.change(age, { target: { value: ' 30 ' } });
+    expect(age.getAttribute('aria-invalid')).toBeNull();
+    fireEvent.submit(age.closest('form')!);
+    await waitFor(() => expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
+      policy: { limit: 500, maxAgeDays: 30, autoCleanupIntervalHours: 1 },
+    }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Change history retention?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    // ArrowUp / Shift+ArrowUp / ArrowDown step retention inputs within bounds.
+    fireEvent.keyDown(limit, { key: 'ArrowUp', shiftKey: true });
+    expect(limit.value).toBe('510');
+    fireEvent.keyDown(limit, { key: 'ArrowDown' });
+    expect(limit.value).toBe('509');
+    fireEvent.keyDown(limit, { key: 'Escape' });
+
+    fireEvent.keyDown(storageLimit, { key: 'ArrowUp', shiftKey: true });
+    expect(storageLimit.value).toBe('10');
+    fireEvent.keyDown(storageLimit, { key: 'Escape' });
+
+    fireEvent.keyDown(interval, { key: 'ArrowUp' });
+    expect(interval.value).toBe('2');
+    fireEvent.keyDown(interval, { key: 'Escape' });
+
+    // Hover preview delay on Clipboard page also supports ArrowUp / Shift+ArrowDown stepping.
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const autoPreview = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' });
+    if (!autoPreview.checked) fireEvent.click(autoPreview);
+    const delay = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+    await waitFor(() => expect(delay.disabled).toBe(false));
+    fireEvent.keyDown(delay, { key: 'ArrowUp', shiftKey: true });
+    expect(delay.value).toBe('1010');
+    fireEvent.keyDown(delay, { key: 'ArrowDown' });
+    expect(delay.value).toBe('1009');
+    fireEvent.keyDown(delay, { key: 'Escape' });
+  });
 });

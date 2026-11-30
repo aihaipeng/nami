@@ -19,6 +19,7 @@ import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { SettingHintTip } from './SettingHintTip';
 import { TranslationSettings } from './TranslationSettings';
 import { flushSettingsBeforeClose, registerSettingsFlush, SETTINGS_AUTO_SAVE_DELAY_MS } from './autoSave';
+import { StorageTaskContext, StorageTaskStore } from './storageTaskState';
 
 const pages = [
   { value: 'general', icon: Settings2 },
@@ -189,12 +190,21 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
   const [previewSaveFailed, setPreviewSaveFailed] = useState(false);
   const savingPreview = useRef(false);
   const switchingPage = useRef(false);
+  const storageTasksRef = useRef<StorageTaskStore | null>(null);
+  if (!storageTasksRef.current) storageTasksRef.current = new StorageTaskStore();
+  const storageTasks = storageTasksRef.current;
   const pageRef = useRef(page);
   pageRef.current = page;
   const canManageRecords = native && !snapshot.storageError;
+  useEffect(() => registerSettingsFlush((reason) => {
+    if (reason === 'close' && storageTasks.hasBlockingCloseTask(pageRef.current === 'storage')) {
+      return 'blocked';
+    }
+    return 'ok';
+  }), [storageTasks]);
   function switchPage(next: SettingsPage) {
     if (next === pageRef.current || switchingPage.current) return;
-    const result = flushSettingsBeforeClose();
+    const result = flushSettingsBeforeClose('navigate');
     if (result === 'ok') { setPage(next); return; }
     if (result === 'blocked') return;
     switchingPage.current = true;
@@ -217,7 +227,7 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
     }).then((unlisten) => { if (disposed) unlisten(); else remove = unlisten; }).catch(() => {});
     void listen('settings_before_close', () => {
       if (disposed) return;
-      void Promise.resolve(flushSettingsBeforeClose()).then((outcome) => {
+      void Promise.resolve(flushSettingsBeforeClose('close')).then((outcome) => {
         void invoke('settings_close_complete', { allowClose: outcome === 'ok' }).catch(() => {});
       });
     }).then((unlisten) => { if (disposed) unlisten(); else removeClose = unlisten; }).catch(() => {});
@@ -243,7 +253,7 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
     finally { savingPreview.current = false; }
   }
 
-  return <div className="settings-shell">
+  return <StorageTaskContext.Provider value={storageTasks}><div className="settings-shell">
     <aside className="settings-sidebar">
       <div className="settings-brand" data-tauri-drag-region>{t('settings')}</div>
       <nav aria-label={t('settings')}>
@@ -345,5 +355,5 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
         {page === 'hotKey' && snapshot.shortcutErrors.length > 0 && <p className="settings-callout settings-error" role="alert">{t('shortcutFailed')}</p>}
       </div>
     </section>
-  </div>;
+  </div></StorageTaskContext.Provider>;
 }
