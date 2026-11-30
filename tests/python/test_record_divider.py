@@ -54,7 +54,8 @@ def test_detail_metadata_height_stays_four_rows():
     assert '.clipboard-detail-metadata time { display: none; }' not in clipboard
     assert (
         '.clipboard-detail-metadata > div > time:last-child,\n'
-        '.clipboard-detail-metadata > div[data-meta="count"] > span:last-child '
+        '.clipboard-detail-metadata > div[data-meta="count"] > span:last-child,\n'
+        '.clipboard-detail-metadata > div[data-meta="size"] > span:last-child '
         '{ font-variant-numeric: tabular-nums; }'
     ) in clipboard
 
@@ -122,12 +123,12 @@ def test_paper_and_graphite_palette_is_unified_across_css_and_native():
     assert '--glass-surface: hsl(var(--background) / .72);' in styles
     assert '--glass-surface: hsl(var(--background) / .62);' in styles
     assert '--popover: 0 0% 98%;' in styles
-    assert '--popover-glass: hsl(var(--popover) / .84);' in styles
+    assert '--popover-glass: hsl(var(--popover) / .78);' in styles
     assert '--muted-foreground: 0 0% 0% / .75;' in styles
     assert '--placeholder-foreground: hsl(var(--foreground) / .55);' in styles
     assert '--row-target-bg: hsl(var(--foreground) / .09);' in styles
     assert '--popover: 0 0% 15%;' in styles
-    assert '--popover-glass: hsl(var(--popover) / .82);' in styles
+    assert '--popover-glass: hsl(var(--popover) / .74);' in styles
     assert '--muted-foreground: 0 0% 100% / .78;' in styles
     assert '--placeholder-foreground: hsl(var(--foreground) / .58);' in styles
     assert '--row-target-bg: hsl(var(--foreground) / .11);' in styles

@@ -7,9 +7,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount, windowState } from './harness';
 import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
-import { useClipboard } from '../../src/clipboard/useClipboard';
+import { classifyRecordTextSubtype, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
 import { HistoryFooter } from '../../src/shared/HistoryFooter';
+import { RecordToolbar, type HistoryFilterId } from '../../src/shared/RecordToolbar';
 import { RecordHeading } from '../../src/shared/RecordHeading';
 import { useRecordBrowser } from '../../src/shared/useRecordBrowser';
 import type { ClipboardKind, ClipboardPage, ClipboardRecord } from '../../src/clipboard/useClipboard';
@@ -18,7 +19,7 @@ let records: ClipboardRecord[];
 let queryHandler: ((args: { query: string; favoritesOnly: boolean; kind?: ClipboardKind; cursor: unknown }) => Promise<ClipboardPage>) | undefined;
 const cursor = { pinned: false, createdAt: 1794650400000, sequence: 100 };
 function page(query = '', favoritesOnly = false, kind?: ClipboardKind): ClipboardPage {
-  const matches = records.filter((record) => (!favoritesOnly || record.isFavorite) && (!kind || record.kind === kind) && record.text.toLowerCase().includes(query.toLowerCase()));
+  const matches = records.filter((record) => (!favoritesOnly || record.isFavorite) && (!kind || recordFilterKind(record) === kind) && record.text.toLowerCase().includes(query.toLowerCase()));
   const pinPasteKeys = records.flatMap((record) => record.isPinned && record.pinPasteKey ? [{ id: record.id, key: record.pinPasteKey }] : []);
   return { records: structuredClone(matches), cursor: null, hasMore: false, totalRecords: matches.length, ...(pinPasteKeys.length ? { pinPasteKeys } : {}) };
 }
@@ -26,6 +27,12 @@ const row = (id: string) => document.querySelector<HTMLElement>(`[data-record-id
 const clickRowMenu = (id: string, name: string) => {
   fireEvent.contextMenu(row(id));
   fireEvent.click(screen.getByRole('menuitem', { name }));
+};
+const filterTrigger = () => document.querySelector<HTMLButtonElement>('.clipboard-panel .history-filter-trigger')!;
+const selectFooterFilter = (id: HistoryFilterId) => {
+  fireEvent.click(filterTrigger());
+  const option = document.querySelector<HTMLButtonElement>(`.history-filter-popover [data-filter-option="${id}"]`)!;
+  fireEvent.click(option);
 };
 function scrollNearEnd() {
   const element = document.querySelector<HTMLElement>('.history-list')!;
@@ -67,7 +74,13 @@ beforeEach(() => {
     if (name === 'clipboard_record_update') {
       const { recordId, action, title, text } = args as { recordId: string; action: string; title?: string; text?: string };
       const record = records.find(({ id }) => id === recordId)!;
-      if (action === 'edit') { record.title = title; if (text !== undefined) record.text = text; }
+      if (action === 'edit') {
+        record.title = title;
+        if (text !== undefined) {
+          record.text = text;
+          record.textSubtype = record.kind === 'text' ? classifyRecordTextSubtype(text) : undefined;
+        }
+      }
       if (action === 'delete') records = records.filter(({ id }) => id !== recordId);
       if (action === 'favorite') record.isFavorite = !record.isFavorite;
       if (action === 'pin') record.isPinned = !record.isPinned;
@@ -98,8 +111,7 @@ describe('clipboard type filters', () => {
     records = [records[1], newer, original];
     await mount('clipboard');
     await waitFor(() => expect(row('first')).toBeTruthy());
-    const favorites = screen.getByRole('button', { name: 'Favorite clipboard records' });
-    fireEvent.click(favorites);
+    selectFooterFilter('favorites');
     const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
     await waitFor(() => expect(ids()).toEqual(['pinned', 'newer', 'first']));
     const originalRow = row('first');
@@ -108,10 +120,10 @@ describe('clipboard type filters', () => {
     expect(ids()).toEqual(['pinned', 'newer', 'first']);
     records = [records[0], { ...original, id: 'copy', isFavorite: false, date: '2099-01-01T00:00:00Z' }, newer, original];
     await emit('clipboard_changed', 1);
-    expect(favorites.getAttribute('aria-pressed')).toBe('true');
+    expect(filterTrigger().dataset.filter).toBe('favorites');
     expect(row('first')).toBe(originalRow);
     expect(list.scrollTop).toBe(20);
-    fireEvent.click(favorites);
+    selectFooterFilter('all');
     await waitFor(() => expect(ids()).toEqual(['pinned', 'copy', 'newer', 'first']));
   });
 
@@ -138,52 +150,61 @@ describe('clipboard type filters', () => {
     expect(view.result.current.page.records.map(({ id }) => id)).toEqual(['pinned', 'first']);
   });
 
-  it('switches favorite and type filters without combining them and resets on a new records session', async () => {
-    records.push({ ...records[0], id: 'picture', kind: 'image', isFavorite: true });
+  it('switches favorite and all six mutually exclusive type filters without combining them and resets on a new records session', async () => {
+    records.push(
+      { ...records[0], id: 'picture', kind: 'image', isFavorite: true },
+      { ...records[0], id: 'link-1', kind: 'text', textSubtype: 'link', text: 'https://example.test/path', isFavorite: false },
+      { ...records[0], id: 'email-1', kind: 'text', textSubtype: 'email', text: 'hello@example.test', isFavorite: false },
+      { ...records[0], id: 'color-1', kind: 'text', textSubtype: 'color', text: '#ff6b00', isFavorite: false },
+    );
     const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
-    const pressed = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-pressed');
-    await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(3));
-    fireEvent.click(screen.getByRole('button', { name: 'File clipboard records' }));
+    await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(6));
+    selectFooterFilter('files');
     await waitFor(() => expect(ids()).toEqual(['pinned']));
-    expect(pressed('Favorite clipboard records')).toBe('false');
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    expect(filterTrigger().dataset.filter).toBe('files');
+    selectFooterFilter('favorites');
     await waitFor(() => expect(ids()).toEqual(['pinned', 'picture']));
-    expect(pressed('File clipboard records')).toBe('false');
-    expect(pressed('Favorite clipboard records')).toBe('true');
-    fireEvent.click(screen.getByRole('button', { name: 'Text clipboard records' }));
+    expect(filterTrigger().dataset.filter).toBe('favorites');
+    selectFooterFilter('text');
     await waitFor(() => expect(ids()).toEqual(['first']));
-    expect(pressed('Favorite clipboard records')).toBe('false');
+    expect(filterTrigger().dataset.filter).toBe('text');
     expect(document.querySelector('.history-record-count')?.textContent).toBe('1 record');
-    fireEvent.click(screen.getByRole('button', { name: 'Text clipboard records' }));
-    await waitFor(() => expect(ids()).toEqual(['pinned', 'first', 'picture']));
-    expect(pressed('All clipboard records')).toBe('true');
-    fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
+    selectFooterFilter('link');
+    await waitFor(() => expect(ids()).toEqual(['link-1']));
+    expect(filterTrigger().dataset.filter).toBe('link');
+    selectFooterFilter('email');
+    await waitFor(() => expect(ids()).toEqual(['email-1']));
+    expect(filterTrigger().dataset.filter).toBe('email');
+    selectFooterFilter('color');
+    await waitFor(() => expect(ids()).toEqual(['color-1']));
+    expect(filterTrigger().dataset.filter).toBe('color');
+    selectFooterFilter('image');
     await waitFor(() => expect(ids()).toEqual(['picture']));
-    fireEvent.click(screen.getByRole('button', { name: 'All clipboard records' }));
-    await waitFor(() => expect(ids()).toEqual(['pinned', 'first', 'picture']));
-    expect(pressed('All clipboard records')).toBe('true');
-    expect(pressed('Image clipboard records')).toBe('false');
+    selectFooterFilter('all');
+    await waitFor(() => expect(ids()).toEqual(['pinned', 'first', 'picture', 'link-1', 'email-1', 'color-1']));
+    expect(filterTrigger().dataset.filter).toBe('all');
+    selectFooterFilter('link');
+    await waitFor(() => expect(ids()).toEqual(['link-1']));
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
-    await waitFor(() => expect(listRows()).toHaveLength(3));
-    expect(pressed('All clipboard records')).toBe('true');
-    for (const name of ['Text clipboard records', 'Image clipboard records', 'File clipboard records', 'Favorite clipboard records']) expect(pressed(name)).toBe('false');
-    expect(document.querySelector('.history-record-count')?.textContent).toBe('3 records');
+    await waitFor(() => expect(listRows()).toHaveLength(6));
+    expect(filterTrigger().dataset.filter).toBe('all');
+    expect(document.querySelector('.history-record-count')?.textContent).toBe('6 records');
   });
 
   it('shows shared and relevant shortcuts for each record view', () => {
     const props = { t: translator('en'), snapshot: bridge.snapshot, command: vi.fn(), native: true, active: true, search: { current: null }, total: 1 };
     const view = render(<HistoryFooter {...props} clipboard />);
     const helpButton = screen.getByRole('button', { name: 'HotKey' });
-    expect(helpButton.getAttribute('data-tooltip')).toBe('HotKey');
+    expect(helpButton.hasAttribute('data-tooltip')).toBe(false);
     expect(helpButton.getAttribute('title')).toBeNull();
     fireEvent.mouseOver(helpButton);
-    expect(screen.getByRole('tooltip').textContent).toBe('HotKey');
+    expect(screen.queryByRole('tooltip')).toBeNull();
     fireEvent.click(helpButton);
     expect(screen.queryByRole('tooltip')).toBeNull();
     expect(within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('HotKey')).toBeTruthy();
     const entries = (name = 'HotKey') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Navigate Records': '↑ / ↓', 'Switch Group': '← / →', 'Paste one of first 5 items': '⌘ 1～5', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Hide Window': 'Esc' });
+    expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Navigate Records': '↑ / ↓', 'Switch Type': '← / →', 'Paste one of first 5 items': '⌘ 1～5', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'HotKey' });
@@ -193,7 +214,7 @@ describe('clipboard type filters', () => {
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Browse & Paste', 'Record Actions', 'Window & Global']);
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
-      ['Paste selection', 'Paste one of first 5 items', 'Navigate Records', 'Preview', 'Switch Group'],
+      ['Paste selection', 'Paste one of first 5 items', 'Navigate Records', 'Preview', 'Switch Type'],
       ['Paste as Plain Text', 'Translate', 'Open Link, Email or Locate File', 'Pin/Unpin', 'Favorite/Unfavorite', 'Add/Remove Note', 'Delete'],
       ['Open Clipboard History', 'Focus Input', 'Hide Window', 'Pin / Unpin Window', 'Open Settings'],
     ]);
@@ -204,7 +225,7 @@ describe('clipboard type filters', () => {
     const navKeys = within(dialog).getByText('Navigate Records').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '切换分组': '← / →', '粘贴前5项': '⌘ 1～5', '隐藏窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '切换类型': '← / →', '粘贴前5项': '⌘ 1～5', '隐藏窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['浏览与粘贴', '记录操作', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
@@ -214,7 +235,7 @@ describe('clipboard type filters', () => {
 
     view.rerender(<HistoryFooter {...props} />);
     expect(entries()).toMatchObject({ 'Open selection': '↵', 'Navigate Records': '↑ / ↓', 'Open Translation': '⌘ T', 'Autofill Input': '⌘ T' });
-    expect(entries()).not.toHaveProperty('Switch Group');
+    expect(entries()).not.toHaveProperty('Switch Type');
     expect(entries()).not.toHaveProperty('Open Clipboard History');
     expect(entries()).not.toHaveProperty('Extract Text');
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
@@ -363,29 +384,73 @@ describe('clipboard type filters', () => {
     }
   });
 
-  it('places mutually exclusive, cancellable type buttons after Favorites without changing translation controls', () => {
-    const onKindChange = vi.fn();
-    const props = { t: translator('en'), snapshot: bridge.snapshot, command: vi.fn(), native: true, active: true, search: { current: null } };
-    const view = render(<HistoryFooter {...props} total={42} clipboard onFavorites={vi.fn()} kind="text" onKindChange={onKindChange} />);
-    const filters = view.container.querySelector('.history-filters')!;
-    expect(within(filters as HTMLElement).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['All clipboard records', 'Favorite clipboard records', 'Text clipboard records', 'Image clipboard records', 'File clipboard records']);
-    expect(screen.getByRole('button', { name: 'All clipboard records' }).getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByRole('button', { name: 'Text clipboard records' }).getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(screen.getByRole('button', { name: 'All clipboard records' }));
-    expect(onKindChange).toHaveBeenLastCalledWith(null);
-    fireEvent.click(screen.getByRole('button', { name: 'Text clipboard records' }));
-    expect(onKindChange).toHaveBeenLastCalledWith(null);
-    fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
-    expect(onKindChange).toHaveBeenLastCalledWith('image');
-    fireEvent.click(screen.getByRole('button', { name: 'File clipboard records' }));
-    expect(onKindChange).toHaveBeenLastCalledWith('files');
-    const calls = onKindChange.mock.calls.length;
-    view.rerender(<HistoryFooter {...props} total={42} clipboard onFavorites={vi.fn()} kind={null} onKindChange={onKindChange} />);
-    expect(screen.getByRole('button', { name: 'All clipboard records' }).getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(screen.getByRole('button', { name: 'All clipboard records' }));
-    expect(onKindChange).toHaveBeenCalledTimes(calls);
-    view.rerender(<HistoryFooter {...props} total={5} onFavorites={vi.fn()} />);
-    expect(view.container.querySelectorAll('.history-kind')).toHaveLength(0);
+  it('renders an icon-only toolbar filter trigger left of pin with a compact menu omitting Only labels', () => {
+    const onFilterChange = vi.fn();
+    const toolbarProps = { t: translator('en'), snapshot: bridge.snapshot, command: vi.fn(), query: '', onQuery: vi.fn(), search: { current: null } };
+    const view = render(<RecordToolbar {...toolbarProps} kind="text" onFilterChange={onFilterChange} />);
+    const buttons = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.history-toolbar > button'));
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: Text', 'Pin records', 'Expand details']);
+    const trigger = buttons[0];
+    expect(trigger.classList.contains('history-filter-trigger')).toBe(true);
+    expect(trigger.dataset.filter).toBe('text');
+    expect(trigger.dataset.filtered).toBe('true');
+    expect(trigger.textContent).toBe('');
+    expect(trigger.querySelectorAll('svg')).toHaveLength(1);
+    expect(trigger.querySelector('.history-filter-chevron')).toBeNull();
+    expect(trigger.hasAttribute('data-tooltip')).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const listbox = screen.getByRole('listbox', { name: 'Filter records' });
+    const options = within(listbox).getAllByRole('option');
+    expect(options.map((opt) => [opt.dataset.filterOption, opt.textContent])).toEqual([
+      ['all', 'All Types'],
+      ['favorites', 'Favorites'],
+      ['text', 'Text'],
+      ['image', 'Images'],
+      ['files', 'Files'],
+      ['link', 'Links'],
+      ['email', 'Emails'],
+      ['color', 'Colors'],
+    ]);
+    expect(listbox.querySelector('[role=separator]')).toBeTruthy();
+    expect(options.find((opt) => opt.dataset.filterOption === 'text')?.getAttribute('aria-selected')).toBe('true');
+    expect(options.find((opt) => opt.dataset.filterOption === 'email')?.querySelector('svg.lucide-mail')).toBeTruthy();
+
+    fireEvent.click(options.find((opt) => opt.dataset.filterOption === 'link')!);
+    expect(onFilterChange).toHaveBeenLastCalledWith(false, 'link');
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Colors' }));
+    expect(onFilterChange).toHaveBeenLastCalledWith(false, 'color');
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Favorites' }));
+    expect(onFilterChange).toHaveBeenLastCalledWith(true, null);
+
+    // Selecting the already-active option closes without redundant callback and zh-CN labels omit "仅".
+    const callCount = onFilterChange.mock.calls.length;
+    view.rerender(<RecordToolbar {...toolbarProps} t={translator('zh-CN')} kind={null} onFilterChange={onFilterChange} />);
+    expect(trigger.dataset.filter).toBe('all');
+    expect(trigger.dataset.filtered).toBeUndefined();
+    expect(trigger.querySelector<HTMLElement>('.history-symbol')?.dataset.symbol).toBe('list.bullet');
+    fireEvent.click(trigger);
+    expect(within(screen.getByRole('listbox', { name: '筛选记录' })).getAllByRole('option').map((opt) => opt.textContent)).toEqual([
+      '全部', '收藏', '文本', '图片', '文件', '链接', '邮箱', '色值',
+    ]);
+    fireEvent.click(screen.getByRole('option', { name: '全部' }));
+    expect(onFilterChange).toHaveBeenCalledTimes(callCount);
+    view.unmount();
+
+    // Clipboard footer omits filter controls; non-clipboard footer keeps a single Favorites button.
+    const footerProps = { t: translator('en'), snapshot: bridge.snapshot, command: vi.fn(), native: true, active: true, search: { current: null } };
+    const footerView = render(<HistoryFooter {...footerProps} total={42} clipboard />);
+    expect(footerView.container.querySelector('.history-filter-trigger')).toBeNull();
+    expect(footerView.container.querySelector('.history-filters')).toBeNull();
+    footerView.rerender(<HistoryFooter {...footerProps} total={5} onFavorites={vi.fn()} />);
+    expect(footerView.container.querySelector('.history-filter-trigger')).toBeNull();
     expect(screen.getByRole('button', { name: 'Favorite history' })).toBeTruthy();
   });
 
@@ -511,21 +576,29 @@ describe('clipboard text processing', () => {
       expect(menuItems(id)).not.toContain('Extract Text');
     }
     expect(calls('clipboard_record_has_text')).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
+    selectFooterFilter('all');
     expect(menuItems('first')).toContain('Translate');
   });
 
-  it('omits OCR and Translate actions for all file records including single image files while keeping thumbnail preview', async () => {
+  it('omits OCR and Translate actions for all file records including single image files while rendering single-line thumbnail + ~ path', async () => {
     records = ['image-file', 'blank-file', 'document-file', 'multiple-files'].map((id) => ({ ...records[0], id, kind: 'files' }));
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name !== 'clipboard_files') return original(name, args);
       const { recordId } = args as { recordId: string };
+      if (recordId === 'image-file') {
+        return [{ path: '/Users/apple/Desktop/Screenshots/IMG_01.png', name: 'IMG_01.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }];
+      }
       return Array.from({ length: recordId === 'multiple-files' ? 2 : 1 }, (_, i) => ({ path: `/synthetic/${i}`, name: String(i), exists: true, isDir: false, isImage: recordId !== 'document-file', iconDataUrl: null }));
     });
     await mount('clipboard');
-    await waitFor(() => expect(row('image-file').querySelector('.clipboard-image-preview img')).toBeTruthy());
+    await waitFor(() => expect(row('image-file').querySelector('.clipboard-file-thumb img')).toBeTruthy());
+    expect(row('image-file').querySelector('.clipboard-image-preview')).toBeNull();
+    expect(row('image-file').querySelector('.clipboard-files')?.getAttribute('data-file-kind')).toBe('image-file');
+    expect(row('image-file').querySelector('.clipboard-file-path-dir')?.textContent).toBe('~/Desktop/Screenshots');
+    expect(row('image-file').querySelector('.clipboard-file-path-tail')?.textContent).toBe('/IMG_01.png');
+    expect(row('image-file').querySelector('.clipboard-file')?.getAttribute('title')).toBe('/Users/apple/Desktop/Screenshots/IMG_01.png');
     for (const id of ['image-file', 'blank-file', 'document-file', 'multiple-files']) {
       expect(within(row(id)).queryByRole('button', { name: 'Translate' })).toBeNull();
       expect(within(row(id)).queryByRole('button', { name: 'Extract text' })).toBeNull();
@@ -541,7 +614,7 @@ describe('clipboard text processing', () => {
     }
   });
 
-  it('rechecks image files after reopening and switches preview back to file list when the file changes or disappears', async () => {
+  it('rechecks image files after reopening and switches single-line thumbnail back to file icon when the file changes or disappears', async () => {
     records = [{ ...records[0], id: 'image-file', kind: 'files' }];
     let isImage = true, missing = false;
     const original = bridge.invoke.getMockImplementation()!;
@@ -550,7 +623,7 @@ describe('clipboard text processing', () => {
       return original(name, args);
     });
     await mount('clipboard');
-    await waitFor(() => expect(row('image-file').querySelector('.clipboard-image-preview img')).toBeTruthy());
+    await waitFor(() => expect(row('image-file').querySelector('.clipboard-file-thumb img')).toBeTruthy());
     expect(within(row('image-file')).queryByRole('button', { name: 'Extract text' })).toBeNull();
     expect(within(row('image-file')).queryByRole('button', { name: 'Translate' })).toBeNull();
     const reopen = async (update: () => void) => {
@@ -559,16 +632,17 @@ describe('clipboard text processing', () => {
       await windowState({ clipboardVisible: true, clipboardExtent: bridge.snapshot.window.clipboardWidth });
     };
     await reopen(() => { isImage = false; });
-    await waitFor(() => expect(row('image-file').querySelector('.clipboard-files')).toBeTruthy());
+    await waitFor(() => expect(row('image-file').querySelector('.clipboard-file-icon-stack')).toBeTruthy());
+    expect(row('image-file').querySelector('.clipboard-file-thumb')).toBeNull();
     await reopen(() => { isImage = true; });
-    await waitFor(() => expect(row('image-file').querySelector('.clipboard-image-preview img')).toBeTruthy());
+    await waitFor(() => expect(row('image-file').querySelector('.clipboard-file-thumb img')).toBeTruthy());
     await reopen(() => { missing = true; });
     await waitFor(() => expect(row('image-file').querySelector('.clipboard-file[data-missing="true"]')).toBeTruthy());
     expect(calls('clipboard_record_has_text')).toHaveLength(0);
     expect(calls('clipboard_files')).toHaveLength(4);
   });
 
-  it('applies user-configured image height to CSS and thumbnail URLs for images and single image files', async () => {
+  it('applies user-configured image height to clipboard images while keeping single image files compact single-line thumbnails', async () => {
     records = [
       { ...records[0], id: 'img-rec', kind: 'image' },
       { ...records[0], id: 'file-img', kind: 'files' },
@@ -586,18 +660,18 @@ describe('clipboard text processing', () => {
     expect(panel.style.getPropertyValue('--clipboard-image-height')).toBe('64px');
     await waitFor(() => {
       const img = row('img-rec').querySelector<HTMLImageElement>('.clipboard-image-preview img');
-      const fileImg = row('file-img').querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      const fileThumb = row('file-img').querySelector<HTMLImageElement>('.clipboard-file-thumb img');
       expect(img?.getAttribute('src')).toContain('&h=64');
-      expect(fileImg?.getAttribute('src')).toContain('&h=64');
+      expect(fileThumb?.getAttribute('src')).toContain('w=128&h=64');
     });
 
     await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, imageHeight: 140 });
     expect(panel.style.getPropertyValue('--clipboard-image-height')).toBe('140px');
     await waitFor(() => {
       const img = row('img-rec').querySelector<HTMLImageElement>('.clipboard-image-preview img');
-      const fileImg = row('file-img').querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      const fileThumb = row('file-img').querySelector<HTMLImageElement>('.clipboard-file-thumb img');
       expect(img?.getAttribute('src')).toContain('&h=140');
-      expect(fileImg?.getAttribute('src')).toContain('&h=140');
+      expect(fileThumb?.getAttribute('src')).toContain('w=128&h=64');
     });
 
     // Out-of-range values fall back safely to default 64px.
@@ -806,13 +880,13 @@ describe('clipboard text processing', () => {
     ];
     await mount('clipboard');
     await waitFor(() => expect(row('pinned')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'Text clipboard records' }));
+    selectFooterFilter('text');
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'pinned' } });
     await waitFor(() => expect(calls('clipboard_query').at(-1)?.[1]).toMatchObject({ query: 'pinned', kind: 'text' }));
     clickRowMenu('pinned', 'Translate');
     await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'translate' }));
     expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('pinned');
-    expect(screen.getByRole('button', { name: 'Text clipboard records' }).getAttribute('aria-pressed')).toBe('true');
+    expect(filterTrigger().dataset.filter).toBe('text');
 
     // List row never holds sustained pressed highlight or pins its action bar open.
     await windowState({ clipboardDetailVisible: true, clipboardDetailTranslate: true, clipboardDetailId: 'pinned' });
@@ -1443,7 +1517,7 @@ describe('database clipboard history', () => {
     expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
     await windowState({ recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
     await waitFor(() => expect(listRows()).toHaveLength(2));
-    expect(screen.getByRole('button', { name: 'Favorite clipboard records' }).getAttribute('aria-pressed')).toBe('false');
+    expect(filterTrigger().dataset.filter).toBe('all');
     // A fresh session enters on the first unpinned record instead of restoring an earlier selection.
     expect([...document.querySelectorAll('.history-row.selected')]).toEqual([row('first')]);
     expect(document.activeElement).toBe(row('first').querySelector('.history-row-select'));
@@ -1451,12 +1525,12 @@ describe('database clipboard history', () => {
     fireEvent.contextMenu(row('first')); fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
     expect((await screen.findByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe('');
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     await windowState({ recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Favorite clipboard records' }).getAttribute('aria-pressed')).toBe('false');
+    expect(filterTrigger().dataset.filter).toBe('all');
     fireEvent.contextMenu(row('first'));
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     expect(screen.queryByRole('menu')).toBeNull();
@@ -1586,9 +1660,8 @@ describe('database clipboard history', () => {
     Object.defineProperties(list, { clientHeight: { configurable: true, value: 100 }, scrollHeight: { configurable: true, value: 102 * 72 } });
     list.scrollTop = 101 * 72; fireEvent.scroll(list);
     expect(row('deep-101')).toBeTruthy();
-    const favorite = screen.getByRole('button', { name: 'Favorite clipboard records' });
-    fireEvent.click(favorite); expect(listRows()).toHaveLength(1);
-    fireEvent.click(favorite); expect(items.dataset.loadedCount).toBe('102');
+    selectFooterFilter('favorites'); expect(listRows()).toHaveLength(1);
+    selectFooterFilter('all'); expect(items.dataset.loadedCount).toBe('102');
     expect(list.scrollTop).toBe(101 * 72);
     expect(row('deep-101')).toBeTruthy();
   });
@@ -1619,10 +1692,9 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(within(row('note-101')).getByText('Updated full note content')).toBeTruthy());
     expect(calls('clipboard_query')).toHaveLength(queried);
     expect(list.scrollTop).toBe(101 * 72);
-    const favorite = screen.getByRole('button', { name: 'Favorite clipboard records' });
-    fireEvent.click(favorite);
+    selectFooterFilter('favorites');
     expect(within(row('note-101')).getByText('Updated deep title')).toBeTruthy();
-    fireEvent.click(favorite);
+    selectFooterFilter('all');
     expect(items.dataset.loadedCount).toBe('102');
     expect(list.scrollTop).toBe(101 * 72);
   });
@@ -1689,9 +1761,8 @@ describe('database clipboard history', () => {
     list.scrollTop = deepTop; fireEvent.scroll(list);
     clickRowMenu('deep-101', 'Favorite');
     await waitFor(() => expect(row('deep-101').querySelector('.history-row-select')?.getAttribute('aria-description')).toBe('Favorite'));
-    const favorite = screen.getByRole('button', { name: 'Favorite clipboard records' });
-    fireEvent.click(favorite); await waitFor(() => expect(listRows()).toHaveLength(1));
-    fireEvent.click(favorite);
+    selectFooterFilter('favorites'); await waitFor(() => expect(listRows()).toHaveLength(1));
+    selectFooterFilter('all');
     expect(items.dataset.loadedCount).toBe('102');
     expect(row('deep-101')).toBeTruthy();
     expect(list.scrollTop).toBe(deepTop);
@@ -1709,7 +1780,7 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(calls('clipboard_record_update')).toHaveLength(2));
     await waitFor(() => expect(firstSelect.getAttribute('aria-description')).toBeNull());
     expect(records[0].isFavorite).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     expect(listRows()).toHaveLength(1);
     expect(row('first')?.hidden).toBe(true);
   });
@@ -1796,11 +1867,11 @@ describe('database clipboard history', () => {
     }
     digit(6); digit(1, { repeat: true }); digit(1, { isComposing: true }); digit(1, { shiftKey: true });
     expect(calls('clipboard_record_use')).toHaveLength(5);
-    fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
+    selectFooterFilter('image');
     await waitFor(() => expect(listRows()).toHaveLength(3));
     await act(async () => { digit(2); digit(5); });
     expect(calls('clipboard_record_use').slice(5).map(([, args]) => args)).toEqual([{ recordId: 'item-4', action: 'paste' }]);
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     await act(async () => { digit(1); digit(2); });
     expect(calls('clipboard_record_use').slice(6).map(([, args]) => args)).toEqual([{ recordId: 'item-4', action: 'paste' }]);
@@ -1864,7 +1935,7 @@ describe('database clipboard history', () => {
     expect(hint('first')).toBe('1');
     expect(hint('image')).toBe('2');
     expect(hint('pinned')).toBeUndefined();
-    fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
+    selectFooterFilter('image');
     await waitFor(() => expect(hint('image')).toBe('1'));
     expect(hint('first')).toBeUndefined();
     fireEvent.keyUp(search, { key: '1', code: 'Digit1', metaKey: true });
@@ -2292,7 +2363,8 @@ describe('database clipboard history', () => {
     await user.click(screen.getByRole('button', { name: 'Clear clipboard search' }));
     await waitFor(() => expect(listRows()).toHaveLength(2));
     expect(document.activeElement).toBe(screen.getByRole('searchbox'));
-    await user.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    await user.click(filterTrigger());
+    await user.click(screen.getByRole('option', { name: 'Favorites' }));
     await waitFor(() => expect(listRows()).toHaveLength(1));
     expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: '', favoritesOnly: true, cursor: null });
   });
@@ -2302,22 +2374,22 @@ describe('database clipboard history', () => {
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
     const firstNode = row('first');
     queryHandler = async () => { throw new Error('switch must not query'); };
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     expect(row('first')).toBe(firstNode);
     expect(firstNode.hidden).toBe(true);
     expect(listRows()).toHaveLength(1);
     expect(screen.queryByRole('progressbar')).toBeNull();
     const queries = calls('clipboard_query').length;
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('all');
     expect(listRows()).toHaveLength(2);
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     expect(listRows()).toHaveLength(1);
     expect(calls('clipboard_query')).toHaveLength(queries);
     records[0].isFavorite = true;
     queryHandler = undefined;
     await emit('clipboard_changed', 8);
     await waitFor(() => expect(listRows()).toHaveLength(2));
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('all');
     await waitFor(() => expect(calls('clipboard_query')).toHaveLength(queries + 1));
   });
 
@@ -2333,7 +2405,7 @@ describe('database clipboard history', () => {
     await act(async () => finish(page('', true)));
     expect(listRows()).toHaveLength(1);
     const queries = calls('clipboard_query').length;
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     expect(listRows()).toHaveLength(0);
     expect(calls('clipboard_query')).toHaveLength(queries);
     expect(row('pinned').hidden).toBe(true);
@@ -2348,9 +2420,9 @@ describe('database clipboard history', () => {
     expect(row(`record-${pageSize}`).hidden).toBe(true);
     const queries = calls('clipboard_query').length;
     for (let index = 0; index < 8; index++) {
-      fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+      selectFooterFilter('favorites');
       expect(listRows()).toHaveLength(1); expect(row(`record-${pageSize}`).hidden).toBe(false);
-      fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+      selectFooterFilter('all');
       expect(listRows()).toHaveLength(pageSize); expect(row('record-0')).toBe(original);
       expect(original.querySelector('img')).toBe(source);
     }
@@ -2393,7 +2465,7 @@ describe('database clipboard history', () => {
     ];
     await emit('clipboard_changed', 3);
     await waitFor(() => expect(ids()).toEqual(['img-c', 'img-b', 'img-a']));
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     expect(ids()).toEqual(['img-b', 'img-a']);
   });
 
@@ -2494,7 +2566,7 @@ describe('database clipboard history', () => {
     await emit('clipboard_changed', 5);
     await waitFor(() => expect(within(row('img-b')).getByRole('button', { name: 'Clipboard: refreshed' })).toBeTruthy());
     expect(ids()).toEqual(['img-a', 'img-b']);
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     expect(ids()).toEqual(['img-new', 'img-b', 'img-a']);
   });
 
@@ -2555,10 +2627,10 @@ describe('database clipboard history', () => {
     await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Favorite' })));
     await waitFor(() => expect(row('first').querySelector('.history-row-select')?.getAttribute('aria-description')).toBe('Favorite'));
     expect(calls('clipboard_query')).toHaveLength(initial);
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     expect(listRows()).toHaveLength(2);
     expect(calls('clipboard_query')).toHaveLength(initial);
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('all');
     fireEvent.contextMenu(row('first'));
     await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' })));
     await waitFor(() => expect(row('first').classList.contains('pinned')).toBe(true));
@@ -2918,21 +2990,27 @@ describe('database clipboard history', () => {
     expect(calls('clipboard_image')).toHaveLength(0);
   });
 
-  it('previews only a single existing image file and falls back to its filename when decoding fails', async () => {
+  it('renders a single existing image file as thumbnail + ~ path and falls back to file icon when decoding fails', async () => {
     records = [{ ...records[0], kind: 'files' }];
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'clipboard_files') return [{ path: '/synthetic/image.png', name: 'image.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }];
+      if (name === 'clipboard_files') return [{ path: '/Users/demo/Pictures/image.png', name: 'image.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }];
       return original(name, args);
     });
     await mount('clipboard');
-    const image = await screen.findByRole('img', { name: 'Image' });
-    expect(image.getAttribute('src')).toBe('nami-media://localhost/image/first?w=1024&h=64');
+    const thumb = await waitFor(() => {
+      const el = row('first').querySelector<HTMLImageElement>('.clipboard-file-thumb img');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(thumb.getAttribute('src')).toBe('nami-media://localhost/image/first?w=128&h=64');
+    expect(row('first').querySelector('.clipboard-file-path-dir')?.textContent).toBe('~/Pictures');
+    expect(row('first').querySelector('.clipboard-file-path-tail')?.textContent).toBe('/image.png');
     expect(calls('clipboard_image')).toHaveLength(0);
-    fireEvent.error(image);
-    await screen.findByText('image.png');
-    expect(row('first').querySelector('.clipboard-file-icon-stack[data-file-icon="file"]')).not.toBeNull();
-    expect(row('first').querySelector('.clipboard-file')?.getAttribute('title')).toBe('/synthetic/image.png');
+    fireEvent.error(thumb);
+    await waitFor(() => expect(row('first').querySelector('.clipboard-file-icon-stack[data-file-icon="file"]')).not.toBeNull());
+    expect(row('first').querySelector('.clipboard-file-thumb')).toBeNull();
+    expect(row('first').querySelector('.clipboard-file')?.getAttribute('title')).toBe('/Users/demo/Pictures/image.png');
   });
 
   it('keeps multiple images as a single-line file summary and shares the same media renderer with titled records', async () => {
@@ -3093,7 +3171,7 @@ describe('database clipboard history', () => {
       });
 
       // Switch to Favorites (2 matching records <= 24) while 40 records remain cached in retainedRecords.
-      fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+      selectFooterFilter('favorites');
       await waitFor(() => {
         const mountedRows = document.querySelectorAll('.clipboard-panel .history-row');
         expect(mountedRows).toHaveLength(2);
@@ -3359,21 +3437,23 @@ describe('database clipboard history', () => {
     ['Text', 'text', 'No text clipboard records yet', false],
     ['Image', 'image', 'No image clipboard records yet', false],
     ['File', 'files', 'No file clipboard records yet', false],
+    ['Link', 'link', 'No link clipboard records yet', false],
+    ['Email', 'email', 'No email clipboard records yet', false],
+    ['Color', 'color', 'No color clipboard records yet', false],
     ['Image', 'image', 'No image clipboard records yet', true],
-  ] as const)('explains an empty %s filter (%s, %s, capture=%s) without showing a clear-filter button', async (label, kind, message, capture) => {
+  ] as const)('explains an empty %s filter (%s, %s, capture=%s) without showing a clear-filter button', async (_label, kind, message, capture) => {
     records = [{ ...records[0], kind: kind === 'text' ? 'files' : 'text' }];
     bridge.snapshot.clipboardCaptureEnabled = capture;
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(1));
-    const filterButton = screen.getByRole('button', { name: `${label} clipboard records` });
-    fireEvent.click(filterButton);
+    selectFooterFilter(kind);
     await screen.findByText(message);
     expect(screen.queryByRole('button', { name: 'Open settings' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Clear filter' })).toBeNull();
     expect(document.querySelector('.clipboard-empty button')).toBeNull();
-    fireEvent.click(filterButton);
+    selectFooterFilter('all');
     await waitFor(() => expect(listRows()).toHaveLength(1));
-    expect(filterButton.getAttribute('aria-pressed')).toBe('false');
+    expect(filterTrigger().dataset.filter).toBe('all');
     expect(screen.queryByText(message)).toBeNull();
   });
 
@@ -3391,15 +3471,14 @@ describe('database clipboard history', () => {
     const search = screen.getByRole('searchbox', { name: 'Search clipboard' });
     fireEvent.change(search, { target: { value: 'Saved' } });
     await waitFor(() => expect(listRows()).toHaveLength(1));
-    const imageFilter = screen.getByRole('button', { name: 'Image clipboard records' });
-    fireEvent.click(imageFilter);
+    selectFooterFilter('image');
     await screen.findByText('No matching clipboard records');
     expect(screen.queryByRole('button', { name: 'Clear filter' })).toBeNull();
     expect(document.querySelector('.clipboard-empty button')).toBeNull();
-    fireEvent.click(imageFilter);
+    selectFooterFilter('all');
     await waitFor(() => expect(row('first')).toBeTruthy());
     expect(search).toHaveProperty('value', 'Saved');
-    expect(imageFilter.getAttribute('aria-pressed')).toBe('false');
+    expect(filterTrigger().dataset.filter).toBe('all');
   });
 
   it('directs an empty paused history to the menu bar instead of settings', async () => {
@@ -3557,6 +3636,7 @@ describe('clipboard open target', () => {
     records = [
       { id: 'link-row', kind: 'text', text: 'https://example.test/docs', date: '2026-11-15T12:00:00Z', isFavorite: false, isPinned: false },
       { id: 'mail-row', kind: 'text', text: 'hello+tag@example.test', date: '2026-11-15T11:59:00Z', isFavorite: false, isPinned: false },
+      { id: 'color-row', kind: 'text', text: '#3b82f6', date: '2026-11-15T11:58:30Z', isFavorite: false, isPinned: false },
       { id: 'path-row', kind: 'text', text: '/Users/demo/notes.txt', date: '2026-11-15T11:58:00Z', isFavorite: false, isPinned: false },
       { id: 'missing-path', kind: 'text', text: '/api/v1/users', date: '2026-11-15T11:57:00Z', isFavorite: false, isPinned: false },
       { id: 'truncated-plain', kind: 'text', text: `https://example.test/${'a'.repeat(235)}`, date: '2026-11-15T11:56:00Z', isFavorite: false, isPinned: false },
@@ -3581,34 +3661,50 @@ describe('clipboard open target', () => {
     const search = screen.getByRole('searchbox');
     await waitFor(() => expect(row('link-row').hasAttribute('data-keyboard-current')).toBe(true));
 
-    // Command-O from search still opens the active record directly.
+    // Command-O from search still opens the active record directly; Command-T stays a silent no-op for link/email/color.
     search.focus();
+    fireEvent.keyDown(search, { key: 't', code: 'KeyT', metaKey: true });
+    expect(calls('clipboard_record_process')).toHaveLength(0);
     fireEvent.keyDown(search, { key: 'o', code: 'KeyO', metaKey: true });
     expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'link-row', execute: true });
 
     const menuLayout = (menu: HTMLElement) => [...menu.querySelectorAll('[role=menuitem], [role=separator]')].map((item) =>
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
 
-    // Link text context menu includes Open Link (⌘O) and Translate (⌘T) in the content-action group and dispatches on click.
+    // Link text context menu includes Open Link (⌘O) and omits Translate (⌘T).
     fireEvent.contextMenu(row('link-row'));
     const linkMenu = await screen.findByRole('menu');
     expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'link-row', execute: false, fileIndex: undefined });
     expect(menuLayout(linkMenu)).toEqual([
-      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Link', '⌘O'], ['Translate', '⌘T'], '/',
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Link', '⌘O'], '/',
       ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.click(within(linkMenu).getByRole('menuitem', { name: 'Open Link' }));
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'link-row', execute: true }));
 
-    // Email text context menu includes Open Email (⌘O) and Translate (⌘T) and supports Command-O while menu is open.
+    // Email text context menu includes Open Email (⌘O), omits Translate (⌘T), and supports Command-O while menu is open.
     fireEvent.contextMenu(row('mail-row'));
     const mailMenu = await screen.findByRole('menu');
     expect(menuLayout(mailMenu)).toEqual([
-      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Email', '⌘O'], ['Translate', '⌘T'], '/',
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Email', '⌘O'], '/',
       ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.keyDown(document.activeElement!, { key: 'o', code: 'KeyO', metaKey: true });
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'mail-row', execute: true }));
+
+    // Color text context menu omits both Open and Translate actions; Command-T stays a silent no-op.
+    fireEvent.contextMenu(row('color-row'));
+    const colorMenu = await screen.findByRole('menu');
+    expect(menuLayout(colorMenu)).toEqual([
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/',
+      ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+    ]);
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    for (const id of ['mail-row', 'color-row']) {
+      fireEvent.keyDown(row(id).querySelector('.history-row-select')!, { key: 't', code: 'KeyT', metaKey: true });
+    }
+    expect(calls('clipboard_record_process')).toHaveLength(0);
 
     // Existing absolute file path text includes Show in Finder (⌘O) and Translate (⌘T).
     fireEvent.contextMenu(row('path-row'));
@@ -3782,12 +3878,12 @@ describe('clipboard open target', () => {
     expect(pinnedButton.getAttribute('aria-description')).toBe('Files, Note: Quarterly report, Pinned, Favorite');
 
     // Switching category filter announces active filter and count politely without stealing focus.
-    expect(screen.getByRole('group', { name: 'Filter records' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Filter records: All Types' })).toBeTruthy();
     const liveFilter = document.querySelector<HTMLElement>('.clipboard-panel .history-footer .sr-only[aria-live="polite"]')!;
     expect(liveFilter.textContent).toBe('');
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     await waitFor(() => expect(liveFilter.textContent).toBe('Favorites, 1 record'));
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('all');
     await waitFor(() => expect(liveFilter.textContent).toBe('All records, 3 records'));
 
     // Context-menu action returns focus to the record row instead of dropping to body.
@@ -3837,50 +3933,98 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_record_drag')).toHaveLength(before);
   });
 
-  it('renders L1 inline visual recognition for colors, links, emails, and code while preserving exact text', async () => {
+  it('renders unified 22px left type icons and compact single-line text for colors, links, emails, code, and plain text', async () => {
     records = [
       { id: 'color-alpha', kind: 'text', text: 'rgba(255, 128, 0, 0.5)', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
       { id: 'link-row', kind: 'text', text: 'https://github.com/aihaipeng/nami', date: '2026-11-24T00:04:00Z', isFavorite: false, isPinned: false },
       { id: 'email-row', kind: 'text', text: 'hello@example.test', date: '2026-11-24T00:03:00Z', isFavorite: false, isPinned: false },
       { id: 'code-row', kind: 'text', text: '{"name":"nami","v":1}', date: '2026-11-24T00:02:00Z', isFavorite: false, isPinned: false },
-      { id: 'plain-row', kind: 'text', text: 'Just an ordinary sentence', date: '2026-11-24T00:01:00Z', isFavorite: false, isPinned: false },
+      { id: 'plain-row', kind: 'text', text: 'First line\nSecond line', date: '2026-11-24T00:01:00Z', isFavorite: false, isPinned: false },
     ];
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(5));
 
+    const colorEntry = row('color-alpha').querySelector<HTMLElement>('.clipboard-row-entry')!;
     const colorPreview = row('color-alpha').querySelector<HTMLElement>('.history-text-preview')!;
     expect(colorPreview.dataset.contentKind).toBe('color');
     expect(colorPreview.textContent).toBe('rgba(255, 128, 0, 0.5)');
-    const swatch = colorPreview.querySelector<HTMLElement>('.clipboard-color-swatch')!;
-    expect(swatch.getAttribute('aria-hidden')).toBe('true');
+    const colorIcon = colorEntry.querySelector<HTMLElement>('.clipboard-row-icon')!;
+    expect(colorIcon.dataset.iconKind).toBe('color');
+    expect(colorIcon.getAttribute('aria-hidden')).toBe('true');
+    const swatch = colorIcon.querySelector<HTMLElement>('.clipboard-row-color-swatch')!;
     expect(swatch.dataset.alpha).toBe('true');
     expect(swatch.style.getPropertyValue('--swatch-color')).toBe('rgb(255 128 0 / 0.5)');
 
+    const linkEntry = row('link-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
     const linkPreview = row('link-row').querySelector<HTMLElement>('.history-text-preview')!;
     expect(linkPreview.dataset.contentKind).toBe('link');
     expect(linkPreview.textContent).toBe('https://github.com/aihaipeng/nami');
-    const linkIcon = linkPreview.querySelector('.clipboard-inline-icon');
-    expect(linkIcon?.getAttribute('aria-hidden')).toBe('true');
-    expect(linkIcon?.classList.contains('lucide-link')).toBe(true);
+    const linkIcon = linkEntry.querySelector<HTMLElement>('.clipboard-row-icon')!;
+    expect(linkIcon.dataset.iconKind).toBe('brand');
+    expect(linkIcon.querySelector('[data-brand="github"]')).toBeTruthy();
     expect(linkPreview.querySelector('.clipboard-link-muted')?.textContent).toBe('https://');
     expect(linkPreview.querySelector('.clipboard-link-host')?.textContent).toBe('github.com');
     expect(linkPreview.querySelector('.clipboard-link-rest')?.textContent).toBe('/aihaipeng/nami');
 
+    const emailEntry = row('email-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
     const emailPreview = row('email-row').querySelector<HTMLElement>('.history-text-preview')!;
     expect(emailPreview.dataset.contentKind).toBe('email');
     expect(emailPreview.textContent).toBe('hello@example.test');
-    expect(emailPreview.querySelector('.clipboard-inline-icon')?.getAttribute('aria-hidden')).toBe('true');
+    expect(emailEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('email');
+    const emailSvg = emailEntry.querySelector('.clipboard-row-icon-email .clipboard-email-svg');
+    expect(emailSvg).toBeTruthy();
+    expect(emailSvg?.querySelectorAll('linearGradient').length).toBeGreaterThanOrEqual(3);
     expect(emailPreview.querySelector('.clipboard-link-host')?.textContent).toBe('hello');
 
+    const codeEntry = row('code-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
     const codePreview = row('code-row').querySelector<HTMLElement>('.history-text-preview')!;
     expect(codePreview.dataset.contentKind).toBe('code');
     expect(codePreview.textContent).toBe('{"name":"nami","v":1}');
+    expect(codeEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('code');
+    expect(codeEntry.querySelector('.clipboard-row-icon .lucide-code-2')).toBeTruthy();
 
+    const plainEntry = row('plain-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
     const plainPreview = row('plain-row').querySelector<HTMLElement>('.history-text-preview')!;
     expect(plainPreview.dataset.contentKind).toBeUndefined();
-    expect(plainPreview.querySelector('.clipboard-color-swatch')).toBeNull();
-    expect(plainPreview.querySelector('.clipboard-inline-icon')).toBeNull();
-    expect(plainPreview.textContent).toBe('Just an ordinary sentence');
+    expect(plainEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('text');
+    expect(plainEntry.querySelector('.clipboard-row-icon .lucide-type')).toBeTruthy();
+    expect(plainPreview.textContent).toBe('First line Second line');
+  });
+
+  it('batches remote favicon prefetch for public hosts, updates on event, skips private hosts, and respects settings', async () => {
+    records = [
+      { id: 'remote-a', kind: 'text', text: 'https://wallhaven.cc/w/y86myg', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
+      { id: 'remote-b', kind: 'text', text: 'https://wallhaven.cc/w/v91183', date: '2026-11-24T00:04:00Z', isFavorite: false, isPinned: false },
+      { id: 'brand-gh', kind: 'text', text: 'https://github.com/aihaipeng/nami', date: '2026-11-24T00:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'local-url', kind: 'text', text: 'http://localhost:3000/admin', date: '2026-11-24T00:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'lan-url', kind: 'text', text: 'http://192.168.1.1/login', date: '2026-11-24T00:01:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(5));
+
+    // Only the deduplicated public non-brand host is prefetched.
+    await waitFor(() => expect(calls('clipboard_link_favicons_prefetch')).toHaveLength(1));
+    expect(calls('clipboard_link_favicons_prefetch')[0][1]).toEqual({ hosts: ['wallhaven.cc'] });
+    expect(row('remote-a').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('favicon-loading');
+    expect(row('local-url').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
+    expect(row('local-url').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
+    expect(row('local-url').querySelectorAll('.clipboard-link-svg linearGradient').length).toBeGreaterThanOrEqual(4);
+    expect(row('lan-url').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
+    expect(row('lan-url').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
+
+    await emit('clipboard_favicon_updated', { host: 'wallhaven.cc', ready: true });
+    await waitFor(() => expect(row('remote-a').querySelector<HTMLImageElement>('.clipboard-favicon-img')?.getAttribute('src')).toBe('nami-media://localhost/favicon/wallhaven.cc'));
+    expect(row('remote-b').querySelector<HTMLImageElement>('.clipboard-favicon-img')?.getAttribute('src')).toBe('nami-media://localhost/favicon/wallhaven.cc');
+
+    // Image error falls back cleanly to the dual-blue chain link SVG icon.
+    fireEvent.error(row('remote-a').querySelector<HTMLImageElement>('.clipboard-favicon-img')!);
+    await waitFor(() => expect(row('remote-a').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link'));
+    expect(row('remote-a').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
+
+    // Disabling link previews reverts built-in brand icons to the dual-blue chain link SVG icon too.
+    await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, linkPreviewEnabled: false });
+    await waitFor(() => expect(row('brand-gh').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link'));
+    expect(row('brand-gh').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
   });
 
   it('keeps Space and custom preview shortcuts working after selecting, pinning, favoriting, filter, and body/scrollbar focus loss', async () => {
@@ -3930,7 +4074,7 @@ describe('clipboard open target', () => {
 
     // Even when details is open and a filter yields zero records, Space still collapses details.
     await windowState({ clipboardDetailVisible: true, rightExtent: bridge.snapshot.window.clipboardDetailWidth });
-    fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
+    selectFooterFilter('image');
     await waitFor(() => expect(listRows()).toHaveLength(0));
     (document.activeElement as HTMLElement | null)?.blur();
     expect(pressSpace(document.body)).toBe(false);
@@ -3972,7 +4116,7 @@ describe('clipboard open target', () => {
       expect(row(id).querySelector('.history-row-heading')).toBeNull();
     }
 
-    fireEvent.click(screen.getByRole('button', { name: 'Text clipboard records' }));
+    selectFooterFilter('text');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     expect(row('plain-1').textContent).toContain('Plain item');
     expect(row('rich-1').textContent).toContain('Rich item');
@@ -4058,7 +4202,9 @@ describe('clipboard open target', () => {
 
     const searchInput = screen.getByRole('searchbox', { name: 'Search clipboard' });
     fireEvent.change(searchInput, { target: { value: 'Saved' } });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Clear clipboard search' })).toBeTruthy());
+    const clearSearchButton = await screen.findByRole('button', { name: 'Clear clipboard search' });
+    expect(clearSearchButton.querySelector('svg')).toBeTruthy();
+    expect(clearSearchButton.querySelector('.history-symbol')).toBeNull();
 
     // List rows expose actions via context menu rather than inline row buttons.
     expect(row('first').querySelector('.history-row-actions')).toBeNull();
@@ -4066,31 +4212,28 @@ describe('clipboard open target', () => {
     expect(screen.getByRole('menuitem', { name: 'Note' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
 
-    // Every visible control button in the clipboard panel (excluding the full record row select surface) has a bubble tooltip.
+    // Clipboard panel icon controls omit hover tooltip bubbles and native titles while keeping localized aria-labels.
     const panel = screen.getByRole('region', { name: 'Clipboard' });
-    const controlButtons = Array.from(panel.querySelectorAll<HTMLButtonElement>('button:not(.history-row-select):not([hidden]):not(:disabled)'));
-    expect(controlButtons.length).toBeGreaterThanOrEqual(8);
-    for (const button of controlButtons) {
-      expect(button.dataset.tooltip?.trim()).toBeTruthy();
+    const iconControlButtons = Array.from(panel.querySelectorAll<HTMLButtonElement>('button:not(.history-row-select):not([hidden]):not(:disabled)'));
+    expect(iconControlButtons.length).toBeGreaterThanOrEqual(5);
+    for (const button of iconControlButtons) {
+      expect(button.hasAttribute('data-tooltip')).toBe(false);
       expect(button.getAttribute('title')).toBeNull();
+      fireEvent.mouseOver(button);
+      expect(screen.queryByRole('tooltip')).toBeNull();
     }
 
-    // Toolbar tooltips localize cleanly between en and zh-CN.
+    // Toolbar buttons remain localized via aria-label between en and zh-CN without rendering bubbles.
     const pinButton = screen.getByRole('button', { name: 'Pin records' });
     fireEvent.mouseOver(pinButton);
-    expect(screen.getAllByRole('tooltip')).toHaveLength(1);
-    expect(screen.getByRole('tooltip').textContent).toBe('Pin window');
-    expect(screen.getByRole('tooltip').getAttribute('data-side')).toBe('bottom');
+    expect(screen.queryByRole('tooltip')).toBeNull();
     await emit('locale_changed', 'zh-CN');
-    await waitFor(() => expect(screen.getByRole('button', { name: '固定记录窗口' }).dataset.tooltip).toBe('固定窗口'));
+    await waitFor(() => expect(screen.getByRole('button', { name: '固定记录窗口' }).hasAttribute('data-tooltip')).toBe(false));
     await emit('locale_changed', 'en');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Pin records' }).dataset.tooltip).toBe('Pin window'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Pin records' }).hasAttribute('data-tooltip')).toBe(false));
 
-    const favoritesButton = screen.getByRole('button', { name: 'Favorite clipboard records' });
-    fireEvent.mouseOut(pinButton, { relatedTarget: favoritesButton });
-    expect(screen.getByRole('tooltip').textContent).toBe('Favorites');
-
-    fireEvent.keyDown(window, { key: 'Escape' });
+    const helpButton = screen.getByRole('button', { name: 'HotKey' });
+    fireEvent.mouseOut(pinButton, { relatedTarget: helpButton });
     expect(screen.queryByRole('tooltip')).toBeNull();
 
     // Text-labeled dialog action buttons do not show redundant tooltip bubbles.
@@ -4186,11 +4329,13 @@ describe('clipboard open target', () => {
     await emit('window_state', { ...bridge.snapshot.window, recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
-    // 5) Hovering a button then pressing ⌘K clears the ActionTooltip immediately so it never overlaps popovers.
+    // 5) Opening HotKey via ⌘K dismisses an open filter popover cleanly and never shows icon tooltips.
     const pinBtn = screen.getByRole('button', { name: 'Pin records' });
-    fireEvent.mouseOver(pinBtn);
-    expect(screen.getByRole('tooltip')).toBeTruthy();
+    fireEvent.click(filterTrigger());
+    expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
     expect(screen.queryByRole('tooltip')).toBeNull();
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull());
@@ -4288,9 +4433,9 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_files')).toHaveLength(1);
 
     // Filter away and return within the same session so FilesPreview unmounts and remounts.
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('favorites');
     await waitFor(() => expect(listRows()).toHaveLength(0));
-    fireEvent.click(screen.getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFooterFilter('all');
     await waitFor(() => expect(within(row('files-1')).getByText('a.txt')).toBeTruthy());
     expect(calls('clipboard_files')).toHaveLength(1);
   });
@@ -4327,7 +4472,7 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(calls('records_details_toggle')).toHaveLength(1));
     expect(calls('records_details_toggle')[0][1]).toEqual({ recordId: 'first' });
     expect(calls('clipboard_details_select')).toHaveLength(selectsBefore);
-    expect(screen.getByRole('group', { name: '筛选记录' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '筛选记录: 全部' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '固定记录窗口' })).toBeTruthy();
 
     // 3) While first is translating, first cannot be deleted, but unrelated second can still be deleted.
@@ -4366,7 +4511,7 @@ describe('clipboard open target', () => {
 
     const pinButton = screen.getByRole('button', { name: 'Pin records' });
     fireEvent.mouseOver(pinButton);
-    expect(screen.getByRole('tooltip').textContent).toBe('Pin window');
+    expect(screen.queryByRole('tooltip')).toBeNull();
 
     // Context menu exposes data-side and --panel-origin-x based on available vertical space and right-edge clamping.
     const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -4418,11 +4563,11 @@ describe('clipboard open target', () => {
     await user.click(within(dialog).getByText('Paste selection'));
     expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
 
-    // Clicking a footer filter button outside the card closes the card without toggling the filter.
-    const favButton = screen.getByRole('button', { name: 'Favorite clipboard records' });
-    await user.click(favButton);
+    // Clicking the footer filter trigger outside the card closes the card without opening the filter menu.
+    const trigger = filterTrigger();
+    await user.click(trigger);
     expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
-    expect(favButton.getAttribute('aria-pressed')).toBe('false');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
 
     // Clicking the footer record count closes the card.
     await user.click(helpButton);
@@ -4456,12 +4601,12 @@ describe('clipboard open target', () => {
       const dragStrip = panel.querySelector<HTMLElement>('.drag-strip')!;
       const wordmark = panel.querySelector<HTMLElement>('.history-wordmark')!;
       const pinButton = screen.getByRole('button', { name: 'Pin records' });
-      const favButton = screen.getByRole('button', { name: 'Favorite clipboard records' });
+      const helpButton = screen.getByRole('button', { name: 'HotKey' });
       const firstRow = row('first');
 
-      // Normal hover opens tooltip cleanly before dragging.
+      // Clipboard icons never show hover tooltip bubbles.
       fireEvent.mouseOver(pinButton);
-      expect(screen.getByRole('tooltip').textContent).toBe('Pin window');
+      expect(screen.queryByRole('tooltip')).toBeNull();
 
       // 1) Pressing a drag region activates windowMoving synchronously (closing the drag.js async IPC gap).
       fireEvent.pointerDown(dragStrip, { button: 0, detail: 1 });
@@ -4469,7 +4614,7 @@ describe('clipboard open target', () => {
       expect(document.documentElement.dataset.windowMoving).toBe('true');
       expect(screen.queryByRole('tooltip')).toBeNull();
 
-      // Mouse-dragged hover events (buttons=1) sweeping across toolbar / row / footer buttons must not show tooltips or reveal notes.
+      // Mouse-dragged hover events (buttons=1) sweeping across toolbar / row / footer buttons must not reveal notes or show tooltips.
       fireEvent.pointerOver(pinButton, { buttons: 1 });
       fireEvent.mouseOver(pinButton, { buttons: 1 });
       expect(screen.queryByRole('tooltip')).toBeNull();
@@ -4482,8 +4627,8 @@ describe('clipboard open target', () => {
       // 2) Window moves via performWindowDragWithEvent: followed immediately by WebKit's synthetic pointerover/mouseover (buttons=0, no pointermove).
       fireEvent(window, new Event('nami:window-moving'));
       fireEvent(window, new Event('nami:window-moved'));
-      fireEvent.pointerOver(favButton, { buttons: 0 });
-      fireEvent.mouseOver(favButton, { buttons: 0 });
+      fireEvent.pointerOver(helpButton, { buttons: 0 });
+      fireEvent.mouseOver(helpButton, { buttons: 0 });
       expect(document.documentElement.dataset.windowMoving).toBe('true');
       expect(screen.queryByRole('tooltip')).toBeNull();
 
@@ -4491,10 +4636,10 @@ describe('clipboard open target', () => {
       await act(async () => { vi.advanceTimersByTime(150); });
       expect(document.documentElement.dataset.windowMoving).toBe('true');
 
-      // 3) Real unpressed pointermove immediately unlocks CSS :hover and restores tooltips cleanly.
+      // 3) Real unpressed pointermove immediately unlocks CSS :hover while keeping clipboard icons free of tooltips.
       fireEvent.pointerMove(pinButton, { buttons: 0, clientX: 180, clientY: 20 });
       expect(document.documentElement.dataset.windowMoving).toBeUndefined();
-      expect(screen.getByRole('tooltip').textContent).toBe('Pin window');
+      expect(screen.queryByRole('tooltip')).toBeNull();
 
       // 3b) Unpressed mousemove arriving shortly after programmatic resize (e.g. opening detail pane) must unlock immediately instead of being swallowed.
       fireEvent(window, new Event('nami:window-resized'));
@@ -4623,9 +4768,9 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(document.querySelector('[data-record-id="item-0"]')).toBeNull());
 
     // Switch to Images and back to All -> scrollTop must stay restored at 900px, and focus must land on the restored visible row (not item-0 or document.body).
-    fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
+    selectFooterFilter('image');
     await waitFor(() => expect(row('item-39')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'All clipboard records' }));
+    selectFooterFilter('all');
     await waitFor(() => expect(currentScrollTop).toBe(900));
     await waitFor(() => {
       const activeRow = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.history-row');
@@ -4697,9 +4842,53 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-content')?.textContent).toContain('UPDATED_TAIL'));
     expect(calls('clipboard_record_detail')).toHaveLength(2);
 
-    // C10: Brief inactivity (< 20s) keeps single-image file <ImagePreview> mounted instead of flashing white.
-    await waitFor(() => expect(row('file-img').querySelector('.clipboard-image-preview img')).toBeTruthy());
+    // C10: Brief inactivity (< 20s) keeps single-image file thumbnail mounted instead of flashing white.
+    await waitFor(() => expect(row('file-img').querySelector('.clipboard-file-thumb img')).toBeTruthy());
     await windowState({ clipboardVisible: false, clipboardExtent: 0 });
-    expect(row('file-img').querySelector('.clipboard-image-preview img')).toBeTruthy();
+    expect(row('file-img').querySelector('.clipboard-file-thumb img')).toBeTruthy();
+  });
+
+  it('supports keyboard navigation, Escape dismissal without hiding clipboard, outside-click swallow, and edit reclassification in the filter dropdown', async () => {
+    const user = userEvent.setup();
+    records = [
+      { id: 'plain-row', kind: 'text', text: 'Regular note', date: '2026-12-01T10:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'link-row', kind: 'text', textSubtype: 'link', text: 'https://example.test/start', date: '2026-12-01T10:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'email-row', kind: 'text', textSubtype: 'email', text: 'team@example.test', date: '2026-12-01T10:01:00Z', isFavorite: false, isPinned: false },
+      { id: 'color-row', kind: 'text', textSubtype: 'color', text: '#3b82f6', date: '2026-12-01T10:00:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(4));
+
+    // Open filter dropdown -> Escape closes dropdown without hiding clipboard window.
+    await user.click(filterTrigger());
+    expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(calls('window_hide')).toHaveLength(0);
+
+    // Open filter dropdown -> clicking a row underneath dismisses dropdown without pasting the row.
+    await user.click(filterTrigger());
+    expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    await user.click(row('plain-row').querySelector<HTMLButtonElement>('.history-row-select')!);
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(calls('clipboard_record_use')).toHaveLength(0);
+
+    // Keyboard End + Enter jumps directly to Colors Only and filters cleanly.
+    await user.click(filterTrigger());
+    await user.keyboard('{End}{Enter}');
+    await waitFor(() => expect([...listRows()].map((el) => (el as HTMLElement).dataset.recordId)).toEqual(['color-row']));
+    expect(filterTrigger().dataset.filter).toBe('color');
+
+    // Editing a record in Links Only from a URL to plain text removes it from Links Only and shows it under Text Only.
+    selectFooterFilter('link');
+    await waitFor(() => expect([...listRows()].map((el) => (el as HTMLElement).dataset.recordId)).toEqual(['link-row']));
+    fireEvent.contextMenu(row('link-row'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Note' }));
+    const contentBox = await screen.findByRole('textbox', { name: 'Content' });
+    fireEvent.change(contentBox, { target: { value: 'No longer a URL' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(listRows()).toHaveLength(0));
+    selectFooterFilter('text');
+    await waitFor(() => expect([...listRows()].map((el) => (el as HTMLElement).dataset.recordId).sort()).toEqual(['link-row', 'plain-row']));
   });
 });

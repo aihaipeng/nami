@@ -247,7 +247,7 @@ describe('clipboard details', () => {
     expect(row('first').querySelector('.history-row-heading')).toBeNull();
     expect(row('first').querySelector('.history-row-actions')).toBeNull();
     expect(row('first').querySelector('time')).toBeNull();
-    expect([...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((button) => (button as HTMLElement).dataset.action)).toEqual(['speak', 'translate', 'note', 'favorite', 'pin', 'delete']);
+    await waitFor(() => expect([...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((button) => (button as HTMLElement).dataset.action)).toEqual(['speak', 'translate', 'note', 'favorite', 'pin', 'delete']));
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
     expect(within(pane()).getByRole('button', { name: 'Note' }).querySelector('.history-symbol')).toBeTruthy();
   });
@@ -379,7 +379,7 @@ describe('clipboard details', () => {
     bridge.snapshot.window.clipboardDetailId = id;
     bridge.snapshot.window.clipboardDetailVisible = true;
     render(<ClipboardDetail snapshot={bridge.snapshot} native t={translator('en')} command={vi.fn()} activity={vi.fn()} />);
-    await waitFor(() => expect(within(pane()).getByText('2400 × 1600')).toBeTruthy());
+    await waitFor(() => expect(within(pane()).getByText('2400 × 1600 · 1.5 MB')).toBeTruthy());
     await act(async () => {});
     expect(calls('clipboard_record_has_text')).toHaveLength(0);
     expect(calls('clipboard_record_process')).toHaveLength(0);
@@ -387,7 +387,7 @@ describe('clipboard details', () => {
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(pane()).queryByText('Characters')).toBeNull();
     expect(within(pane()).getByText('Size')).toBeTruthy();
-    expect(within(pane()).getByText('1.5 MB')).toBeTruthy();
+    expect(within(pane()).queryByText('Dimensions')).toBeNull();
     if (hasText) {
       fireEvent.click(within(pane()).getByRole('button', { name: 'Text' }));
       expect(await within(pane()).findByRole('button', { name: 'Translate' })).toBeTruthy();
@@ -611,7 +611,7 @@ it('renders sanitized rich text, blocks script/external media/link navigation, a
   expect(links[0].getAttribute('href')).toBe('https://example.com');
   expect(links[1].getAttribute('href')).toBeNull();
   expect(fireEvent.click(links[0])).toBe(false);
-  expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('Rich Text (HTML)');
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
   expectNoCopyButtons();
 
   const modeGroup = within(pane()).getByRole('group', { name: 'Preview Format' });
@@ -626,7 +626,7 @@ it('renders sanitized rich text, blocks script/external media/link navigation, a
   expect(calls('clipboard_record_use')).toHaveLength(0);
 });
 
-it('displays Plain Text and Rich Text subtype labels (HTML, RTF, HTML + RTF) in the detail metadata footer', async () => {
+it('displays unified Text type label in the detail metadata footer for both plain and rich text', async () => {
   let format: 'html' | 'rtf' | 'html+rtf' | undefined = 'html';
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -643,22 +643,24 @@ it('displays Plain Text and Rich Text subtype labels (HTML, RTF, HTML + RTF) in 
   });
 
   direct();
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('Rich Text (HTML)'));
+  const typeValue = () => pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
+  await waitFor(() => expect(typeValue()).toBe('Text'));
 
   format = 'rtf';
   await emit('clipboard_changed', 2);
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('Rich Text (RTF)'));
+  await waitFor(() => expect(typeValue()).toBe('Text'));
 
   format = 'html+rtf';
   await emit('clipboard_changed', 3);
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('Rich Text (HTML + RTF)'));
+  await waitFor(() => expect(typeValue()).toBe('Text'));
 
   format = undefined;
   await emit('clipboard_changed', 4);
   await waitFor(() => {
     const metadataText = pane().querySelector('.clipboard-detail-metadata')?.textContent;
-    expect(metadataText).toContain('Format');
-    expect(metadataText).toContain('Plain Text');
+    expect(metadataText).toContain('Type');
+    expect(metadataText).not.toContain('Format');
+    expect(typeValue()).toBe('Text');
   });
 });
 
@@ -693,8 +695,8 @@ it('renders L2 color, JSON, and timestamp views in details without modifying the
     if (hasDerivedActions) {
       const copyBtn = within(pane()).getByRole('button', { name: 'Copy' });
       const pasteBtn = within(pane()).getByRole('button', { name: 'Paste' });
-      expect(copyBtn.dataset.tooltip).toBe('Copy');
-      expect(pasteBtn.dataset.tooltip).toBe('Paste');
+      expect(copyBtn.hasAttribute('data-tooltip')).toBe(false);
+      expect(pasteBtn.hasAttribute('data-tooltip')).toBe(false);
       fireEvent.click(copyBtn);
       await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text }));
       fireEvent.click(pasteBtn);
@@ -1081,8 +1083,9 @@ it('shows unified file+path cards with path copy buttons and compact single-imag
   expect(calls('clipboard_open_target')).toHaveLength(beforeMultiReveal + 1);
 });
 
-it('renders inline SVG/data-URI preview toggle in the top-left toolbar with format metadata in the footer, plus Cron, math, and radix/chmod cards', async () => {
-  const formatMeta = () => pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent;
+it('renders inline SVG/data-URI preview toggle in the top-left toolbar with type and combined size metadata in the footer, plus Cron, math, and radix/chmod cards', async () => {
+  const typeMeta = () => pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
+  const sizeMeta = () => pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent;
 
   // Inline SVG: defaults to Preview rendered inside <img>, toggles to Source from the top-left toolbar
   const svgSource = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>';
@@ -1094,12 +1097,14 @@ it('renders inline SVG/data-URI preview toggle in the top-left toolbar with form
   expect(svgGroup.closest('.clipboard-detail-toolbar')).not.toBeNull();
   expect(pane().querySelector('.clipboard-detail-content .clipboard-detail-mode')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-bar')).toBeNull();
-  expect(formatMeta()).toContain('SVG · 24 × 24 ·');
+  expect(typeMeta()).toBe('Text');
+  expect(sizeMeta()).toContain('24 × 24 ·');
   expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
   fireEvent.click(within(svgGroup).getByRole('button', { name: 'Source' }));
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(svgSource);
   expect(within(pane()).queryByRole('img', { name: 'SVG Preview' })).toBeNull();
-  expect(formatMeta()).toContain('SVG · 24 × 24 ·');
+  expect(typeMeta()).toBe('Text');
+  expect(sizeMeta()).toContain('24 × 24 ·');
   fireEvent.click(within(svgGroup).getByRole('button', { name: 'Preview' }));
   const reloadedImg = await within(pane()).findByRole('img', { name: 'SVG Preview' });
   fireEvent.error(reloadedImg);
@@ -1111,7 +1116,8 @@ it('renders inline SVG/data-URI preview toggle in the top-left toolbar with form
   const pngImg = await within(pane()).findByRole('img', { name: 'PNG Preview' }) as HTMLImageElement;
   expect(pngImg.src).toBe('data:image/png;base64,iVBORw0KGgo=');
   expect(within(pane()).getByRole('group', { name: 'PNG' }).closest('.clipboard-detail-toolbar')).not.toBeNull();
-  expect(formatMeta()).toBe('PNG · 8 B');
+  expect(typeMeta()).toBe('Text');
+  expect(sizeMeta()).toBe('8 B');
 
   // Cron expression: natural description and three future runs.
   first().text = '*/15 9-18 * * 1-5';
@@ -1183,14 +1189,14 @@ it('merges Rich Text with JSON and inline SVG modes into a single top-left toolb
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "a": 1\n}');
   expect(within(pane()).getByRole('button', { name: 'Copy' })).toBeTruthy();
   expect(within(pane()).getByRole('button', { name: 'Paste' })).toBeTruthy();
-  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toBe('Rich Text (HTML)');
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
 
   fireEvent.click(within(jsonGroup).getByRole('button', { name: 'Rich' }));
   expect(pane().querySelector('.clipboard-detail-rich')).not.toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
 
-  // Rich Text + inline SVG merges into [Rich, Preview, Source] and updates the footer Format row.
+  // Rich Text + inline SVG merges into [Rich, Preview, Source] and updates the footer Size row.
   payload = {
     text: '<svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg>',
     richTextFormat: 'html',
@@ -1201,15 +1207,16 @@ it('merges Rich Text with JSON and inline SVG modes into a single top-left toolb
   expect(svgGroup.closest('.clipboard-detail-toolbar')).not.toBeNull();
   expect(pane().querySelectorAll('.clipboard-detail-mode')).toHaveLength(1);
   expect(within(svgGroup).getAllByRole('button').map((button) => button.textContent)).toEqual(['Rich', 'Preview', 'Source']);
-  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toBe('Rich Text (HTML)');
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
 
   fireEvent.click(within(svgGroup).getByRole('button', { name: 'Preview' }));
   expect(await within(pane()).findByRole('img', { name: 'SVG Preview' })).toBeTruthy();
-  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toContain('SVG · 24 × 24 ·');
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('24 × 24 ·');
 
   fireEvent.click(within(svgGroup).getByRole('button', { name: 'Source' }));
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(payload.text);
-  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toContain('SVG · 24 × 24 ·');
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('24 × 24 ·');
 
   // Switching from plain JSON (Format pressed at slot 1) to a Rich Text record (Plain unpressed at slot 1)
   // mounts a fresh mode toggle instead of reusing the pressed Format button as Plain.
@@ -1443,13 +1450,15 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   await screen.findByRole('region', { name: 'Clipboard details' });
   await within(pane()).findByRole('button', { name: 'Format' });
 
-  // Detail toolbar icon buttons provide bubble tooltips, while text-labeled segmented buttons do not.
+  // Detail toolbar icon buttons and mode buttons omit hover tooltips and native titles while keeping aria-labels.
   const detail = pane();
   const toolbarIconButtons = Array.from(detail.querySelectorAll<HTMLButtonElement>('.history-row-actions button:not(:disabled)'));
   expect(toolbarIconButtons.length).toBeGreaterThanOrEqual(4);
   for (const button of toolbarIconButtons) {
-    expect(button.dataset.tooltip?.trim()).toBeTruthy();
+    expect(button.hasAttribute('data-tooltip')).toBe(false);
     expect(button.getAttribute('title')).toBeNull();
+    fireEvent.mouseOver(button);
+    expect(screen.queryByRole('tooltip')).toBeNull();
   }
 
   const richButton = within(detail).getByRole('button', { name: 'Rich' });
@@ -1463,25 +1472,9 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
 
   const translateButton = within(detail).getByRole('button', { name: 'Translate' });
   fireEvent.mouseOver(translateButton);
-  expect(screen.getAllByRole('tooltip')).toHaveLength(1);
-  expect(screen.getByRole('tooltip').textContent).toBe('Translate');
-  expect(screen.getByRole('tooltip').getAttribute('data-side')).toBe('bottom');
-  expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
-  expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Translate');
-
-  // Detail tooltips always flatten to a single line even if a button tooltip contains a newline.
-  const originalTooltip = translateButton.dataset.tooltip;
-  translateButton.dataset.tooltip = 'Line one\nLine two';
-  await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Line one Line two'));
-  expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
-  expect(screen.getByRole('tooltip').querySelector('.action-tooltip-lines')).toBeNull();
-  expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Line one Line two');
-  translateButton.dataset.tooltip = originalTooltip;
-  await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Translate'));
-  fireEvent.mouseOut(translateButton, { relatedTarget: document.body });
   expect(screen.queryByRole('tooltip')).toBeNull();
 
-  // Switching directly to Format in the merged top-left toolbar renders formatted JSON without redundant tooltips.
+  // Switching directly to Format in the merged top-left toolbar renders formatted JSON without hover tooltips.
   fireEvent.click(formatButton);
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "hello": "world"\n}');
   fireEvent.mouseOver(formatButton);
@@ -1519,32 +1512,31 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
     fireEvent.load(img);
     const swatch = await within(pane()).findByRole('button', { name: 'Copy #203D63' });
     fireEvent.mouseOver(swatch);
-    expect(screen.getByRole('tooltip').textContent).toBe('Copy #203D63');
+    expect(screen.queryByRole('tooltip')).toBeNull();
 
     const revealButton = within(pane()).getByRole('button', { name: 'Show in Finder: wallpaper.jpg' });
     fireEvent.mouseOut(swatch, { relatedTarget: revealButton });
-    expect(screen.getByRole('tooltip').textContent).toBe('Show in Finder');
+    expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // Image view omits Translate; Note and Delete buttons show concise single-line tooltips ("备注" / "删除" in zh-CN).
+    // Image view omits Translate; Note and Delete keep localized aria-labels without hover bubbles.
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     const deleteButton = within(pane()).getByRole('button', { name: 'Delete clipboard record' });
     fireEvent.mouseOver(deleteButton);
-    expect(screen.getByRole('tooltip').textContent).toBe('Delete');
+    expect(screen.queryByRole('tooltip')).toBeNull();
     await emit('locale_changed', 'zh-CN');
     const zhPane = () => screen.getByRole('region', { name: '剪贴板详情' });
-    await waitFor(() => expect(within(zhPane()).getByRole('button', { name: '删除这条剪贴板记录' }).dataset.tooltip).toBe('删除'));
-    expect(within(zhPane()).getByRole('button', { name: '备注' }).dataset.tooltip).toBe('备注');
+    await waitFor(() => expect(within(zhPane()).getByRole('button', { name: '删除这条剪贴板记录' }).hasAttribute('data-tooltip')).toBe(false));
+    expect(within(zhPane()).getByRole('button', { name: '备注' }).hasAttribute('data-tooltip')).toBe(false);
     await emit('locale_changed', 'en');
-    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Delete clipboard record' }).dataset.tooltip).toBe('Delete'));
+    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Delete clipboard record' }).hasAttribute('data-tooltip')).toBe(false));
 
     await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Open Link' })).toBeTruthy(), { timeout: 1000 });
     const allImageButtons = Array.from(pane().querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
     for (const button of allImageButtons) {
-      expect(button.dataset.tooltip?.trim()).toBeTruthy();
-      expect(button.dataset.tooltip).not.toContain('\n');
+      expect(button.hasAttribute('data-tooltip')).toBe(false);
       expect(button.getAttribute('title')).toBeNull();
     }
-    expect(within(pane()).getByRole('button', { name: 'Copy wallpaper.jpg' }).dataset.tooltip).toBe('Copy');
+    expect(within(pane()).getByRole('button', { name: 'Copy wallpaper.jpg' }).hasAttribute('data-tooltip')).toBe(false);
   } finally {
     ctxSpy.mockRestore();
   }
@@ -1585,8 +1577,19 @@ it('plays transparent green completion animation on translate, favorite, open li
   await waitFor(() => expect(favBtn.classList.contains('record-copied')).toBe(true));
   expect(favBtn.querySelector('.copy-success')).toBeTruthy();
 
-  // Translate in Detail triggers directly without green checkmark transition.
-  const translateBtn = within(pane()).getByRole('button', { name: 'Translate' });
+  // Link records omit Translate and Speak in Detail.
+  expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
+
+  // Translate in Detail triggers directly without green checkmark transition on ordinary text.
+  records[1] = {
+    ...records[1],
+    kind: 'text',
+    text: 'Hello clipboard',
+  };
+  await windowState({ clipboardDetailId: 'second' });
+  await windowState({ clipboardDetailId: 'first' });
+  const translateBtn = await within(pane()).findByRole('button', { name: 'Translate' });
   fireEvent.click(translateBtn);
   await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'translate' }));
   expect(translateBtn.classList.contains('record-copied')).toBe(false);
@@ -1660,9 +1663,9 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   expect(textTab.dataset.tooltip).toBeUndefined();
   expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
-  expect(within(pane()).getByText('Dimensions')).toBeTruthy();
-  expect(within(pane()).getByText('640 × 480')).toBeTruthy();
+  expect(within(pane()).queryByText('Dimensions')).toBeNull();
   expect(within(pane()).getByText('Size')).toBeTruthy();
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('640 × 480 ·');
   expect(within(pane()).queryByText('Characters')).toBeNull();
 
   // Switch to Text tab: renders OCR text, adds Copy + Paste + Speak before Translate (no Back button), switches metadata to Characters.
@@ -1717,12 +1720,12 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   expect(calls('clipboard_detail_mode_exit')).toHaveLength(0);
   expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' });
 
-  // Switch back to Image tab: restores preview and image metadata, hides Copy/Paste.
+  // Switch back to Image tab: restores preview and combined image Size metadata, hides Copy/Paste.
   fireEvent.click(imageTab);
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
-  expect(within(pane()).getByText('Dimensions')).toBeTruthy();
-  expect(within(pane()).getByText('640 × 480')).toBeTruthy();
+  expect(within(pane()).queryByText('Dimensions')).toBeNull();
   expect(within(pane()).getByText('Size')).toBeTruthy();
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('640 × 480 ·');
   expect(within(pane()).queryByText('Characters')).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
@@ -2238,7 +2241,7 @@ it('reports SVG viewBox dimensions accurately, strips low-contrast rich text col
     naturalHeight: { configurable: true, value: 150 },
   });
   fireEvent.load(img);
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata [data-meta="format"] > span:last-child')?.textContent).toContain('24 × 24'));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('24 × 24 ·'));
 
   // 3) Background clipboard_changed refreshes detail without flipping data-switching on or disabling buttons.
   const deleteBtn = within(pane()).getByRole<HTMLButtonElement>('button', { name: 'Delete clipboard record' });
@@ -2488,17 +2491,17 @@ it('suppresses detail toolbar and smart-card hover tooltips during window drag, 
     const pinButton = await within(detailPane).findByRole('button', { name: 'Pin record' });
     const urlCopyButton = await within(detailPane).findByRole('button', { name: 'Copy Clean URL' });
 
-    // Hovering normally shows detail tooltips.
+    // Clipboard detail icon buttons never render tooltip bubbles.
     fireEvent.mouseOver(pinButton);
-    expect(screen.getByRole('tooltip').textContent).toBe('Pin record');
+    expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // Pressing the detail toolbar drag region clears and suppresses tooltips immediately.
+    // Pressing the detail toolbar drag region activates windowMoving immediately.
     fireEvent.pointerDown(toolbar, { button: 0, detail: 1 });
     fireEvent.mouseDown(toolbar, { button: 0, detail: 1 });
     expect(document.documentElement.dataset.windowMoving).toBe('true');
     expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // Dragging across detail toolbar or smart-card copy buttons must not pop bubbles.
+    // Dragging across detail toolbar or smart-card copy buttons keeps windowMoving set and pops no bubbles.
     fireEvent.pointerOver(pinButton, { buttons: 1 });
     fireEvent.mouseOver(pinButton, { buttons: 1 });
     fireEvent.pointerOver(urlCopyButton, { buttons: 1 });
@@ -2515,7 +2518,7 @@ it('suppresses detail toolbar and smart-card hover tooltips during window drag, 
     expect(document.documentElement.dataset.windowMoving).toBe('true');
     expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // Pressed pointermove (dragging) keeps windowMoving active and tooltips suppressed.
+    // Pressed pointermove (dragging) keeps windowMoving active.
     fireEvent.pointerMove(urlCopyButton, { buttons: 1, clientX: 240, clientY: 160 });
     fireEvent.pointerOver(urlCopyButton, { buttons: 1 });
     expect(document.documentElement.dataset.windowMoving).toBe('true');
@@ -2526,10 +2529,10 @@ it('suppresses detail toolbar and smart-card hover tooltips during window drag, 
     expect(document.documentElement.dataset.windowMoving).toBe('true');
     expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // A real unpressed pointermove unlocks CSS :hover immediately and restores tooltips cleanly.
+    // A real unpressed pointermove unlocks CSS :hover immediately while keeping icons free of tooltip bubbles.
     fireEvent.pointerMove(urlCopyButton, { buttons: 0, clientX: 242, clientY: 160 });
     expect(document.documentElement.dataset.windowMoving).toBeUndefined();
-    expect(screen.getByRole('tooltip').textContent).toBe('Copy');
+    expect(screen.queryByRole('tooltip')).toBeNull();
   } finally {
     vi.useRealTimers();
   }
@@ -2714,6 +2717,7 @@ it('hides detail Speak for structured/machine text, unsupported voices, oversize
   const nonNaturalSamples = [
     '{"hello":"world"}',
     'https://example.com/docs',
+    'team@example.com',
     '#ff00aa',
     '1700000000',
     'const value = items.map((x) => x + 1);',
@@ -2722,6 +2726,7 @@ it('hides detail Speak for structured/machine text, unsupported voices, oversize
     '42 + 58',
     'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature',
   ];
+  const noTranslateSamples = new Set(['https://example.com/docs', 'team@example.com', '#ff00aa']);
   records[1] = { ...first(), id: 'first', kind: 'text', text: nonNaturalSamples[0] };
   const rendered = await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
@@ -2733,6 +2738,9 @@ it('hides detail Speak for structured/machine text, unsupported voices, oversize
     await emit('clipboard_changed', 10);
     await waitFor(() => expect(pane().querySelector('.clipboard-detail-content')).toBeTruthy());
     expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
+    if (noTranslateSamples.has(sample)) {
+      expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+    }
   }
   expect(calls('speech_resolve_language')).toHaveLength(0);
 
@@ -2816,6 +2824,8 @@ it('uses Mail icon and Open Email label for email targets and isolates detail ch
   const emailBtn = await within(pane()).findByRole('button', { name: 'Open Email' });
   expect(emailBtn.querySelector('svg.lucide-mail')).toBeTruthy();
   expect(within(pane()).queryByRole('button', { name: 'Open target' })).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
   const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
   expect(clipboardCss).toMatch(/\.clipboard-detail\.history-panel\s*\{[^}]*user-select:\s*none/);
   expect(clipboardCss).toMatch(/\.clipboard-detail-text\s*\{[^}]*user-select:\s*text/);
@@ -2835,7 +2845,7 @@ it('displays full local Copied timestamp row at the bottom of detail metadata ac
   const rendered = direct();
 
   const metadataLabels = (root: HTMLElement) => Array.from(root.querySelectorAll('.clipboard-detail-metadata > div > span:first-child'), (el) => el.textContent);
-  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Characters', 'Format', 'Copied']));
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Characters', 'Copied']));
   const copiedTime = pane().querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')!;
   expect(copiedTime).toBeTruthy();
   expect(copiedTime.getAttribute('datetime')).toBe(sampleDate);
@@ -2858,10 +2868,11 @@ it('displays full local Copied timestamp row at the bottom of detail metadata ac
     ocrText: 'Recognized OCR text',
   };
   await emit('clipboard_changed', 2);
-  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Dimensions', 'Size', 'Copied']));
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Size', 'Copied']));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toBe('640 × 480 · 4 KB');
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(formatLocalTimestamp(new Date(imageDate)));
   fireEvent.click(within(pane()).getByRole('button', { name: 'Text' }));
-  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Characters', 'Copied']));
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Characters', 'Copied']));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(formatLocalTimestamp(new Date(imageDate)));
 
   // Single file record omits Count and shows Copied below Size.
@@ -2879,11 +2890,11 @@ it('displays full local Copied timestamp row at the bottom of detail metadata ac
     files: [{ path: '/tmp/report.pdf', name: 'report.pdf', exists: true, isDir: false, isImage: false, iconDataUrl: null }],
   };
   await emit('clipboard_changed', 3);
-  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Size', 'Copied']));
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Size', 'Copied']));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="count"]')).toBeNull();
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(formatLocalTimestamp(new Date(filesDate)));
 
-  // Multi-file record shows Count right below Application (keeping at most 4 rows with Size and Copied).
+  // Multi-file record shows Count right below Type.
   records[1] = {
     ...first(),
     id: 'first',
@@ -2901,10 +2912,10 @@ it('displays full local Copied timestamp row at the bottom of detail metadata ac
     ],
   };
   await emit('clipboard_changed', 4);
-  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Count', 'Size', 'Copied']));
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Count', 'Size', 'Copied']));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="count"] > span:last-child')?.textContent).toBe('3');
 
-  // Multi-folder / mixed record without total size shows Count and Copied.
+  // Multi-folder / mixed record without total size shows Type, Count, and Copied.
   records[1] = {
     ...first(),
     id: 'first',
@@ -2921,16 +2932,16 @@ it('displays full local Copied timestamp row at the bottom of detail metadata ac
     ],
   };
   await emit('clipboard_changed', 5);
-  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Count', 'Copied']));
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Count', 'Copied']));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="count"] > span:last-child')?.textContent).toBe('2');
 
   // Invalid date omits the Copied row cleanly instead of rendering NaN.
   records[1] = { ...first(), id: 'first', kind: 'text', text: 'Invalid timestamp record', size: null, files: [], characterCount: 24, date: 'not-a-date' };
   await emit('clipboard_changed', 6);
-  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Characters', 'Format']));
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Characters']));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="copied"]')).toBeNull();
 
-  // Simplified Chinese renders 复制时间 and 数量.
+  // Simplified Chinese renders 类型, 复制时间 and 数量.
   rendered.unmount();
   records[1] = { ...first(), id: 'first', kind: 'text', text: '中文时间测试', characterCount: 6, date: sampleDate };
   const zhSnapshot = {
@@ -2940,7 +2951,7 @@ it('displays full local Copied timestamp row at the bottom of detail metadata ac
   };
   render(<ClipboardDetail snapshot={zhSnapshot} native t={translator('zh-CN')} command={async () => {}} activity={vi.fn()} />);
   const zhPane = screen.getByRole('region', { name: '剪贴板详情' });
-  await waitFor(() => expect(metadataLabels(zhPane)).toEqual(['来源应用', '字符数', '格式', '复制时间']));
+  await waitFor(() => expect(metadataLabels(zhPane)).toEqual(['来源应用', '类型', '字符数', '复制时间']));
   expect(zhPane.querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(expectedTime);
 
   records[1] = {
@@ -2960,6 +2971,238 @@ it('displays full local Copied timestamp row at the bottom of detail metadata ac
     ],
   };
   await emit('clipboard_changed', 7);
-  await waitFor(() => expect(metadataLabels(zhPane)).toEqual(['来源应用', '数量', '大小', '复制时间']));
+  await waitFor(() => expect(metadataLabels(zhPane)).toEqual(['来源应用', '类型', '数量', '大小', '复制时间']));
   expect(zhPane.querySelector('.clipboard-detail-metadata [data-meta="count"] > span:last-child')?.textContent).toBe('3');
+});
+
+it('displays all 6 record types in detail Type metadata in English and zh-CN and updates after editing', async () => {
+  const sampleDate = '2026-12-01T08:15:30Z';
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test/docs', characterCount: 25, date: sampleDate };
+  const snapshot = {
+    ...bridge.snapshot,
+    window: { ...bridge.snapshot.window, clipboardVisible: true, clipboardDetailVisible: true, clipboardDetailId: 'first' },
+  };
+  const rendered = render(<ClipboardDetail snapshot={snapshot} native t={translator('en')} command={async () => {}} activity={vi.fn()} />);
+  const typeValue = (root: HTMLElement) => root.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
+
+  await waitFor(() => expect(typeValue(pane())).toBe('Link'));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-text svg')).toBeNull();
+
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'email', text: 'team@example.test', characterCount: 17, date: sampleDate };
+  await emit('clipboard_changed', 2);
+  await waitFor(() => expect(typeValue(pane())).toBe('Email'));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-text svg')).toBeNull();
+
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'color', text: '#ff6b00', characterCount: 7, date: sampleDate };
+  await emit('clipboard_changed', 3);
+  await waitFor(() => expect(typeValue(pane())).toBe('Color'));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+
+  // Rich text uses unified Text type label (does not distinguish Plain Text vs Rich Text) and keeps Characters.
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: undefined, text: 'Formatted note', richTextFormat: 'html', richTextHtml: '<p><strong>Formatted note</strong></p>', characterCount: 14, date: sampleDate };
+  await emit('clipboard_changed', 4);
+  await waitFor(() => expect(typeValue(pane())).toBe('Text'));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('14');
+
+  // Image and File/Files records show Type and combined Size (for images/image files), omitting Characters.
+  records[1] = { ...first(), id: 'first', kind: 'image', text: '', characterCount: null, width: 690, height: 398, size: 1_153_434, date: sampleDate };
+  await emit('clipboard_changed', 5);
+  await waitFor(() => expect(typeValue(pane())).toBe('Image'));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toBe('690 × 398 · 1.1 MB');
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+
+  records[1] = { ...first(), id: 'first', kind: 'files', text: '["/tmp/a.png"]', files: [{ path: '/tmp/a.png', name: 'a.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }], characterCount: null, width: 690, height: 398, size: 1_153_434, date: sampleDate };
+  await emit('clipboard_changed', 6);
+  await waitFor(() => expect(typeValue(pane())).toBe('File'));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toBe('690 × 398 · 1.1 MB');
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+
+  records[1] = { ...first(), id: 'first', kind: 'files', text: '["/tmp/a.txt","/tmp/b.txt"]', files: [{ path: '/tmp/a.txt', name: 'a.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }, { path: '/tmp/b.txt', name: 'b.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }], characterCount: null, size: 24, date: sampleDate };
+  await emit('clipboard_changed', 7);
+  await waitFor(() => expect(typeValue(pane())).toBe('Files'));
+
+  // Editing plain text from Link to ordinary text updates Type immediately to Text.
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test/edit', richTextFormat: undefined, richTextHtml: undefined, characterCount: 25, date: sampleDate };
+  await emit('clipboard_changed', 8);
+  await waitFor(() => expect(typeValue(pane())).toBe('Link'));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Note' }));
+  const contentBox = await screen.findByRole('textbox', { name: 'Content' });
+  fireEvent.change(contentBox, { target: { value: 'Plain text note' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(typeValue(pane())).toBe('Text'));
+
+  // Chinese locale renders 文本 / 图片 / 文件 / 链接 / 邮箱 / 色值.
+  rendered.unmount();
+  const zhSnapshot = {
+    ...bridge.snapshot,
+    locale: 'zh-CN' as const,
+    window: { ...bridge.snapshot.window, clipboardVisible: true, clipboardDetailVisible: true, clipboardDetailId: 'first' },
+  };
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test', characterCount: 20, date: sampleDate };
+  render(<ClipboardDetail snapshot={zhSnapshot} native t={translator('zh-CN')} command={async () => {}} activity={vi.fn()} />);
+  const zhPane = screen.getByRole('region', { name: '剪贴板详情' });
+  await waitFor(() => expect(typeValue(zhPane)).toBe('链接'));
+
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'email', text: 'team@example.test', characterCount: 17, date: sampleDate };
+  await emit('clipboard_changed', 9);
+  await waitFor(() => expect(typeValue(zhPane)).toBe('邮箱'));
+
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'color', text: 'rgb(12 34 56)', characterCount: 13, date: sampleDate };
+  await emit('clipboard_changed', 10);
+  await waitFor(() => expect(typeValue(zhPane)).toBe('色值'));
+
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: undefined, text: '普通文本', richTextFormat: 'html', richTextHtml: '<p>普通文本</p>', characterCount: 4, date: sampleDate };
+  await emit('clipboard_changed', 11);
+  await waitFor(() => expect(typeValue(zhPane)).toBe('文本'));
+
+  records[1] = { ...first(), id: 'first', kind: 'image', text: '', characterCount: null, date: sampleDate };
+  await emit('clipboard_changed', 12);
+  await waitFor(() => expect(typeValue(zhPane)).toBe('图片'));
+
+  records[1] = { ...first(), id: 'first', kind: 'files', text: '["/tmp/a.txt"]', files: [{ path: '/tmp/a.txt', name: 'a.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }], characterCount: null, date: sampleDate };
+  await emit('clipboard_changed', 13);
+  await waitFor(() => expect(typeValue(zhPane)).toBe('文件'));
+});
+
+it('loads detail link preview image and places webpage title inside the URL card with copy action, keeping footer metadata fixed', async () => {
+  const sampleDate = '2026-11-24T00:05:00Z';
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'link',
+    text: 'https://x.com/CatGodSandHive/status/2122118956232388907?utm_source=test',
+    characterCount: 71,
+    date: sampleDate,
+  };
+  let previewResponse: { title: string | null; imageUrl: string | null } = {
+    title: 'CatGod on X',
+    imageUrl: 'nami-media://localhost/link-preview/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?v=1',
+  };
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_link_preview_get') return Promise.resolve(previewResponse);
+    return baseInvoke(name, args);
+  });
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('translation');
+
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  await waitFor(() => expect(calls('clipboard_link_preview_get')).toHaveLength(1));
+  expect(calls('clipboard_link_preview_get')[0][1]).toEqual({ recordId: 'first' });
+
+  const img = await waitFor(() => {
+    const el = detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image');
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  expect(img.getAttribute('src')).toBe(previewResponse.imageUrl);
+  expect(img.getAttribute('draggable')).toBe('false');
+
+  // Webpage Title renders inside the URL smart card (not the bottom metadata footer) and supports one-click copy.
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="title"]')).toBeNull();
+  const cardTitle = detail.querySelector('.clipboard-smart-url [data-meta="title"]');
+  expect(cardTitle?.querySelector('.clipboard-smart-value')?.textContent).toBe('CatGod on X');
+  fireEvent.click(within(cardTitle as HTMLElement).getByRole('button', { name: 'Copy Title' }));
+  await waitFor(() => expect(calls('clipboard_text_copy')).toHaveLength(1));
+  expect(calls('clipboard_text_copy')[0][1]).toEqual({ text: 'CatGod on X' });
+
+  // Image error collapses preview stage without error feedback while keeping Title in the URL card.
+  fireEvent.error(img);
+  await waitFor(() => expect(detail.querySelector('.clipboard-link-preview-stage')).toBeNull());
+  expect(detail.querySelector('.record-feedback')).toBeNull();
+  expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('CatGod on X');
+
+  // Turning off link previews hides preview & title and skips fetching.
+  previewResponse = { title: 'Should Not Fetch', imageUrl: 'nami-media://localhost/link-preview/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?v=2' };
+  await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, linkPreviewEnabled: false });
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"]')).toBeNull());
+  expect(detail.querySelector('.clipboard-link-preview-stage')).toBeNull();
+  expect(calls('clipboard_link_preview_get')).toHaveLength(1);
+});
+
+it('ignores legacy rich HTML on pure link records and renders standalone Title card when the URL has no query params', async () => {
+  const sampleDate = '2026-11-24T00:05:00Z';
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'link',
+    text: 'https://github.com/aihaipeng/opencode-skills-tui',
+    richTextFormat: 'html',
+    richTextHtml: '<p><a href="https://github.com/aihaipeng/opencode-skills-tui">https://github.com/aihaipeng/opencode-skills-tui</a></p>',
+    characterCount: 48,
+    date: sampleDate,
+  };
+  const previewResponse = {
+    title: 'GitHub - aihaipeng/opencode-skills-tui',
+    imageUrl: 'nami-media://localhost/link-preview/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc?v=3',
+  };
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_link_preview_get') return Promise.resolve(previewResponse);
+    return baseInvoke(name, args);
+  });
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('translation');
+
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  await waitFor(() => expect(calls('clipboard_link_preview_get')).toHaveLength(1));
+  const img = await waitFor(() => {
+    const el = detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image');
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  expect(img.getAttribute('src')).toBe(previewResponse.imageUrl);
+  // Pure link ignores legacy rich HTML: no Rich/Plain toggle and renders plain URL text + standalone Title card.
+  expect(detail.querySelector('.clipboard-detail-rich')).toBeNull();
+  expect(within(detail).queryByRole('group', { name: 'Preview Format' })).toBeNull();
+  expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('https://github.com/aihaipeng/opencode-skills-tui');
+  expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe(previewResponse.title);
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Link');
+
+  // Pure email and pure color also ignore legacy rich HTML and render plain text + color card directly.
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'email',
+    text: 'team@example.com',
+    richTextFormat: 'html',
+    richTextHtml: '<a href="mailto:team@example.com">team@example.com</a>',
+    characterCount: 16,
+    date: sampleDate,
+  };
+  await emit('clipboard_changed', 2);
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('team@example.com'));
+  expect(detail.querySelector('.clipboard-detail-rich')).toBeNull();
+  expect(within(detail).queryByRole('group', { name: 'Preview Format' })).toBeNull();
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Email');
+
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'color',
+    text: '#0ea5e9',
+    richTextFormat: 'html',
+    richTextHtml: '<span style="color:#0ea5e9">#0ea5e9</span>',
+    characterCount: 7,
+    date: sampleDate,
+  };
+  await emit('clipboard_changed', 3);
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-color')).toBeTruthy());
+  expect(detail.querySelector('.clipboard-detail-rich')).toBeNull();
+  expect(within(detail).queryByRole('group', { name: 'Preview Format' })).toBeNull();
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Color');
 });
