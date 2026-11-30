@@ -1,17 +1,18 @@
 import type { Translate } from '../shared/i18n';
-import { ClipboardPaste, FolderOpen } from 'lucide-react';
+import { ClipboardPaste, ExternalLink, FolderOpen, Mail } from 'lucide-react';
 import { RecordMenu, recordMenuItems, type RecordMenuItem } from '../shared/RecordMenu';
 import type { AppSnapshot } from '../shared/contracts';
 import { clipboardPanelShortcuts } from '../shared/clipboardShortcuts';
 import { keycapLabels } from '../shared/shortcuts';
 import { HistoryIcon } from '../translation/HistoryIcon';
+import type { TextOpenTargetKind } from './openTarget';
 import type { ClipboardRecord } from './useClipboard';
 
 type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'translate' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
 type Item = RecordMenuItem & { action: Action };
 
-export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, canOpenTarget, t, busy, deleteBusy = busy, onClose, onReturnFocus, onAction }: {
-  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; canPaste: boolean; canTranslate: boolean; canOpenTarget: boolean; t: Translate; busy: boolean; deleteBusy?: boolean;
+export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, canPaste, canTranslate, canOpenTarget, t, busy, deleteBusy = busy, onClose, onReturnFocus, onAction }: {
+  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; openTargetKind?: TextOpenTargetKind | null; canPaste: boolean; canTranslate: boolean; canOpenTarget: boolean; t: Translate; busy: boolean; deleteBusy?: boolean;
   onReturnFocus: () => void; onClose: () => void; onAction: (action: Action) => void;
 }) {
   const mac = snapshot.capabilities.platform === 'macos';
@@ -26,6 +27,20 @@ export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, 
     { action: 'note', label: t('recordNote'), icon: <HistoryIcon name="note" /> },
   ];
   const remove: Item[] = [{ action: 'delete', label: t('clipboardMenuDelete'), destructive: true, icon: <HistoryIcon name="trash" />, disabled: deleteBusy }];
+  const textOpenTarget: Item | null = record.kind === 'text' && openTargetKind ? {
+    action: 'openTarget',
+    label: openTargetKind === 'file'
+      ? t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')
+      : openTargetKind === 'link'
+        ? t('clipboardQrOpenLink')
+        : t('clipboardOpenEmail'),
+    icon: openTargetKind === 'file'
+      ? <FolderOpen aria-hidden="true" />
+      : openTargetKind === 'link'
+        ? <ExternalLink aria-hidden="true" />
+        : <Mail aria-hidden="true" />,
+    disabled: !canOpenTarget,
+  } : null;
   const groups: Item[][] = record.kind === 'image' ? [
     [
       paste,
@@ -44,6 +59,7 @@ export function ClipboardMenu({ record, snapshot, x, y, canPaste, canTranslate, 
     marks, remove,
   ] : [
     [paste, { action: 'pastePlain', label: t('clipboardPastePlain'), icon: pasteIcon, disabled: !canPaste }],
+    ...(textOpenTarget ? [[textOpenTarget]] : []),
     marks, remove,
   ];
   const configured = clipboardPanelShortcuts(snapshot);
