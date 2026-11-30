@@ -244,7 +244,10 @@ describe('clipboard details', () => {
     expect(within(pane()).getByText('1,200')).toBeTruthy();
     expect(within(pane()).queryByText('Dimensions')).toBeNull();
     expect(within(pane()).queryByText('Size')).toBeNull();
-    expect([...row('first').querySelectorAll('[data-action]')].map((button) => (button as HTMLElement).dataset.action)).toEqual(['translate', 'note', 'favorite', 'pin', 'delete']);
+    expect(row('first').querySelector('.history-row-heading')).toBeNull();
+    expect(row('first').querySelector('.history-row-actions')).toBeNull();
+    expect(row('first').querySelector('time')).toBeNull();
+    expect([...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((button) => (button as HTMLElement).dataset.action)).toEqual(['speak', 'translate', 'note', 'favorite', 'pin', 'delete']);
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
     expect(within(pane()).getByRole('button', { name: 'Note' }).querySelector('.history-symbol')).toBeTruthy();
   });
@@ -2450,12 +2453,13 @@ it('refreshes a scrolled left clipboard list immediately when pinning or unpinni
   list.scrollTop = 120;
   fireEvent.scroll(list);
   expect(pinnedContainer.contains(row('first'))).toBe(false);
-  expect(within(row('first')).getByRole('button', { name: 'Pin record' }).getAttribute('aria-pressed')).toBe('false');
+  expect(row('first').classList.contains('pinned')).toBe(false);
+  expect(within(pane()).getByRole('button', { name: 'Pin record' }).getAttribute('aria-pressed')).toBe('false');
 
   // Pinning from the detail pane must immediately move the row into the left pinned section without scrolling back to top.
   fireEvent.click(within(pane()).getByRole('button', { name: 'Pin record' }));
   await waitFor(() => expect(pinnedContainer.contains(row('first'))).toBe(true));
-  expect(within(row('first')).getByRole('button', { name: 'Unpin record' }).getAttribute('aria-pressed')).toBe('true');
+  expect(row('first').classList.contains('pinned')).toBe(true);
   expect(within(pane()).getByRole('button', { name: 'Unpin record' }).getAttribute('aria-pressed')).toBe('true');
 
   // Unpinning from the detail pane while the unpinned list stays scrolled must immediately leave the pinned section.
@@ -2463,7 +2467,8 @@ it('refreshes a scrolled left clipboard list immediately when pinning or unpinni
   fireEvent.scroll(list);
   fireEvent.click(within(pane()).getByRole('button', { name: 'Unpin record' }));
   await waitFor(() => expect(pinnedContainer.contains(row('first'))).toBe(false));
-  expect(within(row('first')).getByRole('button', { name: 'Pin record' }).getAttribute('aria-pressed')).toBe('false');
+  expect(row('first').classList.contains('pinned')).toBe(false);
+  expect(within(pane()).getByRole('button', { name: 'Pin record' }).getAttribute('aria-pressed')).toBe('false');
 
   // Passive background captures (plain numeric revision) still defer while the left list is scrolled.
   const queriesBeforeCapture = calls('clipboard_query').length;
