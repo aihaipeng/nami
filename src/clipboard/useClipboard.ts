@@ -31,6 +31,8 @@ function hydrate(page: ClipboardWirePage): ClipboardPage {
   return { ...page, records: page.records.map(({ sourceAppId, ...record }) => ({ ...record, sourceApp: sourceAppId === null ? null : page.sources[sourceAppId] })) };
 }
 const emptyPage: ClipboardPage = { records: [], cursor: null, hasMore: false, totalRecords: 0 };
+type ClipboardChangedPayload = number | { revision?: number; immediate?: boolean } | null | undefined;
+const isImmediateChange = (payload: ClipboardChangedPayload) => typeof payload === 'object' && payload !== null && Boolean(payload.immediate);
 function placeCopied(records: ClipboardRecord[], mark: { id: string; date: string }) {
   const index = records.findIndex((record) => record.id === mark.id);
   if (index < 0) return records;
@@ -195,8 +197,9 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     const removers: (() => void)[] = [];
     if (native) void (async () => {
       for (const subscribe of [
-        () => listen<number>('clipboard_changed', () => {
+        () => listen<ClipboardChangedPayload>('clipboard_changed', ({ payload }) => {
           if (disposed) return;
+          const immediate = isImmediateChange(payload);
           ++defaultRevision.current;
           setCaptureError(false);
           if (!panelActiveRef.current) {
@@ -207,12 +210,16 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
             defaultPage.current = null;
           } else if (localWrites.current) {
             deferred.current ??= 'local';
-          } else if (shouldDefer.current?.()) {
+          } else if (shouldDefer.current?.() && !immediate) {
             deferred.current = 'external';
           } else {
+            const currentKey = cacheKey(filters.current.kind, filters.current.favoritesOnly);
+            const preserveCount = immediate && shouldDefer.current?.() ? latest.current.records.length : 0;
             hiddenDirty.current = false;
+            if (immediate) copiedMark.current = null;
             pages.current.clear();
             invalidPages.current.clear();
+            if (preserveCount > 100) invalidPages.current.set(currentKey, preserveCount);
             deferred.current = null;
             void fetchPage(false, false);
           }
@@ -386,6 +393,23 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     }
   }, [native, fetchPage]);
 
+  const saveEdit = useCallback(async (recordId: string, payload: { title: string; text?: string }) => {
+    const session = lifecycle.current;
+    const pending = writeQueue.current;
+    let release!: () => void;
+    writeQueue.current = new Promise<void>((resolve) => { release = resolve; });
+    ++localWrites.current;
+    await pending;
+    try {
+      if (!active.current || session !== lifecycle.current) throw new Error('unmounted');
+      await invoke('clipboard_record_update', { recordId, action: 'edit', ...payload });
+    } finally {
+      --localWrites.current;
+      release();
+      if (panelActiveRef.current && hiddenDirty.current) void fetchPage(false, false);
+    }
+  }, [fetchPage]);
+
   const noteCopied = useCallback((recordId: string) => {
     copyEpoch.current += 1;
     const mark = { id: recordId, date: new Date().toISOString(), previousDate: latest.current.records.find(({ id }) => id === recordId)?.date };
@@ -468,5 +492,5 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
   const refreshPending = panelActive && hiddenDirty.current;
   // Keep Retry available for an unacknowledged write even if a background search also failed.
   const searchError = writeError || queryError === 'load' ? null : queryError;
-  return { applyEdit, noteCopied, page: displayedPage, displayReady: !refreshPending && (Boolean(restoringDefault && (home || sameQueryCache)) || !searchChanged && loadedFilters.current.query === query && ((loadedFilters.current.favoritesOnly === favoritesOnly && loadedFilters.current.kind === kind) || Boolean(sameQueryCache))), retainedRecords, loading: (restoringDefault && (home || sameQueryCache) ? false : loading) || refreshPending, showActivity: restoringDefault ? false : showActivity, error: writeError || queryError !== null || captureError, searchError, update, resetFilters, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
+  return { applyEdit, saveEdit, noteCopied, page: displayedPage, displayReady: !refreshPending && (Boolean(restoringDefault && (home || sameQueryCache)) || !searchChanged && loadedFilters.current.query === query && ((loadedFilters.current.favoritesOnly === favoritesOnly && loadedFilters.current.kind === kind) || Boolean(sameQueryCache))), retainedRecords, loading: (restoringDefault && (home || sameQueryCache) ? false : loading) || refreshPending, showActivity: restoringDefault ? false : showActivity, error: writeError || queryError !== null || captureError, searchError, update, resetFilters, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
 }

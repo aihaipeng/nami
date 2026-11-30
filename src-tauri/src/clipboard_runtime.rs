@@ -41,14 +41,31 @@ pub(crate) fn visibility(app: &AppHandle, visible: bool) -> Result<(), String> {
 }
 
 pub(crate) fn changed(app: &AppHandle) -> Result<(), String> {
+    emit_changed(app, false)
+}
+
+pub(crate) fn changed_immediate(app: &AppHandle) -> Result<(), String> {
+    emit_changed(app, true)
+}
+
+fn changed_payload(revision: u64, immediate: bool) -> serde_json::Value {
+    if immediate {
+        serde_json::json!({ "revision": revision, "immediate": true })
+    } else {
+        serde_json::json!(revision)
+    }
+}
+
+fn emit_changed(app: &AppHandle, immediate: bool) -> Result<(), String> {
     let revision = app
         .state::<AppState>()
         .clipboard_revision
         .fetch_add(1, Ordering::SeqCst)
         + 1;
+    let payload = changed_payload(revision, immediate);
     for label in ["clipboard", "translation"] {
         if let Some(view) = app.get_webview(label) {
-            view.emit("clipboard_changed", revision)
+            view.emit("clipboard_changed", &payload)
                 .map_err(|_| "event_emit")?;
         }
     }
@@ -58,7 +75,7 @@ pub(crate) fn changed(app: &AppHandle) -> Result<(), String> {
 pub(crate) async fn sync_pin_paste_keys(app: &AppHandle) -> Result<(), String> {
     let changed_keys = database(app, HistoryDatabase::reconcile_pin_paste_keys).await?;
     if changed_keys {
-        changed(app)?;
+        changed_immediate(app)?;
     }
     Ok(())
 }
@@ -2302,5 +2319,14 @@ mod tests {
             },
             clipboard::CaptureSizeLimits::from_mb(0, 0)
         ));
+    }
+
+    #[test]
+    fn changed_payload_distinguishes_background_and_immediate_updates() {
+        assert_eq!(changed_payload(7, false), serde_json::json!(7));
+        assert_eq!(
+            changed_payload(8, true),
+            serde_json::json!({ "revision": 8, "immediate": true })
+        );
     }
 }

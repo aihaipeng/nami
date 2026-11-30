@@ -389,7 +389,7 @@ pub async fn backup_import_apply(
     })
     .await?;
 
-    let _ = clipboard_runtime::changed(&app);
+    let _ = clipboard_runtime::changed_immediate(&app);
     crate::tray_menu::refresh_disk_usage(&app, 0);
 
     if let Some((
