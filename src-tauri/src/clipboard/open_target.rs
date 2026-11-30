@@ -1,11 +1,8 @@
-use std::{
-    fmt::Write,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use reqwest::Url;
 
-use super::MAX_FILE_COUNT;
+use super::{classify, MAX_FILE_COUNT};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum OpenTarget {
@@ -62,7 +59,7 @@ pub fn resolve(
     if kind != "text" {
         return Ok(None);
     }
-    let value = text.trim();
+    let value = classify::trim_classify_noise(text);
     if value.is_empty()
         || value
             .chars()
@@ -71,72 +68,16 @@ pub fn resolve(
         return Ok(None);
     }
     let path = Path::new(value);
-    if path.is_absolute() {
+    if !value.starts_with("//") && path.is_absolute() {
         return Ok(Some(OpenTarget::File(path.into())));
     }
-    if value.chars().any(char::is_whitespace) || value.contains('\\') {
-        return Ok(None);
+    if let Some(link) = classify::parse_link(value) {
+        return Ok(Some(OpenTarget::Link(link.url)));
     }
-    let lower = value.to_ascii_lowercase();
-    let prefixed;
-    let address = if lower.starts_with("www.") {
-        prefixed = format!("https://{value}");
-        Some(prefixed.as_str())
-    } else if lower.starts_with("http://") || lower.starts_with("https://") {
-        Some(value)
-    } else {
-        None
-    };
-    if let Some(address) = address {
-        return Ok(Url::parse(address)
-            .ok()
-            .filter(|url| {
-                !address
-                    .split_once("://")
-                    .unwrap_or_default()
-                    .1
-                    .starts_with('/')
-                    && url.has_host()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
-            .map(OpenTarget::Link));
+    if let Some(email) = classify::parse_email(value) {
+        return Ok(Some(OpenTarget::Email(email.mailto_url)));
     }
-    let Some((local, domain)) = value.split_once('@') else {
-        return Ok(None);
-    };
-    if local.len() > 64
-        || domain.len() > 253
-        || !domain.contains('.')
-        || !local.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b))
-        })
-        || !domain.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-    {
-        return Ok(None);
-    }
-    let mut encoded = String::new();
-    for byte in local.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            encoded.push(char::from(byte));
-        } else {
-            let _ = write!(encoded, "%{byte:02X}");
-        }
-    }
-    Ok(Url::parse(&format!("mailto:{encoded}@{domain}"))
-        .ok()
-        .map(OpenTarget::Email))
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -153,13 +94,39 @@ mod tests {
             ))
         );
         assert_eq!(
+            text("github.com/aihaipeng/nami"),
+            Some(OpenTarget::Link(
+                Url::parse("https://github.com/aihaipeng/nami").unwrap()
+            ))
+        );
+        assert_eq!(
+            text("ftp://ftp.example.com/pub"),
+            Some(OpenTarget::Link(
+                Url::parse("ftp://ftp.example.com/pub").unwrap()
+            ))
+        );
+        assert_eq!(
             text("a+b?c%0a@example.test"),
             Some(OpenTarget::Email(
                 Url::parse("mailto:a%2Bb%3Fc%250a@example.test").unwrap()
             ))
         );
+        assert_eq!(
+            text("mailto:team@example.com"),
+            Some(OpenTarget::Email(
+                Url::parse("mailto:team@example.com").unwrap()
+            ))
+        );
         for value in [
             "example.test",
+            "README.md",
+            "main.rs",
+            "user.id",
+            "www.localhost",
+            "www.1.2",
+            "http://12345",
+            "http://foo",
+            "https://example.com)",
             "see https://example.test",
             "https://example.test\nappendix",
             "https:///example.test",
@@ -167,6 +134,8 @@ mod tests {
             "file:///tmp/test",
             "javascript:alert(1)",
             "mailto:a@example.test?bcc=x",
+            "react@19.3.1",
+            "user@192.168.1.1",
             "a@example.test,b@example.test",
             "a@example.test?subject=x",
             "a..b@example.test",

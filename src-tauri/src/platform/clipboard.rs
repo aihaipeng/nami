@@ -111,6 +111,41 @@ unsafe fn read_optional_rich_text(
     ))
 }
 
+unsafe fn read_fallback_url(
+    board: *mut AnyObject,
+    limits: CaptureSizeLimits,
+) -> Result<Option<ClipboardPayload>, &'static str> {
+    use nami::clipboard::classify::{self, ClassifiedText};
+
+    let PasteboardData::Bytes(bytes) = read_pasteboard_data(
+        board,
+        "public.url",
+        limits.max_text_bytes,
+        MAX_TEXT_BYTES,
+        limits.skip_over_hard_limit,
+    )?
+    else {
+        return Ok(None);
+    };
+    let Ok(raw) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    let trimmed = classify::trim_classify_noise(&raw);
+    // Keep file:// under file classification rather than promoting it as a text URL.
+    if trimmed.is_empty()
+        || trimmed
+            .get(..7)
+            .is_some_and(|head| head.eq_ignore_ascii_case("file://"))
+    {
+        return Ok(None);
+    }
+    let accepted = matches!(
+        classify::classify_text(trimmed),
+        Some(ClassifiedText::Link(_) | ClassifiedText::Email(_))
+    );
+    Ok(accepted.then(|| ClipboardPayload::Text(trimmed.to_owned())))
+}
+
 #[cfg(any(test, feature = "ui-tests"))]
 unsafe fn read(board: *mut AnyObject) -> Result<Option<(i64, ClipboardPayload)>, &'static str> {
     read_version(
@@ -209,11 +244,12 @@ unsafe fn read_version(
                 MAX_TEXT_BYTES,
                 limits.skip_over_hard_limit,
             )? {
-                PasteboardData::Missing | PasteboardData::Skipped => None,
+                PasteboardData::Skipped => None,
+                PasteboardData::Missing => read_fallback_url(board, limits)?,
                 PasteboardData::Bytes(bytes) => {
                     let text = String::from_utf8(bytes).map_err(|_| "clipboard_text_encoding")?;
                     if text.trim().is_empty() {
-                        None
+                        read_fallback_url(board, limits)?
                     } else if let Some(item) = single_item {
                         match read_optional_rich_text(item, "public.html", limits)? {
                             PasteboardData::Skipped => None,
@@ -1542,6 +1578,72 @@ mod tests {
                     .map(|(_, payload)| payload),
                 Some(ClipboardPayload::Files(paths))
             );
+
+            let _: () = msg_send![board, releaseGlobally];
+        }
+    }
+
+    #[test]
+    fn public_url_falls_back_only_when_plain_text_is_missing_and_excludes_file_urls() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.test.public-url.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+
+            // 1. Only public.url (web URL) promotes to plain Text payload.
+            let _: isize = msg_send![board, clearContents];
+            let _: bool = msg_send![board, setString: ns_string!("https://example.com/from-url"), forType: ns_string!("public.url")];
+            let initial = version(board);
+            assert_eq!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap()
+                .map(|(_, payload)| payload),
+                Some(ClipboardPayload::Text(
+                    "https://example.com/from-url".into()
+                ))
+            );
+
+            // 2. When plain text is present (e.g. anchored hyperlink), keep plain text untouched.
+            let _: isize = msg_send![board, clearContents];
+            let _: bool = msg_send![board, setString: ns_string!("Anchor label"), forType: ns_string!("public.utf8-plain-text")];
+            let _: bool = msg_send![board, setString: ns_string!("https://example.com/from-url"), forType: ns_string!("public.url")];
+            let initial = version(board);
+            assert_eq!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap()
+                .map(|(_, payload)| payload),
+                Some(ClipboardPayload::Text("Anchor label".into()))
+            );
+
+            // 3. file:// and javascript: in public.url are never promoted to link text.
+            for blocked in ["file:///tmp/example.txt", "javascript:alert(1)"] {
+                let _: isize = msg_send![board, clearContents];
+                let ns = NSString::from_str(blocked);
+                let _: bool = msg_send![board, setString: &*ns, forType: ns_string!("public.url")];
+                let initial = version(board);
+                assert_eq!(
+                    read_version(
+                        board,
+                        initial,
+                        &|_| false,
+                        CaptureSizeLimits::unbounded_strict()
+                    ),
+                    Ok(None),
+                    "expected {blocked} to be ignored"
+                );
+            }
 
             let _: () = msg_send![board, releaseGlobally];
         }
