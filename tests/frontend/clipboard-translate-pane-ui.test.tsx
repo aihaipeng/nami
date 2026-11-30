@@ -115,7 +115,7 @@ describe('clipboard detail translate view', () => {
     const detailBack = () => within(detailPane()).getByRole('button', { name: 'Back' });
     expect(listRow('first').dataset.translating).toBeUndefined();
     expect(listRow('first').querySelector('.history-row-actions')).toBeNull();
-    expect(detailBack().dataset.tooltip).toBe('Back');
+    expect(detailBack().hasAttribute('data-tooltip')).toBe(false);
     expect(detailBack().getAttribute('aria-pressed')).toBeNull();
     expect(detailBack().classList.contains('record-active')).toBe(false);
     expect(detailBack().querySelector('.lucide-undo-2')).toBeTruthy();
@@ -795,53 +795,46 @@ describe('clipboard detail translate view', () => {
     const actionButtons = Array.from(pane.querySelectorAll<HTMLButtonElement>('.history-row-actions button:not(:disabled)'));
     expect(actionButtons).toHaveLength(6);
     for (const button of actionButtons) {
-      expect(button.dataset.tooltip?.trim()).toBeTruthy();
-      expect(button.dataset.tooltip).not.toContain('\n');
+      expect(button.hasAttribute('data-tooltip')).toBe(false);
       expect(button.getAttribute('title')).toBeNull();
+      fireEvent.mouseOver(button);
+      expect(screen.queryByRole('tooltip')).toBeNull();
     }
     const sourceTab = pane.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     const primaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
 
     const backBtn = within(pane).getByRole('button', { name: 'Back' });
-    expect(backBtn.dataset.tooltip).toBe('Back');
+    expect(backBtn.hasAttribute('data-tooltip')).toBe(false);
     expect(backBtn.querySelector('.lucide-undo-2')).toBeTruthy();
     fireEvent.mouseOver(backBtn);
-    expect(screen.getByRole('tooltip').textContent).toBe('Back');
-    expect(screen.getByRole('tooltip').hasAttribute('data-multiline')).toBe(false);
-    expect(screen.getByRole('tooltip').querySelector('.action-tooltip-text')?.textContent).toBe('Back');
+    expect(screen.queryByRole('tooltip')).toBeNull();
     const primaryCopyBtn = within(pane).getByRole('button', { name: 'Copy primary translation' });
     const primaryPasteBtn = within(pane).getByRole('button', { name: 'Paste primary translation' });
     const primarySpeakBtn = within(pane).getByRole('button', { name: 'Speak primary translation' });
-    expect(primaryCopyBtn.dataset.tooltip).toBe('Copy primary translation');
-    expect(primaryPasteBtn.dataset.tooltip).toBe('Paste primary translation');
-    expect(primarySpeakBtn.dataset.tooltip).toBe('Speak primary translation');
-    fireEvent.mouseOver(primaryCopyBtn);
-    expect(screen.getByRole('tooltip').textContent).toBe('Copy primary translation');
-    fireEvent.mouseOver(primaryPasteBtn);
-    expect(screen.getByRole('tooltip').textContent).toBe('Paste primary translation');
-    fireEvent.mouseOver(primarySpeakBtn);
-    expect(screen.getByRole('tooltip').textContent).toBe('Speak primary translation');
+    expect(primaryCopyBtn.hasAttribute('data-tooltip')).toBe(false);
+    expect(primaryPasteBtn.hasAttribute('data-tooltip')).toBe(false);
+    expect(primarySpeakBtn.hasAttribute('data-tooltip')).toBe(false);
 
     const primaryLangButton = within(pane).getByRole('button', { name: /Primary language:/ });
-    expect(primaryLangButton.dataset.tooltip).toBe('Switch primary language');
+    expect(primaryLangButton.hasAttribute('data-tooltip')).toBe(false);
     fireEvent.mouseOver(primaryLangButton);
-    expect(screen.getByRole('tooltip').textContent).toBe('Switch primary language');
+    expect(screen.queryByRole('tooltip')).toBeNull();
 
     fireEvent.click(sourceTab);
-    expect(within(pane).getByRole('button', { name: 'Copy original' }).dataset.tooltip).toBe('Copy original');
-    expect(within(pane).getByRole('button', { name: 'Paste original' }).dataset.tooltip).toBe('Paste original');
-    expect(within(pane).getByRole('button', { name: 'Speak original' }).dataset.tooltip).toBe('Speak original');
-    expect(within(pane).getByRole('button', { name: /Source language:/ }).dataset.tooltip).toBe('Switch source language');
+    expect(within(pane).getByRole('button', { name: 'Copy original' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: 'Paste original' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: 'Speak original' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: /Source language:/ }).hasAttribute('data-tooltip')).toBe(false);
     fireEvent.click(secondaryTab);
-    expect(within(pane).getByRole('button', { name: 'Copy secondary translation' }).dataset.tooltip).toBe('Copy secondary translation');
-    expect(within(pane).getByRole('button', { name: 'Paste secondary translation' }).dataset.tooltip).toBe('Paste secondary translation');
-    expect(within(pane).getByRole('button', { name: 'Speak secondary translation' }).dataset.tooltip).toBe('Speak secondary translation');
-    expect(within(pane).getByRole('button', { name: /Secondary language:/ }).dataset.tooltip).toBe('Switch secondary language');
+    expect(within(pane).getByRole('button', { name: 'Copy secondary translation' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: 'Paste secondary translation' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: 'Speak secondary translation' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: /Secondary language:/ }).hasAttribute('data-tooltip')).toBe(false);
 
     await emit('locale_changed', 'zh-CN');
-    expect(within(pane).getByRole('button', { name: '返回' }).dataset.tooltip).toBe('返回');
-    expect(within(pane).getByRole('button', { name: '朗读次选译文' }).dataset.tooltip).toBe('朗读次选译文');
+    expect(within(pane).getByRole('button', { name: '返回' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: '朗读次选译文' }).hasAttribute('data-tooltip')).toBe(false);
     expect(Array.from(pane.querySelectorAll<HTMLButtonElement>('.clipboard-translate-tabs button'), (button) => button.textContent)).toEqual(['首选译文', '次选译文', '原文']);
     expect(sourceTab.textContent).toBe('原文');
     expect(sourceTab.dataset.tooltip).toBeUndefined();
@@ -853,24 +846,23 @@ describe('clipboard detail translate view', () => {
     expect(secondaryTab.dataset.tooltip).toBeUndefined();
     expect(secondaryTab.getAttribute('aria-description')).toBe('简体中文');
     expect(pane.querySelector('.clipboard-detail-metadata')?.textContent).toContain('简体中文');
-    expect(within(pane).getByRole('button', { name: '复制次选译文' }).dataset.tooltip).toBe('复制次选译文');
-    expect(within(pane).getByRole('button', { name: '粘贴次选译文' }).dataset.tooltip).toBe('粘贴次选译文');
-    expect(within(pane).getByRole('button', { name: /次选语言:/ }).dataset.tooltip).toBe('切换次选语言');
+    expect(within(pane).getByRole('button', { name: '复制次选译文' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: '粘贴次选译文' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: /次选语言:/ }).hasAttribute('data-tooltip')).toBe(false);
     fireEvent.click(primaryTab);
-    expect(within(pane).getByRole('button', { name: '复制首选译文' }).dataset.tooltip).toBe('复制首选译文');
-    expect(within(pane).getByRole('button', { name: '粘贴首选译文' }).dataset.tooltip).toBe('粘贴首选译文');
-    expect(within(pane).getByRole('button', { name: /首选语言:/ }).dataset.tooltip).toBe('切换首选语言');
+    expect(within(pane).getByRole('button', { name: '复制首选译文' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: '粘贴首选译文' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: /首选语言:/ }).hasAttribute('data-tooltip')).toBe(false);
     fireEvent.click(sourceTab);
-    expect(within(pane).getByRole('button', { name: '复制原文' }).dataset.tooltip).toBe('复制原文');
-    expect(within(pane).getByRole('button', { name: '粘贴原文' }).dataset.tooltip).toBe('粘贴原文');
-    expect(within(pane).getByRole('button', { name: /源语言:/ }).dataset.tooltip).toBe('切换源语言');
+    expect(within(pane).getByRole('button', { name: '复制原文' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: '粘贴原文' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: /源语言:/ }).hasAttribute('data-tooltip')).toBe(false);
     await emit('locale_changed', 'en');
     fireEvent.click(primaryTab);
 
     const engineButton = within(pane).getByRole('button', { name: /Translation Service:/ });
     fireEvent.mouseOver(engineButton);
-    expect(screen.getAllByRole('tooltip')).toHaveLength(1);
-    expect(screen.getByRole('tooltip').textContent).toBe('Switch translation engine');
+    expect(screen.queryByRole('tooltip')).toBeNull();
 
     fireEvent.click(engineButton);
     expect(screen.getByRole('dialog', { name: 'Translation Service' })).toBeTruthy();
@@ -929,7 +921,7 @@ describe('clipboard detail translate view', () => {
 
     act(() => detailPane().focus());
     expect(fireEvent.keyDown(detailPane(), { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Favorite clipboard records' }).getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(document.querySelector('.history-filter-trigger')?.getAttribute('data-filter')).toBe('favorites'));
   });
 
   it('offers current-engine Retry and alternate-engine Retry on total failure and retranslates all supported targets', async () => {
@@ -1003,7 +995,7 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(listRow('first').dataset.translating).toBeUndefined();
     const detailBackInTranslate = () => within(translateView()).getByRole('button', { name: 'Back' });
-    expect(detailBackInTranslate().dataset.tooltip).toBe('Back');
+    expect(detailBackInTranslate().hasAttribute('data-tooltip')).toBe(false);
     expect(detailBackInTranslate().classList.contains('record-active')).toBe(false);
     expect(detailBackInTranslate().classList.contains('record-copied')).toBe(false);
     expect(detailBackInTranslate().querySelector('.lucide-undo-2')).toBeTruthy();
@@ -1193,7 +1185,7 @@ describe('clipboard detail translate view', () => {
       const copyBtn = within(pane).getByRole('button', { name: 'Copy primary translation' });
 
       fireEvent.mouseOver(backBtn);
-      expect(screen.getByRole('tooltip').textContent).toBe('Back');
+      expect(screen.queryByRole('tooltip')).toBeNull();
 
       fireEvent.pointerDown(toolbar, { button: 0, detail: 1 });
       fireEvent.mouseDown(toolbar, { button: 0, detail: 1 });
@@ -1201,23 +1193,23 @@ describe('clipboard detail translate view', () => {
       expect(document.documentElement.dataset.windowMoving).toBe('true');
       expect(screen.queryByRole('tooltip')).toBeNull();
 
-      // Synthetic hover immediately after nami:window-moved on action icons must not re-open tooltips.
+      // Synthetic hover immediately after nami:window-moved keeps windowMoving active and opens no bubbles.
       fireEvent.pointerOver(backBtn, { buttons: 0 });
       fireEvent.mouseOver(backBtn, { buttons: 0 });
       fireEvent.pointerOver(copyBtn, { buttons: 0 });
       fireEvent.mouseOver(copyBtn, { buttons: 0 });
       expect(screen.queryByRole('tooltip')).toBeNull();
 
-      // After the settle window, CSS data-window-moving stays set until real pointermove while post-settle hover recovers.
+      // After the settle window, CSS data-window-moving stays set until real pointermove.
       await act(async () => { vi.advanceTimersByTime(100); });
       expect(document.documentElement.dataset.windowMoving).toBe('true');
       fireEvent.mouseOver(backBtn, { buttons: 0 });
-      expect(screen.getByRole('tooltip').textContent).toBe('Back');
+      expect(screen.queryByRole('tooltip')).toBeNull();
 
-      // Real unpressed pointermove clears data-window-moving and tracks the hovered button.
+      // Real unpressed pointermove clears data-window-moving while icons stay free of tooltips.
       fireEvent.pointerMove(copyBtn, { buttons: 0, clientX: 300, clientY: 20 });
       expect(document.documentElement.dataset.windowMoving).toBeUndefined();
-      expect(screen.getByRole('tooltip').textContent).toBe('Copy primary translation');
+      expect(screen.queryByRole('tooltip')).toBeNull();
     } finally {
       vi.useRealTimers();
     }

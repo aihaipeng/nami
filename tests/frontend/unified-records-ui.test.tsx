@@ -136,15 +136,23 @@ describe('unified records workspace', () => {
     expect(screen.getByRole('button', { name: 'Favorite' }).classList.contains('record-favorite')).toBe(false);
   });
 
+  function filterTrigger(root: HTMLElement = panel()) {
+    return root.querySelector<HTMLButtonElement>('.history-filter-trigger')!;
+  }
+  function selectFilter(id: string, root: HTMLElement = panel()) {
+    fireEvent.click(filterTrigger(root));
+    const option = document.querySelector<HTMLButtonElement>(`.history-filter-popover [data-filter-option="${id}"]`)!;
+    fireEvent.click(option);
+  }
+
   it('uses the same outline favorite and active color in the clipboard footer and menu', async () => {
     await mount('clipboard');
     const pane = panel();
-    const button = within(pane).getByRole('button', { name: 'Favorite clipboard records' });
-    const icon = button.firstElementChild;
-    fireEvent.click(button);
-    expect(button.firstElementChild).toBe(icon);
-    expect(icon?.getAttribute('data-symbol')).toBe('star');
-    expect(button.classList.contains('record-favorite')).toBe(true);
+    const trigger = filterTrigger(pane);
+    selectFilter('favorites', pane);
+    expect(trigger.dataset.filter).toBe('favorites');
+    expect(trigger.classList.contains('record-favorite')).toBe(true);
+    expect(trigger.querySelector('[data-symbol="star"]')).toBeTruthy();
     const row = await waitFor(() => {
       const element = pane.querySelector<HTMLElement>('[data-record-id="clip-favorite"]');
       expect(element).toBeTruthy(); return element!;
@@ -154,9 +162,9 @@ describe('unified records workspace', () => {
     expect(favorite.querySelector('[data-symbol="star"]')).toBeTruthy();
     expect(favorite.classList.contains('record-favorite')).toBe(true);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
-    fireEvent.click(button);
-    expect(button.firstElementChild).toBe(icon);
-    expect(button.classList.contains('record-favorite')).toBe(false);
+    selectFilter('all', pane);
+    expect(trigger.dataset.filter).toBe('all');
+    expect(trigger.classList.contains('record-favorite')).toBe(false);
   });
 
   it.each([{ favorite: true, pinned: false }, { favorite: false, pinned: true }])('keeps a protected detail delete in place but disabled: %j', (marks) => {
@@ -297,24 +305,24 @@ describe('unified records workspace', () => {
     expect(document.activeElement).toBe(firstRow);
     expect(key(firstRow, 'ArrowUp')).toBe(false);
     expect(document.activeElement).toBe(input);
-    const favorite = within(panel()).getByRole('button', { name: 'Favorite clipboard records' });
-    expect(favorite.getAttribute('aria-pressed')).toBe('false');
+    const trigger = filterTrigger();
+    expect(trigger.dataset.filter).toBe('all');
     // Empty search allows Left/Right arrows to switch category and immediately focus the target group's first unpinned item.
     expect(key(input, 'ArrowRight')).toBe(false);
-    expect(favorite.getAttribute('aria-pressed')).toBe('true');
+    expect(trigger.dataset.filter).toBe('favorites');
     expect(document.activeElement).toBe(panel().querySelector('.history-unpinned .history-row:not([hidden]) .history-row-select'));
     expect(key(document.activeElement!, 'ArrowLeft')).toBe(false);
-    expect(favorite.getAttribute('aria-pressed')).toBe('false');
+    expect(trigger.dataset.filter).toBe('all');
     expect(document.activeElement).toBe(panel().querySelector('.history-unpinned .history-row:not([hidden]) .history-row-select'));
     // Non-empty search preserves Left/Right cursor editing instead of switching category.
     input.focus();
     fireEvent.change(input, { target: { value: 'a' } });
     expect(key(input, 'ArrowRight')).toBe(true);
-    expect(favorite.getAttribute('aria-pressed')).toBe('false');
+    expect(trigger.dataset.filter).toBe('all');
     expect(key(input, 'ArrowLeft')).toBe(true);
     expect(fireEvent.keyDown(input, { key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true, shiftKey: true })).toBe(true);
     expect(fireEvent.keyDown(input, { key: 'v', code: 'KeyV', metaKey: true, shiftKey: true })).toBe(true);
-    expect(favorite.getAttribute('aria-pressed')).toBe('false');
+    expect(trigger.dataset.filter).toBe('all');
   });
 
   it('ignores unbound Tab and Shift-Tab while arrows still navigate the records', async () => {
@@ -322,18 +330,18 @@ describe('unified records workspace', () => {
     const user = userEvent.setup();
     await mount('clipboard');
     const [first, second] = panel().querySelectorAll<HTMLButtonElement>('.history-row-select');
-    const all = within(panel()).getByRole('button', { name: 'All clipboard records' });
+    const trigger = filterTrigger();
     await waitFor(() => expect(document.activeElement).toBe(first));
     await user.tab();
     expect(document.activeElement).toBe(first);
-    expect(all.getAttribute('aria-pressed')).toBe('true');
+    expect(trigger.dataset.filter).toBe('all');
     await user.keyboard('{ArrowDown}');
     expect(document.activeElement).toBe(second);
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(second);
-    all.focus();
+    trigger.focus();
     await user.tab({ shift: true });
-    expect(document.activeElement).toBe(all);
+    expect(document.activeElement).toBe(trigger);
     await user.keyboard('{ArrowUp}');
     expect(document.activeElement).toBe(first);
     const input = search();
@@ -347,12 +355,14 @@ describe('unified records workspace', () => {
     await mount('clipboard');
     const user = userEvent.setup();
     const row = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
-    const favorite = within(panel()).getByRole('button', { name: 'Favorite clipboard records' });
-    favorite.focus();
+    const trigger = filterTrigger();
+    trigger.focus();
     await user.keyboard(' ');
-    expect(favorite.getAttribute('aria-pressed')).toBe('true');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(calls('records_details_toggle')).toHaveLength(0);
-    within(panel()).getByRole('button', { name: 'All clipboard records' }).click();
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(trigger.dataset.filter).toBe('favorites');
+    selectFilter('all');
     await waitFor(() => expect(panel().querySelectorAll('.history-row:not([hidden])')).toHaveLength(2));
     row.focus();
     expect(fireEvent.keyDown(row, { key: 'Enter', code: 'Enter', shiftKey: true })).toBe(false);
@@ -560,67 +570,65 @@ describe('unified records workspace', () => {
     expect(document.activeElement).toBe(firstRow);
     const arrow = (direction: 'ArrowLeft' | 'ArrowRight', target: Element | Window = document.activeElement ?? document.body) =>
       fireEvent.keyDown(target, { key: direction, code: direction });
-    const pressed = (label: string) => screen.getByRole('button', { name: label }).getAttribute('aria-pressed');
-    expect(pressed('All clipboard records')).toBe('true');
+    const activeFilter = () => filterTrigger().dataset.filter;
+    expect(activeFilter()).toBe('all');
 
-    // Cycling from a focused record row must keep focus out of the search box across non-empty and empty groups.
-    for (const label of ['Favorite clipboard records', 'Text clipboard records', 'Image clipboard records', 'File clipboard records']) {
+    // Cycling from a focused record row must keep focus out of the search box across all 8 groups.
+    for (const id of ['favorites', 'text', 'image', 'files', 'link', 'email', 'color']) {
       expect(arrow('ArrowRight')).toBe(false);
-      expect(pressed(label)).toBe('true');
-      expect(pressed('All clipboard records')).toBe('false');
+      expect(activeFilter()).toBe(id);
       await waitFor(() => expect(panel().hasAttribute('data-focus-ready')).toBe(true));
       expect(document.activeElement).not.toBe(input);
     }
     expect(arrow('ArrowRight')).toBe(false);
-    expect(pressed('File clipboard records')).toBe('false');
-    expect(pressed('All clipboard records')).toBe('true');
+    expect(activeFilter()).toBe('all');
     await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('.history-row:not([hidden]) .history-row-select')));
     expect(document.activeElement).not.toBe(input);
 
-    // Reverse from All -> Files, and also works when focus is on document.body or a row button.
+    // Reverse from All -> Colors, and also works when focus is on document.body or a row button.
     expect(arrow('ArrowLeft')).toBe(false);
-    expect(pressed('File clipboard records')).toBe('true');
-    expect(pressed('All clipboard records')).toBe('false');
+    expect(activeFilter()).toBe('color');
     expect(document.activeElement).not.toBe(input);
     expect(arrow('ArrowRight', document.body)).toBe(false);
-    expect(pressed('All clipboard records')).toBe('true');
+    expect(activeFilter()).toBe('all');
     await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('.history-row:not([hidden]) .history-row-select')));
     expect(arrow('ArrowRight', document.activeElement!)).toBe(false);
-    expect(pressed('Favorite clipboard records')).toBe('true');
+    expect(activeFilter()).toBe('favorites');
     await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('.history-row:not([hidden]) .history-row-select')));
     expect(document.activeElement).not.toBe(input);
 
-    // Clicking a footer filter button must prevent mousedown focus theft and not jump focus to search.
-    const allButton = screen.getByRole('button', { name: 'All clipboard records' });
-    expect(fireEvent.mouseDown(allButton)).toBe(false);
-    fireEvent.click(allButton);
-    expect(pressed('All clipboard records')).toBe('true');
+    // Clicking the footer filter trigger must prevent mousedown focus theft and selecting All focuses the list, not search.
+    const trigger = filterTrigger();
+    expect(fireEvent.mouseDown(trigger)).toBe(false);
+    selectFilter('all');
+    expect(activeFilter()).toBe('all');
     await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('.history-row:not([hidden]) .history-row-select')));
     expect(document.activeElement).not.toBe(input);
   });
 
-  it('has one ordered toolbar without view-switcher buttons and centered footer filter groups', async () => {
+  it('has one ordered toolbar with icon-only filter trigger left of pin and a clean footer without filter buttons', async () => {
     await mount('translation');
     const toolbar = panel().querySelector<HTMLElement>('.history-toolbar')!;
-    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Pin records', 'Expand details']);
+    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All Types', 'Pin records', 'Expand details']);
     expect(within(toolbar).queryByRole('button', { name: 'Clipboard' })).toBeNull();
     expect(within(toolbar).queryByRole('button', { name: 'Translations' })).toBeNull();
-    const favorite = within(panel()).getByRole('button', { name: 'Favorite clipboard records' });
-    expect(favorite.closest('.history-footer')).toBeTruthy();
-    expect(toolbar.contains(favorite)).toBe(false);
-    fireEvent.click(favorite);
-    expect(favorite.getAttribute('aria-pressed')).toBe('true');
+    const trigger = filterTrigger();
+    expect(toolbar.contains(trigger)).toBe(true);
+    expect(trigger.closest('.history-footer')).toBeNull();
+    expect(panel().querySelector('.history-footer .history-filters')).toBeNull();
+    selectFilter('favorites');
+    expect(trigger.dataset.filter).toBe('favorites');
     await waitFor(() => expect(within(panel()).getByText('1 record')).toBeTruthy());
   });
 
   it('resets clipboard search and filters on session change', async () => {
     await mount('translation');
     fireEvent.change(search(), { target: { value: 'text' } });
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Favorite clipboard records' }));
+    selectFilter('favorites');
     expect(search().value).toBe('text');
     await windowState({ recordsSession: 1 });
     expect(search().value).toBe('');
-    expect(within(panel()).getByRole('button', { name: 'Favorite clipboard records', hidden: true }).getAttribute('aria-pressed')).toBe('false');
+    expect(filterTrigger().dataset.filter).toBe('all');
   });
 
   it('restores each filter scroll position and resets it when the search changes', async () => {
@@ -628,11 +636,10 @@ describe('unified records workspace', () => {
     const list = panel().querySelector<HTMLElement>('.history-list')!;
     Object.defineProperties(list, { clientHeight: { configurable: true, value: 100 }, scrollHeight: { configurable: true, value: 1000 } });
     list.scrollTop = 260; fireEvent.scroll(list);
-    const favorite = within(panel()).getByRole('button', { name: 'Favorite clipboard records' });
-    fireEvent.click(favorite);
+    selectFilter('favorites');
     expect(list.scrollTop).toBe(0);
     list.scrollTop = 70; fireEvent.scroll(list);
-    fireEvent.click(favorite);
+    selectFilter('all');
     expect(list.scrollTop).toBe(260);
     fireEvent.change(search(), { target: { value: 'Saved' } });
     expect(list.scrollTop).toBe(0);
@@ -781,14 +788,13 @@ describe('unified records workspace', () => {
     const pins = () => panel().querySelectorAll('.history-pinned .history-row');
     await waitFor(() => expect(pins()).toHaveLength(40));
     const firstFavorite = pins()[1];
-    const favorites = screen.getByRole('button', { name: 'Favorite clipboard records' });
     const queries = calls('clipboard_query').length;
-    fireEvent.click(favorites);
+    selectFilter('favorites');
     expect([...pins()].map((row) => row.getAttribute('data-record-id'))).toEqual(['filtered-1', 'filtered-39']);
     expect(pins()[0]).toBe(firstFavorite);
     expect(panel().querySelectorAll('.history-items .history-row')).toHaveLength(1);
     expect(panel().querySelector('.history-items [data-record-id="filtered-79"]')).not.toBeNull();
-    fireEvent.click(favorites);
+    selectFilter('all');
     expect(pins()).toHaveLength(40);
     expect(pins()[1]).toBe(firstFavorite);
     expect(calls('clipboard_query')).toHaveLength(queries);
@@ -884,9 +890,12 @@ describe('unified records workspace', () => {
     expect(panel().querySelector('[data-record-id="pin-img-only"]')?.hasAttribute('data-record-target')).toBe(true);
     expect(bridge.snapshot.window.clipboardDetailId).toBe('pin-img-only');
 
-    // ArrowRight -> Files (empty), then ArrowRight -> All (previously scrolled to 240): must reset scroll to 0 and focus first unpinned!
-    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
-    await waitFor(() => expect(panel().querySelector('.clipboard-empty')).toBeTruthy());
+    // ArrowRight -> Files (empty), Links (empty), Emails (empty), Colors (empty), then All (previously scrolled to 240): must reset scroll to 0 and focus first unpinned!
+    for (const expectedFilter of ['files', 'link', 'email', 'color']) {
+      expect(fireEvent.keyDown(document.activeElement ?? document.body, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
+      expect(filterTrigger().dataset.filter).toBe(expectedFilter);
+      await waitFor(() => expect(panel().querySelector('.clipboard-empty')).toBeTruthy());
+    }
     expect(fireEvent.keyDown(document.activeElement ?? document.body, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
     await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-1')));
     expect(list.scrollTop).toBe(0);
@@ -942,7 +951,7 @@ describe('unified records workspace', () => {
     expect(list.scrollTop).toBe(0);
 
     // Switching to an uncached category (Images) must immediately preview filtered totalRecords (2), not flash 220.
-    fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
+    selectFilter('image');
     await waitFor(() => expect(panel().querySelector('.history-record-count')?.textContent).toBe('2 records'));
     await act(async () => { holdImagesQuery?.(); });
     await waitFor(() => expect(panel().querySelector('.history-record-count')?.textContent).toBe('2 records'));

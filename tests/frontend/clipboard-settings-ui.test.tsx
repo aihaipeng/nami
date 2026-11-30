@@ -5,14 +5,55 @@ import { describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount } from './harness';
 
 describe('clipboard recording settings', () => {
-  it('stores clipboard preview lines under General and defaults to three lines', async () => {
+  it('omits retired preview lines controls under General while keeping Image Height', async () => {
     await mount('settings');
     expect(screen.queryByRole('button', { name: /^Translation Preview Lines:/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Clipboard Preview Lines: 3' }));
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['1', '2', '3']);
-    fireEvent.click(screen.getByRole('option', { name: '1' }));
-    await screen.findByRole('button', { name: 'Clipboard Preview Lines: 1' });
-    expect(calls('records_preview_lines_set').at(-1)?.[1]).toEqual({ lines: 1 });
+    expect(screen.queryByRole('button', { name: /^Clipboard Preview Lines:/ })).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Image Height' })).toBeTruthy();
+  });
+
+  it('saves link previews toggle and favicon source under Clipboard settings', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    let storedOptions = {
+      excludedApps: [],
+      ignoredPasteboardTypes: [],
+      ignoredRegexps: [],
+      ignoreSecrets: false,
+      pasteAsPlainText: false,
+      hoverPreviewEnabled: false,
+      hoverPreviewDelayMs: 1000,
+      linkPreviewEnabled: true,
+      faviconProvider: 'direct' as const,
+      maxTextSizeMb: 4,
+      maxImageSizeMb: 32,
+    };
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_options_get') return structuredClone(storedOptions);
+      if (name === 'clipboard_link_preview_set') {
+        const patch = args as { enabled?: boolean; faviconProvider?: typeof storedOptions.faviconProvider };
+        if (patch.enabled !== undefined) storedOptions = { ...storedOptions, linkPreviewEnabled: patch.enabled };
+        if (patch.faviconProvider !== undefined) storedOptions = { ...storedOptions, faviconProvider: patch.faviconProvider };
+        return baseInvoke(name, args);
+      }
+      return baseInvoke(name, args);
+    });
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+
+    const linkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' });
+    expect(linkToggle.checked).toBe(true);
+    const providerButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Favicon Source: Direct (Default)' });
+    expect(providerButton.disabled).toBe(false);
+
+    fireEvent.click(providerButton);
+    fireEvent.click(screen.getByRole('option', { name: 'DuckDuckGo' }));
+    await screen.findByRole('button', { name: 'Favicon Source: DuckDuckGo' });
+    expect(calls('clipboard_link_preview_set').at(-1)?.[1]).toEqual({ faviconProvider: 'duckduckgo' });
+
+    fireEvent.click(linkToggle);
+    await waitFor(() => expect(calls('clipboard_link_preview_set').at(-1)?.[1]).toEqual({ enabled: false }));
+    expect(linkToggle.checked).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Favicon Source: DuckDuckGo' }).disabled).toBe(true);
   });
 
   it('saves the shared opening focus from General', async () => {
@@ -950,11 +991,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(launch);
     await waitFor(() => expect(calls('launch_at_login_set').at(-1)?.[1]).toEqual({ enabled: true }));
     expect(launch.checked).toBe(true);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Clipboard Preview Lines: 3' }));
-    fireEvent.click(screen.getByRole('option', { name: '1' }));
-    await screen.findByRole('button', { name: 'Clipboard Preview Lines: 1' });
-    expect(calls('records_preview_lines_set').at(-1)?.[1]).toEqual({ lines: 1 });
+    expect(screen.queryByRole('button', { name: /^Clipboard Preview Lines:/ })).toBeNull();
   });
 
   it('saves automatic paste format without showing an activation mode', async () => {
