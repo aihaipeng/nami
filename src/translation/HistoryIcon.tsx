@@ -2,12 +2,11 @@ import type { CSSProperties } from 'react';
 import noteIcon from '../assets/history/reference/note.svg?url';
 
 const symbols = import.meta.glob<string>('../assets/history/*.png', { eager: true, query: '?url', import: 'default' });
-type HistorySymbol = 'note' | 'keyboard' | 'clock' | 'list.bullet' | 'star' | 'pin' | 'pin.fill' | 'languages' | 'doc.on.doc' | 'trash' | 'magnifyingglass' | 'xmark.circle.fill' | 'chevron.left' | 'chevron.right' | 'text' | 'image' | 'files' | 'ocr';
+type HistorySymbol = 'note' | 'keyboard' | 'clock' | 'list.bullet' | 'star' | 'pin' | 'pin.fill' | 'languages' | 'doc.on.doc' | 'trash' | 'magnifyingglass' | 'xmark.circle.fill' | 'chevron.left' | 'chevron.right' | 'text' | 'image' | 'files';
 const reference: Partial<Record<HistorySymbol, string>> = {
   text: 'reference-text',
   image: 'reference-image',
   files: 'reference-file',
-  ocr: 'reference-ocr',
   clock: 'reference-clock',
   keyboard: 'reference-keyboard',
   'list.bullet': 'reference-list',

@@ -178,8 +178,9 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('HotKey')).toBeTruthy();
     const entries = (name = 'HotKey') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Navigate Records': '↑ / ↓', 'Switch Group': '← / →', 'Paste one of first 5 items': '⌘ 1～5', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', 'Extract Text': '⇧ ⌘ O', Translate: '⌘ T', 'Hide window': 'Esc' });
+    expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Navigate Records': '↑ / ↓', 'Switch Group': '← / →', 'Paste one of first 5 items': '⌘ 1～5', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Hide window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
+    expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'HotKey' });
     expect(dialog.querySelector('.history-shortcuts-header strong')?.textContent).toBe('HotKey');
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-header .history-shortcut-keycap'), (node) => node.textContent)).toEqual(['⌘', 'K']);
@@ -188,7 +189,7 @@ describe('clipboard type filters', () => {
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
       ['Paste selection', 'Paste one of first 5 items', 'Navigate Records', 'Preview', 'Switch Group'],
-      ['Paste as Plain Text', 'Translate', 'Extract Text', 'Open Link, Email or Locate File', 'Pin/Unpin', 'Favorite/Unfavorite', 'Add/Remove Note', 'Delete'],
+      ['Paste as Plain Text', 'Translate', 'Open Link, Email or Locate File', 'Pin/Unpin', 'Favorite/Unfavorite', 'Add/Remove Note', 'Delete'],
       ['Open Clipboard History', 'Focus Input', 'Hide window', 'Pin / Unpin Window', 'Open Settings'],
     ]);
     const quickPaste = within(dialog).getByText('Paste one of first 5 items').nextElementSibling!;
@@ -473,7 +474,7 @@ describe('clipboard type filters', () => {
 });
 
 describe('clipboard text processing', () => {
-  it('shows translation and OCR for eligible records regardless of favorite status in translate / OCR order', async () => {
+  it('shows translation for eligible records regardless of favorite status without a standalone Extract text action', async () => {
     records = [
       { ...records[0], isFavorite: true },
       { ...records[0], id: 'ordinary' },
@@ -483,22 +484,21 @@ describe('clipboard text processing', () => {
       { ...records[1] },
     ];
     await mount('clipboard');
-    await waitFor(() => expect(within(row('text-image')).getByRole('button', { name: 'Extract text' })).toBeTruthy());
-    const local = 'Recognizes text on this Mac without sending the image or text.';
+    await waitFor(() => expect(within(row('text-image')).getByRole('button', { name: 'Translate' })).toBeTruthy());
     const online = 'Sends text to the selected translation service.';
-    expect(within(row('text-image')).getByRole('button', { name: 'Extract text' }).getAttribute('aria-description')).toBe(local);
+    expect(within(row('text-image')).queryByRole('button', { name: 'Extract text' })).toBeNull();
     expect(within(row('text-image')).getByRole('button', { name: 'Translate' }).getAttribute('aria-description')).toBe(online);
     fireEvent.contextMenu(row('text-image'));
-    expect(screen.getByRole('menuitem', { name: 'Extract Text' }).getAttribute('aria-description')).toBe(local);
+    expect(screen.queryByRole('menuitem', { name: 'Extract Text' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'Translate' }).getAttribute('aria-description')).toBe(online);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     const actions = (id: string) => within(row(id)).getAllByRole('button').filter((button) => button.closest('.history-row-actions')).map((button) => button.getAttribute('aria-label'));
     expect(actions('first')).toEqual(['Translate', 'Note', 'Remove favorite', 'Pin record', 'Delete clipboard record']);
-    expect(actions('text-image')).toEqual(['Translate', 'Extract text', 'Note', 'Remove favorite', 'Pin record', 'Delete clipboard record']);
+    expect(actions('text-image')).toEqual(['Translate', 'Note', 'Remove favorite', 'Pin record', 'Delete clipboard record']);
     expect(actions('ordinary')).toEqual(['Translate', 'Note', 'Favorite', 'Pin record', 'Delete clipboard record']);
-    expect(actions('ordinary-image')).toEqual(['Translate', 'Extract text', 'Note', 'Favorite', 'Pin record', 'Delete clipboard record']);
-    // Delete and OCR tooltips use concise action labels.
-    expect(within(row('text-image')).getByRole('button', { name: 'Extract text' }).getAttribute('data-tooltip')).toBe('Extract Text');
+    expect(actions('ordinary-image')).toEqual(['Translate', 'Note', 'Favorite', 'Pin record', 'Delete clipboard record']);
+    // Delete and Translate tooltips use concise action labels.
+    expect(within(row('text-image')).getByRole('button', { name: 'Translate' }).getAttribute('data-tooltip')).toBe('Translate');
     expect(within(row('text-image')).getByRole('button', { name: 'Delete clipboard record' }).getAttribute('data-tooltip')).toBe('Delete');
     for (const id of ['blank', 'pinned']) {
       expect(within(row(id)).queryByRole('button', { name: 'Translate' })).toBeNull();
@@ -609,7 +609,7 @@ describe('clipboard text processing', () => {
     expect(calls('clipboard_record_has_text')).toHaveLength(0);
   });
 
-  it.each([['Extract Text', 'ocr'], ['Translate', 'translate']])('offers explicit %s on unknown images without probing and hides both when nothing is recognized', async (label, action) => {
+  it('offers explicit Translate on unknown images without probing and hides it when nothing is recognized', async () => {
     records = [{ ...records[0], id: 'picture', kind: 'image' }];
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name, args) => {
@@ -621,17 +621,18 @@ describe('clipboard text processing', () => {
     await act(async () => {});
     expect(calls('clipboard_record_has_text')).toHaveLength(0);
     expect(calls('clipboard_record_process')).toHaveLength(0);
+    expect(within(row('picture')).queryByRole('button', { name: 'Extract text' })).toBeNull();
     fireEvent.contextMenu(row('picture'));
-    fireEvent.click(screen.getByRole('menuitem', { name: label }));
-    await waitFor(() => expect(within(row('picture')).queryByRole('button', { name: 'Extract text' })).toBeNull());
-    expect(within(row('picture')).queryByRole('button', { name: 'Translate' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Extract Text' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Translate' }));
+    await waitFor(() => expect(within(row('picture')).queryByRole('button', { name: 'Translate' })).toBeNull());
     expect(screen.queryByText('No text recognized')).toBeNull();
     expect(screen.queryByText('未识别到文字')).toBeNull();
-    expect(calls('clipboard_record_process').map(([, args]) => args)).toEqual([{ recordId: 'picture', action }]);
+    expect(calls('clipboard_record_process').map(([, args]) => args)).toEqual([{ recordId: 'picture', action: 'translate' }]);
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
-  it('hides extract and translate on an image whose stored OCR text is empty', async () => {
+  it('hides translate on an image whose stored OCR text is empty', async () => {
     records = [{ ...records[0], id: 'blank', kind: 'image', text: 'Image', imageTextEmpty: true }];
     await mount('clipboard');
     await waitFor(() => expect(row('blank')).toBeTruthy());
@@ -655,7 +656,7 @@ describe('clipboard text processing', () => {
     expect(calls('clipboard_record_process')).toHaveLength(0);
   });
 
-  it('uses the eligible highlighted record for Translate and OCR and ignores IME, disabled and busy shortcuts', async () => {
+  it('uses the eligible highlighted record for Translate and ignores IME, disabled and busy shortcuts', async () => {
     records = [{ ...records[0] }, { ...records[0], id: 'picture', kind: 'image', text: 'Example image' }];
     let finish: () => void = () => {};
     const original = bridge.invoke.getMockImplementation()!;
@@ -665,9 +666,8 @@ describe('clipboard text processing', () => {
     });
     await mount('clipboard');
     const search = screen.getByRole('searchbox');
-    await waitFor(() => expect(within(row('picture')).getByRole('button', { name: 'Extract text' })).toBeTruthy());
-    const press = (key: string, options = {}) => fireEvent.keyDown(search, { key, code: `Key${key}`, metaKey: true, shiftKey: key === 'O', ...options });
-    press('O');
+    await waitFor(() => expect(within(row('picture')).getByRole('button', { name: 'Translate' })).toBeTruthy());
+    const press = (key: string, options = {}) => fireEvent.keyDown(search, { key, code: `Key${key}`, metaKey: true, ...options });
     press('T', { isComposing: true });
     expect(calls('clipboard_record_process')).toHaveLength(0);
     press('T');
@@ -678,13 +678,10 @@ describe('clipboard text processing', () => {
     fireEvent.change(search, { target: { value: 'Example image' } });
     await waitFor(() => expect(row('picture').hasAttribute('data-keyboard-current')).toBe(true));
     const { shortcuts } = bridge.snapshot.clipboardControls;
-    await emit('clipboard_controls_changed', { shortcuts: { ...shortcuts, ocr: { ...shortcuts.ocr, enabled: false } } });
-    press('O');
+    await emit('clipboard_controls_changed', { shortcuts: { ...shortcuts, translate: { ...shortcuts.translate, enabled: false } } });
+    press('T');
     expect(calls('clipboard_record_process')).toHaveLength(1);
     await emit('clipboard_controls_changed', { shortcuts });
-    press('O');
-    expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'picture', action: 'ocr' });
-    await act(async () => finish());
     press('T');
     expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'picture', action: 'translate' });
     await act(async () => finish());
@@ -710,18 +707,19 @@ describe('clipboard text processing', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
-  it('dispatches text/image translation and OCR by record ID without invoking copy or paste', async () => {
+  it('dispatches text/image translation by record ID without invoking copy or paste', async () => {
     records = [{ ...records[0] }, { ...records[0], id: 'picture', kind: 'image' }];
-    await mount('clipboard'); await waitFor(() => expect(within(row('picture')).getByRole('button', { name: 'Extract text' })).toBeTruthy());
-    for (const [id, label] of [['first', 'Translate'], ['picture', 'Translate'], ['picture', 'Extract text']]) {
+    await mount('clipboard'); await waitFor(() => expect(within(row('picture')).getByRole('button', { name: 'Translate' })).toBeTruthy());
+    expect(within(row('picture')).queryByRole('button', { name: 'Extract text' })).toBeNull();
+    for (const [id, label] of [['first', 'Translate'], ['picture', 'Translate']]) {
       await act(async () => fireEvent.click(within(row(id)).getByRole('button', { name: label })));
     }
-    expect(calls('clipboard_record_process').map(([, args]) => args)).toEqual([{ recordId: 'first', action: 'translate' }, { recordId: 'picture', action: 'translate' }, { recordId: 'picture', action: 'ocr' }]);
+    expect(calls('clipboard_record_process').map(([, args]) => args)).toEqual([{ recordId: 'first', action: 'translate' }, { recordId: 'picture', action: 'translate' }]);
     expect(calls('clipboard_record_use')).toHaveLength(0);
     expect(document.querySelector('.record-feedback')).toBeNull();
   });
 
-  it.each([['text', 'Translate'], ['image', 'Extract text']] as const)('keeps %s processing failures silent and allows another attempt', async (kind, label) => {
+  it.each([['text', 'Translate'], ['image', 'Translate']] as const)('keeps %s processing failures silent and allows another attempt', async (kind, label) => {
     records = [{ ...records[0], kind, isFavorite: true }];
     let fail = true;
     const original = bridge.invoke.getMockImplementation()!;
@@ -740,7 +738,7 @@ describe('clipboard text processing', () => {
     expect(calls('clipboard_record_process')).toHaveLength(2);
   });
 
-  it('releases processing controls after another allowed clipboard operation while OCR is pending', async () => {
+  it('releases processing controls after another allowed clipboard operation while Translate is pending', async () => {
     records = [{ ...records[0], kind: 'image', isFavorite: true }];
     let finish: () => void = () => {};
     const original = bridge.invoke.getMockImplementation()!;
@@ -749,7 +747,7 @@ describe('clipboard text processing', () => {
       return original(name, args);
     });
     await mount('clipboard');
-    const process = await within(row('first') ?? document.body).findByRole('button', { name: 'Extract text' }) as HTMLButtonElement;
+    const process = await within(row('first') ?? document.body).findByRole('button', { name: 'Translate' }) as HTMLButtonElement;
     fireEvent.click(process);
     await act(async () => fireEvent.click(row('first').querySelector('.history-row-select')!));
     await act(async () => finish());
@@ -775,7 +773,7 @@ describe('clipboard text processing', () => {
     expect((within(row('first')).getByRole('button', { name: 'Translate' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('keeps active filters on OCR without keeping pressed state on the list row and exits detail modes on first Escape from list', async () => {
+  it('keeps active filters on Translate without keeping pressed state on the list row and exits detail translate on first Escape from list', async () => {
     records = [
       { id: 'picture', kind: 'image', text: 'Image', date: '2026-11-14T12:00:00Z', isFavorite: false, isPinned: false },
       { id: 'pinned', kind: 'text', text: 'Pinned text', date: '2026-11-14T11:00:00Z', isFavorite: true, isPinned: true },
@@ -785,27 +783,21 @@ describe('clipboard text processing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Image clipboard records' }));
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'image' } });
     await waitFor(() => expect(calls('clipboard_query').at(-1)?.[1]).toMatchObject({ query: 'image', kind: 'image' }));
-    const ocrButton = within(row('picture')).getByRole('button', { name: 'Extract text' });
-    fireEvent.click(ocrButton);
-    await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'picture', action: 'ocr' }));
+    const translateButton = within(row('picture')).getByRole('button', { name: 'Translate' });
+    fireEvent.click(translateButton);
+    await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'picture', action: 'translate' }));
     expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('image');
     expect(screen.getByRole('button', { name: 'Image clipboard records' }).getAttribute('aria-pressed')).toBe('true');
 
     // List row never holds sustained pressed highlight or pins its action bar open.
-    await windowState({ clipboardDetailVisible: true, clipboardDetailOcr: true, clipboardDetailId: 'picture' });
-    expect(row('picture').dataset.ocrActive).toBeUndefined();
-    expect(ocrButton.getAttribute('aria-pressed')).toBeNull();
-    expect(ocrButton.classList.contains('record-active')).toBe(false);
+    await windowState({ clipboardDetailVisible: true, clipboardDetailTranslate: true, clipboardDetailId: 'picture' });
+    expect(row('picture').dataset.translating).toBeUndefined();
+    expect(translateButton.getAttribute('aria-pressed')).toBeNull();
+    expect(translateButton.classList.contains('record-active')).toBe(false);
 
-    // First Escape from clipboard list exits OCR/Translate detail mode without hiding clipboard.
+    // First Escape from clipboard list exits Translate detail mode without hiding clipboard; second Escape hides clipboard.
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(calls('clipboard_detail_mode_exit')).toHaveLength(1));
-    expect(calls('window_hide')).toHaveLength(0);
-
-    // Translate mode active on detail also exits on first Escape from clipboard list, then hides on second Escape.
-    await windowState({ clipboardDetailVisible: true, clipboardDetailTranslate: true, clipboardDetailId: 'picture' });
-    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-    await waitFor(() => expect(calls('clipboard_detail_mode_exit')).toHaveLength(2));
     expect(calls('window_hide')).toHaveLength(0);
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' }));
@@ -822,7 +814,7 @@ describe('database clipboard history', () => {
     expect(paste).toHaveProperty('disabled', true);
     expect(paste.querySelector('kbd')?.textContent).toBe('—');
     expect(screen.getByRole('menuitem', { name: 'Paste as Plain Text' })).toHaveProperty('disabled', true);
-    expect(screen.queryByRole('menuitem',{name:'Extract text'})).toBeNull();
+    expect(screen.queryByRole('menuitem',{name:'Extract Text'})).toBeNull();
     fireEvent.click(paste);
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
@@ -839,15 +831,14 @@ describe('database clipboard history', () => {
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
-  it('dispatches available image processing from the menu through the same record actions', async () => {
+  it('dispatches available image translation from the menu through the same record actions', async () => {
     records = [{ ...records[0], kind: 'image' }];
     await mount('clipboard');
-    await waitFor(() => expect(within(row('first')).getByRole('button', { name: 'Extract text' })).toBeTruthy());
-    for (const [label, action] of [['Translate', 'translate'], ['Extract Text', 'ocr']]) {
-      fireEvent.contextMenu(row('first'));
-      fireEvent.click(screen.getByRole('menuitem', { name: label }));
-      await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'first', action }));
-    }
+    await waitFor(() => expect(within(row('first')).getByRole('button', { name: 'Translate' })).toBeTruthy());
+    fireEvent.contextMenu(row('first'));
+    expect(screen.queryByRole('menuitem', { name: 'Extract Text' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Translate' }));
+    await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'translate' }));
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
@@ -970,14 +961,14 @@ describe('database clipboard history', () => {
     expect(layout).toEqual([
       ['Paste', '↵'], ['Paste as Text', '⌘↵'], '/',
       ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/',
-      ['Translate', '⌘T'], ['Extract Text', '⇧⌘O'], '/', ['Delete', '⌘⌫'],
+      ['Translate', '⌘T'], '/', ['Delete', '⌘⌫'],
     ]);
-    const ocr = within(menu).getByRole('menuitem', { name: 'Extract Text' });
-    expect([...ocr.querySelectorAll<HTMLElement>('.record-shortcut-modifiers > span')].map((key) => [key.textContent, key.dataset.single])).toEqual([['⇧', 'true'], ['⌘', 'true']]);
-    const ocrKey = ocr.querySelector<HTMLElement>('.record-shortcut-key')!;
-    expect(ocrKey.textContent).toBe('O');
-    expect(ocrKey.classList.contains('history-shortcut-keycap')).toBe(true);
-    expect(ocrKey.dataset.single).toBe('true');
+    const pinItem = within(menu).getByRole('menuitem', { name: 'Pin' });
+    expect([...pinItem.querySelectorAll<HTMLElement>('.record-shortcut-modifiers > span')].map((key) => [key.textContent, key.dataset.single])).toEqual([['⌥', 'true'], ['⌘', 'true']]);
+    const pinKey = pinItem.querySelector<HTMLElement>('.record-shortcut-key')!;
+    expect(pinKey.textContent).toBe('P');
+    expect(pinKey.classList.contains('history-shortcut-keycap')).toBe(true);
+    expect(pinKey.dataset.single).toBe('true');
     fireEvent.scroll(menu);
     expect(screen.getByRole('menu')).toBe(menu);
     fireEvent.keyDown(document.activeElement!, { key: 'End', code: 'End' });

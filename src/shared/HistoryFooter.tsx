@@ -8,7 +8,7 @@ import { HistoryIcon } from '../translation/HistoryIcon';
 import { ActionTooltipHost } from './ActionTooltip';
 
 const SHORTCUTS_CLOSE_MS = 120;
-const RECORD_SHORTCUT_ORDER: readonly ClipboardRecordAction[] = ['pastePlain', 'translate', 'ocr', 'openTarget', 'pin', 'favorite', 'note', 'delete'];
+const RECORD_SHORTCUT_ORDER: readonly ClipboardRecordAction[] = ['pastePlain', 'translate', 'openTarget', 'pin', 'favorite', 'note', 'delete'];
 
 function orderIndex<T>(order: readonly T[], item: T) {
   const index = order.indexOf(item);

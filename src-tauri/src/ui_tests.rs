@@ -2683,12 +2683,13 @@ return {ready:!document.querySelector('dialog[open]')&&!!after&&before!==after&&
 const groups=[...document.querySelectorAll('.hotkey-group')];
 if(!groups.length)return {ready:false};
 const rowCounts=groups.map(group=>group.children.length).join();
-if(rowCounts!=='3,4,9,3')throw Error('unexpected shortcut group row counts: '+rowCounts);
+if(rowCounts!=='3,4,8,3')throw Error('unexpected shortcut group row counts: '+rowCounts);
 const allRows=[...document.querySelectorAll('.hotkey-group .settings-shortcut-row')];
 const rows=allRows.filter(row=>row.querySelector('.settings-recorder'));
 if(rows.length!==allRows.length)throw Error('every shortcut needs a recorder');
 if(document.querySelector('[aria-label="Paste as Plain Text shortcut"]')?.querySelector('.keycaps')?.textContent!=='⌘↵')throw Error('missing editable plain paste shortcut');
 if(document.querySelector('[aria-label="Save Image shortcut"]'))throw Error('retired image save shortcut is still visible');
+if(document.querySelector('[aria-label="Extract Text shortcut"]'))throw Error('retired extract text shortcut is still visible');
 if(rows.some(row=>!row.querySelector('.settings-recorder')||!row.querySelector('input[type=checkbox]:checked')))throw Error('each shortcut needs an available recorder and an enabled checkbox');
 for(const selector of ['.settings-recorder','.keycaps kbd','input']) {
   const starts=rows.map(row=>row.querySelector(selector)).filter(Boolean).map(control=>control.getBoundingClientRect().left);
@@ -2749,7 +2750,7 @@ window.clipboardSettingsProbe={done:false,stage:"shortcut"};
     const saved=(await invoke('app_snapshot')).clipboardControls.shortcuts.preview.binding;
     if(saved.code!==code||saved.modifiers.length)throw Error('recorder did not keep a bare '+code);
   }
-  for (const [action,code] of [['preview','F6'],['note','KeyN'],['ocr','KeyO'],['translate','KeyT'],['favorite','KeyH'],['delete','KeyM'],['pastePlain','KeyI']]) {
+  for (const [action,code] of [['preview','F6'],['note','KeyN'],['openTarget','KeyO'],['translate','KeyT'],['favorite','KeyH'],['delete','KeyM'],['pastePlain','KeyI']]) {
     await local(action,null,false);
     await local(action,{code,modifiers:['alt']});
     const saved=(await invoke('app_snapshot')).clipboardControls.shortcuts[action];
@@ -3155,11 +3156,11 @@ window.__groupRestore=null;
   await rejected(()=>local('preview',initial.translationPreferences.shortcuts.translate));
   const reuse={code:'KeyB',modifiers:['alt']};
   await set('copyPrimary',reuse);
-  await local('ocr',reuse);
+  await local('openTarget',reuse);
   await rejected(()=>local('preview',reuse));
   await rejected(()=>set('focusSearch',reuse));
   await rejected(()=>set('copySecondary',initial.clipboardControls.shortcuts.preview.binding));
-  await local('ocr',initial.clipboardControls.shortcuts.ocr.binding);
+  await local('openTarget',initial.clipboardControls.shortcuts.openTarget.binding);
   await set('copyPrimary',initial.translationPreferences.shortcuts.copyPrimary);
   await set('translate',initial.clipboardControls.shortcuts.pastePlain.binding);
   await local('pastePlain',initial.translationPreferences.shortcuts.translate);
@@ -3170,13 +3171,13 @@ window.__groupRestore=null;
   await set('translate',{code:'KeyZ',modifiers:['alt']});
   await set('translate',null,false);
   await set('selection',null,false);
-  await local('ocr',{code:'KeyF',modifiers:['meta']});
+  await local('openTarget',{code:'KeyF',modifiers:['meta']});
   let conflict;
   try {await invoke('translation_shortcuts_restore',{group:'window'});} catch(error) {conflict=String(error);}
   const read=()=>invoke('app_snapshot');
   let p=await read();
   if(conflict!=='shortcut_clipboard_panel'||p.translationPreferences.shortcuts.focusSearch.code!=='KeyU'||p.clipboardControls.shortcuts.pin.binding.code!=='KeyG')throw Error('conflicting restore changed saved shortcuts');
-  await local('ocr',{code:'KeyO',modifiers:['shift','meta']});
+  await local('openTarget',{code:'KeyO',modifiers:['meta']});
   await local('preview',{code:'KeyY',modifiers:['alt']});
   const waitRestored=async(predicate)=>{
     for(let i=0;i<60;i++){
@@ -5748,35 +5749,13 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
         }
         crate::clipboard_runtime::changed(app)?;
         on_main(app, |app| resume_navigation(app, "clipboard"))?;
-        check(
-            "OCR image ready with privacy descriptions",
+        let image_ready = check(
+            "Image record ready with Translate privacy description and no standalone OCR button",
             "!focused&&document.hasFocus()&&document.activeElement===row?.querySelector('.history-row-select')&&row?.dataset.recordId==='smoke-ocr'
-             &&row.querySelector('[data-action=ocr] button')?.getAttribute('aria-description')==='Recognizes text on this Mac without sending the image or text.'
+             &&!row.querySelector('[data-action=ocr]')
              &&row.querySelector('[data-action=translate] button')?.getAttribute('aria-description')==='Sends text to the selected translation service.'",
         )?;
-        let version = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
-        press(31, CMD | SHIFT, "O", "O")?;
-        let ocr = check(
-            "Extract Text",
-            "!focused&&document.activeElement===row?.querySelector('.history-row-select')&&count==='5 records'&&keys.at(-1)?.code==='KeyO'&&keys.at(-1)?.trusted",
-        )?;
-        {
-            let state = app.state::<AppState>();
-            let database = state.database.lock().unwrap();
-            let page = database
-                .as_ref()
-                .ok_or("isolated test database")?
-                .clipboard_page("HELLO NAMI", false, None, 10)?;
-            if !page.records.iter().any(|record| {
-                record.kind == "text" && record.text.to_uppercase().contains("HELLO NAMI")
-            }) {
-                return Err("OCR did not save the recognized text".into());
-            }
-        }
-        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version {
-            return Err("OCR unexpectedly changed the isolated pasteboard".into());
-        }
-        samples.push(ocr);
+        samples.push(image_ready);
         // The query is typed from the search field, as a user would after the remapped focus key (Shift-Command-F).
         press(3, CMD | SHIFT, "F", "F")?;
         search_for("smoke keep")?;
@@ -7847,39 +7826,58 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
             return Err("reopened OCR results started new Vision work".into());
         }
         samples.push(serde_json::json!({"phase":"cold-cache-reuse-two-records","ms":started.elapsed().as_secs_f64()*1000.0, "visionCalls":calls,"additionalVisionCalls":0,"chineseHits":chinese_hits,"chineseSamples":8,"dimensions":dimensions}));
-        // Explicit extraction takes the persisted original (case and newlines), not the folded index.
+        // Translate after reopen reuses the persisted original (case and newlines) without running Vision,
+        // and the retired standalone `ocr` process action is rejected.
         on_main(app, |app| {
             let state = app.state::<AppState>();
             state.windows.lock().unwrap().clipboard_visible = true;
             Ok(())
         })?;
         let version = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
-        tauri::async_runtime::block_on(crate::clipboard_text::process(
+        if tauri::async_runtime::block_on(crate::clipboard_text::process(
             app,
             file.id.clone(),
             "ocr".into(),
+        )) != Err("invalid_argument".into())
+        {
+            return Err("retired ocr process action must return invalid_argument".into());
+        }
+        tauri::async_runtime::block_on(crate::clipboard_text::process(
+            app,
+            file.id.clone(),
+            "translate".into(),
         ))?;
-        let derived = state
-            .database
-            .lock()
-            .unwrap()
-            .as_ref()
-            .ok_or("test database")?
-            .clipboard_page_filtered("", false, Some("text"), None, 1)?
-            .records
-            .into_iter()
-            .next()
-            .ok_or("missing derived text fixture")?;
-        if derived.text != original
+        let pending = state.clipboard_translation.lock().unwrap().take();
+        if pending.as_ref().map(|ctx| ctx.text.as_str()) != Some(original.as_str())
             || VISION_CALLS.load(Ordering::SeqCst) != calls
             || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version
         {
-            return Err("manual extraction must save the exact persisted original without writing the pasteboard".into());
+            return Err(
+                "image translate after reopen must reuse the exact persisted original with 0 Vision calls"
+                    .into(),
+            );
         }
-        samples.push(serde_json::json!({"phase":"explicit-extraction-after-reopen","additionalVisionCalls":0,"pasteboardUnchanged":true}));
+        samples.push(serde_json::json!({"phase":"translate-reuse-after-reopen","additionalVisionCalls":0,"pasteboardUnchanged":true}));
+        let text_fixture = state
+            .database
+            .lock()
+            .unwrap()
+            .as_mut()
+            .ok_or("test database")?
+            .clipboard_insert(&nami::clipboard::ClipboardRecord {
+                id: format!("synthetic-text-{nonce}"),
+                kind: "text".into(),
+                text: original.clone(),
+                date: "2026-11-20T00:00:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+                fingerprint: nami::clipboard::fingerprint("text", original.as_bytes()),
+            })?;
         if tauri::async_runtime::block_on(crate::clipboard_text::process(
             app,
-            derived.id,
+            text_fixture.id,
             "index".into(),
         )) != Err("invalid_argument".into())
         {
@@ -8160,7 +8158,7 @@ const app=p?.querySelector('.clipboard-detail-metadata .history-languages')?.tex
 const scroller=p?.querySelector('.history-list'),scrollbar=p?.querySelector('[role=scrollbar]');
 const footerBounds=metadata?.getBoundingClientRect(),viewportBounds=p?.querySelector('.history-viewport')?.getBoundingClientRect();
 window.__detailInput??=document.querySelector('.source-input');window.__detailPane??=p;
-return {{ready:text==={expected}&&!!scrollbar&&actions.includes('note'),length:text?.length,application:app,characters:Number(chars?.replaceAll(',','')),formattedCharacters:chars,format,actions,translationHidden:document.querySelector('.translation-panel')?.hidden,scrollbarHidden:!!scrollbar&&!scrollbar.classList.contains('visible'),overflow:scroller?.scrollHeight>scroller?.clientHeight,metadata:[...metadata?.children??[]].map(e=>e.firstElementChild?.textContent),icons:[...p?.querySelectorAll('.history-row-actions .history-symbol')??[]].map(e=>{{const r=e.getBoundingClientRect();return {{width:r.width,height:r.height}};}}),completeApplication:app==={application_json},footerBounds:footerBounds&&{{top:footerBounds.top,bottom:footerBounds.bottom}},viewportBottom:viewportBounds?.bottom,footerAligned:footerBounds?.bottom>innerHeight-80&&footerBounds.bottom<=innerHeight&&viewportBounds?.bottom<=footerBounds.top}};
+return {{ready:text==={expected}&&!!scrollbar&&actions.includes('speak')&&actions.includes('note'),length:text?.length,application:app,characters:Number(chars?.replaceAll(',','')),formattedCharacters:chars,format,actions,translationHidden:document.querySelector('.translation-panel')?.hidden,scrollbarHidden:!!scrollbar&&!scrollbar.classList.contains('visible'),overflow:scroller?.scrollHeight>scroller?.clientHeight,metadata:[...metadata?.children??[]].map(e=>e.firstElementChild?.textContent),icons:[...p?.querySelectorAll('.history-row-actions .history-symbol')??[]].map(e=>{{const r=e.getBoundingClientRect();return {{width:r.width,height:r.height}};}}),completeApplication:app==={application_json},footerBounds:footerBounds&&{{top:footerBounds.top,bottom:footerBounds.bottom}},viewportBottom:viewportBounds?.bottom,footerAligned:footerBounds?.bottom>innerHeight-80&&footerBounds.bottom<=innerHeight&&viewportBounds?.bottom<=footerBounds.top}};
 "#
             ),
         )?;
@@ -8173,7 +8171,7 @@ return {{ready:text==={expected}&&!!scrollbar&&actions.includes('note'),length:t
             || first["completeApplication"] != true
             || first["metadata"] != serde_json::json!(["Application", "Characters", "Format"])
             || first["actions"]
-                != serde_json::json!(["translate", "note", "favorite", "pin", "delete"])
+                != serde_json::json!(["speak", "translate", "note", "favorite", "pin", "delete"])
             || first["icons"].as_array().is_none_or(|icons| {
                 icons.len() != 5
                     || icons
@@ -8678,7 +8676,7 @@ return {{ready:Math.abs(p.getBoundingClientRect().width-{width})<.1,width:p.getB
 const p=document.querySelector('.clipboard-panel'),rows=[...p.querySelectorAll('.history-row:not([hidden])')];
 const actions=id=>[...p.querySelectorAll(`[data-record-id="${id}"] .history-action:not([aria-hidden=true])`)].map(a=>a.dataset.action);
 const text=actions('kind-text-favorite'),image=actions('kind-image-text'),blank=actions('kind-image-blank'),files=actions('kind-files');
-return {ready:rows.length===5&&image.includes('ocr'),text,image,blank,files,icons:[...p.querySelectorAll('.history-action .history-symbol')].map(i=>({width:getComputedStyle(i).width,height:getComputedStyle(i).height}))};
+return {ready:rows.length===5&&image.includes('translate')&&!image.includes('ocr'),text,image,blank,files,icons:[...p.querySelectorAll('.history-action .history-symbol')].map(i=>({width:getComputedStyle(i).width,height:getComputedStyle(i).height}))};
 "#,
             1500,
         )?;
@@ -8689,7 +8687,7 @@ return {ready:rows.length===5&&image.includes('ocr'),text,image,blank,files,icon
             ),
             (
                 "image",
-                vec!["translate", "ocr", "note", "favorite", "pin", "delete"],
+                vec!["translate", "note", "favorite", "pin", "delete"],
             ),
             ("blank", vec!["note", "favorite", "pin", "delete"]),
             ("files", vec!["note", "favorite", "pin", "delete"]),
@@ -8726,9 +8724,9 @@ return true;
                 &format!(
                     r#"
 const pane=document.querySelector('.clipboard-detail'),image=!!pane?.querySelector('.clipboard-detail-content .clipboard-image-preview');
-const index=!!pane?.querySelector('.clipboard-image-index-action'),ocr=!!pane?.querySelector('[data-action=ocr]:not([aria-hidden=true]) button:not(:disabled)');
+const index=!!pane?.querySelector('.clipboard-image-index-action'),ocr=!!pane?.querySelector('[data-action=ocr]'),translate=!!pane?.querySelector('[data-action=translate]:not([aria-hidden=true]) button:not(:disabled)');
 const status=['Image text not indexed','No text recognized','Image text is searchable'].find(text=>pane?.textContent.includes(text));
-return {{ready:image&&!status&&!index&&ocr==={action_visible},image,status,index,ocr}};
+return {{ready:image&&!status&&!index&&!ocr&&translate==={action_visible},image,status,index,ocr,translate}};
 "#
                 ),
             )?;
@@ -8750,7 +8748,7 @@ return {{ready:image&&!status&&!index&&ocr==={action_visible},image,status,index
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"window.__kindIpc={done:false};(async()=>{try { const invoke=window.__TAURI_INTERNALS__.invoke;const blank=await invoke('clipboard_record_has_text',{recordId:'kind-image-blank'}),image=await invoke('clipboard_record_has_text',{recordId:'kind-image-text'});let blankOcrRejected=false,textOcrRejected=false;try{await invoke('clipboard_record_process',{recordId:'kind-image-blank',action:'ocr'});}catch(error){blankOcrRejected=error==='ocr_no_text';}try{await invoke('clipboard_record_process',{recordId:'kind-text-favorite',action:'ocr'});}catch(error){textOcrRejected=error==='invalid_argument';}window.__kindIpc={done:true,blank,image,blankOcrRejected,textOcrRejected};}catch(error){window.__kindIpc={done:true,error:String(error)};}})();return true;"#,
+            r#"window.__kindIpc={done:false};(async()=>{try { const invoke=window.__TAURI_INTERNALS__.invoke;const blank=await invoke('clipboard_record_has_text',{recordId:'kind-image-blank'}),image=await invoke('clipboard_record_has_text',{recordId:'kind-image-text'});let blankTranslateRejected=false,retiredOcrRejected=false;try{await invoke('clipboard_record_process',{recordId:'kind-image-blank',action:'translate'});}catch(error){blankTranslateRejected=error==='ocr_no_text';}try{await invoke('clipboard_record_process',{recordId:'kind-image-text',action:'ocr'});}catch(error){retiredOcrRejected=error==='invalid_argument';}window.__kindIpc={done:true,blank,image,blankTranslateRejected,retiredOcrRejected};}catch(error){window.__kindIpc={done:true,error:String(error)};}})();return true;"#,
         )?;
         let ipc = wait_records(
             app,
@@ -8768,8 +8766,8 @@ return {{ready:image&&!status&&!index&&ocr==={action_visible},image,status,index
         };
         if ipc["blank"] != false
             || ipc["image"] != true
-            || ipc["blankOcrRejected"] != true
-            || ipc["textOcrRejected"] != true
+            || ipc["blankTranslateRejected"] != true
+            || ipc["retiredOcrRejected"] != true
             || !probe_only
             || app
                 .state::<AppState>()
@@ -8789,7 +8787,7 @@ return {{ready:image&&!status&&!index&&ocr==={action_visible},image,status,index
 const p=document.querySelector('.clipboard-panel');
 const actions=id=>[...p.querySelectorAll(`[data-record-id="${id}"] .history-row-actions button:not([aria-hidden=true])`)].map(button=>button.getAttribute('aria-label'));
 const text=actions('kind-text-favorite'),ordinary=actions('kind-text-ordinary'),image=actions('kind-image-text');
-return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.includes('Translate')&&image.includes('Favorite')&&image.includes('Translate')&&image.includes('Extract text'),text,ordinary,image};
+return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.includes('Translate')&&image.includes('Favorite')&&image.includes('Translate')&&!image.includes('Extract text'),text,ordinary,image};
 "#)?);
         on_main(app, |app| {
             let state = app.state::<AppState>();
@@ -8805,7 +8803,7 @@ return {ready:text.includes('Favorite')&&text.includes('Translate')&&ordinary.in
             "clipboard",
             r#"document.querySelector('.clipboard-panel [data-record-id="kind-image-text"] [aria-label="Translate"]').click();return true;"#,
         )?;
-        samples.push(wait_dom(app, r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),error=pane?.querySelector('[role=alert]')?.textContent;return {ready:!!pane&&error==='translation_network_disabled_in_tests',error};"#)?);
+        samples.push(wait_dom(app, r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),error=pane?.querySelector('[role=alert]')?.textContent,tabs=[...(pane?.querySelectorAll('.clipboard-translate-tabs button')??[])].map(b=>b.dataset.tab);return {ready:!!pane&&error==='translation_network_disabled_in_tests'&&tabs.join(',')==='primary,secondary,source',error,tabs};"#)?);
         let source_sample = wait_dom(
             app,
             r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),source=pane?.querySelector('[data-tab=source]');if(source&&source.getAttribute('aria-pressed')!=='true'){source.click();return {ready:false};}const text=pane?.querySelector('.clipboard-detail-text')?.textContent;return {ready:!!text,text};"#,
@@ -8939,7 +8937,7 @@ return true;
         let before_ocr = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
         tauri::async_runtime::spawn(async move {
             let result =
-                crate::clipboard_text::process(&handle, "kind-image-text".into(), "ocr".into())
+                crate::clipboard_text::process(&handle, "kind-image-text".into(), "index".into())
                     .await;
             let _ = finished_send.send(result);
         });
@@ -8961,7 +8959,7 @@ return true;
             let state = app.state::<AppState>();
             let windows = state.windows.lock().unwrap();
             if windows.clipboard_detail_id.as_deref() != Some("kind-text-ordinary")
-                || windows.clipboard_detail_ocr
+                || windows.clipboard_detail_translate
             {
                 return Err("background OCR replaced explicit clipboard navigation".into());
             }
@@ -9000,7 +8998,7 @@ const panel=document.querySelector('.record-context-menu');if(!panel)return {rea
 const nodes=[...panel.querySelectorAll('[role=menuitem],[role=separator]')];
 const width=panel.getBoundingClientRect().width;
 const menu=nodes.map(el=>el.getAttribute('role')==='separator'?'/':`${el.querySelector('.record-menu-label')?.textContent.trim()} ${el.querySelector('kbd')?.textContent}`);
-const expected=['Paste ↵','Paste as Text ⌘↵','/','Favorite ⌘D','Pin ⌥⌘P','Note ⌘N','/','Translate ⌘T','Extract Text ⇧⌘O','/','Delete ⌘⌫'];
+const expected=['Paste ↵','Paste as Text ⌘↵','/','Favorite ⌘D','Pin ⌥⌘P','Note ⌘N','/','Translate ⌘T','/','Delete ⌘⌫'];
 const pinned=document.querySelector('.clipboard-panel .history-pinned');
 if(!pinned)return {ready:false};
 const empty=pinned.classList.contains('empty');pinned.classList.remove('empty');
@@ -9079,15 +9077,27 @@ return true;
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"document.querySelector('.clipboard-panel [data-record-id="kind-image-text"] [aria-label="Extract text"]').click();return true;"#,
+            r#"
+const button=document.querySelector('.clipboard-panel .records-details');
+const invoke=window.__TAURI_INTERNALS__.invoke;
+if(button.getAttribute('aria-expanded')==='true')invoke('clipboard_details_select',{recordId:'kind-image-text',browsing:true});
+else invoke('records_details_toggle',{recordId:'kind-image-text'});
+return true;
+"#,
         )?;
-        let ocr_list = wait_records(
+        let image_tabs_ready = wait_dom(
             app,
             r#"
-const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-text"]');
-const btn=row?.querySelector('[aria-label="Extract text"]');
-return {ready:!!row&&!!btn&&row.dataset.ocrActive===undefined&&btn.getAttribute('aria-pressed')===null&&!btn.classList.contains('record-active'),statelessListRow:true};
+const pane=document.querySelector('.clipboard-detail');
+const preview=pane?.querySelector('.clipboard-image-preview');
+const tabs=[...(pane?.querySelectorAll('.clipboard-detail-mode button')??[])];
+return {ready:!!preview&&tabs.map(b=>b.dataset.tab).join(',')==='image,text'&&tabs[0]?.getAttribute('aria-pressed')==='true'&&!pane?.querySelector('[data-action=ocr]')&&!pane?.querySelector('[data-action=copy]'),tabs:tabs.map(b=>b.textContent)};
 "#,
+        )?;
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail .clipboard-detail-mode [data-tab=text]').click();return true;"#,
         )?;
         let ocr_detail = wait_dom(
             app,
@@ -9097,13 +9107,16 @@ const text=pane?.querySelector('.clipboard-detail-text')?.textContent;
 const preview=pane?.querySelector('.clipboard-image-preview');
 const copy=pane?.querySelector('[data-action=copy] button');
 const paste=pane?.querySelector('[data-action=paste] button');
-const btn=pane?.querySelector('[data-action=ocr] button');
 const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action);
-return {ready:text==='HELLO NAMI'&&!preview&&!!copy&&!!paste&&actions.slice(0,4).join(',')==='ocr,copy,paste,translate'&&btn?.getAttribute('aria-label')==='Back'&&btn?.dataset.tooltip==='Back'&&btn?.getAttribute('aria-pressed')===null&&!btn.classList.contains('record-active')&&!btn.classList.contains('record-copied')&&!!btn.querySelector('.lucide-undo-2'),text,actions};
+const meta=pane?.querySelector('.clipboard-detail-metadata')?.textContent??'';
+return {ready:text==='HELLO NAMI'&&!preview&&!!copy&&!!paste&&actions.slice(0,3).join(',')==='copy,paste,translate'&&meta.includes('Characters')&&!meta.includes('Dimensions'),text,actions};
 "#,
         )?;
         if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_cached_ocr {
-            return Err("toggling detail OCR unexpectedly changed the isolated pasteboard".into());
+            return Err(
+                "switching detail image tab to Text unexpectedly changed the isolated pasteboard"
+                    .into(),
+            );
         }
         evaluate_view_dom(
             app,
@@ -9120,7 +9133,9 @@ return {ready:!!copy?.classList.contains('record-copied')&&text==='HELLO NAMI'};
 "#,
         )?;
         if on_main(app, |_| Ok(crate::platform::clipboard_version()))? == before_cached_ocr {
-            return Err("detail OCR Copy button did not write the isolated pasteboard".into());
+            return Err(
+                "detail image Text Copy button did not write the isolated pasteboard".into(),
+            );
         }
         let saved = app
             .state::<AppState>()
@@ -9136,33 +9151,19 @@ return {ready:!!copy?.classList.contains('record-copied')&&text==='HELLO NAMI'};
                 .first()
                 .is_none_or(|record| record.text != "HELLO NAMI")
         {
-            return Err("detail OCR Copy button did not persist the copied text record".into());
+            return Err(
+                "detail image Text Copy button did not persist the copied text record".into(),
+            );
         }
-        // Clicking list Extract text again while already in OCR keeps Detail in OCR (no toggle-off, 0 extra Vision calls).
-        evaluate_view_dom(
-            app,
-            "clipboard",
-            r#"document.querySelector('.clipboard-panel [data-record-id="kind-image-text"] [aria-label="Extract text"]').click();return true;"#,
-        )?;
-        let ocr_list_reclick = wait_dom(
-            app,
-            r#"
-const pane=document.querySelector('.clipboard-detail');
-const text=pane?.querySelector('.clipboard-detail-text')?.textContent;
-const preview=pane?.querySelector('.clipboard-image-preview');
-const btn=pane?.querySelector('[data-action=ocr] button');
-return {ready:text==='HELLO NAMI'&&!preview&&btn?.getAttribute('aria-label')==='Back',keptOcrOnListReclick:true};
-"#,
-        )?;
         if crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst) != calls {
             return Err(
-                "re-clicking list OCR on an indexed image unexpectedly reran Vision".into(),
+                "switching detail image tabs on an indexed image unexpectedly reran Vision".into(),
             );
         }
         evaluate_view_dom(
             app,
             "translation",
-            r#"document.querySelector('.clipboard-detail [data-action=ocr] button').click();return true;"#,
+            r#"document.querySelector('.clipboard-detail .clipboard-detail-mode [data-tab=image]').click();return true;"#,
         )?;
         let returned_preview = wait_dom(
             app,
@@ -9172,11 +9173,11 @@ const preview=pane?.querySelector('.clipboard-image-preview');
 const trigger=pane?.querySelector('.clipboard-image-trigger');
 const copy=pane?.querySelector('[data-action=copy] button');
 const paste=pane?.querySelector('[data-action=paste] button');
-const btn=pane?.querySelector('[data-action=ocr] button');
-return {ready:!!preview&&!!trigger&&!copy&&!paste&&btn?.getAttribute('aria-label')==='Extract text'&&btn?.getAttribute('aria-pressed')===null};
+const imgTab=pane?.querySelector('.clipboard-detail-mode [data-tab=image]');
+return {ready:!!preview&&!!trigger&&!copy&&!paste&&imgTab?.getAttribute('aria-pressed')==='true'};
 "#,
         )?;
-        samples.push(serde_json::json!({"ocrList":ocr_list,"ocrDetail":ocr_detail,"copiedOcr":copied_ocr,"ocrListReclick":ocr_list_reclick,"returnedPreview":returned_preview}));
+        samples.push(serde_json::json!({"imageTabsReady":image_tabs_ready,"ocrDetail":ocr_detail,"copiedOcr":copied_ocr,"returnedPreview":returned_preview}));
         // Real macOS WebView + Tauri ACL + AppKit floating preview verification for detail image records.
         evaluate_view_dom(
             app,
@@ -9268,11 +9269,11 @@ return {ready:!!preview&&!!trigger&&!copy&&!paste&&btn?.getAttribute('aria-label
             )?;
             let regions = app.state::<AppState>().windows.lock().unwrap().clone();
             return Err(format!(
-                "re-opening enlarged image preview for host-click check failed (diag={diag}, visible={}, detail={}, id={:?}, ocr={})",
+                "re-opening enlarged image preview for host-click check failed (diag={diag}, visible={}, detail={}, id={:?}, translate={})",
                 regions.clipboard_visible,
                 regions.clipboard_detail_visible,
                 regions.clipboard_detail_id,
-                regions.clipboard_detail_ocr
+                regions.clipboard_detail_translate
             ));
         }
         on_main(app, |app| {
@@ -9307,11 +9308,11 @@ return {ready:!!preview&&!!trigger&&!copy&&!paste&&btn?.getAttribute('aria-label
             )?;
             let regions = app.state::<AppState>().windows.lock().unwrap().clone();
             return Err(format!(
-                "re-opening enlarged image preview for external-dismiss check failed (diag={diag}, visible={}, detail={}, id={:?}, ocr={})",
+                "re-opening enlarged image preview for external-dismiss check failed (diag={diag}, visible={}, detail={}, id={:?}, translate={})",
                 regions.clipboard_visible,
                 regions.clipboard_detail_visible,
                 regions.clipboard_detail_id,
-                regions.clipboard_detail_ocr
+                regions.clipboard_detail_translate
             ));
         }
         on_main(app, |_| {
@@ -10429,9 +10430,9 @@ fn run_clipboard_translate(app: &AppHandle) -> DomCase {
             app,
             r#"
 const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');
-const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar .history-action')??[])].map(el=>el.dataset.action);
+const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')??[])].map(el=>el.dataset.action);
 if(document.querySelector('.clipboard-pane-divider')||document.querySelector('.clipboard-translate-slot'))throw Error('third-pane elements must not exist');
-return {ready:!!pane&&pane.getBoundingClientRect().width>=360&&actions.join(',')==='translate,copy,paste,language,engine',width:pane?.getBoundingClientRect().width,actions,mode:'detail-translate'};
+return {ready:!!pane&&pane.getBoundingClientRect().width>=360&&actions.join(',')==='translate,language,engine',width:pane?.getBoundingClientRect().width,actions,mode:'detail-translate'};
 "#,
         )?);
         samples.push(wait_records(
@@ -10487,7 +10488,7 @@ return {attachedCopyShortcutUnhandled:true};
         // silent Paste without target, then Copy.
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),src=pane?.querySelector('[data-tab="source"]');if(src&&src.getAttribute('aria-pressed')!=='true'){src.click();return {ready:false};}const paste=pane?.querySelector('[data-action="paste"] button');return {ready:!!paste&&!paste.disabled};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),src=pane?.querySelector('[data-tab="source"]');if(src&&src.getAttribute('aria-pressed')!=='true'){src.click();return {ready:false};}const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')??[])].map(el=>el.dataset.action);const paste=pane?.querySelector('[data-action="paste"] button');return {ready:!!paste&&!paste.disabled&&actions.join(',')==='copy,paste,translate,language,engine',actions};"#,
         )?);
         evaluate_dom(
             app,
@@ -10542,13 +10543,16 @@ return true;
             app,
             r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');if(pane.querySelector('[data-action="speak"]'))throw Error('speak button must stay hidden before translation completes');return {speakHiddenBeforeCompletion:true};"#,
         )?);
-        let speech_supported = crate::platform::speech_supported_languages(&[
-            "en".into(),
-            "zh-CN".into(),
-            "mul".into(),
-            "und".into(),
-            "la".into(),
-        ]);
+        let speech_supported = crate::platform::speech_supported_languages(
+            &[
+                "en".into(),
+                "zh-CN".into(),
+                "mul".into(),
+                "und".into(),
+                "la".into(),
+            ],
+            false,
+        );
         if !speech_supported.iter().any(|code| code == "en")
             || speech_supported
                 .iter()
@@ -10766,6 +10770,87 @@ return true;
             app,
             r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.translateView!=='true'&&detail.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate first',escapeFromListExitedTranslate:true};"#,
         )?);
+        // 6. Image record end-to-end: Image/Text tabs in normal detail + 3-tab image translate returning to default Image preview.
+        let root = crate::clipboard_runtime::image_root(app)?;
+        let img_png = on_main(app, |_| clipboard_text_fixture(true))?;
+        let (img_path, img_created) =
+            nami::clipboard::store_image_with_status(&root, &img_png, "png")?;
+        let img_fingerprint = nami::clipboard::fingerprint("image", &img_png);
+        {
+            let state = app.state::<AppState>();
+            let mut db = state.database.lock().unwrap();
+            let db = db.as_mut().ok_or("test database")?;
+            db.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                id: "translate-image".into(),
+                kind: "image".into(),
+                text: String::new(),
+                date: "2099-01-03T00:00:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: Some(img_path.clone()),
+                fingerprint: img_fingerprint.clone(),
+            })?;
+            db.clipboard_index_image("translate-image", &img_fingerprint, "HELLO NAMI")?;
+        }
+        crate::clipboard_runtime::changed(app)?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"window.__TAURI_INTERNALS__.invoke('clipboard_details_select',{recordId:'translate-image',browsing:true});return true;"#,
+        )?;
+        samples.push(wait_dom(
+            app,
+            r#"const pane=document.querySelector('.clipboard-detail');const tabs=[...(pane?.querySelectorAll('.clipboard-detail-mode button')??[])];return {ready:!!pane?.querySelector('.clipboard-image-preview')&&tabs.map(b=>b.dataset.tab).join(',')==='image,text'&&tabs[0]?.getAttribute('aria-pressed')==='true'&&!pane?.querySelector('[data-action=copy]'),imageDetailTabs:tabs.map(b=>b.textContent)};"#,
+        )?);
+        evaluate_dom(
+            app,
+            r#"document.querySelector('.clipboard-detail .clipboard-detail-mode [data-tab=text]').click();return true;"#,
+        )?;
+        samples.push(wait_dom(
+            app,
+            r#"const pane=document.querySelector('.clipboard-detail'),actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action),meta=pane?.querySelector('.clipboard-detail-metadata')?.textContent??'';return {ready:pane?.querySelector('.clipboard-detail-text')?.textContent==='HELLO NAMI'&&actions.slice(0,4).join(',')==='copy,paste,speak,translate'&&meta.includes('Characters')&&!meta.includes('Dimensions'),imageTextTabActions:actions};"#,
+        )?);
+        // Verify offline native language resolution for English, mixed zh+en, and symbols-only text.
+        let resolved_en = crate::platform::speech_resolve_language("Hello Nami world", false);
+        let resolved_mixed = crate::platform::speech_resolve_language(
+            "在 Rust 中使用 AVSpeechSynthesizer 朗读",
+            false,
+        );
+        let resolved_symbols = crate::platform::speech_resolve_language("123456 --- !!!", false);
+        if resolved_en.as_deref() != Some("en") || resolved_symbols.is_some() {
+            return Err(format!(
+                "unexpected macOS speech_resolve_language results: en={resolved_en:?} mixed={resolved_mixed:?} symbols={resolved_symbols:?}"
+            ));
+        }
+        samples.push(serde_json::json!({
+            "resolvedSpeech": { "en": resolved_en, "mixed": resolved_mixed, "symbols": resolved_symbols }
+        }));
+        evaluate_dom(
+            app,
+            r#"document.querySelector('.clipboard-detail [data-action="translate"] button').click();return true;"#,
+        )?;
+        samples.push(wait_dom(
+            app,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),tabs=[...(pane?.querySelectorAll('.clipboard-translate-tabs button')??[])].map(b=>b.dataset.tab);return {ready:!!pane&&tabs.join(',')==='primary,secondary,source'&&pane.querySelector('[data-tab=primary]')?.getAttribute('aria-pressed')==='true',imageTranslateTabs:tabs};"#,
+        )?);
+        evaluate_dom(
+            app,
+            r#"document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action="translate"] button').click();return true;"#,
+        )?;
+        samples.push(wait_dom(
+            app,
+            r#"const pane=document.querySelector('.clipboard-detail');return {ready:!!pane&&pane.dataset.translateView!=='true'&&!!pane.querySelector('.clipboard-image-preview')&&pane.querySelector('.clipboard-detail-mode [data-tab=image]')?.getAttribute('aria-pressed')==='true',returnedToDefaultImagePreview:true};"#,
+        )?);
+        if img_created {
+            let _ = std::fs::remove_file(root.join(&img_path));
+        }
+        on_main(app, |app| {
+            app.get_webview("clipboard")
+                .ok_or("missing clipboard view")?
+                .set_focus()
+                .map_err(|error| error.to_string())
+        })?;
         // Final Esc hides clipboard window
         post_records_key(app, 53, 0, "\u{1b}", "\u{1b}", false)?;
         let deadline = std::time::Instant::now() + Duration::from_secs(3);

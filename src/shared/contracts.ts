@@ -10,12 +10,14 @@ export type WindowTarget = Region;
 export type TranslationScope = 'standalone' | 'clipboard';
 export const SPEECH_RATES = ['0.75', '0.9', '1.0', '1.15', '1.3', '1.5'] as const;
 export type SpeechRate = (typeof SPEECH_RATES)[number];
+export const MAX_SPEECH_UTF16_LEN = 100_000;
+export type SpeechTab = 'source' | 'primary' | 'secondary' | 'detail';
 
 export interface SpeechState {
   speaking: boolean;
   scope: TranslationScope | null;
   recordId: string | null;
-  tab: 'source' | 'primary' | 'secondary' | null;
+  tab: SpeechTab | null;
 }
 
 export interface LanguageDetection {
@@ -45,7 +47,6 @@ export interface WindowState {
   recordsBrowsing?: boolean;
   recordsEditorOpen?: boolean;
   clipboardDetailId?: string | null;
-  clipboardDetailOcr?: boolean;
   clipboardDetailTranslate?: boolean;
   recordsSession?: number;
   recordsFocus?: number;
@@ -155,7 +156,6 @@ export const initialSnapshot: AppSnapshot = {
   window: {
     recordsBrowsing: true,
     clipboardDetailId: null,
-    clipboardDetailOcr: false,
     clipboardDetailTranslate: false,
     recordsSession: 0,
     recordsFocus: 0,

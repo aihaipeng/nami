@@ -4,7 +4,7 @@ import type { MessageKey } from './i18n';
 import { bindingFromEvent, editsText, globalTranslationActions, recordWindowActions, sameBinding, type KeyBinding } from './shortcuts';
 
 export const sharedRecordActions = ['preview', 'note', 'favorite', 'pin', 'delete'] as const;
-export const clipboardOnlyActions = ['openTarget', 'ocr', 'translate', 'pastePlain'] as const;
+export const clipboardOnlyActions = ['openTarget', 'translate', 'pastePlain'] as const;
 export const clipboardRecordActions = [...sharedRecordActions, ...clipboardOnlyActions] as const;
 export type ClipboardRecordAction = typeof clipboardRecordActions[number];
 type RecordShortcut = { binding: KeyBinding | null; enabled: boolean };
@@ -42,7 +42,7 @@ export function defaultClipboardShortcuts(primary: 'meta' | 'control') {
     openTarget: shortcut('KeyO', [primary]),
     pastePlain: shortcut('Enter', [primary]),
     preview: shortcut('Space', []),
-    note: shortcut('KeyN'), ocr: shortcut('KeyO', [primary, 'shift']), translate: shortcut('KeyT', primary === 'meta' ? [primary] : [primary, 'shift']),
+    note: shortcut('KeyN'), translate: shortcut('KeyT', primary === 'meta' ? [primary] : [primary, 'shift']),
     favorite: shortcut('KeyD'), pin: shortcut('KeyP', primary === 'meta' ? ['alt', 'meta'] : ['control', 'alt']), delete: shortcut('Backspace', [primary]),
   };
 }
@@ -53,7 +53,7 @@ export function sameClipboardBinding(left: KeyBinding, right: KeyBinding) {
 
 export const clipboardShortcutLabels = {
   pastePlain: 'clipboardShortcutPastePlain',
-  openTarget: 'clipboardShortcutOpenTarget', preview: 'clipboardShortcutPreview', note: 'toggleRecordNote', ocr: 'clipboardShortcutOcr', translate: 'translation',
+  openTarget: 'clipboardShortcutOpenTarget', preview: 'clipboardShortcutPreview', note: 'toggleRecordNote', translate: 'translation',
   favorite: 'clipboardShortcutFavorite', pin: 'clipboardShortcutPin', delete: 'clipboardShortcutDelete',
 } as const satisfies Record<ClipboardRecordAction, MessageKey>;
 
@@ -138,7 +138,6 @@ export function isNonNamiClipboardBrowserKey(
 
 export function clipboardShortcutAvailable(snapshot: AppSnapshot, native: boolean, action: ClipboardRecordAction) {
   return action === 'preview' || (native && !snapshot.storageError
-    && (action !== 'ocr' || snapshot.capabilities.imageOcr)
     && (action !== 'openTarget' || snapshot.capabilities.clipboardOpenTarget)
     && (action !== 'pastePlain' || snapshot.capabilities.autoPaste));
 }

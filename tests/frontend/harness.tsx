@@ -9,7 +9,7 @@ const bridge = vi.hoisted(() => ({
   label: 'translation',
   snapshot: undefined as unknown as AppSnapshot,
   translationOutputs: { standalone: null as TranslationOutput | null, clipboard: null as TranslationOutput | null },
-  detailModes: new Map<string, 'translate' | 'ocr'>(),
+  detailModes: new Map<string, 'translate'>(),
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   invoke: vi.fn(),
   listen: vi.fn(),
@@ -84,7 +84,6 @@ beforeEach(() => {
   bridge.snapshot.window.standaloneTranslationVisible = true;
   bridge.snapshot.window.clipboardVisible = false;
   bridge.snapshot.window.clipboardDetailVisible = false;
-  bridge.snapshot.window.clipboardDetailOcr = false;
   bridge.snapshot.window.clipboardDetailTranslate = false;
   bridge.snapshot.window.clipboardExtent = 0;
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.translationWidth;
@@ -145,7 +144,6 @@ beforeEach(() => {
         bridge.detailModes.set(activeId, mode);
       }
       state.clipboardDetailTranslate = mode === 'translate';
-      state.clipboardDetailOcr = mode === 'ocr';
     };
     if (name === 'clipboard_details_select') {
       const browsing = (args as { browsing?: boolean }).browsing;
@@ -159,10 +157,9 @@ beforeEach(() => {
     if (name === 'clipboard_detail_mode_exit') {
       const state = bridge.snapshot.window;
       if (state.recordsEditorOpen) return false;
-      const hadMode = Boolean(state.clipboardDetailVisible && (state.clipboardDetailTranslate || state.clipboardDetailOcr));
+      const hadMode = Boolean(state.clipboardDetailVisible && state.clipboardDetailTranslate);
       if (!hadMode) return false;
       if (state.clipboardDetailId) bridge.detailModes.delete(state.clipboardDetailId);
-      state.clipboardDetailOcr = false;
       state.clipboardDetailTranslate = false;
       deliver('window_state', structuredClone(state));
       return true;
@@ -217,8 +214,18 @@ beforeEach(() => {
       const languages = ((args as { languages?: string[] } | undefined)?.languages ?? []);
       return bridge.snapshot.capabilities.speech ? languages.filter((code) => !['auto', 'mul', 'und', 'none', 'la', 'eo'].includes(code)) : [];
     }
+    if (name === 'speech_resolve_language') {
+      if (!bridge.snapshot.capabilities.speech) return null;
+      const text = ((args as { text?: string } | undefined)?.text ?? '').trim();
+      if (!text) return null;
+      if (/[\u3040-\u30ff]/.test(text)) return 'ja';
+      if (/[\uac00-\ud7af]/.test(text)) return 'ko';
+      if (/[\u4e00-\u9fff]/.test(text)) return 'zh-CN';
+      if (/[A-Za-z]/.test(text)) return 'en';
+      return null;
+    }
     if (name === 'speech_speak') {
-      const request = args as { scope?: TranslationScope; recordId?: string | null; tab?: 'source' | 'primary' | 'secondary' | null };
+      const request = args as { scope?: TranslationScope; recordId?: string | null; tab?: 'source' | 'primary' | 'secondary' | 'detail' | null };
       const state = { speaking: true, scope: request.scope ?? 'clipboard', recordId: request.recordId ?? null, tab: request.tab ?? null };
       deliver('speech_state_changed', state);
       return state;

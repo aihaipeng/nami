@@ -114,11 +114,11 @@ describe('clipboard recording settings', () => {
     const recordGroup = within(screen.getByRole('group', { name: 'Record Actions' }));
     const recordOrder = [
       'Preview', 'Paste as Plain Text', 'Favorite/Unfavorite', 'Pin/Unpin', 'Add/Remove Note',
-      'Translate', 'Extract Text', 'Open Link, Email or Locate File', 'Delete',
+      'Translate', 'Open Link, Email or Locate File', 'Delete',
     ];
     expect(recordGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual(recordOrder);
     expect(recordGroup.getAllByRole('checkbox').map((toggle) => toggle.closest('.settings-shortcut-row')?.querySelector('.keycaps')?.textContent)).toEqual([
-      'Space', '⌘↵', '⌘D', '⌥⌘P', '⌘N', '⌘T', '⇧⌘O', '⌘O', '⌘⌫',
+      'Space', '⌘↵', '⌘D', '⌥⌘P', '⌘N', '⌘T', '⌘O', '⌘⌫',
     ]);
     for (const name of recordOrder) {
       expect(recordGroup.getByRole('button', { name: `${name} shortcut` })).toBeTruthy();
@@ -200,7 +200,7 @@ describe('clipboard recording settings', () => {
     }
   });
 
-  it.each([['Preview', 'preview', 'Space'], ['Add/Remove Note', 'note', '⌘N'], ['Extract Text', 'ocr', '⇧⌘O'], ['Translate', 'translate', '⌘T'], ['Favorite/Unfavorite', 'favorite', '⌘D'], ['Delete', 'delete', '⌘⌫'], ['Paste as Plain Text', 'pastePlain', '⌘↵']])(
+  it.each([['Preview', 'preview', 'Space'], ['Add/Remove Note', 'note', '⌘N'], ['Translate', 'translate', '⌘T'], ['Favorite/Unfavorite', 'favorite', '⌘D'], ['Delete', 'delete', '⌘⌫'], ['Paste as Plain Text', 'pastePlain', '⌘↵']])(
     'edits %s while unchecked and scopes Record Actions restore to its own group', async (title, action, defaultKeys) => {
       const user = userEvent.setup(); await mount('settings');
       await user.click(screen.getByRole('button', { name: 'HotKey' }));
@@ -252,8 +252,8 @@ describe('clipboard recording settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
 
-    // Only the 5 non-obvious actions (plus any conflicting row) render tip icons.
-    expect(document.querySelectorAll('.settings-shortcut-tip')).toHaveLength(6);
+    // Only the 4 non-obvious actions (plus any conflicting row) render tip icons.
+    expect(document.querySelectorAll('.settings-shortcut-tip')).toHaveLength(5);
     expect(screen.queryByRole('button', { name: 'Open Settings info' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Preview info' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Favorite/Unfavorite info' })).toBeNull();
