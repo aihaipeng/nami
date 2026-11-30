@@ -324,10 +324,10 @@ export function ClipboardDetailTranslate({
   return <>
     <ActivityBeam label={t('working')} active={active && (translating || busy)} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
-      <div className="clipboard-detail-mode clipboard-translate-tabs" role="group" aria-label={t('translateViewTabs')} data-tauri-drag-region="false">
-        <button type="button" data-tab="source" aria-pressed={currentTab === 'source'} data-tooltip={sourceTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
-        <button type="button" data-tab="primary" aria-pressed={currentTab === 'primary'} data-tooltip={primaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
-        {secondary !== 'none' && <button type="button" data-tab="secondary" aria-pressed={currentTab === 'secondary'} data-tooltip={secondaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>}
+      <div key={recordId ?? ''} className="clipboard-detail-mode clipboard-translate-tabs" role="group" aria-label={t('translateViewTabs')} data-tauri-drag-region="false">
+        <button key="primary" type="button" data-tab="primary" aria-pressed={currentTab === 'primary'} data-tooltip={primaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
+        {secondary !== 'none' && <button key="secondary" type="button" data-tab="secondary" aria-pressed={currentTab === 'secondary'} data-tooltip={secondaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>}
+        <button key="source" type="button" data-tab="source" aria-pressed={currentTab === 'source'} data-tooltip={sourceTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
       </div>
       <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
         <span className="history-action" data-action="translate">
