@@ -267,6 +267,7 @@ objc2::define_class!(
                 self.ivars().last_x.set(mouse.x);
                 self.ivars().dragging.set(true);
             }
+            notify_window_moving(&self.ivars().app);
             if let Some(window) = self.ivars().app.get_window("translation") {
                 let _ = window.set_min_size(Some(LogicalSize::new(1.0, 440.0)));
                 let _ = window.set_max_size::<LogicalSize<f64>>(None);
@@ -725,6 +726,14 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
     Ok(())
 }
 
+fn notify_window_moving(app: &AppHandle) {
+    for label in ["clipboard", "translation"] {
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.eval("window.dispatchEvent(new Event('nami:window-moving'))");
+        }
+    }
+}
+
 objc2::define_class!(
     #[unsafe(super = objc2_foundation::NSObject)]
     #[thread_kind = objc2::MainThreadOnly]
@@ -732,6 +741,11 @@ objc2::define_class!(
     struct TranslationResizeObserver;
 
     impl TranslationResizeObserver {
+        #[unsafe(method(willMove:))]
+        fn will_move(&self, _: *mut AnyObject) {
+            notify_window_moving(self.ivars());
+        }
+
         #[unsafe(method(beginResize:))]
         fn begin_resize(&self, _: *mut AnyObject) {
             if let Err(code) = begin_translation_resize(self.ivars()) {
@@ -764,6 +778,7 @@ fn observe_translation_resize(app: &AppHandle, window: &Window) -> Result<(), St
     unsafe {
         let center: *mut AnyObject =
             objc2::msg_send![objc2::class!(NSNotificationCenter), defaultCenter];
+        let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(willMove:), name: objc2_foundation::ns_string!("NSWindowWillMoveNotification"), object: native];
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(beginResize:), name: objc2_foundation::ns_string!("NSWindowWillStartLiveResizeNotification"), object: native];
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(endResize:), name: objc2_foundation::ns_string!("NSWindowDidEndLiveResizeNotification"), object: native];
         // The window owns its observer for exactly the native window's lifetime.
@@ -1044,6 +1059,7 @@ fn native_translation_frame(window: &Window) -> Result<objc2_foundation::NSRect,
 }
 
 fn begin_translation_resize(app: &AppHandle) -> Result<(), String> {
+    notify_window_moving(app);
     // Complete any interrupted extension before the native drag establishes its limits.
     let animating = app
         .state::<AppState>()
