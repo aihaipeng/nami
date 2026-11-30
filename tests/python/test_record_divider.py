@@ -125,3 +125,19 @@ def test_paper_and_graphite_palette_is_unified_across_css_and_native():
     assert '--row-target-bg: hsl(var(--foreground) / .11);' in styles
     assert 'pub fn apply_app_appearance(mode: nami::model::AppearanceMode)' in macos
 
+
+def test_detail_image_preview_clips_zoom_and_focus_ring_inside_layout_bounds():
+    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
+    preview = next(block for block in clipboard.split('}') if '.clipboard-detail .clipboard-image-preview {' in block)
+    trigger = next(block for block in clipboard.split('}') if '.clipboard-image-trigger {' in block)
+    focus = next(block for block in clipboard.split('}') if '.clipboard-image-trigger:focus-visible {' in block)
+    assert 'overflow: hidden' in preview
+    assert 'overflow: visible' not in preview
+    assert 'overflow: hidden' in trigger
+    assert 'clip-path: inset(0 round 6px)' in trigger
+    assert '.clipboard-image-trigger:hover {' not in clipboard
+    assert '.clipboard-image-trigger:active {' not in clipboard
+    assert '.clipboard-image-trigger:hover img { transform: scale(1.01); }' in clipboard
+    assert '.clipboard-image-trigger:active img { transform: scale(.99); }' in clipboard
+    assert 'outline-offset: -2px' in focus
+    assert '.clipboard-image-trigger img, .clipboard-smart-image-img { transition: none; transform: none !important; }' in clipboard
