@@ -8,7 +8,7 @@ const bridge = vi.hoisted(() => ({
   label: 'translation',
   snapshot: undefined as unknown as AppSnapshot,
   translationOutputs: { standalone: null as TranslationOutput | null, clipboard: null as TranslationOutput | null },
-  detailModes: new Map<string, 'translate' | 'ocr' | 'qr'>(),
+  detailModes: new Map<string, 'translate' | 'ocr'>(),
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   invoke: vi.fn(),
   listen: vi.fn(),
@@ -83,7 +83,6 @@ beforeEach(() => {
   bridge.snapshot.window.clipboardDetailVisible = false;
   bridge.snapshot.window.clipboardDetailOcr = false;
   bridge.snapshot.window.clipboardDetailTranslate = false;
-  bridge.snapshot.window.clipboardDetailQr = false;
   bridge.snapshot.window.clipboardExtent = 0;
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.translationWidth;
   bridge.listeners.clear(); frames.clear(); reducedMotion = false;
@@ -144,16 +143,6 @@ beforeEach(() => {
       }
       state.clipboardDetailTranslate = mode === 'translate';
       state.clipboardDetailOcr = mode === 'ocr';
-      state.clipboardDetailQr = mode === 'qr';
-    };
-    const rememberDetailMode = (recordId: string, mode: 'translate' | 'ocr' | 'qr') => {
-      bridge.detailModes.delete(recordId);
-      while (bridge.detailModes.size >= 32) {
-        const oldest = bridge.detailModes.keys().next().value;
-        if (oldest === undefined) break;
-        bridge.detailModes.delete(oldest);
-      }
-      bridge.detailModes.set(recordId, mode);
     };
     if (name === 'clipboard_details_select') {
       const browsing = (args as { browsing?: boolean }).browsing;
@@ -164,29 +153,14 @@ beforeEach(() => {
       applyDetailMode(bridge.snapshot.window);
       deliver('window_state', structuredClone(bridge.snapshot.window));
     }
-    if (name === 'clipboard_detail_qr_set') {
-      const state = bridge.snapshot.window;
-      const active = Boolean((args as { active?: boolean } | undefined)?.active)
-        && state.clipboardVisible
-        && state.clipboardDetailVisible
-        && Boolean(state.clipboardDetailId);
-      if (state.clipboardDetailId) {
-        if (active) rememberDetailMode(state.clipboardDetailId, 'qr');
-        else if (bridge.detailModes.get(state.clipboardDetailId) === 'qr') bridge.detailModes.delete(state.clipboardDetailId);
-      }
-      applyDetailMode(state);
-      deliver('window_state', structuredClone(state));
-      return;
-    }
     if (name === 'clipboard_detail_mode_exit') {
       const state = bridge.snapshot.window;
       if (state.recordsEditorOpen) return false;
-      const hadMode = Boolean(state.clipboardDetailVisible && (state.clipboardDetailTranslate || state.clipboardDetailOcr || state.clipboardDetailQr));
+      const hadMode = Boolean(state.clipboardDetailVisible && (state.clipboardDetailTranslate || state.clipboardDetailOcr));
       if (!hadMode) return false;
       if (state.clipboardDetailId) bridge.detailModes.delete(state.clipboardDetailId);
       state.clipboardDetailOcr = false;
       state.clipboardDetailTranslate = false;
-      state.clipboardDetailQr = false;
       deliver('window_state', structuredClone(state));
       return true;
     }
