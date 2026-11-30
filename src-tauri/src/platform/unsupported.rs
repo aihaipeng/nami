@@ -229,6 +229,16 @@ pub fn clipboard_image_preview(_: &[u8], _: u32) -> Result<Vec<u8>, &'static str
     Err(UNAVAILABLE)
 }
 
+#[allow(dead_code)]
+pub fn normalize_link_preview_image(
+    _: &[u8],
+    _: u32,
+    _: Option<u32>,
+    _: super::LinkPreviewImageKind,
+) -> Result<super::NormalizedPreviewImage, &'static str> {
+    Err(UNAVAILABLE)
+}
+
 pub fn clipboard_image_enlarge_from_bytes(
     _: &[u8],
     _: u32,

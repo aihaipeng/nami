@@ -638,6 +638,12 @@ unsafe extern "C" {
         url: *const std::ffi::c_void,
         options: *const std::ffi::c_void,
     ) -> *const std::ffi::c_void;
+    fn CGImageSourceGetCount(source: *const std::ffi::c_void) -> usize;
+    fn CGImageSourceCopyPropertiesAtIndex(
+        source: *const std::ffi::c_void,
+        index: usize,
+        options: *const std::ffi::c_void,
+    ) -> *const std::ffi::c_void;
     fn CGImageSourceCreateThumbnailAtIndex(
         source: *const std::ffi::c_void,
         index: usize,
@@ -648,6 +654,14 @@ unsafe extern "C" {
     static kCGImageSourceCreateThumbnailWithTransform: *const AnyObject;
     static kCGImageSourceShouldCache: *const AnyObject;
     static kCGImageSourceShouldCacheImmediately: *const AnyObject;
+    static kCGImagePropertyPixelWidth: *const AnyObject;
+    static kCGImagePropertyPixelHeight: *const AnyObject;
+    static kCGImagePropertyOrientation: *const AnyObject;
+}
+
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    static NSImageCompressionFactor: *const AnyObject;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -736,30 +750,92 @@ unsafe fn cg_image_has_transparency(image: *const std::ffi::c_void) -> bool {
     pixels.as_chunks::<4>().0.iter().any(|px| px[3] < 250)
 }
 
-unsafe fn encode_cg_image_png(image: *const std::ffi::c_void) -> Result<Vec<u8>, &'static str> {
+unsafe fn encode_cg_image(
+    image: *const std::ffi::c_void,
+    file_type: usize,
+    properties: &AnyObject,
+) -> Result<Vec<u8>, &'static str> {
     let bitmap: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
     let bitmap: Option<Retained<AnyObject>> = msg_send![bitmap, initWithCGImage: image];
     let bitmap = bitmap.ok_or("clipboard_image_invalid")?;
-    let properties: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
-    let png: Option<Retained<AnyObject>> =
-        msg_send![&*bitmap, representationUsingType: 4usize, properties: &*properties];
-    let png = png.ok_or("clipboard_image_invalid")?;
-    let length: usize = msg_send![&*png, length];
-    let pointer: *const u8 = msg_send![&*png, bytes];
+    let encoded: Option<Retained<AnyObject>> =
+        msg_send![&*bitmap, representationUsingType: file_type, properties: properties];
+    let encoded = encoded.ok_or("clipboard_image_invalid")?;
+    let length: usize = msg_send![&*encoded, length];
+    let pointer: *const u8 = msg_send![&*encoded, bytes];
     if length == 0 || pointer.is_null() {
         return Err("clipboard_image_invalid");
     }
     Ok(std::slice::from_raw_parts(pointer, length).to_vec())
 }
 
-unsafe fn create_thumbnail_cg_image(
+unsafe fn encode_cg_image_png(image: *const std::ffi::c_void) -> Result<Vec<u8>, &'static str> {
+    let properties: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+    // NSBitmapImageFileTypePNG = 4
+    encode_cg_image(image, 4usize, &properties)
+}
+
+unsafe fn encode_cg_image_jpeg(
+    image: *const std::ffi::c_void,
+    quality: f64,
+) -> Result<Vec<u8>, &'static str> {
+    let properties: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+    let factor: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithDouble: quality];
+    let _: () = msg_send![&*properties, setObject: &*factor, forKey: NSImageCompressionFactor];
+    // NSBitmapImageFileTypeJPEG = 3
+    encode_cg_image(image, 3usize, &properties)
+}
+
+unsafe fn image_source_frame_dimensions(
     source: *const std::ffi::c_void,
+    index: usize,
+) -> Option<(u32, u32)> {
+    let props_ptr = CGImageSourceCopyPropertiesAtIndex(source, index, std::ptr::null());
+    if props_ptr.is_null() {
+        return None;
+    }
+    let props = ImageHandle(props_ptr);
+    let dict = props.0.cast::<AnyObject>();
+    let read_i64 = |key: *const AnyObject| -> Option<i64> {
+        let value: Option<Retained<AnyObject>> = msg_send![dict, objectForKey: key];
+        value.map(|num| {
+            let v: isize = msg_send![&*num, integerValue];
+            v as i64
+        })
+    };
+    let width = read_i64(kCGImagePropertyPixelWidth)?;
+    let height = read_i64(kCGImagePropertyPixelHeight)?;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let orientation = read_i64(kCGImagePropertyOrientation).unwrap_or(1);
+    let w = u32::try_from(width).ok()?;
+    let h = u32::try_from(height).ok()?;
+    Some(if (5..=8).contains(&orientation) {
+        (h, w)
+    } else {
+        (w, h)
+    })
+}
+
+fn fit_preview_box_max_pixels(orig_w: u32, orig_h: u32, max_w: u32, max_h: Option<u32>) -> u32 {
+    if orig_w == 0 || orig_h == 0 {
+        return max_w;
+    }
+    let mut scale = (f64::from(max_w) / f64::from(orig_w)).min(1.0);
+    if let Some(h) = max_h {
+        scale = scale.min(f64::from(h) / f64::from(orig_h));
+    }
+    let target_w = (f64::from(orig_w) * scale).round().max(1.0) as u32;
+    let target_h = (f64::from(orig_h) * scale).round().max(1.0) as u32;
+    target_w.max(target_h).clamp(1, max_w)
+}
+
+unsafe fn create_thumbnail_cg_image_at_index(
+    source: *const std::ffi::c_void,
+    index: usize,
     max_pixels: u32,
 ) -> Result<ImageHandle, &'static str> {
-    if source.is_null() {
-        return Err("clipboard_image_invalid");
-    }
-    let source = ImageHandle(source);
     let options: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
     let yes: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: true];
     let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
@@ -773,11 +849,22 @@ unsafe fn create_thumbnail_cg_image(
     let _: () = msg_send![&*options, setObject: &*no, forKey: kCGImageSourceShouldCache];
     let _: () = msg_send![&*options, setObject: &*no, forKey: kCGImageSourceShouldCacheImmediately];
     let image =
-        CGImageSourceCreateThumbnailAtIndex(source.0, 0, (&*options as *const AnyObject).cast());
+        CGImageSourceCreateThumbnailAtIndex(source, index, (&*options as *const AnyObject).cast());
     if image.is_null() {
         return Err("clipboard_image_invalid");
     }
     Ok(ImageHandle(image))
+}
+
+unsafe fn create_thumbnail_cg_image(
+    source: *const std::ffi::c_void,
+    max_pixels: u32,
+) -> Result<ImageHandle, &'static str> {
+    if source.is_null() {
+        return Err("clipboard_image_invalid");
+    }
+    let source = ImageHandle(source);
+    create_thumbnail_cg_image_at_index(source.0, 0, max_pixels)
 }
 
 unsafe fn render_thumbnail_from_source(
@@ -858,6 +945,123 @@ pub fn clipboard_image_preview_from_path(
 }
 
 const MAX_DECODED_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+const MIN_COVER_PREVIEW_DIM: u32 = 32;
+const MAX_COVER_ASPECT_RATIO: u32 = 12;
+const LINK_COVER_JPEG_QUALITY: f64 = 0.82;
+
+unsafe fn select_link_preview_frame(
+    source: *const std::ffi::c_void,
+    count: usize,
+    max_w: u32,
+    kind: super::LinkPreviewImageKind,
+) -> Result<(usize, u32, u32), &'static str> {
+    match kind {
+        super::LinkPreviewImageKind::Cover => {
+            let (w, h) =
+                image_source_frame_dimensions(source, 0).ok_or("clipboard_image_invalid")?;
+            if w < MIN_COVER_PREVIEW_DIM
+                || h < MIN_COVER_PREVIEW_DIM
+                || u64::from(w) * u64::from(h) > MAX_DECODED_IMAGE_PIXELS
+                || w.max(h) > w.min(h).saturating_mul(MAX_COVER_ASPECT_RATIO)
+            {
+                return Err("clipboard_image_limit");
+            }
+            Ok((0, w, h))
+        }
+        super::LinkPreviewImageKind::Favicon => {
+            let mut best: Option<(usize, u32, u32, u32)> = None;
+            for index in 0..count.min(32) {
+                let Some((w, h)) = image_source_frame_dimensions(source, index) else {
+                    continue;
+                };
+                if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_DECODED_IMAGE_PIXELS {
+                    continue;
+                }
+                let dim = w.max(h);
+                let is_better = match best {
+                    None => true,
+                    Some((_, _, _, best_dim)) => match (dim >= max_w, best_dim >= max_w) {
+                        (true, false) => true,
+                        (false, true) => false,
+                        (true, true) => dim <= best_dim,
+                        (false, false) => dim >= best_dim,
+                    },
+                };
+                if is_better {
+                    best = Some((index, w, h, dim));
+                }
+            }
+            let (idx, w, h, _) = best.ok_or("clipboard_image_invalid")?;
+            Ok((idx, w, h))
+        }
+    }
+}
+
+pub fn normalize_link_preview_image(
+    bytes: &[u8],
+    max_w: u32,
+    max_h: Option<u32>,
+    kind: super::LinkPreviewImageKind,
+) -> Result<super::NormalizedPreviewImage, &'static str> {
+    if bytes.is_empty() || bytes.len() > LIMIT || max_w == 0 {
+        return Err("clipboard_image_invalid");
+    }
+    let result = objc2::rc::autoreleasepool(|_| unsafe {
+        // Zero-copy view into `bytes`; `source` and all CGImage handles are released strictly
+        // before `data` drops at the end of this autoreleasepool.
+        let data: Retained<AnyObject> = msg_send![
+            class!(NSData),
+            dataWithBytesNoCopy: bytes.as_ptr() as *mut std::ffi::c_void,
+            length: bytes.len(),
+            freeWhenDone: false
+        ];
+        let source_options: Retained<AnyObject> =
+            msg_send![class!(NSMutableDictionary), dictionary];
+        let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+        let _: () = msg_send![&*source_options, setObject: &*no, forKey: kCGImageSourceShouldCache];
+        let source_ptr = CGImageSourceCreateWithData(
+            (&*data as *const AnyObject).cast(),
+            (&*source_options as *const AnyObject).cast(),
+        );
+        if source_ptr.is_null() {
+            return Err("clipboard_image_invalid");
+        }
+        let source = ImageHandle(source_ptr);
+        let count = CGImageSourceGetCount(source.0);
+        if count == 0 {
+            return Err("clipboard_image_invalid");
+        }
+
+        let (frame_index, orig_w, orig_h) =
+            select_link_preview_frame(source.0, count, max_w, kind)?;
+        let thumb_max = fit_preview_box_max_pixels(orig_w, orig_h, max_w, max_h);
+        let image = create_thumbnail_cg_image_at_index(source.0, frame_index, thumb_max)?;
+        let out_w = u32::try_from(CGImageGetWidth(image.0)).unwrap_or(0);
+        let out_h = u32::try_from(CGImageGetHeight(image.0)).unwrap_or(0);
+        if out_w == 0 || out_h == 0 {
+            return Err("clipboard_image_invalid");
+        }
+        let encoded = match kind {
+            super::LinkPreviewImageKind::Favicon => encode_cg_image_png(image.0)?,
+            super::LinkPreviewImageKind::Cover => {
+                if cg_image_has_transparency(image.0) {
+                    encode_cg_image_png(image.0)?
+                } else {
+                    encode_cg_image_jpeg(image.0, LINK_COVER_JPEG_QUALITY)
+                        .or_else(|_| encode_cg_image_png(image.0))?
+                }
+            }
+        };
+        Ok(super::NormalizedPreviewImage {
+            bytes: encoded,
+            source_max_dim: orig_w.max(orig_h),
+            width: out_w,
+            height: out_h,
+        })
+    });
+    release_allocator_memory();
+    result
+}
 
 pub fn clipboard_image_enlarge_from_bytes(
     bytes: &[u8],

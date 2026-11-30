@@ -3049,7 +3049,7 @@ pub async fn clipboard_link_preview_get(
     if record.kind != "text" {
         return Ok(crate::link_preview::LinkPreviewResult::default());
     }
-    Ok(crate::link_preview::load_detail_preview(&app, &record.text).await)
+    Ok(crate::link_preview::load_detail_preview(&app, &record.id, &record.text).await)
 }
 
 #[tauri::command]
