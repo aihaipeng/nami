@@ -3,8 +3,17 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_SPEECH_RATE: &str = "1.0";
 pub const SPEECH_RATES: &[&str] = &["0.75", "0.9", "1.0", "1.15", "1.3", "1.5"];
 pub const MAX_SPEECH_UTF16_LEN: usize = 100_000;
+pub const LANGUAGE_SAMPLE_MAX_CHARS: usize = 512;
 const CHUNK_TARGET_CHARS: usize = 400;
 const CHUNK_HARD_LIMIT_CHARS: usize = 550;
+const HIGH_CONFIDENCE_THRESHOLD: f64 = 0.25;
+const FALLBACK_CONFIDENCE_THRESHOLD: f64 = 0.15;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LanguageHypothesis {
+    pub language: String,
+    pub confidence: f64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -444,6 +453,323 @@ pub fn split_speech_chunks(text: &str) -> Vec<String> {
     chunks
 }
 
+pub fn speech_language_sample(text: &str) -> String {
+    let mut sample = String::new();
+    let mut count = 0usize;
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if count > 0 {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if count + 1 >= LANGUAGE_SAMPLE_MAX_CHARS {
+                break;
+            }
+            sample.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= LANGUAGE_SAMPLE_MAX_CHARS {
+            break;
+        }
+        sample.push(ch);
+        count += 1;
+    }
+    sample
+}
+
+#[derive(Default)]
+struct ScriptCounts {
+    han: usize,
+    kana: usize,
+    hangul: usize,
+    latin: usize,
+    latin_non_ascii: usize,
+    cyrillic: usize,
+    arabic: usize,
+    hebrew: usize,
+    thai: usize,
+    greek: usize,
+    devanagari: usize,
+    total_letters: usize,
+}
+
+fn is_han(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2EBEF
+            | 0x30000..=0x323AF
+    )
+}
+
+fn is_kana(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3040..=0x309F | 0x30A0..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F
+    )
+}
+
+fn is_hangul(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7AF | 0xD7B0..=0xD7FF
+    )
+}
+
+fn is_latin(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0041..=0x005A | 0x0061..=0x007A | 0x00C0..=0x024F | 0x1E00..=0x1EFF
+    )
+}
+
+fn count_scripts(sample: &str) -> ScriptCounts {
+    let mut counts = ScriptCounts::default();
+    for ch in sample.chars() {
+        if !ch.is_alphabetic() {
+            continue;
+        }
+        counts.total_letters += 1;
+        if is_han(ch) {
+            counts.han += 1;
+        } else if is_kana(ch) {
+            counts.kana += 1;
+        } else if is_hangul(ch) {
+            counts.hangul += 1;
+        } else if is_latin(ch) {
+            counts.latin += 1;
+            if !ch.is_ascii() {
+                counts.latin_non_ascii += 1;
+            }
+        } else if matches!(ch as u32, 0x0400..=0x052F) {
+            counts.cyrillic += 1;
+        } else if matches!(ch as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF) {
+            counts.arabic += 1;
+        } else if matches!(ch as u32, 0x0590..=0x05FF) {
+            counts.hebrew += 1;
+        } else if matches!(ch as u32, 0x0E00..=0x0E7F) {
+            counts.thai += 1;
+        } else if matches!(ch as u32, 0x0370..=0x03FF) {
+            counts.greek += 1;
+        } else if matches!(ch as u32, 0x0900..=0x097F) {
+            counts.devanagari += 1;
+        }
+    }
+    counts
+}
+
+fn format_resolved_language(code: &str) -> String {
+    let alias = canonical_language_alias(code);
+    match alias.as_str() {
+        "zh-cn" => "zh-CN".into(),
+        "zh-tw" => "zh-TW".into(),
+        "zh-hk" => "zh-HK".into(),
+        _ => {
+            let mut parts = alias.split('-');
+            let Some(first) = parts.next() else {
+                return String::new();
+            };
+            let mut out = first.to_string();
+            for part in parts {
+                out.push('-');
+                if part.len() == 2 {
+                    out.push_str(&part.to_ascii_uppercase());
+                } else if part.len() == 4 {
+                    let mut chars = part.chars();
+                    if let Some(head) = chars.next() {
+                        out.push(head.to_ascii_uppercase());
+                        out.push_str(chars.as_str());
+                    }
+                } else {
+                    out.push_str(part);
+                }
+            }
+            out
+        }
+    }
+}
+
+fn is_cjk_language(code: &str) -> bool {
+    let alias = canonical_language_alias(code);
+    matches!(primary_subtag(&alias), "zh" | "ja" | "ko" | "yue")
+}
+
+fn is_chinese_language(code: &str) -> bool {
+    let alias = canonical_language_alias(code);
+    matches!(primary_subtag(&alias), "zh" | "yue")
+}
+
+fn push_candidate(candidates: &mut Vec<String>, code: String) {
+    if !code.is_empty() && !candidates.iter().any(|existing| existing == &code) {
+        candidates.push(code);
+    }
+}
+
+fn push_chinese_with_fallbacks(candidates: &mut Vec<String>, preferred: &str) {
+    let formatted = format_resolved_language(preferred);
+    let primary = match formatted.as_str() {
+        "zh-TW" => "zh-TW",
+        "zh-HK" => "zh-HK",
+        _ => "zh-CN",
+    };
+    push_candidate(candidates, primary.into());
+    for fallback in ["zh-CN", "zh-TW", "zh-HK"] {
+        push_candidate(candidates, fallback.into());
+    }
+}
+
+fn is_confident_hypothesis(hypothesis: &LanguageHypothesis, counts: &ScriptCounts) -> bool {
+    let alias = canonical_language_alias(&hypothesis.language);
+    let primary = primary_subtag(&alias);
+    let pure_ascii_latin = counts.latin > 0
+        && counts.latin_non_ascii == 0
+        && counts.han == 0
+        && counts.kana == 0
+        && counts.hangul == 0
+        && counts.cyrillic == 0
+        && counts.arabic == 0
+        && counts.hebrew == 0
+        && counts.thai == 0
+        && counts.greek == 0
+        && counts.devanagari == 0;
+    if pure_ascii_latin && primary != "en" {
+        let threshold = if counts.latin < 30 { 0.80 } else { 0.50 };
+        hypothesis.confidence >= threshold
+    } else {
+        hypothesis.confidence >= HIGH_CONFIDENCE_THRESHOLD
+    }
+}
+
+pub fn resolve_text_speech_language(
+    sample: &str,
+    hypotheses: &[LanguageHypothesis],
+    voices: &[VoiceCandidate],
+) -> Option<String> {
+    let counts = count_scripts(sample);
+    if counts.total_letters == 0 || voices.is_empty() {
+        return None;
+    }
+
+    let mut ranked: Vec<&LanguageHypothesis> = hypotheses
+        .iter()
+        .filter(|h| {
+            is_speakable_language_code(&h.language)
+                && h.confidence.is_finite()
+                && h.confidence > 0.0
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.confidence
+            .total_cmp(&a.confidence)
+            .then_with(|| a.language.cmp(&b.language))
+    });
+
+    let confident_ranked: Vec<&LanguageHypothesis> = ranked
+        .iter()
+        .copied()
+        .filter(|h| is_confident_hypothesis(h, &counts))
+        .collect();
+    let top_high = confident_ranked.first().copied();
+    let has_high_confidence = top_high.is_some();
+
+    let mut candidates = Vec::new();
+
+    // Protect CJK-Latin mixed prose: a Latin voice skips CJK characters, whereas
+    // macOS CJK voices read embedded English terms naturally.
+    let strong_kana =
+        counts.kana >= 2 || (counts.kana >= 1 && counts.kana * 5 >= counts.total_letters);
+    let strong_hangul =
+        counts.hangul >= 2 || (counts.hangul >= 1 && counts.hangul * 5 >= counts.total_letters);
+    let strong_han = counts.kana == 0
+        && counts.hangul == 0
+        && (counts.han >= 4
+            || (counts.han >= 2 && counts.han * 10 >= counts.total_letters)
+            || (counts.han >= 1 && counts.han * 5 >= counts.total_letters));
+
+    if strong_kana
+        && !top_high.is_some_and(|h| primary_subtag(&canonical_language_alias(&h.language)) == "ja")
+    {
+        push_candidate(&mut candidates, "ja".into());
+    } else if strong_hangul
+        && !top_high.is_some_and(|h| primary_subtag(&canonical_language_alias(&h.language)) == "ko")
+    {
+        push_candidate(&mut candidates, "ko".into());
+    } else if strong_han && !top_high.is_some_and(|h| is_cjk_language(&h.language)) {
+        let preferred = ranked
+            .iter()
+            .find(|h| is_chinese_language(&h.language))
+            .map(|h| h.language.as_str())
+            .unwrap_or("zh-CN");
+        push_chinese_with_fallbacks(&mut candidates, preferred);
+    }
+
+    for hypothesis in confident_ranked {
+        if is_chinese_language(&hypothesis.language) {
+            push_chinese_with_fallbacks(&mut candidates, &hypothesis.language);
+        } else {
+            push_candidate(
+                &mut candidates,
+                format_resolved_language(&hypothesis.language),
+            );
+        }
+    }
+
+    if !has_high_confidence {
+        if counts.kana > 0 {
+            push_candidate(&mut candidates, "ja".into());
+        } else if counts.hangul > 0 {
+            push_candidate(&mut candidates, "ko".into());
+        } else if counts.han > 0 {
+            push_chinese_with_fallbacks(&mut candidates, "zh-CN");
+        } else if counts.cyrillic > 0 {
+            for hypothesis in ranked
+                .iter()
+                .copied()
+                .filter(|h| h.confidence >= FALLBACK_CONFIDENCE_THRESHOLD)
+            {
+                push_candidate(
+                    &mut candidates,
+                    format_resolved_language(&hypothesis.language),
+                );
+            }
+            push_candidate(&mut candidates, "ru".into());
+            push_candidate(&mut candidates, "uk".into());
+        } else if counts.arabic > 0 {
+            push_candidate(&mut candidates, "ar".into());
+        } else if counts.hebrew > 0 {
+            push_candidate(&mut candidates, "he".into());
+        } else if counts.thai > 0 {
+            push_candidate(&mut candidates, "th".into());
+        } else if counts.greek > 0 {
+            push_candidate(&mut candidates, "el".into());
+        } else if counts.devanagari > 0 {
+            push_candidate(&mut candidates, "hi".into());
+        } else if counts.latin > 0 {
+            if counts.latin_non_ascii > 0 {
+                for hypothesis in ranked.iter().copied().filter(|h| {
+                    h.confidence >= FALLBACK_CONFIDENCE_THRESHOLD && !is_cjk_language(&h.language)
+                }) {
+                    push_candidate(
+                        &mut candidates,
+                        format_resolved_language(&hypothesis.language),
+                    );
+                }
+            }
+            push_candidate(&mut candidates, "en".into());
+        }
+    }
+
+    candidates
+        .into_iter()
+        .find(|code| select_best_voice(code, voices).is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,5 +912,161 @@ mod tests {
         assert!(hard_chunks
             .iter()
             .all(|chunk| chunk.chars().count() <= CHUNK_HARD_LIMIT_CHARS));
+    }
+
+    #[test]
+    fn speech_language_sample_collapses_whitespace_and_bounds_length() {
+        assert_eq!(speech_language_sample("   \n\t  "), "");
+        assert_eq!(
+            speech_language_sample("  Hello\n\n   world\t!  "),
+            "Hello world !"
+        );
+        let long = "你好世界 ".repeat(200);
+        let sample = speech_language_sample(&long);
+        assert!(sample.chars().count() <= LANGUAGE_SAMPLE_MAX_CHARS);
+        assert!(!sample.ends_with(' '));
+    }
+
+    #[test]
+    fn resolve_text_speech_language_handles_nl_mixed_cjk_short_text_and_voice_availability() {
+        let voices = vec![
+            voice("com.apple.voice.premium.en-US.Zoe", "en-US", 3),
+            voice("com.apple.voice.enhanced.zh-CN.Tingting", "zh-CN", 2),
+            voice("com.apple.voice.enhanced.zh-TW.Meijia", "zh-TW", 2),
+            voice("com.apple.voice.enhanced.ja-JP.Kyoko", "ja-JP", 2),
+            voice("com.apple.voice.enhanced.ko-KR.Yuna", "ko-KR", 2),
+            voice("com.apple.voice.compact.ru-RU.Milena", "ru-RU", 1),
+        ];
+        let hyp = |language: &str, confidence: f64| LanguageHypothesis {
+            language: language.into(),
+            confidence,
+        };
+
+        // Pure English & Chinese.
+        assert_eq!(
+            resolve_text_speech_language("Hello world.", &[hyp("en", 0.99)], &voices).as_deref(),
+            Some("en")
+        );
+        assert_eq!(
+            resolve_text_speech_language("今天天气很好", &[hyp("zh-Hans", 0.99)], &voices)
+                .as_deref(),
+            Some("zh-CN")
+        );
+        assert_eq!(
+            resolve_text_speech_language("今天天氣很好", &[hyp("zh-Hant", 0.98)], &voices)
+                .as_deref(),
+            Some("zh-TW")
+        );
+
+        // Traditional Chinese falls back to Simplified Chinese when only zh-CN voice is installed.
+        let zh_cn_only = vec![voice("com.apple.voice.enhanced.zh-CN.Tingting", "zh-CN", 2)];
+        assert_eq!(
+            resolve_text_speech_language("今天天氣很好", &[hyp("zh-Hant", 0.98)], &zh_cn_only)
+                .as_deref(),
+            Some("zh-CN")
+        );
+
+        // Mixed Chinese + English where NL leans English still selects Chinese voice.
+        assert_eq!(
+            resolve_text_speech_language(
+                "在 Rust 中使用 AVSpeechSynthesizer 实现离线 TTS",
+                &[hyp("en", 0.62), hyp("zh-Hans", 0.35)],
+                &voices
+            )
+            .as_deref(),
+            Some("zh-CN")
+        );
+        assert_eq!(
+            resolve_text_speech_language(
+                "使用 TypeScript 開發桌面應用",
+                &[hyp("en", 0.55), hyp("zh-Hant", 0.42)],
+                &voices
+            )
+            .as_deref(),
+            Some("zh-TW")
+        );
+
+        // Pure-kanji Japanese recognized as ja keeps ja instead of being forced to zh-CN.
+        assert_eq!(
+            resolve_text_speech_language(
+                "東京都渋谷区",
+                &[hyp("ja", 0.72), hyp("zh-Hans", 0.26)],
+                &voices
+            )
+            .as_deref(),
+            Some("ja")
+        );
+
+        // Mixed Japanese/Korean with English prefers ja/ko over English.
+        assert_eq!(
+            resolve_text_speech_language("Reactでアプリを作る", &[hyp("en", 0.6)], &voices)
+                .as_deref(),
+            Some("ja")
+        );
+        assert_eq!(
+            resolve_text_speech_language("TypeScript로 개발하기", &[hyp("en", 0.6)], &voices)
+                .as_deref(),
+            Some("ko")
+        );
+
+        // Very short text with no confident NL hypothesis falls back by script.
+        assert_eq!(
+            resolve_text_speech_language("OK", &[], &voices).as_deref(),
+            Some("en")
+        );
+        assert_eq!(
+            resolve_text_speech_language("你好", &[], &voices).as_deref(),
+            Some("zh-CN")
+        );
+        assert_eq!(
+            resolve_text_speech_language("こんにちは", &[], &voices).as_deref(),
+            Some("ja")
+        );
+        assert_eq!(
+            resolve_text_speech_language("안녕", &[], &voices).as_deref(),
+            Some("ko")
+        );
+        assert_eq!(
+            resolve_text_speech_language("Привет", &[], &voices).as_deref(),
+            Some("ru")
+        );
+
+        // Short pure-ASCII English containing a proper noun stays English when NL only guesses
+        // a non-English Latin language with moderate confidence; diacritics still trust NL.
+        let voices_with_pl = [
+            voices.as_slice(),
+            &[voice("com.apple.voice.compact.pl-PL.Zosia", "pl-PL", 1)],
+        ]
+        .concat();
+        assert_eq!(
+            resolve_text_speech_language(
+                "Hello Nami world",
+                &[hyp("pl", 0.58), hyp("en", 0.32)],
+                &voices_with_pl
+            )
+            .as_deref(),
+            Some("en")
+        );
+        assert_eq!(
+            resolve_text_speech_language("Dzień dobry", &[hyp("pl", 0.58)], &voices_with_pl)
+                .as_deref(),
+            Some("pl")
+        );
+
+        // High-confidence French without an installed French voice returns None instead of English.
+        assert_eq!(
+            resolve_text_speech_language("Bonjour tout le monde", &[hyp("fr", 0.98)], &voices),
+            None
+        );
+
+        // Symbols / digits / empty / no voices return None.
+        assert_eq!(
+            resolve_text_speech_language("123456 --- 😀", &[], &voices),
+            None
+        );
+        assert_eq!(
+            resolve_text_speech_language("Hello", &[hyp("en", 0.99)], &[]),
+            None
+        );
     }
 }
