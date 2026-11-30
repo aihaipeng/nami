@@ -8,12 +8,12 @@ import { HistoryIcon } from '../translation/HistoryIcon';
 import type { TextOpenTargetKind } from './openTarget';
 import type { ClipboardRecord } from './useClipboard';
 
-type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
+type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'translate' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
 type Item = RecordMenuItem & { action: Action };
 
-export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, canPaste, canOpenTarget, t, deleteBusy = false, onClose, onReturnFocus, onAction }: {
-  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; openTargetKind?: TextOpenTargetKind | null; canPaste: boolean; canOpenTarget: boolean; t: Translate; deleteBusy?: boolean;
-  onReturnFocus: () => void; onClose: () => void; onAction: (action: Action) => void;
+export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, canPaste, canTranslate, translateDisabled = false, canOpenTarget, t, deleteBusy = false, onClose, onReturnFocus, onAction }: {
+  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; openTargetKind?: TextOpenTargetKind | null; canPaste: boolean; canTranslate: boolean; translateDisabled?: boolean; canOpenTarget: boolean; t: Translate; deleteBusy?: boolean;
+  onReturnFocus: (action?: Action) => void; onClose: () => void; onAction: (action: Action) => void;
 }) {
   const mac = snapshot.capabilities.platform === 'macos';
   const pasteIcon = <ClipboardPaste aria-hidden="true" />;
@@ -56,7 +56,10 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
     marks, remove,
   ] : [
     [paste, { action: 'pastePlain', label: t('clipboardPastePlain'), icon: pasteIcon, disabled: !canPaste }],
-    ...(textOpenTarget ? [[textOpenTarget]] : []),
+    [
+      ...(textOpenTarget ? [textOpenTarget] : []),
+      ...(canTranslate ? [{ action: 'translate' as const, label: t('translation'), description: t('clipboardTranslatePrivacy'), icon: <HistoryIcon name="languages" />, disabled: translateDisabled }] : []),
+    ],
     marks, remove,
   ];
   const configured = clipboardPanelShortcuts(snapshot);
@@ -67,5 +70,5 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
       : itemAction;
   const items = recordMenuItems(groups, mac, t, (itemAction) =>
     snapshot.storageError ? null : configured.find(({ action, enabled, globalConflict }) => action === shortcutActionFor(itemAction) && enabled && !globalConflict)?.binding);
-  return <RecordMenu x={x} y={y} items={items} mac={mac} label={t('actions')} onClose={onClose} onReturnFocus={onReturnFocus} onAction={(action) => onAction(action as Action)} />;
+  return <RecordMenu x={x} y={y} items={items} mac={mac} label={t('actions')} onClose={onClose} onReturnFocus={(action) => onReturnFocus(action as Action | undefined)} onAction={(action) => onAction(action as Action)} />;
 }

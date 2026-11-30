@@ -4264,6 +4264,8 @@ return {ready:true,contextTarget:!!document.querySelector('.record-view:not([hid
                 "Paste",
                 "Paste as Plain Text",
                 "/",
+                "Translate",
+                "/",
                 "Favorite",
                 "Pin",
                 "Note",
@@ -5393,6 +5395,39 @@ return {ready:document.hasFocus()&&!!detail&&detail.dataset.translateView!=='tru
         command_t()?;
         samples.push(wait_dom(app, r#"
 const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.textContent.includes('Synthetic translation en'),action:'Command-T with detail pane focused translated clipboard record'};
+"#)?);
+        // Right-clicking a text record exposes Translate (⌘T) and opens detail translation when clicked.
+        on_main(app, |app| {
+            close_clipboard_translation(app)?;
+            app.get_webview("clipboard")
+                .ok_or("clipboard webview")?
+                .set_focus()
+                .map_err(|_| "clipboard focus")?;
+            Ok(())
+        })?;
+        wait_dom(
+            app,
+            r#"const detail=document.querySelector('.clipboard-detail');return {ready:!!detail&&detail.dataset.translateView!=='true'};"#,
+        )?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"const row=document.querySelector('.clipboard-panel [data-record-id="translate-hotkey"]');row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:80,clientY:120}));return true;"#,
+        )?;
+        samples.push(wait_records(
+            app,
+            r#"
+const menu=document.querySelector('.clipboard-context-menu');if(!menu)return {ready:false};
+const item=[...menu.querySelectorAll('[role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent==='Translate');
+if(!item)throw Error('text context menu is missing Translate');
+const key=item.querySelector('kbd')?.textContent ?? '';
+if(key!=='⌘T')throw Error('text context menu Translate shortcut mismatch: '+key);
+item.click();
+return {ready:true,action:'Clicked Translate from text context menu',key};
+"#,
+        )?);
+        samples.push(wait_dom(app, r#"
+const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.textContent.includes('Synthetic translation en'),action:'Context menu Translate opened detail translation'};
 "#)?);
         // Close detail pane so right pane is hidden, then verify global Command-T fallback.
         on_main(app, |app| {
@@ -8747,6 +8782,7 @@ const row=document.querySelector('[data-record-id='+{record_id:?}+']');row.dispa
                         "Paste as Plain Text",
                         "/",
                         label,
+                        "Translate",
                         "/",
                         "Favorite",
                         "Pin",
@@ -8757,6 +8793,8 @@ const row=document.querySelector('[data-record-id='+{record_id:?}+']');row.dispa
                     None => vec![
                         "Paste",
                         "Paste as Plain Text",
+                        "/",
+                        "Translate",
                         "/",
                         "Favorite",
                         "Pin",

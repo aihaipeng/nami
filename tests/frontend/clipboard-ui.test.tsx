@@ -854,6 +854,85 @@ describe('database clipboard history', () => {
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
+  it('triggers text translation from the right-click menu without racing detail selection and omits blank/file records', async () => {
+    records = [
+      { ...records[0], id: 'first', kind: 'text', text: 'First text record' },
+      { ...records[0], id: 'second', kind: 'text', text: 'Second text record' },
+      { ...records[0], id: 'blank', kind: 'text', text: '   \n\t  ' },
+      { ...records[1], id: 'files-row', kind: 'files', isPinned: false },
+    ];
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    bridge.snapshot.window.recordsBrowsing = true;
+    await mount('clipboard');
+    await waitFor(() => expect(row('second')).toBeTruthy());
+
+    // Whitespace-only text and file records omit Translate in the context menu.
+    for (const id of ['blank', 'files-row']) {
+      fireEvent.contextMenu(row(id));
+      expect(screen.queryByRole('menuitem', { name: 'Translate' })).toBeNull();
+      fireEvent.pointerDown(document.body);
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    }
+
+    // Clicking Translate on another text row returns focus and dispatches translate without a racing clipboard_details_select.
+    const detailSelectCallsBefore = calls('clipboard_details_select').length;
+    fireEvent.contextMenu(row('second'));
+    const translateItem = screen.getByRole('menuitem', { name: 'Translate' });
+    expect(translateItem.querySelector('kbd')?.textContent).toBe('⌘T');
+    expect(translateItem.getAttribute('aria-description')).toBe('Sends text to the selected translation service.');
+    await act(async () => { fireEvent.click(translateItem); });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(row('second').querySelector('.history-row-select'));
+    expect(calls('clipboard_record_process')).toEqual([['clipboard_record_process', { recordId: 'second', action: 'translate' }]]);
+    expect(calls('clipboard_details_select')).toHaveLength(detailSelectCallsBefore);
+
+    // Triggering Translate via a custom shortcut inside the open text menu also works cleanly.
+    await act(async () => {
+      await bridge.invoke('clipboard_record_shortcut_set', { action: 'translate', binding: { code: 'KeyT', modifiers: ['alt', 'meta'] } });
+    });
+    fireEvent.contextMenu(row('first'));
+    expect(screen.getByRole('menuitem', { name: 'Translate' }).querySelector('kbd')?.textContent).toBe('⌥⌘T');
+    await act(async () => { fireEvent.keyDown(document.activeElement!, { key: 't', code: 'KeyT', altKey: true, metaKey: true }); });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'translate' });
+    expect(calls('clipboard_details_select')).toHaveLength(detailSelectCallsBefore);
+  });
+
+  it('keeps text menu Translate clickable when its shortcut is disabled and disables it while processing or on storage error', async () => {
+    bridge.snapshot.clipboardControls.shortcuts.translate.enabled = false;
+    let finish!: () => void;
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_record_process') return new Promise<void>((resolve) => { finish = resolve; });
+      return original(name, args);
+    });
+    await mount('clipboard');
+    await waitFor(() => expect(row('first')).toBeTruthy());
+
+    // Disabled shortcut still leaves the Translate menu item clickable with a dash hint.
+    fireEvent.contextMenu(row('first'));
+    const translateItem = screen.getByRole('menuitem', { name: 'Translate' });
+    expect((translateItem as HTMLButtonElement).disabled).toBe(false);
+    expect(translateItem.querySelector('kbd')?.textContent).toBe('—');
+    fireEvent.click(translateItem);
+    await waitFor(() => expect(calls('clipboard_record_process')).toHaveLength(1));
+
+    // While translation is in flight, opening the menu shows Translate as disabled.
+    fireEvent.contextMenu(row('first'));
+    expect((screen.getByRole('menuitem', { name: 'Translate' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.pointerDown(document.body);
+    await act(async () => { finish(); });
+
+    // Under storageError, Translate in the menu is disabled with a dash hint.
+    bridge.snapshot.storageError = 'storage_unavailable';
+    await emit('storage_error', 'storage_unavailable');
+    fireEvent.contextMenu(row('first'));
+    const disabledItem = screen.getByRole('menuitem', { name: 'Translate' });
+    expect((disabledItem as HTMLButtonElement).disabled).toBe(true);
+    expect(disabledItem.querySelector('kbd')?.textContent).toBe('—');
+  });
+
   it('opens capability-matched record actions without pasting, with icons and confirmed delete for marked records', async () => {
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
     fireEvent.contextMenu(row('first'), { clientX: 190, clientY: 200 });
@@ -863,6 +942,7 @@ describe('database clipboard history', () => {
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/',
+      ['Translate', '⌘T'], '/',
       ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     expect(items.every((item) => item.children.length === 3)).toBe(true);
@@ -3385,55 +3465,55 @@ describe('clipboard open target', () => {
     const menuLayout = (menu: HTMLElement) => [...menu.querySelectorAll('[role=menuitem], [role=separator]')].map((item) =>
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
 
-    // Link text context menu includes Open Link (⌘O) in its own group and dispatches on click.
+    // Link text context menu includes Open Link (⌘O) and Translate (⌘T) in the content-action group and dispatches on click.
     fireEvent.contextMenu(row('link-row'));
     const linkMenu = await screen.findByRole('menu');
     expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'link-row', execute: false, fileIndex: undefined });
     expect(menuLayout(linkMenu)).toEqual([
-      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Link', '⌘O'], '/',
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Link', '⌘O'], ['Translate', '⌘T'], '/',
       ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.click(within(linkMenu).getByRole('menuitem', { name: 'Open Link' }));
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'link-row', execute: true }));
 
-    // Email text context menu includes Open Email (⌘O) and supports Command-O while menu is open.
+    // Email text context menu includes Open Email (⌘O) and Translate (⌘T) and supports Command-O while menu is open.
     fireEvent.contextMenu(row('mail-row'));
     const mailMenu = await screen.findByRole('menu');
     expect(menuLayout(mailMenu)).toEqual([
-      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Email', '⌘O'], '/',
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Email', '⌘O'], ['Translate', '⌘T'], '/',
       ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.keyDown(document.activeElement!, { key: 'o', code: 'KeyO', metaKey: true });
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'mail-row', execute: true }));
 
-    // Existing absolute file path text includes Show in Finder (⌘O).
+    // Existing absolute file path text includes Show in Finder (⌘O) and Translate (⌘T).
     fireEvent.contextMenu(row('path-row'));
     const pathMenu = await screen.findByRole('menu');
     expect(menuLayout(pathMenu)).toEqual([
-      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Show in Finder', '⌘O'], '/',
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Show in Finder', '⌘O'], ['Translate', '⌘T'], '/',
       ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.click(within(pathMenu).getByRole('menuitem', { name: 'Show in Finder' }));
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'path-row', execute: true }));
 
-    // Non-existent path and truncated multi-line URL omit open actions when backend resolves null.
+    // Non-existent path and truncated multi-line URL omit open actions while keeping Translate (⌘T).
     for (const id of ['missing-path', 'truncated-plain']) {
       fireEvent.contextMenu(row(id));
       const menu = await screen.findByRole('menu');
       expect(menuLayout(menu)).toEqual([
-        ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/',
+        ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Translate', '⌘T'], '/',
         ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
       ]);
       fireEvent.pointerDown(document.body);
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     }
 
-    // Plain prose opens synchronously with zero clipboard_open_target probes.
+    // Plain prose opens synchronously with zero clipboard_open_target probes and includes Translate (⌘T).
     const callsBeforePlain = calls('clipboard_open_target').length;
     fireEvent.contextMenu(row('plain-row'));
     const plainMenu = screen.getByRole('menu');
     expect(menuLayout(plainMenu)).toEqual([
-      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/',
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Translate', '⌘T'], '/',
       ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     expect(calls('clipboard_open_target')).toHaveLength(callsBeforePlain);

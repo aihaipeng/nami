@@ -201,6 +201,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const hoveredRow = useRef<string | null>(null);
   const suppressedHoverRow = useRef<string | null>(null);
   const pendingDetailSelect = useRef<string | null>(null);
+  const suppressFocusPreview = useRef<string | null>(null);
   const wasDetailVisible = useRef(snapshot.window.clipboardDetailVisible);
   const hoverPreviewEnabled = Boolean(snapshot.clipboardControls.hoverPreviewEnabled);
   const hoverPreviewDelayMs = snapshot.clipboardControls.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
@@ -516,12 +517,17 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       setPastingOcr(false);
     },
   });
-  function focusRow(id: string) {
+  function focusRow(id: string, preview = true) {
     setSelected(id);
     const button = rowRefs.current.get(id);
     if (button) {
       pendingFocus.current = null;
-      button.focus();
+      if (!preview) suppressFocusPreview.current = id;
+      try {
+        button.focus();
+      } finally {
+        if (suppressFocusPreview.current === id) suppressFocusPreview.current = null;
+      }
       return;
     }
     if (listHandle.current?.scrollToId(id, 'instant')) pendingFocus.current = id;
@@ -871,6 +877,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (!shortcut?.enabled || shortcut.globalConflict || !shortcut.binding || !isClipboardTranslateLaunchKey(shortcut.binding) || !usableShortcut('translate')) return;
     const record = menu ? menuRecord : ordered.find(({ id }) => id === keyboardId);
     if (!record || !canTranslateRecord(record) || processing !== null) return;
+    if (menu) focusRow(record.id, false);
     closeMenu();
     void processRecord(record.id, 'translate');
   });
@@ -907,7 +914,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }
   const rowHandlersRef = useRef<ClipboardRowHandlers>(null!);
   rowHandlersRef.current = {
-    onFocusRow: (id) => { setSelected(id); previewRecord(id); },
+    onFocusRow: (id) => {
+      setSelected(id);
+      if (suppressFocusPreview.current === id) return;
+      previewRecord(id);
+    },
     onMouseEnterRow: (event, record) => {
       if (!isWindowHoverSuppressed(event.nativeEvent) && event.buttons === 0 && record.title && active && !editorBlocked && !menuOpen && !pendingDelete && clipboard.displayReady && visibleIds.has(record.id)) {
         setRevealed(record.id);
@@ -1052,9 +1063,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       </div>}
     </HistoryList>
     <HistoryFooter key={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={favoritesOnly} onFavorites={() => { applyCategoryFilter(kindFilter !== null || !favoritesOnly, null, { revealActions: false }); }} kind={kindFilter} onKindChange={(next) => { applyCategoryFilter(false, next, { revealActions: false }); }} total={clipboard.page.totalRecords} clipboard shortcutsHint={windowShortcut('showShortcuts')} />
-    {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} openTargetKind={menu.openTargetKind} canPaste={native && snapshot.capabilities.autoPaste} canOpenTarget={usableShortcut('openTarget')} t={t} deleteBusy={processing === menuRecord.id} onClose={closeMenu} onReturnFocus={() => focusRow(menuRecord.id)} onAction={(action) => {
+    {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} openTargetKind={menu.openTargetKind} canPaste={native && snapshot.capabilities.autoPaste} canTranslate={canTranslateRecord(menuRecord)} translateDisabled={processing !== null || !usableShortcut('translate')} canOpenTarget={usableShortcut('openTarget')} t={t} deleteBusy={processing === menuRecord.id} onClose={closeMenu} onReturnFocus={(action) => focusRow(menuRecord.id, action !== 'translate')} onAction={(action) => {
       closeMenu();
       if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths' || action === 'pasteOcr') void useRecord(menuRecord.id, action);
+      else if (action === 'translate') void processRecord(menuRecord.id, 'translate');
       else if (action === 'openTarget') void openRecordTarget(menuRecord.id);
       else if (action === 'note') setEditing({ id: menuRecord.id });
       else updateRecord(menuRecord, action, rowRefs.current.get(menuRecord.id));
