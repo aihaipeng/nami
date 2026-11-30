@@ -54,7 +54,6 @@ export const messages = {
   clipboardTextEmpty: ['暂无文本剪贴板记录', 'No text clipboard records yet'],
   clipboardImagesEmpty: ['暂无图片剪贴板记录', 'No image clipboard records yet'],
   clipboardFilesEmpty: ['暂无文件剪贴板记录', 'No file clipboard records yet'],
-  clearClipboardFilter: ['清除筛选', 'Clear filter'],
   clipboardDetailUnavailable: ['这条记录已不可用', 'This record is unavailable.'],
   clipboardDetailLoadError: ['无法加载这条记录，请重试', 'Unable to load this record. Try again.'],
   clipboardNoMatches: ['没有匹配的剪贴板记录', 'No matching clipboard records'],

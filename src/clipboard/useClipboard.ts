@@ -473,16 +473,6 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     }
     return [...displayedPage.records, ...extra.values()];
   }, [displayedPage, page]);
-  const resetFilters = useCallback((next: { query: string; favoritesOnly: boolean; kind: ClipboardKind | null }) => {
-    filters.current = { ...next, searchKey: next.query.trim() ? rulesKey : '' };
-    pages.current.clear(); invalidPages.current.clear();
-    defaultPage.current = null;
-    ++defaultRevision.current;
-    deferred.current = null;
-    resetPending.current = true;
-    morePending.current = false;
-    if (ready.current) void fetchPage(false, false);
-  }, [fetchPage, rulesKey]);
   function refresh() {
     setWriteError(false);
     ++defaultRevision.current;
@@ -492,5 +482,5 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
   const refreshPending = panelActive && hiddenDirty.current;
   // Keep Retry available for an unacknowledged write even if a background search also failed.
   const searchError = writeError || queryError === 'load' ? null : queryError;
-  return { applyEdit, saveEdit, noteCopied, page: displayedPage, displayReady: !refreshPending && (Boolean(restoringDefault && (home || sameQueryCache)) || !searchChanged && loadedFilters.current.query === query && ((loadedFilters.current.favoritesOnly === favoritesOnly && loadedFilters.current.kind === kind) || Boolean(sameQueryCache))), retainedRecords, loading: (restoringDefault && (home || sameQueryCache) ? false : loading) || refreshPending, showActivity: restoringDefault ? false : showActivity, error: writeError || queryError !== null || captureError, searchError, update, resetFilters, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
+  return { applyEdit, saveEdit, noteCopied, page: displayedPage, displayReady: !refreshPending && (Boolean(restoringDefault && (home || sameQueryCache)) || !searchChanged && loadedFilters.current.query === query && ((loadedFilters.current.favoritesOnly === favoritesOnly && loadedFilters.current.kind === kind) || Boolean(sameQueryCache))), retainedRecords, loading: (restoringDefault && (home || sameQueryCache) ? false : loading) || refreshPending, showActivity: restoringDefault ? false : showActivity, error: writeError || queryError !== null || captureError, searchError, update, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
 }
