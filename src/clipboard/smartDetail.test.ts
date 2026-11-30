@@ -66,9 +66,19 @@ describe('smartDetail', () => {
   it('restricts openable QR links to safe web URLs only', () => {
     expect(isOpenableQrLink('https://example.test/path?q=1')).toBe(true);
     expect(isOpenableQrLink('www.example.test/docs')).toBe(true);
+    expect(isOpenableQrLink('github.com/aihaipeng/nami')).toBe(true);
     expect(isOpenableQrLink('http://localhost:8080')).toBe(true);
-    for (const unsafe of ['javascript:alert(1)', 'file:///etc/passwd', 'mailto:a@b.test', 'https://user@example.test', 'plain text']) {
-      expect(isOpenableQrLink(unsafe)).toBe(false);
+    for (const unsafe of [
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'mailto:a@b.test',
+      'ftp://ftp.example.com/pub',
+      'https://user@example.test',
+      'http://12345',
+      'README.md',
+      'plain text',
+    ]) {
+      expect(isOpenableQrLink(unsafe), unsafe).toBe(false);
     }
   });
 
@@ -114,6 +124,12 @@ describe('smartDetail', () => {
 
     expect(analyzeSmartDetail('https://example.test/docs')).toBeNull();
     expect(analyzeSmartDetail('https://user:pass@example.test/?q=1')).toBeNull();
+    expect(analyzeSmartDetail('ftp://ftp.example.com/pub?x=1')).toBeNull();
+    expect(analyzeSmartDetail('\u200Bgithub.com/aihaipeng/nami?utm_source=x&tab=code\n')).toMatchObject({
+      kind: 'url',
+      cleanUrl: 'https://github.com/aihaipeng/nami?tab=code',
+      removedTrackingCount: 1,
+    });
   });
 
   it('parses date-time strings into timestamps and formats localized relative times', () => {

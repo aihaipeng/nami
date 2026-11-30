@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { clearNotePreviewCache } from './ClipboardNotePreview';
-import { recognizeClipboardText } from './contentRecognition';
+import { classifyClipboardTextSubtype } from './textClassify';
 
 export type ClipboardTextSubtype = 'link' | 'email' | 'color';
 export type ClipboardFilterKind = 'text' | 'image' | 'files' | 'link' | 'email' | 'color';
@@ -28,10 +28,7 @@ export type ClipboardKind = ClipboardFilterKind;
 export function recordFilterKind(record: Pick<ClipboardRecord, 'kind' | 'textSubtype'>): ClipboardFilterKind {
   return record.kind === 'text' && record.textSubtype ? record.textSubtype : record.kind;
 }
-export function classifyRecordTextSubtype(text: string): ClipboardTextSubtype | undefined {
-  const matchKind = recognizeClipboardText(text).match.kind;
-  return matchKind === 'link' || matchKind === 'email' || matchKind === 'color' ? matchKind : undefined;
-}
+export const classifyRecordTextSubtype = classifyClipboardTextSubtype;
 const cacheKey = (kind: ClipboardKind | null, favorites: boolean) => `${kind ?? 'all'}:${favorites}`;
 const matchesCache = (record: ClipboardRecord, key: string) => {
   const filterKind = recordFilterKind(record);

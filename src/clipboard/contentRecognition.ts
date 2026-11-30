@@ -1,8 +1,15 @@
+import {
+  parseClipboardColorTrimmed,
+  parseClipboardEmailTrimmed,
+  parseClipboardLinkTrimmed,
+  trimClassifyNoiseBounds,
+} from './textClassify';
+
 export type RecognizedText =
   | { kind: 'plain' }
   | { kind: 'color'; cssColor: string; hasAlpha: boolean }
-  | { kind: 'link'; prefix: string; host: string; rest: string }
-  | { kind: 'email'; local: string; domain: string }
+  | { kind: 'link'; prefix: string; host: string; rest: string; canonicalHost: string; httpPreviewable: boolean }
+  | { kind: 'email'; prefix: string; local: string; domain: string }
   | { kind: 'code' };
 
 export interface TextRecognitionResult {
@@ -11,14 +18,6 @@ export interface TextRecognitionResult {
   trailing: string;
   match: RecognizedText;
 }
-
-const NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
-const PERCENT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)%$/;
-const ANGLE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/i;
-const HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
-const CONTROL_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
-const EMAIL_LOCAL_PART_RE = /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+$/;
-const EMAIL_DOMAIN_LABEL_RE = /^[A-Za-z0-9-]+$/;
 
 const CLI_PATTERNS = [
   /^#!/,
@@ -40,168 +39,6 @@ const CODE_START_RE = /^(?:import\s+(?:type\s+)?[\w*{]|export\s+(?:default\s+|co
 const SINGLE_LINE_CSS_RE = /^[.#@:[\w][^{\n]{0,80}\{\s*[a-z-]+\s*:\s*[^;\n]+;?\s*\}$/;
 const HTML_START_RE = /^(?:<!DOCTYPE\s+html\b|<!doctype\s+html\b|<\?xml\b|<[A-Za-z][A-Za-z0-9:-]*(?:\s+[^<>]*?)?>)/;
 
-function trimBounds(raw: string) {
-  let start = 0;
-  let end = raw.length;
-  while (start < end && /\s/.test(raw[start])) start += 1;
-  while (end > start && /\s/.test(raw[end - 1])) end -= 1;
-  return {
-    leading: raw.slice(0, start),
-    trimmed: raw.slice(start, end),
-    trailing: raw.slice(end),
-  };
-}
-
-function parseBoundedNumber(token: string, min: number, max: number): number | null {
-  if (!NUMBER_RE.test(token)) return null;
-  const value = Number(token);
-  return Number.isFinite(value) && value >= min && value <= max ? value : null;
-}
-
-function parseBoundedPercent(token: string, min = 0, max = 100): number | null {
-  if (!PERCENT_RE.test(token)) return null;
-  const value = Number(token.slice(0, -1));
-  return Number.isFinite(value) && value >= min && value <= max ? value : null;
-}
-
-function parseAlpha(token: string): { css: string; value: number } | null {
-  const percent = parseBoundedPercent(token);
-  if (percent !== null) return { css: `${percent}%`, value: percent / 100 };
-  const number = parseBoundedNumber(token, 0, 1);
-  if (number !== null) return { css: `${number}`, value: number };
-  return null;
-}
-
-function parseAngle(token: string): string | null {
-  const match = ANGLE_RE.exec(token);
-  if (!match) return null;
-  const value = Number(match[1]);
-  if (!Number.isFinite(value)) return null;
-  return `${value}${match[2] ? match[2].toLowerCase() : 'deg'}`;
-}
-
-function splitColorArgs(inner: string): { channels: string[]; alpha: string | null } | null {
-  if (inner.includes(',')) {
-    if (inner.includes('/')) return null;
-    const parts = inner.split(',').map((part) => part.trim());
-    if ((parts.length !== 3 && parts.length !== 4) || parts.some((part) => !part)) return null;
-    return { channels: parts.slice(0, 3), alpha: parts[3] ?? null };
-  }
-  const slashParts = inner.split('/');
-  if (slashParts.length > 2) return null;
-  const channels = slashParts[0].trim().split(/\s+/).filter(Boolean);
-  if (channels.length !== 3) return null;
-  const alpha = slashParts.length === 2 ? slashParts[1].trim() : null;
-  if (slashParts.length === 2 && (!alpha || /\s/.test(alpha))) return null;
-  return { channels, alpha };
-}
-
-function parseColor(value: string): Extract<RecognizedText, { kind: 'color' }> | null {
-  if (value.length < 4 || value.length > 96 || /[\r\n]/.test(value)) return null;
-  const hexMatch = HEX_RE.exec(value);
-  if (hexMatch) {
-    const hex = hexMatch[1];
-    // Avoid 4-digit numeric references such as #2026 or #8080 unless hex letters appear.
-    if (hex.length === 4 && /^[0-9]{4}$/.test(hex)) return null;
-    const lower = hex.toLowerCase();
-    const hasAlpha = lower.length === 4 ? lower[3] !== 'f' : lower.length === 8 ? lower.slice(6, 8) !== 'ff' : false;
-    return { kind: 'color', cssColor: `#${lower}`, hasAlpha };
-  }
-
-  const fnMatch = /^(rgba?|hsla?|oklch)\(\s*([^()]+)\s*\)$/i.exec(value);
-  if (!fnMatch) return null;
-  const fn = fnMatch[1].toLowerCase();
-  const parsedArgs = splitColorArgs(fnMatch[2]);
-  if (!parsedArgs) return null;
-  const { channels, alpha: alphaToken } = parsedArgs;
-  const alpha = alphaToken !== null ? parseAlpha(alphaToken) : null;
-  if (alphaToken !== null && !alpha) return null;
-  const hasAlpha = alpha !== null && alpha.value < 1;
-
-  if (fn === 'rgb' || fn === 'rgba') {
-    const nums = channels.map((token) => parseBoundedNumber(token, 0, 255));
-    if (nums.every((n) => n !== null)) {
-      const [r, g, b] = nums;
-      const cssColor = alpha ? `rgb(${r} ${g} ${b} / ${alpha.css})` : `rgb(${r} ${g} ${b})`;
-      return { kind: 'color', cssColor, hasAlpha };
-    }
-    const pcts = channels.map((token) => parseBoundedPercent(token));
-    if (pcts.every((n) => n !== null)) {
-      const [r, g, b] = pcts;
-      const cssColor = alpha ? `rgb(${r}% ${g}% ${b}% / ${alpha.css})` : `rgb(${r}% ${g}% ${b}%)`;
-      return { kind: 'color', cssColor, hasAlpha };
-    }
-    return null;
-  }
-
-  if (fn === 'hsl' || fn === 'hsla') {
-    const hue = parseAngle(channels[0]);
-    const sat = parseBoundedPercent(channels[1]);
-    const light = parseBoundedPercent(channels[2]);
-    if (!hue || sat === null || light === null) return null;
-    const cssColor = alpha ? `hsl(${hue} ${sat}% ${light}% / ${alpha.css})` : `hsl(${hue} ${sat}% ${light}%)`;
-    return { kind: 'color', cssColor, hasAlpha };
-  }
-
-  if (fn === 'oklch') {
-    if (fnMatch[2].includes(',')) return null;
-    const lPct = parseBoundedPercent(channels[0]);
-    const lNum = lPct === null ? parseBoundedNumber(channels[0], 0, 1) : null;
-    const lCss = lPct !== null ? `${lPct}%` : lNum !== null ? `${lNum}` : null;
-    const cPct = parseBoundedPercent(channels[1]);
-    const cNum = cPct === null ? parseBoundedNumber(channels[1], 0, 1) : null;
-    const cCss = cPct !== null ? `${cPct}%` : cNum !== null ? `${cNum}` : null;
-    const hue = parseAngle(channels[2]);
-    if (!lCss || !cCss || !hue) return null;
-    const cssColor = alpha ? `oklch(${lCss} ${cCss} ${hue} / ${alpha.css})` : `oklch(${lCss} ${cCss} ${hue})`;
-    return { kind: 'color', cssColor, hasAlpha };
-  }
-
-  return null;
-}
-
-function parseLinkOrEmail(value: string): Extract<RecognizedText, { kind: 'link' | 'email' }> | null {
-  if (!value || value.length > 4096 || CONTROL_RE.test(value) || /\s/.test(value) || value.includes('\\')) return null;
-
-  const lower = value.toLowerCase();
-  const hasScheme = lower.startsWith('http://') || lower.startsWith('https://');
-  const hasWww = !hasScheme && lower.startsWith('www.');
-  if (hasScheme || hasWww) {
-    const schemeEnd = hasScheme ? value.indexOf('://') + 3 : 0;
-    if (hasScheme && value[schemeEnd] === '/') return null;
-    const candidate = hasWww ? `https://${value}` : value;
-    try {
-      const url = new URL(candidate);
-      if (!url.hostname || url.username || url.password) return null;
-      if (hasWww && !url.hostname.slice(4).includes('.')) return null;
-      const prefix = value.slice(0, schemeEnd);
-      const afterScheme = value.slice(schemeEnd);
-      let authorityEnd = afterScheme.length;
-      for (let i = 0; i < afterScheme.length; i += 1) {
-        const ch = afterScheme[i];
-        if (ch === '/' || ch === '?' || ch === '#') {
-          authorityEnd = i;
-          break;
-        }
-      }
-      const host = afterScheme.slice(0, authorityEnd);
-      if (!host) return null;
-      return { kind: 'link', prefix, host, rest: afterScheme.slice(authorityEnd) };
-    } catch {
-      return null;
-    }
-  }
-
-  const at = value.indexOf('@');
-  if (at <= 0 || value.indexOf('@', at + 1) !== -1) return null;
-  const local = value.slice(0, at);
-  const domain = value.slice(at + 1);
-  if (local.length > 64 || domain.length > 253 || !domain.includes('.')) return null;
-  if (!local.split('.').every((part) => part.length > 0 && EMAIL_LOCAL_PART_RE.test(part))) return null;
-  if (!domain.split('.').every((label) => label.length > 0 && label.length <= 63 && !label.startsWith('-') && !label.endsWith('-') && EMAIL_DOMAIN_LABEL_RE.test(label))) return null;
-  return { kind: 'email', local, domain };
-}
-
 function isJsonText(value: string, sample: string): boolean {
   const first = sample[0];
   if (first !== '{' && first !== '[') return false;
@@ -222,7 +59,7 @@ function isJsonText(value: string, sample: string): boolean {
   return /^\{\s*"[^"\r\n]+"\s*:/.test(sample) || /^\[\s*\{\s*"[^"\r\n]+"\s*:/.test(sample);
 }
 
-function isCodeText(value: string): boolean {
+export function isCodeText(value: string): boolean {
   if (value.length < 3) return false;
   const sample = value.length > 2048 ? value.slice(0, 2048) : value;
   if (isJsonText(value, sample)) return true;
@@ -247,12 +84,40 @@ function isCodeText(value: string): boolean {
 }
 
 export function recognizeClipboardText(raw: string): TextRecognitionResult {
-  const { leading, trimmed, trailing } = trimBounds(raw);
+  const { leading, trimmed, trailing } = trimClassifyNoiseBounds(raw);
   if (!trimmed) return { leading, trimmed, trailing, match: { kind: 'plain' } };
-  const color = parseColor(trimmed);
+  const link = parseClipboardLinkTrimmed(trimmed);
+  if (link) {
+    return {
+      leading,
+      trimmed,
+      trailing,
+      match: {
+        kind: 'link',
+        prefix: link.prefix,
+        host: link.host,
+        rest: link.rest,
+        canonicalHost: link.canonicalHost,
+        httpPreviewable: link.httpPreviewable,
+      },
+    };
+  }
+  const email = parseClipboardEmailTrimmed(trimmed);
+  if (email) {
+    return {
+      leading,
+      trimmed,
+      trailing,
+      match: {
+        kind: 'email',
+        prefix: email.prefix,
+        local: email.local,
+        domain: email.domain,
+      },
+    };
+  }
+  const color = parseClipboardColorTrimmed(trimmed);
   if (color) return { leading, trimmed, trailing, match: color };
-  const target = parseLinkOrEmail(trimmed);
-  if (target) return { leading, trimmed, trailing, match: target };
   if (isCodeText(trimmed)) return { leading, trimmed, trailing, match: { kind: 'code' } };
   return { leading, trimmed, trailing, match: { kind: 'plain' } };
 }
