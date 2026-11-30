@@ -60,6 +60,20 @@ pub struct DecodedEnlargedImage {
     pub has_transparency: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkPreviewImageKind {
+    Favicon,
+    Cover,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NormalizedPreviewImage {
+    pub bytes: Vec<u8>,
+    pub source_max_dim: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CopyHudRect {
     pub x: f64,
