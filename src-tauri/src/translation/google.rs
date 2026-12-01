@@ -1,7 +1,33 @@
-use super::{Language, SegmentResult};
+use super::text::{ChunkBudget, ProtectionMode};
+use super::{
+    network_error, response_bytes, run_target_pipeline, translate_targets, BatchError, EngineId,
+    EngineProfile, Language, SegmentResult, TranslationResult, TRANSLATION_BUDGET,
+};
 use crate::model::LanguageDetection;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{json, Value};
+use tokio::time::Instant;
+
+pub(super) const PROFILE: EngineProfile = EngineProfile {
+    protection: ProtectionMode::Html,
+    timeout_budget: TRANSLATION_BUDGET,
+    cloud_fallback: Some(EngineId::Edge),
+    uses_http_client: true,
+};
+
+// Measured hard protocol bound on translate-pa.googleapis.com/v1/translateHtml:
+// HTTP request body must stay strictly below 40,000 UTF-8 bytes (40,000+ returns HTTP 429).
+// Keep 8 KB safety headroom below 40,000 B while supporting up to 256 segments per batch.
+pub(super) const CHUNK_BUDGET: ChunkBudget = ChunkBudget {
+    max_units_per_batch: 256,
+    max_utf16_per_segment: 12_000,
+    max_utf16_per_batch: 32_000,
+    max_utf8_bytes_per_segment: Some(12_000),
+    max_utf8_bytes_per_batch: Some(32_000),
+    max_cjk_per_segment: None,
+};
+
+const ENVELOPE_OVERHEAD_BYTES: usize = 64;
 
 // Google Translate frontend catalog, checked 2026-11-17; zh-TW is also accepted as an explicit source.
 #[rustfmt::skip]
@@ -346,6 +372,48 @@ pub(super) fn parse(data: &[u8], count: usize, source: &str) -> Result<Vec<Segme
         .collect()
 }
 
+async fn fetch_batch(
+    client: &Client,
+    active: &[&str],
+    source: &str,
+    target: &str,
+) -> Result<Vec<SegmentResult>, BatchError> {
+    let response = request(client, active, source, target)
+        .send()
+        .await
+        .map_err(network_error)?;
+    let data = response_bytes(response).await?;
+    parse(&data, active.len(), source).map_err(BatchError::permanent)
+}
+
+pub(super) async fn translate(
+    client: &Client,
+    input: &str,
+    source: &str,
+    targets: &[String],
+    deadline: Instant,
+) -> TranslationResult {
+    translate_targets(source, targets.len(), |index| {
+        let ctx = (client, source, targets[index].as_str());
+        async move {
+            run_target_pipeline(
+                input,
+                source,
+                PROFILE.protection,
+                CHUNK_BUDGET,
+                ENVELOPE_OVERHEAD_BYTES,
+                deadline,
+                &ctx,
+                |&(client, source, target), active| {
+                    Box::pin(fetch_batch(client, active, source, target))
+                },
+            )
+            .await
+        }
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,6 +552,39 @@ mod tests {
             (br#"[["one"],[""]]"#.as_slice(), 1),
         ] {
             assert!(parse(data, count, "auto").is_err(), "{data:?}");
+        }
+    }
+
+    #[test]
+    fn byte_aware_chunking_keeps_cjk_and_dense_html_batches_below_40kb() {
+        let cjk_long = "今天天气非常适合去公园散步，".repeat(1_000);
+        let units = super::super::text::units_for_budget(
+            &cjk_long,
+            false,
+            PROFILE.protection,
+            CHUNK_BUDGET,
+        );
+        assert_eq!(
+            units.iter().map(|u| u.original).collect::<String>(),
+            cjk_long
+        );
+        let prepared: Vec<&str> = units
+            .iter()
+            .map(|u| if u.translate { u.prepared.as_str() } else { "" })
+            .collect();
+        let batches =
+            super::super::text::plan_batches(&prepared, CHUNK_BUDGET, ENVELOPE_OVERHEAD_BYTES);
+        assert!(batches.len() >= 2);
+        for batch in batches {
+            let active: Vec<&str> = batch.iter().map(|&i| prepared[i]).collect();
+            let req = request(&Client::new(), &active, "auto", "en")
+                .build()
+                .unwrap();
+            let body_len = req.body().unwrap().as_bytes().unwrap().len();
+            assert!(
+                body_len < 40_000,
+                "Google request body {body_len} bytes >= 40,000 B ceiling"
+            );
         }
     }
 }
