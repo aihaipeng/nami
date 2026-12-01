@@ -12,6 +12,13 @@ import {
   useFaviconStatus,
 } from './linkPreview';
 import { extractTruncatedLinkDisplay, type TruncatedLinkDisplay } from './textClassify';
+import {
+  formatListTitle,
+  splitLargeDetailChunks,
+  splitMiddleTruncate,
+  stripUnsafeTitleScalars,
+  truncatePreviewByParagraphBytes,
+} from './previewText';
 import type { ClipboardTextSubtype } from './useClipboard';
 
 export interface ListTextDisplay {
@@ -59,19 +66,44 @@ export function resolveListTextDisplay(
   return { recognized, match, linkParts };
 }
 
+export function renderMiddleTruncatedTitle(text: string): ReactNode {
+  const parts = splitMiddleTruncate(text);
+  if (!parts) return text;
+  return (
+    <span className="clipboard-row-middle-truncate">
+      <span className="clipboard-row-truncate-start">{parts[0]}</span>
+      <span className="clipboard-row-truncate-end">{parts[1]}</span>
+    </span>
+  );
+}
+
 function renderListTextContent(text: string, display: ListTextDisplay): ReactNode {
-  const { recognized: { leading, trimmed, trailing }, match, linkParts } = display;
-  if (match.kind === 'color') {
-    return <>{collapseSingleLine(leading)}{trimmed}{collapseSingleLine(trailing)}</>;
-  }
+  const { recognized: { leading, trailing }, match, linkParts } = display;
   if (linkParts) {
+    const cleanLeading = collapseSingleLine(linkParts.leading);
+    const cleanTrailing = collapseSingleLine(linkParts.trailing);
+    const restParts = linkParts.rest ? splitMiddleTruncate(linkParts.rest) : null;
+    if (restParts) {
+      return (
+        <span className="clipboard-row-middle-truncate">
+          {cleanLeading && <span className="clipboard-row-truncate-fixed">{cleanLeading}</span>}
+          {linkParts.prefix && <span className="clipboard-link-muted clipboard-row-truncate-fixed">{linkParts.prefix}</span>}
+          <span className="clipboard-link-host clipboard-row-truncate-host">{linkParts.host}</span>
+          <span className="clipboard-link-rest clipboard-row-truncate-rest">
+            <span className="clipboard-row-truncate-start">{restParts[0]}</span>
+            <span className="clipboard-row-truncate-end">{restParts[1]}</span>
+          </span>
+          {cleanTrailing && <span className="clipboard-row-truncate-fixed">{cleanTrailing}</span>}
+        </span>
+      );
+    }
     return (
       <>
-        {collapseSingleLine(linkParts.leading)}
+        {cleanLeading}
         {linkParts.prefix && <span className="clipboard-link-muted">{linkParts.prefix}</span>}
         <span className="clipboard-link-host">{linkParts.host}</span>
         {linkParts.rest && <span className="clipboard-link-rest">{linkParts.rest}</span>}
-        {collapseSingleLine(linkParts.trailing)}
+        {cleanTrailing}
       </>
     );
   }
@@ -87,11 +119,11 @@ function renderListTextContent(text: string, display: ListTextDisplay): ReactNod
       </>
     );
   }
-  return collapseSingleLine(text);
+  return renderMiddleTruncatedTitle(formatListTitle(text));
 }
 
-export function collapseSingleLine(text: string): string {
-  return text.replace(/[\r\n]+/g, ' ');
+function collapseSingleLine(text: string): string {
+  return stripUnsafeTitleScalars(text).replace(/[\r\n]+/g, ' ');
 }
 
 let sharedIconObserver: IntersectionObserver | null = null;
@@ -398,6 +430,13 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
     () => (layout === 'list' ? null : recognizeClipboardText(text)),
     [layout, text],
   );
+  const detailPreview = useMemo(() => {
+    if (layout === 'list' || !detailRecognized) return null;
+    const { kind } = detailRecognized.match;
+    if (kind === 'color' || kind === 'link' || kind === 'email') return null;
+    const { text: capped } = truncatePreviewByParagraphBytes(text);
+    return { text: capped, chunks: splitLargeDetailChunks(capped) };
+  }, [layout, detailRecognized, text]);
   const Tag = as;
 
   if (listDisplay) {
@@ -467,9 +506,25 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
     );
   }
 
+  if (detailPreview?.chunks) {
+    return (
+      <Tag className={className} data-content-kind={kind} data-tauri-drag-region={dragRegion}>
+        {detailPreview.chunks.map((chunk, index) => (
+          <div
+            key={index}
+            className="clipboard-detail-chunk"
+            style={{ '--chunk-lines': chunk.lines } as CSSProperties}
+          >
+            {chunk.text}
+          </div>
+        ))}
+      </Tag>
+    );
+  }
+
   return (
     <Tag className={className} data-content-kind={kind} data-tauri-drag-region={dragRegion}>
-      {text}
+      {detailPreview ? detailPreview.text : text}
     </Tag>
   );
 });

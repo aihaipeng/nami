@@ -59,6 +59,38 @@ function isJsonText(value: string, sample: string): boolean {
   return /^\{\s*"[^"\r\n]+"\s*:/.test(sample) || /^\[\s*\{\s*"[^"\r\n]+"\s*:/.test(sample);
 }
 
+const COMMENT_LINE_RE = /^(?:\/\/|\/\*|\*\/|\*\s|#!)/;
+const CODE_KEYWORD_START_RE = /^(?:if|else|for|while|switch|case|return|try|catch|finally|throw|break|continue|class|struct|enum|trait|impl|match|loop|async|await|const|let|var|function|export|import|pub|fn|def|func|package|using|namespace|type|interface)\b/;
+const PROSE_PUNCT_RE = /[。，、；！？（）【】《》—]/;
+const QUOTE_RE = /["'`]/;
+
+function isCodeLikeLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (COMMENT_LINE_RE.test(trimmed)) return true;
+  if (PROSE_PUNCT_RE.test(trimmed) && !QUOTE_RE.test(trimmed)) return false;
+  if (CODE_KEYWORD_START_RE.test(trimmed)) return true;
+  if (/[{};]$/.test(trimmed)) return true;
+  if (/\)$/.test(trimmed) && /[A-Za-z0-9_$\]]\([^)]*\)$/.test(trimmed)) return true;
+  if (/(?:=>|->|===|!==|\&\&|\|\|)/.test(trimmed)) return true;
+  if (/^[A-Za-z_$.[\]0-9]+\s*(?::=|=)\s*\S/.test(trimmed)) return true;
+  if (/^(?:  +|\t)\S/.test(line) && (/[{}();=]/.test(trimmed) || /\b[A-Za-z_$]\w*\([^)\n]*\)/.test(trimmed))) return true;
+  return false;
+}
+
+function isProseLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || /^(?:\/\/|\/\*|\*|#)/.test(trimmed)) return false;
+  if (PROSE_PUNCT_RE.test(trimmed) && !QUOTE_RE.test(trimmed)) return true;
+  if (/[\u4e00-\u9fff]{4,}/.test(trimmed) && !QUOTE_RE.test(trimmed) && !/[{};=]/.test(trimmed)) return true;
+  // Multi-word natural-language sentence or heading without structural code tokens.
+  if (/[A-Za-z\u4e00-\u9fff]/.test(trimmed) && !/[{};=<>]|=>|->|::/.test(trimmed)) {
+    const words = trimmed.split(/\s+/).filter(Boolean);
+    if (words.length >= 4) return true;
+  }
+  return false;
+}
+
 export function isCodeText(value: string): boolean {
   if (value.length < 3) return false;
   const sample = value.length > 2048 ? value.slice(0, 2048) : value;
@@ -71,6 +103,17 @@ export function isCodeText(value: string): boolean {
 
   const lines = sample.split('\n').filter((line) => line.trim().length > 0);
   if (lines.length < 2) return false;
+
+  // Reject prose / Markdown / technical documents that merely embed an inline symbol or code snippet.
+  let codeLikeLines = 0;
+  let proseLines = 0;
+  for (const line of lines) {
+    if (isCodeLikeLine(line)) codeLikeLines += 1;
+    if (isProseLine(line)) proseLines += 1;
+  }
+  if (codeLikeLines * 2 < lines.length || proseLines * 4 >= lines.length) {
+    return false;
+  }
 
   let signals = 0;
   const indented = lines.filter((line) => /^(?:  +|\t)\S/.test(line)).length;

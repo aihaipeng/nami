@@ -5,7 +5,6 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount, windowState } from './harness';
 import { ClipboardDetail, type ClipboardDetailData } from '../../src/clipboard/ClipboardDetail';
-import { sanitizeRichHtmlFragment } from '../../src/clipboard/ClipboardRichText';
 import { useRecordPointer } from '../../src/shared/recordFocus';
 import { computeVectorRasterSize, decodeUtf8Base64, prepareSmartImageForEnlarge, sizeSvgMarkup } from '../../src/clipboard/imageDataExport';
 import { formatLocalTimestamp } from '../../src/clipboard/smartDetail';
@@ -579,7 +578,7 @@ it('toggles details closed with the default preview key when focus is inside the
   expect(document.activeElement).toBe(row('first').querySelector('.history-row-select'));
 });
 
-it('renders sanitized rich text, blocks script/external media/link navigation, and switches formats without copy buttons', async () => {
+it('always previews text records as plain text even when rich formatting exists, without copy buttons or format toggles', async () => {
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'clipboard_record_detail') {
@@ -588,12 +587,12 @@ it('renders sanitized rich text, blocks script/external media/link navigation, a
       if (recordId === record.id) {
         return {
           ...record,
+          text: 'Hello Rich <script>window.__xss=1</script> 中文正常显示',
+          hasRichText: true,
           width: null,
           height: null,
           size: null,
-          characterCount: record.text.length,
-          richTextFormat: 'html',
-          richTextHtml: '<p>Hello <strong>Rich</strong></p><script>window.__xss=1</script><img src="https://evil.example/a.png"><a href="https://example.com">Docs</a><a href="javascript:alert(1)">Bad</a>',
+          characterCount: 49,
           files: [],
         };
       }
@@ -602,15 +601,9 @@ it('renders sanitized rich text, blocks script/external media/link navigation, a
   });
 
   direct();
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')).toBeTruthy());
-  const rich = pane().querySelector<HTMLElement>('.clipboard-detail-rich')!;
-  expect(rich.querySelector('strong')?.textContent).toBe('Rich');
-  expect(rich.querySelector('script')).toBeNull();
-  expect(rich.querySelector('img')).toBeNull();
-  const links = [...rich.querySelectorAll('a')];
-  expect(links[0].getAttribute('href')).toBe('https://example.com');
-  expect(links[1].getAttribute('href')).toBeNull();
-  expect(fireEvent.click(links[0])).toBe(false);
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Hello Rich <script>window.__xss=1</script> 中文正常显示'));
+  expect(pane().querySelector('.clipboard-detail-rich')).toBeNull();
+  expect(pane().querySelector('script')).toBeNull();
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
   expect(within(pane()).queryByRole('group', { name: 'Preview Format' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Plain' })).toBeNull();
@@ -620,15 +613,14 @@ it('renders sanitized rich text, blocks script/external media/link navigation, a
 });
 
 it('displays unified Text type label in the detail metadata footer for both plain and rich text', async () => {
-  let format: 'html' | 'rtf' | 'html+rtf' | undefined = 'html';
+  let hasRichText = true;
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'clipboard_record_detail') {
       const record = first();
       return {
         ...record,
-        richTextFormat: format,
-        richTextHtml: format ? '<p>Styled</p>' : undefined,
+        hasRichText,
         files: [],
       };
     }
@@ -639,16 +631,8 @@ it('displays unified Text type label in the detail metadata footer for both plai
   const typeValue = () => pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
   await waitFor(() => expect(typeValue()).toBe('Text'));
 
-  format = 'rtf';
+  hasRichText = false;
   await emit('clipboard_changed', 2);
-  await waitFor(() => expect(typeValue()).toBe('Text'));
-
-  format = 'html+rtf';
-  await emit('clipboard_changed', 3);
-  await waitFor(() => expect(typeValue()).toBe('Text'));
-
-  format = undefined;
-  await emit('clipboard_changed', 4);
   await waitFor(() => {
     const metadataText = pane().querySelector('.clipboard-detail-metadata')?.textContent;
     expect(metadataText).toContain('Type');
@@ -1150,12 +1134,11 @@ it('renders inline SVG/data-URI preview toggle in the top-left toolbar with type
   expectNoCopyButtons();
 });
 
-it('prioritizes smart structured views over rich HTML without rendering a Rich/Plain toggle', async () => {
+it('renders smart structured views and plain text consistently without any Rich/Plain toggle', async () => {
   const baseInvoke = bridge.invoke.getMockImplementation()!;
-  let payload: { text: string; richTextFormat?: 'html'; richTextHtml?: string } = {
+  let payload: { text: string; hasRichText?: boolean } = {
     text: '{"a":1}',
-    richTextFormat: 'html',
-    richTextHtml: '<pre><code>{"a":1}</code></pre>',
+    hasRichText: true,
   };
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'clipboard_record_detail') {
@@ -1164,8 +1147,7 @@ it('prioritizes smart structured views over rich HTML without rendering a Rich/P
         return {
           ...records[2],
           text: 'Rich paragraph',
-          richTextFormat: 'html',
-          richTextHtml: '<p><strong>Rich paragraph</strong></p>',
+          hasRichText: true,
           files: [],
         };
       }
@@ -1186,11 +1168,10 @@ it('prioritizes smart structured views over rich HTML without rendering a Rich/P
   expect(within(pane()).getByRole('button', { name: 'Paste' })).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
 
-  // Rich Text + inline SVG prioritizes SVG Preview/Source without a Rich button and shows Size metadata immediately.
+  // Inline SVG renders SVG Preview/Source and shows Size metadata immediately.
   payload = {
     text: '<svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg>',
-    richTextFormat: 'html',
-    richTextHtml: '<pre>&lt;svg viewBox="0 0 24 24"&gt;&lt;/svg&gt;</pre>',
+    hasRichText: true,
   };
   await emit('clipboard_changed', 2);
   const svgGroup = await within(pane()).findByRole('group', { name: 'SVG' });
@@ -1206,11 +1187,10 @@ it('prioritizes smart structured views over rich HTML without rendering a Rich/P
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(payload.text);
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('24 × 24 ·');
 
-  // Rich Text + smart card (timestamp) prioritizes plain text + smart card instead of hiding the card under rich HTML.
+  // Smart card (timestamp) renders plain text + smart card cleanly.
   payload = {
     text: '1700000000',
-    richTextFormat: 'html',
-    richTextHtml: '<span style="color:#000;background-color:#fff">1700000000</span>',
+    hasRichText: true,
   };
   await emit('clipboard_changed', 3);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('1700000000'));
@@ -1218,7 +1198,7 @@ it('prioritizes smart structured views over rich HTML without rendering a Rich/P
   expect(pane().querySelector('.clipboard-smart-card')).not.toBeNull();
   expect(pane().querySelector('.clipboard-detail-mode')).toBeNull();
 
-  // Ordinary Rich Text record renders rich HTML directly without any top-left mode toggle.
+  // Ordinary record with stored rich formatting still renders plain text directly without any top-left mode toggle.
   rendered.rerender(
     <ClipboardDetail
       snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'second' } }}
@@ -1228,7 +1208,8 @@ it('prioritizes smart structured views over rich HTML without rendering a Rich/P
       activity={vi.fn()}
     />,
   );
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich strong')?.textContent).toBe('Rich paragraph'));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Rich paragraph'));
+  expect(pane().querySelector('.clipboard-detail-rich')).toBeNull();
   expect(pane().querySelector('.clipboard-detail-mode')).toBeNull();
 });
 
@@ -1430,8 +1411,6 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
     ...records[1],
     kind: 'text',
     text: '{"hello":"world"}',
-    richTextFormat: 'html',
-    richTextHtml: '<p><strong>Hello</strong></p>',
   };
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
@@ -1477,8 +1456,6 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
     ...records[1],
     kind: 'image',
     text: '',
-    richTextFormat: undefined,
-    richTextHtml: undefined,
     files: [{ path: '/tmp/wallpaper.jpg', name: 'wallpaper.jpg', exists: true, isDir: false, isImage: true, iconDataUrl: null }],
     imageIndexStatus: 'unindexed',
   };
@@ -2207,20 +2184,8 @@ it('ignores the first trusted stationary mouseMove after window blur so dismissi
   }
 });
 
-it('reports SVG viewBox dimensions accurately, strips inline rich text colors, refreshes silently on background updates, and scopes detail delete confirmation', async () => {
-  // 1) Rich text sanitization strips all inline color and background-color styles while preserving structural formatting.
-  const strippedHtml = sanitizeRichHtmlFragment(
-    '<p style="color:#000;background-color:#ffffff;font-weight:bold">Bold body</p>'
-    + '<span style="background-color:#fef08a;color:#000;font-style:italic">Highlighted</span>'
-    + '<p style="color:#ffffff;background-color:#1e1e1e;text-align:center">Centered</p>',
-  );
-  expect(strippedHtml).not.toContain('color:');
-  expect(strippedHtml).not.toContain('background-color');
-  expect(strippedHtml).toContain('font-weight:bold');
-  expect(strippedHtml).toContain('font-style:italic');
-  expect(strippedHtml).toContain('text-align:center');
-
-  // 2) Inline SVG reports viewBox intrinsic 24 × 24 instead of WebKit fallback 150 × 150.
+it('reports SVG viewBox dimensions accurately, refreshes silently on background updates, and scopes detail delete confirmation', async () => {
+  // 1) Inline SVG reports viewBox intrinsic 24 × 24 instead of WebKit fallback 150 × 150.
   records = [{ ...first(), kind: 'text', text: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>', isPinned: true }];
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
@@ -2261,22 +2226,8 @@ it('reports SVG viewBox dimensions accurately, strips inline rich text colors, r
   expect(calls('records_editor_set').at(-1)?.[1]).toEqual({ dirty: false, open: false });
 });
 
-it('strips all inline foreground and background colors while keeping structural tags, formats byte sizes cleanly, guards loading detail actions, and traps Tab in scoped delete confirm', async () => {
-  // 1) Inline color and background-color styles (solid, alpha, named, editor canvas) are stripped across all elements.
-  const sanitized = sanitizeRichHtmlFragment(
-    '<span style="background-color:#ffff00">Highlight</span>'
-    + '<span style="color:rgba(0,0,0,0.1);text-decoration:underline">Faint</span>'
-    + '<div style="background-color:#ffffff;color:#000000"><span style="background-color:#1e1e1e">Badge</span></div>'
-    + '<div style="background-color:#1e1e1e"><mark style="color:#ffffff">Marked</mark></div>'
-    + '<span style="color:#2563eb">Link</span><span style="color:#dc2626">Danger</span>',
-  );
-  expect(sanitized).not.toContain('color:');
-  expect(sanitized).not.toContain('background-color');
-  expect(sanitized).toContain('<span style="text-decoration:underline">Faint</span>');
-  expect(sanitized).toContain('<mark>Marked</mark>');
-  expect(sanitized).toContain('<span>Badge</span>');
-
-  // 2) Sub-1KB file size renders in bytes (B) rather than 0.x KB.
+it('formats byte sizes cleanly, guards loading detail actions, and traps Tab in scoped delete confirm', async () => {
+  // 1) Sub-1KB file size renders in bytes (B) rather than 0.x KB.
   records = [{ ...first(), kind: 'files', text: JSON.stringify(['/tmp/tiny.txt']), size: 512, files: [{ path: '/tmp/tiny.txt', name: 'tiny.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }], isPinned: true }];
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
@@ -2361,73 +2312,6 @@ it('serves revisited detail records immediately from session LRU cache without b
   expect(pane().getAttribute('aria-busy')).toBe('false');
   await act(async () => { resolveRevalidate?.(structuredClone(records[0])); });
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('First detail content');
-});
-
-it('strips inline foreground and background colors consistently across dark and light appearances', async () => {
-  bridge.snapshot.appearance = 'dark';
-  records = [{ ...first(), kind: 'text', text: 'Dark check', isPinned: true }];
-  const baseInvoke = bridge.invoke.getMockImplementation()!;
-  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-    if (name === 'clipboard_record_detail') {
-      const record = first();
-      return {
-        ...record,
-        width: null,
-        height: null,
-        size: null,
-        characterCount: record.text.length,
-        richTextFormat: 'html',
-        richTextHtml: '<p style="color:#000000;background-color:#ffffff">Dark check</p><p style="color:#ffffff;background-color:#000000;font-weight:bold">Light check</p>',
-        files: [],
-      };
-    }
-    return baseInvoke(name, args);
-  });
-  await mount('translation');
-  await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).toContain('font-weight:bold'));
-  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('color:');
-  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('background-color');
-  await emit('appearance_changed', 'light');
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).toContain('font-weight:bold'));
-  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('color:');
-  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('background-color');
-});
-
-it('wraps orphan rich-text list items into ul without double-wrapping valid lists', async () => {
-  expect(sanitizeRichHtmlFragment('<li>Alpha</li>\n<li>Beta</li>'))
-    .toBe('<ul><li>Alpha</li>\n<li>Beta</li></ul>');
-  expect(sanitizeRichHtmlFragment('<section><li>Alpha</li></section><section><li>Beta</li></section><p>After</p><li>Gamma</li>'))
-    .toBe('<ul><li>Alpha</li><li>Beta</li></ul><p>After</p><ul><li>Gamma</li></ul>');
-  expect(sanitizeRichHtmlFragment('<div><li>Nested</li></div><blockquote><li>Quoted</li></blockquote>'))
-    .toBe('<div><ul><li>Nested</li></ul></div><blockquote><ul><li>Quoted</li></ul></blockquote>');
-  expect(sanitizeRichHtmlFragment('<ul><li>Parent<ul><li>Child</li></ul></li></ul><ol><li>One</li><li>Two</li></ol><ul><div><li>Kept</li></div></ul>'))
-    .toBe('<ul><li>Parent<ul><li>Child</li></ul></li></ul><ol><li>One</li><li>Two</li></ol><ul><div><li>Kept</li></div></ul>');
-
-  records = [{ ...first(), kind: 'text', text: 'Alpha\nBeta', isPinned: true }];
-  const baseInvoke = bridge.invoke.getMockImplementation()!;
-  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-    if (name === 'clipboard_record_detail') {
-      const record = first();
-      return {
-        ...record,
-        width: null,
-        height: null,
-        size: null,
-        characterCount: record.text.length,
-        richTextFormat: 'html',
-        richTextHtml: '<li><code>database/clipboard.rs</code>: first</li><li><code>main.rs</code>: second</li>',
-        files: [],
-      };
-    }
-    return baseInvoke(name, args);
-  });
-  await mount('translation');
-  await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
-  await waitFor(() => expect(pane().querySelectorAll('.clipboard-detail-rich > ul > li')).toHaveLength(2));
-  expect(pane().querySelectorAll('.clipboard-detail-rich > li')).toHaveLength(0);
 });
 
 it('refreshes a scrolled left clipboard list immediately when pinning or unpinning from the detail pane while still deferring background captures', async () => {
@@ -2519,14 +2403,13 @@ it('suppresses detail toolbar and smart-card hover tooltips during window drag, 
   }
 });
 
-it('speaks natural text and rich-text detail records, stops on context changes, and caches resolved languages', async () => {
+it('speaks natural text detail records, stops on context changes, and caches resolved languages', async () => {
   records[1] = {
     ...first(),
     id: 'first',
     kind: 'text',
     text: 'Hello Nami detail speech.',
-    richTextFormat: 'html',
-    richTextHtml: '<p><strong>Hello Nami</strong> detail speech.</p>',
+    hasRichText: true,
     characterCount: 25,
   };
   records[2] = {
@@ -2539,7 +2422,7 @@ it('speaks natural text and rich-text detail records, stops on context changes, 
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')).toBeTruthy());
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Hello Nami detail speech.'));
   const speakBtn = await within(pane()).findByRole('button', { name: 'Speak text' });
   expect(within(row('first')).queryByRole('button', { name: 'Speak text' })).toBeNull();
   const actionIds = [...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((el) => (el as HTMLElement).dataset.action);
@@ -2584,7 +2467,7 @@ it('speaks natural text and rich-text detail records, stops on context changes, 
   // Returning to the first record hits the language cache without extra speech_resolve_language calls.
   const resolvesBeforeRevisit = calls('speech_resolve_language').length;
   fireEvent.mouseMove(row('first'), { clientX: 40, clientY: 40 });
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')).toBeTruthy());
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Hello Nami detail speech.'));
   expect(within(pane()).getByRole('button', { name: 'Speak text' })).toBeTruthy();
   expect(calls('speech_resolve_language')).toHaveLength(resolvesBeforeRevisit);
 
@@ -2976,8 +2859,8 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   await waitFor(() => expect(typeValue(pane())).toBe('Color'));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
 
-  // Rich text uses unified Text type label (does not distinguish Plain Text vs Rich Text) and keeps Characters.
-  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: undefined, text: 'Formatted note', richTextFormat: 'html', richTextHtml: '<p><strong>Formatted note</strong></p>', characterCount: 14, date: sampleDate };
+  // Text records with stored rich formatting use unified Text type label and keep Characters.
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: undefined, text: 'Formatted note', hasRichText: true, characterCount: 14, date: sampleDate };
   await emit('clipboard_changed', 4);
   await waitFor(() => expect(typeValue(pane())).toBe('Text'));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('14');
@@ -3000,7 +2883,7 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   await waitFor(() => expect(typeValue(pane())).toBe('Files'));
 
   // Editing plain text from Link to ordinary text updates Type immediately to Text.
-  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test/edit', richTextFormat: undefined, richTextHtml: undefined, characterCount: 25, date: sampleDate };
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test/edit', characterCount: 25, date: sampleDate };
   await emit('clipboard_changed', 8);
   await waitFor(() => expect(typeValue(pane())).toBe('Link'));
   fireEvent.click(within(pane()).getByRole('button', { name: 'Note' }));
@@ -3029,7 +2912,7 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   await emit('clipboard_changed', 10);
   await waitFor(() => expect(typeValue(zhPane)).toBe('色值'));
 
-  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: undefined, text: '普通文本', richTextFormat: 'html', richTextHtml: '<p>普通文本</p>', characterCount: 4, date: sampleDate };
+  records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: undefined, text: '普通文本', hasRichText: true, characterCount: 4, date: sampleDate };
   await emit('clipboard_changed', 11);
   await waitFor(() => expect(typeValue(zhPane)).toBe('文本'));
 
@@ -3103,7 +2986,7 @@ it('loads detail link preview image and places webpage title inside the URL card
   expect(calls('clipboard_link_preview_get')).toHaveLength(1);
 });
 
-it('ignores legacy rich HTML on pure link records and renders standalone Title card when the URL has no query params', async () => {
+it('renders pure link, email, and color records cleanly with standalone Title card when the URL has no query params', async () => {
   const sampleDate = '2026-11-24T00:05:00Z';
   records[1] = {
     ...first(),
@@ -3111,8 +2994,7 @@ it('ignores legacy rich HTML on pure link records and renders standalone Title c
     kind: 'text',
     textSubtype: 'link',
     text: 'https://github.com/aihaipeng/opencode-skills-tui',
-    richTextFormat: 'html',
-    richTextHtml: '<p><a href="https://github.com/aihaipeng/opencode-skills-tui">https://github.com/aihaipeng/opencode-skills-tui</a></p>',
+    hasRichText: true,
     characterCount: 48,
     date: sampleDate,
   };
@@ -3140,22 +3022,19 @@ it('ignores legacy rich HTML on pure link records and renders standalone Title c
     return el!;
   });
   expect(img.getAttribute('src')).toBe(previewResponse.imageUrl);
-  // Pure link ignores legacy rich HTML: no Rich/Plain toggle and renders plain URL text + standalone Title card.
   expect(detail.querySelector('.clipboard-detail-rich')).toBeNull();
   expect(within(detail).queryByRole('group', { name: 'Preview Format' })).toBeNull();
   expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('https://github.com/aihaipeng/opencode-skills-tui');
   expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe(previewResponse.title);
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Link');
 
-  // Pure email and pure color also ignore legacy rich HTML and render plain text + color card directly.
   records[1] = {
     ...first(),
     id: 'first',
     kind: 'text',
     textSubtype: 'email',
     text: 'team@example.com',
-    richTextFormat: 'html',
-    richTextHtml: '<a href="mailto:team@example.com">team@example.com</a>',
+    hasRichText: true,
     characterCount: 16,
     date: sampleDate,
   };
@@ -3171,8 +3050,7 @@ it('ignores legacy rich HTML on pure link records and renders standalone Title c
     kind: 'text',
     textSubtype: 'color',
     text: '#0ea5e9',
-    richTextFormat: 'html',
-    richTextHtml: '<span style="color:#0ea5e9">#0ea5e9</span>',
+    hasRichText: true,
     characterCount: 7,
     date: sampleDate,
   };
@@ -3575,22 +3453,16 @@ it('caps overlong single-paragraph plain text previews at 10 KB without truncati
   const largeMultiLine = Array.from({ length: 260 }, (_, i) => `Section ${i}\tColB\t${'x'.repeat(70)}`).join('\n');
 
   records = [
-    { ...first(), id: 'long-line', kind: 'text', text: longLine, characterCount: longLine.length, date: sampleDate },
+    { ...first(), id: 'first', kind: 'text', text: longLine, characterCount: longLine.length, date: sampleDate },
     { ...first(), id: 'big-json', kind: 'text', text: bigJson, characterCount: bigJson.length, date: sampleDate },
     { ...first(), id: 'big-multi', kind: 'text', text: largeMultiLine, characterCount: largeMultiLine.length, date: sampleDate },
     { ...first(), id: 'fffc-row', kind: 'text', text: 'Inline\uFFFC\uFFFC中文', characterCount: 10, date: sampleDate },
   ];
 
-  bridge.snapshot = {
-    ...bridge.snapshot,
-    window: {
-      ...bridge.snapshot.window,
-      clipboardVisible: true,
-      clipboardDetailVisible: true,
-      clipboardDetailId: 'long-line',
-      rightExtent: bridge.snapshot.window.clipboardDetailWidth,
-    },
-  };
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
 
   const detail = await screen.findByRole('region', { name: 'Clipboard details' });

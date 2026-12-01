@@ -1,4 +1,4 @@
-use super::{ClipboardCapture, ClipboardPayload};
+use super::{ClipboardCapture, ClipboardPayload, ClipboardRichSettleProbe};
 use nami::clipboard::{
     CaptureSizeLimits, ClipboardTextFormatting, MAX_FILE_COUNT, MAX_IMAGE_BYTES,
     MAX_RICH_TEXT_BYTES, MAX_TEXT_BYTES,
@@ -108,6 +108,88 @@ unsafe fn read_optional_rich_text(
     ))
 }
 
+unsafe fn extract_plain_text_from_rtf_macos(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    objc2::rc::autoreleasepool(|_| {
+        let data: Option<Retained<AnyObject>> = msg_send![
+            class!(NSData),
+            dataWithBytesNoCopy: bytes.as_ptr() as *mut std::ffi::c_void,
+            length: bytes.len(),
+            freeWhenDone: false
+        ];
+        let data = data?;
+        let allocated: Allocated<AnyObject> = msg_send![class!(NSAttributedString), alloc];
+        let attr: Option<Retained<AnyObject>> = msg_send![
+            allocated,
+            initWithRTF: &*data,
+            documentAttributes: std::ptr::null_mut::<AnyObject>()
+        ];
+        let attr = attr?;
+        let text: Option<Retained<NSString>> = msg_send![&*attr, string];
+        let text = text?.to_string().replace('\0', "");
+        (!text.trim().is_empty()).then_some(text)
+    })
+}
+
+unsafe fn read_rich_formatting_from_items(
+    objects: Option<&Retained<AnyObject>>,
+    limits: CaptureSizeLimits,
+) -> Result<ClipboardTextFormatting, &'static str> {
+    let mut html = None;
+    let mut rtf = None;
+    if let Some(objects) = objects {
+        let count: usize = msg_send![&**objects, count];
+        for index in 0..count {
+            let item: *mut AnyObject = msg_send![&**objects, objectAtIndex: index];
+            if html.is_none() {
+                html = read_optional_rich_text(item, "public.html", limits)?.into_bytes();
+            }
+            if rtf.is_none() {
+                rtf = read_optional_rich_text(item, "public.rtf", limits)?.into_bytes();
+            }
+            if html.is_some() && rtf.is_some() {
+                break;
+            }
+        }
+    }
+    Ok(ClipboardTextFormatting { html, rtf })
+}
+
+unsafe fn fallback_text_from_formatting(
+    formatting: &ClipboardTextFormatting,
+    limits: CaptureSizeLimits,
+) -> Option<String> {
+    let text = formatting
+        .rtf
+        .as_deref()
+        .and_then(|bytes| extract_plain_text_from_rtf_macos(bytes))
+        .or_else(|| {
+            formatting
+                .html
+                .as_deref()
+                .and_then(nami::clipboard::extract_plain_text_from_html)
+        })?;
+    if limits.exceeds_text(text.len()) || text.len() > MAX_TEXT_BYTES {
+        return None;
+    }
+    Some(text)
+}
+
+unsafe fn read_text_fallback(
+    board: *mut AnyObject,
+    formatting: ClipboardTextFormatting,
+    limits: CaptureSizeLimits,
+) -> Result<Option<ClipboardPayload>, &'static str> {
+    if formatting.valid() {
+        if let Some(text) = fallback_text_from_formatting(&formatting, limits) {
+            return Ok(Some(ClipboardPayload::RichText { text, formatting }));
+        }
+    }
+    read_fallback_url(board, limits)
+}
+
 unsafe fn read_fallback_url(
     board: *mut AnyObject,
     limits: CaptureSizeLimits,
@@ -166,7 +248,6 @@ unsafe fn read_version(
         return Ok(None);
     }
     let objects: Option<Retained<AnyObject>> = msg_send![board, pasteboardItems];
-    let mut single_item = None;
     let mut files = Vec::new();
     let mut total = 0usize;
     if let Some(objects) = &objects {
@@ -176,9 +257,6 @@ unsafe fn read_version(
         }
         for index in 0..count {
             let item: *mut AnyObject = msg_send![&**objects, objectAtIndex: index];
-            if count == 1 {
-                single_item = Some(item);
-            }
             if private(item, ignored_type) {
                 return Ok(None);
             }
@@ -242,23 +320,17 @@ unsafe fn read_version(
                 limits.skip_over_hard_limit,
             )? {
                 PasteboardData::Skipped => None,
-                PasteboardData::Missing => read_fallback_url(board, limits)?,
+                PasteboardData::Missing => {
+                    let formatting = read_rich_formatting_from_items(objects.as_ref(), limits)?;
+                    read_text_fallback(board, formatting, limits)?
+                }
                 PasteboardData::Bytes(bytes) => {
                     let text = String::from_utf8(bytes).map_err(|_| "clipboard_text_encoding")?;
+                    let formatting = read_rich_formatting_from_items(objects.as_ref(), limits)?;
                     if text.trim().is_empty() {
-                        read_fallback_url(board, limits)?
-                    } else if let Some(item) = single_item {
-                        let html = read_optional_rich_text(item, "public.html", limits)?;
-                        let rtf = read_optional_rich_text(item, "public.rtf", limits)?;
-                        let formatting = ClipboardTextFormatting {
-                            html: html.into_bytes(),
-                            rtf: rtf.into_bytes(),
-                        };
-                        Some(if formatting.valid() {
-                            ClipboardPayload::RichText { text, formatting }
-                        } else {
-                            ClipboardPayload::Text(text)
-                        })
+                        read_text_fallback(board, formatting, limits)?
+                    } else if formatting.valid() {
+                        Some(ClipboardPayload::RichText { text, formatting })
                     } else {
                         Some(ClipboardPayload::Text(text))
                     }
@@ -328,6 +400,197 @@ pub fn read_clipboard(
     excluded: impl Fn(&str) -> bool,
 ) -> Result<Option<ClipboardCapture>, &'static str> {
     read_clipboard_filtered(excluded, |_| false, CaptureSizeLimits::unbounded_strict())
+}
+
+fn hash_text_edges(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut mix = |slice: &[u8]| {
+        for &byte in slice {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&(bytes.len() as u64).to_le_bytes());
+    let head_len = bytes.len().min(512);
+    mix(&bytes[..head_len]);
+    if bytes.len() > 1024 {
+        let mid_start = bytes.len() / 2 - 128;
+        mix(&bytes[mid_start..mid_start + 256]);
+    }
+    if bytes.len() > 512 {
+        let tail_start = bytes.len().saturating_sub(512);
+        mix(&bytes[tail_start..]);
+    }
+    hash
+}
+
+fn is_priority_non_text_type(kind: &str) -> bool {
+    matches!(kind, "public.file-url" | "public.png" | "public.tiff")
+}
+
+unsafe fn item_has_non_nil_data(item: *mut AnyObject, kind: &str) -> bool {
+    objc2::rc::autoreleasepool(|_| {
+        let kind = NSString::from_str(kind);
+        let data: Option<Retained<AnyObject>> = msg_send![item, dataForType: &*kind];
+        data.is_some()
+    })
+}
+
+unsafe fn probe_plain_text_edges(board: *mut AnyObject) -> Option<(usize, u64)> {
+    objc2::rc::autoreleasepool(|_| {
+        let data: Option<Retained<AnyObject>> =
+            msg_send![board, dataForType: ns_string!("public.utf8-plain-text")];
+        let data = data?;
+        let length: usize = msg_send![&*data, length];
+        let pointer: *const u8 = msg_send![&*data, bytes];
+        let hash = if length == 0 || pointer.is_null() {
+            hash_text_edges(&[])
+        } else {
+            hash_text_edges(std::slice::from_raw_parts(pointer, length))
+        };
+        Some((length, hash))
+    })
+}
+
+unsafe fn probe_clipboard_rich_settle_on_board(
+    board: *mut AnyObject,
+    ignored_type: &impl Fn(&str) -> bool,
+    previous: Option<ClipboardRichSettleProbe>,
+) -> Result<Option<ClipboardRichSettleProbe>, &'static str> {
+    let initial = version(board);
+    if private(board, ignored_type) {
+        return Ok(None);
+    }
+    let board_types: Option<Retained<AnyObject>> = msg_send![board, types];
+    let Some(board_types) = board_types else {
+        return Ok(None);
+    };
+    let board_type_count: usize = msg_send![&*board_types, count];
+    let mut board_has_rich = false;
+    let mut board_has_html = false;
+    let mut board_has_rtf = false;
+    for index in 0..board_type_count {
+        let kind: Retained<NSString> = msg_send![&*board_types, objectAtIndex: index];
+        let kind = kind.to_string();
+        if is_priority_non_text_type(kind.as_str()) {
+            return Ok(None);
+        }
+        match kind.as_str() {
+            "public.html" => {
+                board_has_rich = true;
+                board_has_html = true;
+            }
+            "public.rtf" => {
+                board_has_rich = true;
+                board_has_rtf = true;
+            }
+            "com.apple.webarchive" => {
+                board_has_rich = true;
+            }
+            _ => {}
+        }
+    }
+    if !board_has_rich {
+        return Ok(None);
+    }
+
+    let prev = previous.filter(|probe| probe.version == initial);
+    let prev_html_ready = prev.is_some_and(|probe| probe.has_html);
+    let prev_rtf_ready = prev.is_some_and(|probe| probe.has_rtf);
+    let mut declared_type_count = 0usize;
+    let mut declared_html = false;
+    let mut declared_rtf = false;
+    let mut declared_string = false;
+    let mut html_ready = false;
+    let mut rtf_ready = false;
+
+    let objects: Option<Retained<AnyObject>> = msg_send![board, pasteboardItems];
+    if let Some(objects) = &objects {
+        let count: usize = msg_send![&**objects, count];
+        if count > MAX_FILE_COUNT {
+            return Ok(None);
+        }
+        for index in 0..count {
+            let item: *mut AnyObject = msg_send![&**objects, objectAtIndex: index];
+            if private(item, ignored_type) {
+                return Ok(None);
+            }
+            let item_types: Option<Retained<AnyObject>> = msg_send![item, types];
+            let Some(item_types) = item_types else {
+                continue;
+            };
+            let type_count: usize = msg_send![&*item_types, count];
+            declared_type_count = declared_type_count.saturating_add(type_count);
+            let mut item_has_html = false;
+            let mut item_has_rtf = false;
+            for t_idx in 0..type_count {
+                let kind: Retained<NSString> = msg_send![&*item_types, objectAtIndex: t_idx];
+                let kind = kind.to_string();
+                if is_priority_non_text_type(kind.as_str()) {
+                    return Ok(None);
+                }
+                match kind.as_str() {
+                    "public.html" => item_has_html = true,
+                    "public.rtf" => item_has_rtf = true,
+                    "public.utf8-plain-text" => declared_string = true,
+                    _ => {}
+                }
+            }
+            if item_has_html {
+                declared_html = true;
+                html_ready =
+                    html_ready || prev_html_ready || item_has_non_nil_data(item, "public.html");
+            }
+            if item_has_rtf {
+                declared_rtf = true;
+                rtf_ready =
+                    rtf_ready || prev_rtf_ready || item_has_non_nil_data(item, "public.rtf");
+            }
+        }
+    }
+
+    let has_html = html_ready || (board_has_html && !declared_html);
+    let has_rtf = rtf_ready || (board_has_rtf && !declared_rtf);
+    let mut incomplete_declared_data =
+        (declared_html && !html_ready) || (declared_rtf && !rtf_ready);
+    let (text_len, text_edge_hash) = if incomplete_declared_data {
+        // Skip reading plain text while declared HTML/RTF data is still missing so macOS
+        // does not synthesize an intermediate RTF->UTF8 fallback prematurely.
+        (None, 0)
+    } else if let Some((length, hash)) = probe_plain_text_edges(board) {
+        (Some(length), hash)
+    } else {
+        if declared_string {
+            incomplete_declared_data = true;
+        }
+        (None, 0)
+    };
+
+    if version(board) != initial {
+        return Err("clipboard_changed");
+    }
+    Ok(Some(ClipboardRichSettleProbe {
+        version: initial,
+        declared_type_count,
+        has_html,
+        has_rtf,
+        incomplete_declared_data,
+        text_len,
+        text_edge_hash,
+    }))
+}
+
+pub fn probe_clipboard_rich_settle(
+    ignored_type: impl Fn(&str) -> bool,
+    previous: Option<ClipboardRichSettleProbe>,
+) -> Result<Option<ClipboardRichSettleProbe>, &'static str> {
+    if super::secure_input() {
+        return Ok(None);
+    }
+    unsafe {
+        let board = super::macos::runtime_pasteboard();
+        probe_clipboard_rich_settle_on_board(board, &ignored_type, previous)
+    }
 }
 
 pub fn read_clipboard_filtered(
@@ -1896,6 +2159,201 @@ mod tests {
                     Ok(None),
                     "expected {blocked} to be ignored"
                 );
+            }
+
+            let _: () = msg_send![board, releaseGlobally];
+        }
+    }
+
+    #[test]
+    fn rtf_and_html_fallbacks_work_without_plain_text_and_merge_multi_item_pasteboards() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.test.rich-fallback.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+
+            // 1. RTF-only pasteboard (GBK Cocoa RTF without public.utf8-plain-text) falls back via native NSAttributedString.
+            let rtf_bytes = br#"{\rtf1\ansi\ansicpg936\cocoartf2908{\fonttbl\f0\fnil\fcharset134 PingFangSC-Regular;}\f0 \'d3\'c3\'d3\'da\'b2\'e2\'ca\'d4 Nami}"#;
+            let rtf_data: Retained<AnyObject> = msg_send![
+                class!(NSData),
+                dataWithBytes: rtf_bytes.as_ptr() as *const std::ffi::c_void,
+                length: rtf_bytes.len()
+            ];
+            let _: isize = msg_send![board, clearContents];
+            let _: bool = msg_send![board, setData: &*rtf_data, forType: ns_string!("public.rtf")];
+            let initial = version(board);
+            let captured = read_version(
+                board,
+                initial,
+                &|_| false,
+                CaptureSizeLimits::unbounded_strict(),
+            )
+            .unwrap()
+            .map(|(_, payload)| payload);
+            match captured {
+                Some(ClipboardPayload::RichText { text, formatting }) => {
+                    assert_eq!(text.trim(), "用于测试 Nami");
+                    assert_eq!(formatting.rtf.as_deref(), Some(rtf_bytes.as_slice()));
+                    assert_eq!(formatting.html, None);
+                }
+                other => panic!("expected RichText fallback from RTF, got {other:?}"),
+            }
+
+            // 2. HTML-only pasteboard (without public.utf8-plain-text) falls back offline via pure-Rust extractor.
+            let html_bytes = br#"<p>Offline <b>HTML</b></p><table><tr><td>A</td><td>B</td></tr></table><img src="https://unreachable.invalid/x.png">"#;
+            let html_data: Retained<AnyObject> = msg_send![
+                class!(NSData),
+                dataWithBytes: html_bytes.as_ptr() as *const std::ffi::c_void,
+                length: html_bytes.len()
+            ];
+            let _: isize = msg_send![board, clearContents];
+            let _: bool =
+                msg_send![board, setData: &*html_data, forType: ns_string!("public.html")];
+            let initial = version(board);
+            let captured = read_version(
+                board,
+                initial,
+                &|_| false,
+                CaptureSizeLimits::unbounded_strict(),
+            )
+            .unwrap()
+            .map(|(_, payload)| payload);
+            match captured {
+                Some(ClipboardPayload::RichText { text, formatting }) => {
+                    assert!(text.contains("Offline HTML"));
+                    assert!(text.contains("A\tB"));
+                    assert_eq!(formatting.html.as_deref(), Some(html_bytes.as_slice()));
+                }
+                other => panic!("expected RichText fallback from HTML, got {other:?}"),
+            }
+
+            // 3. Multi-item pasteboard (e.g. BBEdit/Edge) merges plain text from item 0 with HTML from item 1.
+            let _: isize = msg_send![board, clearContents];
+            let item0: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool = msg_send![&*item0, setString: ns_string!("Multi item plain"), forType: ns_string!("public.utf8-plain-text")];
+            let item1: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool =
+                msg_send![&*item1, setData: &*html_data, forType: ns_string!("public.html")];
+            let items: Retained<AnyObject> = msg_send![
+                class!(NSArray),
+                arrayWithObjects: [Retained::as_ptr(&item0), Retained::as_ptr(&item1)].as_ptr(),
+                count: 2usize
+            ];
+            let _: bool = msg_send![board, writeObjects: &*items];
+            let initial = version(board);
+            let captured = read_version(
+                board,
+                initial,
+                &|_| false,
+                CaptureSizeLimits::unbounded_strict(),
+            )
+            .unwrap()
+            .map(|(_, payload)| payload);
+            match captured {
+                Some(ClipboardPayload::RichText { text, formatting }) => {
+                    assert_eq!(text, "Multi item plain");
+                    assert_eq!(formatting.html.as_deref(), Some(html_bytes.as_slice()));
+                }
+                other => panic!("expected merged multi-item RichText, got {other:?}"),
+            }
+
+            let _: () = msg_send![board, releaseGlobally];
+        }
+    }
+
+    #[test]
+    fn rich_settle_probe_detects_webkit_multi_step_write_on_same_change_count() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.test.rich-settle.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+
+            // 1. Plain-text-only pasteboard returns None (atomic, zero settle delay).
+            let _: isize = msg_send![board, clearContents];
+            let _: bool = msg_send![board, setString: ns_string!("plain only"), forType: ns_string!("public.utf8-plain-text")];
+            assert_eq!(
+                probe_clipboard_rich_settle_on_board(board, &|_| false, None).unwrap(),
+                None
+            );
+
+            // 2. WebKit-style declareTypes([rtf, html, string]) + setData(rtf) ONLY:
+            // changeCount increments once, declared public.html is still nil while macOS would synthesize
+            // an intermediate RTF->UTF8 plain-text fallback if read prematurely.
+            let declared_types: Retained<AnyObject> = msg_send![
+                class!(NSArray),
+                arrayWithObjects: [
+                    Retained::as_ptr(&NSString::from_str("public.rtf")) as *const AnyObject,
+                    Retained::as_ptr(&NSString::from_str("public.html")) as *const AnyObject,
+                    Retained::as_ptr(&NSString::from_str("public.utf8-plain-text")) as *const AnyObject,
+                ].as_ptr(),
+                count: 3usize
+            ];
+            let cc_declared: isize = msg_send![board, declareTypes: &*declared_types, owner: std::ptr::null::<AnyObject>()];
+            let rtf_bytes = br#"{\rtf1\ansi INTERMEDIATE_RTF_SYNTHESIZED}"#;
+            let rtf_data: Retained<AnyObject> = msg_send![
+                class!(NSData),
+                dataWithBytes: rtf_bytes.as_ptr() as *const std::ffi::c_void,
+                length: rtf_bytes.len()
+            ];
+            let _: bool = msg_send![board, setData: &*rtf_data, forType: ns_string!("public.rtf")];
+            assert_eq!(version(board), cc_declared as i64);
+
+            let mid_probe = probe_clipboard_rich_settle_on_board(board, &|_| false, None)
+                .unwrap()
+                .expect("rich pasteboard must produce settle probe");
+            assert_eq!(mid_probe.version, cc_declared as i64);
+            assert!(mid_probe.incomplete_declared_data);
+            assert!(mid_probe.has_rtf);
+            assert!(!mid_probe.has_html);
+            assert_eq!(mid_probe.text_len, None);
+
+            // 3. WebKit writes HTML on the same changeCount before final setString:
+            let html_bytes = b"<table><tr><td>1-A</td><td>Active</td></tr></table>";
+            let html_data: Retained<AnyObject> = msg_send![
+                class!(NSData),
+                dataWithBytes: html_bytes.as_ptr() as *const std::ffi::c_void,
+                length: html_bytes.len()
+            ];
+            let _: bool =
+                msg_send![board, setData: &*html_data, forType: ns_string!("public.html")];
+            assert_eq!(version(board), cc_declared as i64);
+
+            let after_html =
+                probe_clipboard_rich_settle_on_board(board, &|_| false, Some(mid_probe))
+                    .unwrap()
+                    .expect("probe after html");
+            assert!(!after_html.incomplete_declared_data);
+            assert!(after_html.has_html);
+            assert!(after_html.has_rtf);
+            assert!(after_html.text_len.is_some());
+
+            // 4. WebKit finishes with final plain text on the exact same changeCount:
+            let _: bool = msg_send![board, setString: ns_string!("1-A\tActive"), forType: ns_string!("public.utf8-plain-text")];
+            assert_eq!(version(board), cc_declared as i64);
+
+            let final_probe =
+                probe_clipboard_rich_settle_on_board(board, &|_| false, Some(after_html))
+                    .unwrap()
+                    .expect("probe after final string");
+            assert!(!final_probe.incomplete_declared_data);
+            assert_eq!(final_probe.text_len, Some("1-A\tActive".len()));
+            assert_ne!(final_probe.text_edge_hash, after_html.text_edge_hash);
+
+            let captured = read_version(
+                board,
+                cc_declared as i64,
+                &|_| false,
+                CaptureSizeLimits::unbounded_strict(),
+            )
+            .unwrap()
+            .map(|(_, payload)| payload);
+            match captured {
+                Some(ClipboardPayload::RichText { text, .. }) => assert_eq!(text, "1-A\tActive"),
+                other => panic!("expected final plain text, got {other:?}"),
             }
 
             let _: () = msg_send![board, releaseGlobally];
