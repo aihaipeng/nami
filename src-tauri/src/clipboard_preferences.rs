@@ -176,12 +176,30 @@ impl ClipboardOptions {
         options.max_text_size_mb = db
             .preference("clipboard_max_text_size_mb")?
             .and_then(|value| value.parse::<u32>().ok())
-            .filter(|mb| *mb <= nami::clipboard::MAX_TEXT_CAPTURE_MB)
+            .and_then(|mb| match mb {
+                0 => Some(nami::clipboard::MAX_TEXT_CAPTURE_MB),
+                mb if (nami::clipboard::MIN_TEXT_CAPTURE_MB
+                    ..=nami::clipboard::MAX_TEXT_CAPTURE_MB)
+                    .contains(&mb) =>
+                {
+                    Some(mb)
+                }
+                _ => None,
+            })
             .unwrap_or(nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB);
         options.max_image_size_mb = db
             .preference("clipboard_max_image_size_mb")?
             .and_then(|value| value.parse::<u32>().ok())
-            .filter(|mb| *mb <= nami::clipboard::MAX_IMAGE_CAPTURE_MB)
+            .and_then(|mb| match mb {
+                0 => Some(nami::clipboard::MAX_IMAGE_CAPTURE_MB),
+                mb if (nami::clipboard::MIN_IMAGE_CAPTURE_MB
+                    ..=nami::clipboard::MAX_IMAGE_CAPTURE_MB)
+                    .contains(&mb) =>
+                {
+                    Some(mb)
+                }
+                _ => None,
+            })
             .unwrap_or(nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB);
         options.search = db
             .preference("clipboard_search_options")?
@@ -414,9 +432,12 @@ pub async fn clipboard_capture_limits_set(
     if max_text_size_mb.is_none() && max_image_size_mb.is_none() {
         return Err("invalid_argument".into());
     }
-    if max_text_size_mb.is_some_and(|mb| mb > nami::clipboard::MAX_TEXT_CAPTURE_MB)
-        || max_image_size_mb.is_some_and(|mb| mb > nami::clipboard::MAX_IMAGE_CAPTURE_MB)
-    {
+    if max_text_size_mb.is_some_and(|mb| {
+        !(nami::clipboard::MIN_TEXT_CAPTURE_MB..=nami::clipboard::MAX_TEXT_CAPTURE_MB).contains(&mb)
+    }) || max_image_size_mb.is_some_and(|mb| {
+        !(nami::clipboard::MIN_IMAGE_CAPTURE_MB..=nami::clipboard::MAX_IMAGE_CAPTURE_MB)
+            .contains(&mb)
+    }) {
         return Err("invalid_argument".into());
     }
     let mut entries: Vec<(&'static str, String)> = Vec::with_capacity(2);
@@ -1503,7 +1524,7 @@ mod tests {
         );
 
         for (stored, expected) in [
-            ("0", 0),
+            ("0", nami::clipboard::MAX_TEXT_CAPTURE_MB),
             ("1", 1),
             ("4", 4),
             ("16", 16),
@@ -1518,7 +1539,7 @@ mod tests {
         }
 
         for (stored, expected) in [
-            ("0", 0),
+            ("0", nami::clipboard::MAX_IMAGE_CAPTURE_MB),
             ("1", 1),
             ("32", 32),
             ("64", 64),

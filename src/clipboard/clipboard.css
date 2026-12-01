@@ -150,6 +150,7 @@
 .clipboard-detail-rich :is(th, td) { padding: 4px 7px; border: 1px solid hsl(var(--foreground) / .14); text-align: left; vertical-align: top; }
 .clipboard-detail-rich th { background: hsl(var(--foreground) / .05); font-weight: 600; }
 .clipboard-detail-rich hr { border: 0; border-top: 1px solid hsl(var(--foreground) / .14); margin: 10px 0; }
+.clipboard-detail-rich mark { padding: 0 3px; border-radius: 3px; background: hsl(var(--foreground) / .12); color: inherit; }
 .clipboard-detail-rich a { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: default; }
 .clipboard-detail .clipboard-image-preview { display: flex; justify-content: center; margin: 0; overflow: hidden; }
 .clipboard-detail .clipboard-image-preview img { max-height: none; max-width: 100%; border-radius: 6px; }

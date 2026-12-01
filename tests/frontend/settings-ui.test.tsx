@@ -264,14 +264,18 @@ describe('Settings', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(input.value).toBe('64');
 
-    // Arrow keys step by 1 and Shift+Arrow steps by 10, clamped to 32..200.
+    // Plain Arrow keys step by 1 clamped to 32..200; Shift+Arrow does not step by 10.
     fireEvent.keyDown(input, { key: 'ArrowUp', shiftKey: true });
-    expect(input.value).toBe('74');
+    expect(input.value).toBe('64');
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(input.value).toBe('65');
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(input.value).toBe('66');
     fireEvent.keyDown(input, { key: 'ArrowDown' });
-    expect(input.value).toBe('73');
+    expect(input.value).toBe('65');
     fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 73 }));
-    expect(input.value).toBe('73');
+    await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 65 }));
+    expect(input.value).toBe('65');
 
     // Pending valid draft flushes before closing Settings window.
     fireEvent.change(input, { target: { value: '140' } });
@@ -279,13 +283,15 @@ describe('Settings', () => {
     await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 140 }));
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
 
-    // Clamping at lower and upper bounds works on Shift+Arrow.
-    fireEvent.change(input, { target: { value: '35' } });
-    fireEvent.keyDown(input, { key: 'ArrowDown', shiftKey: true });
+    // Clamping at lower and upper bounds works on ArrowUp/ArrowDown, and help tip omits arrow/Shift copy.
+    fireEvent.change(input, { target: { value: '32' } });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(input.value).toBe('32');
-    fireEvent.change(input, { target: { value: '195' } });
-    fireEvent.keyDown(input, { key: 'ArrowUp', shiftKey: true });
+    fireEvent.change(input, { target: { value: '200' } });
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
     expect(input.value).toBe('200');
+    expect(input.getAttribute('aria-description')).not.toContain('Shift');
+    expect(input.getAttribute('aria-description')).not.toContain('arrow');
     fireEvent.keyDown(input, { key: 'Escape' });
     view.unmount();
 

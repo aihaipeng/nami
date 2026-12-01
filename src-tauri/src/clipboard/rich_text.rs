@@ -1,6 +1,6 @@
 use super::{ClipboardTextFormatting, MAX_RICH_TEXT_BYTES};
 
-const MAX_SANITIZED_HTML_BYTES: usize = 256 * 1024;
+const MAX_SANITIZED_HTML_BYTES: usize = MAX_RICH_TEXT_BYTES;
 const MAX_NESTING_DEPTH: usize = 64;
 
 const DROP_SUBTREE_TAGS: &[&str] = &[
@@ -478,7 +478,6 @@ fn sanitize_style(raw: &str) -> Option<String> {
             continue;
         }
         let safe_value = match prop.as_str() {
-            "color" | "background-color" => valid_css_color(&lower).then_some(lower),
             "font-weight" => valid_font_weight(&lower).then_some(lower),
             "font-style" => {
                 matches!(lower.as_str(), "normal" | "italic" | "oblique").then_some(lower)
@@ -494,53 +493,6 @@ fn sanitize_style(raw: &str) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join(";"))
-}
-
-fn valid_css_color(value: &str) -> bool {
-    if let Some(hex) = value.strip_prefix('#') {
-        return matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit());
-    }
-    if let Some(inner) = value
-        .strip_prefix("rgb(")
-        .or_else(|| value.strip_prefix("rgba("))
-        .or_else(|| value.strip_prefix("hsl("))
-        .or_else(|| value.strip_prefix("hsla("))
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        return !inner.is_empty()
-            && inner.bytes().all(|b| {
-                b.is_ascii_digit() || matches!(b, b' ' | b',' | b'.' | b'%' | b'/' | b'+' | b'-')
-            });
-    }
-    matches!(
-        value,
-        "transparent"
-            | "black"
-            | "white"
-            | "red"
-            | "green"
-            | "blue"
-            | "yellow"
-            | "orange"
-            | "purple"
-            | "pink"
-            | "gray"
-            | "grey"
-            | "silver"
-            | "maroon"
-            | "navy"
-            | "teal"
-            | "olive"
-            | "aqua"
-            | "cyan"
-            | "magenta"
-            | "fuchsia"
-            | "lime"
-            | "brown"
-            | "gold"
-            | "indigo"
-            | "violet"
-    )
 }
 
 fn valid_font_weight(value: &str) -> bool {
@@ -565,13 +517,12 @@ struct RtfStyle {
     italic: bool,
     underline: bool,
     strike: bool,
-    color_index: usize,
     uc: usize,
     skip_group: bool,
-    in_colortbl: bool,
 }
 
 const RTF_SKIP_DESTINATIONS: &[&str] = &[
+    "colortbl",
     "fonttbl",
     "stylesheet",
     "info",
@@ -614,8 +565,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
         uc: 1,
         ..Default::default()
     }];
-    let mut colors: Vec<Option<(u8, u8, u8)>> = Vec::new();
-    let mut current_color: (Option<u8>, Option<u8>, Option<u8>) = (None, None, None);
     let mut is_utf8_cpg = false;
     let mut pending_hex: Vec<u8> = Vec::new();
     let mut pending_text = String::new();
@@ -626,7 +575,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
 
     let flush_text = |pending_text: &mut String,
                       pending_style: &RtfStyle,
-                      colors: &[Option<(u8, u8, u8)>],
                       paragraphs: &mut [String],
                       paragraphs_bytes: &mut usize| {
         if pending_text.is_empty() {
@@ -634,7 +582,7 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
         }
         if let Some(current) = paragraphs.last_mut() {
             let before = current.len();
-            append_styled_rtf_text(current, pending_text, pending_style, colors);
+            append_styled_rtf_text(current, pending_text, pending_style);
             *paragraphs_bytes += current.len().saturating_sub(before);
         }
         pending_text.clear();
@@ -644,25 +592,17 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                      style: &RtfStyle,
                      pending_text: &mut String,
                      pending_style: &mut RtfStyle,
-                     colors: &[Option<(u8, u8, u8)>],
                      paragraphs: &mut [String],
                      paragraphs_bytes: &mut usize| {
-        if text.is_empty() || style.skip_group || style.in_colortbl {
+        if text.is_empty() || style.skip_group {
             return;
         }
         let same_visual = pending_style.bold == style.bold
             && pending_style.italic == style.italic
             && pending_style.underline == style.underline
-            && pending_style.strike == style.strike
-            && pending_style.color_index == style.color_index;
+            && pending_style.strike == style.strike;
         if !pending_text.is_empty() && !same_visual {
-            flush_text(
-                pending_text,
-                pending_style,
-                colors,
-                paragraphs,
-                paragraphs_bytes,
-            );
+            flush_text(pending_text, pending_style, paragraphs, paragraphs_bytes);
         }
         if pending_text.is_empty() {
             *pending_style = style.clone();
@@ -675,7 +615,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                      style: &RtfStyle,
                      pending_text: &mut String,
                      pending_style: &mut RtfStyle,
-                     colors: &[Option<(u8, u8, u8)>],
                      paragraphs: &mut [String],
                      paragraphs_bytes: &mut usize| {
         if pending.is_empty() {
@@ -692,7 +631,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
             style,
             pending_text,
             pending_style,
-            colors,
             paragraphs,
             paragraphs_bytes,
         );
@@ -711,7 +649,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                     &top,
                     &mut pending_text,
                     &mut pending_style,
-                    &colors,
                     &mut paragraphs,
                     &mut paragraphs_bytes,
                 );
@@ -726,7 +663,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                     &top,
                     &mut pending_text,
                     &mut pending_style,
-                    &colors,
                     &mut paragraphs,
                     &mut paragraphs_bytes,
                 );
@@ -765,7 +701,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                     &top_snapshot,
                     &mut pending_text,
                     &mut pending_style,
-                    &colors,
                     &mut paragraphs,
                     &mut paragraphs_bytes,
                 );
@@ -780,7 +715,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                 style,
                                 &mut pending_text,
                                 &mut pending_style,
-                                &colors,
                                 &mut paragraphs,
                                 &mut paragraphs_bytes,
                             );
@@ -800,7 +734,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                 style,
                                 &mut pending_text,
                                 &mut pending_style,
-                                &colors,
                                 &mut paragraphs,
                                 &mut paragraphs_bytes,
                             );
@@ -814,7 +747,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                 style,
                                 &mut pending_text,
                                 &mut pending_style,
-                                &colors,
                                 &mut paragraphs,
                                 &mut paragraphs_bytes,
                             );
@@ -822,14 +754,10 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                     }
                     b'\r' | b'\n' => {
                         i += 1;
-                        if stack
-                            .last()
-                            .is_some_and(|s| !s.skip_group && !s.in_colortbl)
-                        {
+                        if stack.last().is_some_and(|s| !s.skip_group) {
                             flush_text(
                                 &mut pending_text,
                                 &pending_style,
-                                &colors,
                                 &mut paragraphs,
                                 &mut paragraphs_bytes,
                             );
@@ -870,24 +798,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
 
                         if word == "ansicpg" && has_param && param == 65001 {
                             is_utf8_cpg = true;
-                            continue;
-                        }
-                        if word == "colortbl" {
-                            if let Some(style) = stack.last_mut() {
-                                style.in_colortbl = true;
-                            }
-                            continue;
-                        }
-                        if stack.last().is_some_and(|s| s.in_colortbl) {
-                            if has_param && (0..=255).contains(&param) {
-                                let v = param as u8;
-                                match word.as_str() {
-                                    "red" => current_color.0 = Some(v),
-                                    "green" => current_color.1 = Some(v),
-                                    "blue" => current_color.2 = Some(v),
-                                    _ => (),
-                                }
-                            }
                             continue;
                         }
                         if RTF_SKIP_DESTINATIONS.contains(&word.as_str()) {
@@ -932,16 +842,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                     style.italic = false;
                                     style.underline = false;
                                     style.strike = false;
-                                    style.color_index = 0;
-                                }
-                            }
-                            "cf" => {
-                                if let Some(style) = stack.last_mut() {
-                                    style.color_index = if has_param && param >= 0 {
-                                        param as usize
-                                    } else {
-                                        0
-                                    };
                                 }
                             }
                             "uc" => {
@@ -981,7 +881,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                             style,
                                             &mut pending_text,
                                             &mut pending_style,
-                                            &colors,
                                             &mut paragraphs,
                                             &mut paragraphs_bytes,
                                         );
@@ -992,7 +891,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                 flush_text(
                                     &mut pending_text,
                                     &pending_style,
-                                    &colors,
                                     &mut paragraphs,
                                     &mut paragraphs_bytes,
                                 );
@@ -1002,7 +900,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                 flush_text(
                                     &mut pending_text,
                                     &pending_style,
-                                    &colors,
                                     &mut paragraphs,
                                     &mut paragraphs_bytes,
                                 );
@@ -1018,7 +915,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                         style,
                                         &mut pending_text,
                                         &mut pending_style,
-                                        &colors,
                                         &mut paragraphs,
                                         &mut paragraphs_bytes,
                                     );
@@ -1042,7 +938,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                                         style,
                                         &mut pending_text,
                                         &mut pending_style,
-                                        &colors,
                                         &mut paragraphs,
                                         &mut paragraphs_bytes,
                                     );
@@ -1056,15 +951,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                     }
                 }
             }
-            b';' if stack.last().is_some_and(|s| s.in_colortbl) => {
-                let entry = match current_color {
-                    (Some(r), Some(g), Some(b)) => Some((r, g, b)),
-                    _ => None,
-                };
-                colors.push(entry);
-                current_color = (None, None, None);
-                i += 1;
-            }
             other => {
                 let top = stack.last().cloned().unwrap_or_default();
                 flush_hex(
@@ -1073,11 +959,10 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                     &top,
                     &mut pending_text,
                     &mut pending_style,
-                    &colors,
                     &mut paragraphs,
                     &mut paragraphs_bytes,
                 );
-                if !top.skip_group && !top.in_colortbl {
+                if !top.skip_group {
                     let mut run = String::new();
                     run.push(decode_windows_1252(other));
                     i += 1;
@@ -1092,7 +977,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
                         &top,
                         &mut pending_text,
                         &mut pending_style,
-                        &colors,
                         &mut paragraphs,
                         &mut paragraphs_bytes,
                     );
@@ -1110,7 +994,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
             top,
             &mut pending_text,
             &mut pending_style,
-            &colors,
             &mut paragraphs,
             &mut paragraphs_bytes,
         );
@@ -1118,7 +1001,6 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
     flush_text(
         &mut pending_text,
         &pending_style,
-        &colors,
         &mut paragraphs,
         &mut paragraphs_bytes,
     );
@@ -1140,20 +1022,8 @@ pub fn rtf_to_safe_html(raw: &[u8]) -> Option<String> {
     sanitize_html(&html)
 }
 
-fn append_styled_rtf_text(
-    target: &mut String,
-    text: &str,
-    style: &RtfStyle,
-    colors: &[Option<(u8, u8, u8)>],
-) {
+fn append_styled_rtf_text(target: &mut String, text: &str, style: &RtfStyle) {
     let escaped = html_escape::encode_text(text);
-    let color = style
-        .color_index
-        .checked_sub(0)
-        .and_then(|idx| colors.get(idx).copied().flatten());
-    if let Some((r, g, b)) = color {
-        target.push_str(&format!("<span style=\"color:rgb({r},{g},{b})\">"));
-    }
     if style.bold {
         target.push_str("<strong>");
     }
@@ -1178,9 +1048,6 @@ fn append_styled_rtf_text(
     }
     if style.bold {
         target.push_str("</strong>");
-    }
-    if color.is_some() {
-        target.push_str("</span>");
     }
 }
 
@@ -1282,7 +1149,7 @@ mod tests {
             <html><head><style>body{background:url(https://evil.example/a.png)}</style><title>Secret</title></head>
             <body>
                 <script>alert(1)</script>
-                <p onclick="alert(2)" style="color: #ff00aa; background-image: url(https://evil.example/x); font-weight: bold">
+                <p onclick="alert(2)" style="color: #ff00aa; background-color: #ffffff; background-image: url(https://evil.example/x); font-weight: bold">
                     Hello <strong>World</strong>
                 </p>
                 <img src="https://tracker.example/pixel.png" onerror="alert(3)">
@@ -1304,8 +1171,10 @@ mod tests {
         assert!(!clean.contains("evil.example"));
         assert!(!clean.contains("javascript:"));
         assert!(!clean.contains("Secret"));
+        assert!(!clean.contains("color:"));
+        assert!(!clean.contains("background-color"));
         assert!(clean.contains("<strong>World</strong>"));
-        assert!(clean.contains("color:#ff00aa;font-weight:bold"));
+        assert!(clean.contains("font-weight:bold"));
         assert!(clean.contains(r#"href="https://example.com/docs""#));
         assert!(clean.contains(r#"rel="noopener noreferrer""#));
         assert!(clean.contains("Bad Link"));
@@ -1359,15 +1228,26 @@ mod tests {
     }
 
     #[test]
-    fn rtf_to_safe_html_renders_formatting_colors_and_unicode() {
+    fn rtf_to_safe_html_renders_formatting_and_unicode_without_inline_colors() {
         let rtf = br#"{\rtf1\ansi\deff0{\fonttbl{\f0 Helvetica;}}{\colortbl;\red255\green0\blue0;}\b Bold \i Italic \cf1 Red\cf0\par \u20013?\u25991? \u-10180?\u-8438?}"#;
         let html = rtf_to_safe_html(rtf).unwrap();
         assert!(html.contains("<strong>Bold </strong>"));
-        assert!(html.contains("<em>Italic </em>"));
-        assert!(html.contains("color:rgb(255,0,0)"));
+        assert!(html.contains("<em>Italic Red</em>"));
+        assert!(!html.contains("color:"));
+        assert!(!html.contains("red255"));
         assert!(html.contains("中文"));
         assert!(html.contains("🌊"));
         assert!(!html.contains("Helvetica"));
+    }
+
+    #[test]
+    fn sanitize_html_preserves_rich_preview_above_legacy_256_kib_cap() {
+        let block = "<p><strong>Section</strong> body content for large rich text preview.</p>";
+        let repeats = 6000;
+        let large = block.repeat(repeats);
+        assert!(large.len() > 300 * 1024);
+        let clean = sanitize_html(&large).unwrap();
+        assert_eq!(clean.len(), large.len());
     }
 
     #[test]

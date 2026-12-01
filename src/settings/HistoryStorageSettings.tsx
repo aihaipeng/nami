@@ -483,11 +483,17 @@ export function HistoryStorageSettings({
       setDraftRevision((v) => v + 1);
       return;
     }
-    if (!busy && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+    if (
+      !busy
+      && (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+      && !event.shiftKey
+      && !event.altKey
+      && !event.ctrlKey
+      && !event.metaKey
+    ) {
       event.preventDefault();
-      const step = event.shiftKey ? 10 : 1;
       const base = valid ? parsed : current;
-      const next = Math.min(max, Math.max(0, base + (event.key === 'ArrowUp' ? step : -step)));
+      const next = Math.min(max, Math.max(0, base + (event.key === 'ArrowUp' ? 1 : -1)));
       setDraft(String(next));
       setDraftRevision((v) => v + 1);
     }

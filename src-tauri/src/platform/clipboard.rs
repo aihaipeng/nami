@@ -96,10 +96,7 @@ unsafe fn read_optional_rich_text(
         return Ok(PasteboardData::Missing);
     };
     let length: usize = msg_send![&*data, length];
-    if limits.exceeds_text(length) {
-        return Ok(PasteboardData::Skipped);
-    }
-    if length == 0 || length > MAX_RICH_TEXT_BYTES {
+    if length == 0 || limits.exceeds_text(length) || length > MAX_RICH_TEXT_BYTES {
         return Ok(PasteboardData::Missing);
     }
     let pointer: *const u8 = msg_send![&*data, bytes];
@@ -251,23 +248,17 @@ unsafe fn read_version(
                     if text.trim().is_empty() {
                         read_fallback_url(board, limits)?
                     } else if let Some(item) = single_item {
-                        match read_optional_rich_text(item, "public.html", limits)? {
-                            PasteboardData::Skipped => None,
-                            html => match read_optional_rich_text(item, "public.rtf", limits)? {
-                                PasteboardData::Skipped => None,
-                                rtf => {
-                                    let formatting = ClipboardTextFormatting {
-                                        html: html.into_bytes(),
-                                        rtf: rtf.into_bytes(),
-                                    };
-                                    Some(if formatting.valid() {
-                                        ClipboardPayload::RichText { text, formatting }
-                                    } else {
-                                        ClipboardPayload::Text(text)
-                                    })
-                                }
-                            },
-                        }
+                        let html = read_optional_rich_text(item, "public.html", limits)?;
+                        let rtf = read_optional_rich_text(item, "public.rtf", limits)?;
+                        let formatting = ClipboardTextFormatting {
+                            html: html.into_bytes(),
+                            rtf: rtf.into_bytes(),
+                        };
+                        Some(if formatting.valid() {
+                            ClipboardPayload::RichText { text, formatting }
+                        } else {
+                            ClipboardPayload::Text(text)
+                        })
                     } else {
                         Some(ClipboardPayload::Text(text))
                     }
@@ -1706,7 +1697,7 @@ mod tests {
                 Ok(None)
             );
 
-            // 2. Small plain text paired with oversized HTML skips the entire entry.
+            // 2. Small plain text paired with oversized HTML falls back to plain text.
             let _: isize = msg_send![board, clearContents];
             let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
             let _: bool = msg_send![&*item, setString: ns_string!("hello"), forType: ns_string!("public.utf8-plain-text")];
@@ -1717,11 +1708,14 @@ mod tests {
             let _: bool = msg_send![board, writeObjects: &*items];
             let initial = version(board);
             assert_eq!(
-                read_version(board, initial, &|_| false, small_limits),
-                Ok(None)
+                read_version(board, initial, &|_| false, small_limits)
+                    .unwrap()
+                    .map(|(_, payload)| payload),
+                Some(ClipboardPayload::Text("hello".into()))
             );
 
-            // 3. Small plain text paired with oversized RTF skips the entire entry.
+            // 3. Small plain text paired with oversized RTF falls back to plain text;
+            //    if HTML fits while RTF exceeds the limit, HTML is preserved.
             let _: isize = msg_send![board, clearContents];
             let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
             let _: bool = msg_send![&*item, setString: ns_string!("hello"), forType: ns_string!("public.utf8-plain-text")];
@@ -1731,17 +1725,44 @@ mod tests {
             let _: bool = msg_send![board, writeObjects: &*items];
             let initial = version(board);
             assert_eq!(
-                read_version(board, initial, &|_| false, small_limits),
-                Ok(None)
+                read_version(board, initial, &|_| false, small_limits)
+                    .unwrap()
+                    .map(|(_, payload)| payload),
+                Some(ClipboardPayload::Text("hello".into()))
             );
 
-            // 4. HTML above MAX_RICH_TEXT_BYTES but within user text limit still falls back to plain text.
             let _: isize = msg_send![board, clearContents];
             let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
-            let _: bool = msg_send![&*item, setString: ns_string!("fallback"), forType: ns_string!("public.utf8-plain-text")];
-            let over_rich_under_user =
-                objc2_foundation::NSData::with_bytes(&vec![b'a'; MAX_RICH_TEXT_BYTES + 1]);
-            let _: bool = msg_send![&*item, setData: &*over_rich_under_user, forType: ns_string!("public.html")];
+            let _: bool = msg_send![&*item, setString: ns_string!("hello"), forType: ns_string!("public.utf8-plain-text")];
+            let small_html = objc2_foundation::NSData::with_bytes(b"<p>hello</p>");
+            let _: bool =
+                msg_send![&*item, setData: &*small_html, forType: ns_string!("public.html")];
+            let _: bool = msg_send![&*item, setData: &*big_rtf, forType: ns_string!("public.rtf")];
+            let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: bool = msg_send![board, writeObjects: &*items];
+            let initial = version(board);
+            assert_eq!(
+                read_version(board, initial, &|_| false, small_limits)
+                    .unwrap()
+                    .map(|(_, payload)| payload),
+                Some(ClipboardPayload::RichText {
+                    text: "hello".into(),
+                    formatting: ClipboardTextFormatting {
+                        html: Some(b"<p>hello</p>".to_vec()),
+                        rtf: None,
+                    },
+                })
+            );
+
+            // 4. HTML > 1 MiB within the user's 4 MiB limit is preserved (aligned with MAX_TEXT_BYTES);
+            //    HTML above MAX_RICH_TEXT_BYTES (16 MiB) still falls back to plain text.
+            let _: isize = msg_send![board, clearContents];
+            let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool = msg_send![&*item, setString: ns_string!("large-rich"), forType: ns_string!("public.utf8-plain-text")];
+            let two_mib_html = vec![b'a'; 2 * 1024 * 1024];
+            let two_mib_data = objc2_foundation::NSData::with_bytes(&two_mib_html);
+            let _: bool =
+                msg_send![&*item, setData: &*two_mib_data, forType: ns_string!("public.html")];
             let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
             let _: bool = msg_send![board, writeObjects: &*items];
             let initial = version(board);
@@ -1751,6 +1772,34 @@ mod tests {
                     initial,
                     &|_| false,
                     CaptureSizeLimits::from_mb(4, 32)
+                )
+                .unwrap()
+                .map(|(_, payload)| payload),
+                Some(ClipboardPayload::RichText {
+                    text: "large-rich".into(),
+                    formatting: ClipboardTextFormatting {
+                        html: Some(two_mib_html),
+                        rtf: None,
+                    },
+                })
+            );
+
+            let _: isize = msg_send![board, clearContents];
+            let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool = msg_send![&*item, setString: ns_string!("fallback"), forType: ns_string!("public.utf8-plain-text")];
+            let over_hard_rich =
+                objc2_foundation::NSData::with_bytes(&vec![b'a'; MAX_RICH_TEXT_BYTES + 1]);
+            let _: bool =
+                msg_send![&*item, setData: &*over_hard_rich, forType: ns_string!("public.html")];
+            let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: bool = msg_send![board, writeObjects: &*items];
+            let initial = version(board);
+            assert_eq!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::from_mb(16, 32)
                 )
                 .unwrap()
                 .map(|(_, payload)| payload),
