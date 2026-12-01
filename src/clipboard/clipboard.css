@@ -23,13 +23,25 @@
 .clipboard-image-preview { display: flex; align-items: flex-start; min-width: 0; margin-top: 6px; overflow: hidden; }
 .clipboard-image-preview > .clipboard-files { width: 100%; margin-top: 0; }
 .clipboard-image-preview img { display: block; max-width: 100%; max-height: var(--clipboard-image-height, 64px); width: auto; height: auto; object-fit: contain; pointer-events: none; }
+.clipboard-media { display: block; min-width: 0; }
 .clipboard-media-placeholder { position: relative; display: flex; align-items: center; min-height: 20px; margin-top: 6px; color: hsl(var(--muted-foreground)); }
 .clipboard-media-placeholder > svg { width: 20px; height: 20px; stroke-width: 1.5; }
 .clipboard-files { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin-top: 6px; }
-.clipboard-file { display: flex; align-items: center; gap: 4px; min-width: 0; text-align: left; }
+.clipboard-file { display: flex; align-items: center; gap: 6px; min-width: 0; text-align: left; }
 .clipboard-file > img, .clipboard-file > svg { width: 20px; height: 20px; flex: 0 0 20px; object-fit: contain; pointer-events: none; stroke-width: 1.5; }
-.clipboard-file-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
-.clipboard-file[data-missing=true] .clipboard-file-name { text-decoration: line-through; }
+.clipboard-file-icon-stack { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex: 0 0 22px; pointer-events: none; overflow: visible; }
+.clipboard-file-icon-layer { width: 20px; height: 20px; object-fit: contain; pointer-events: none; transform-origin: center center; }
+.clipboard-file-icon-stack[data-stack-count="2"] .clipboard-file-icon-layer,
+.clipboard-file-icon-stack[data-stack-count="3"] .clipboard-file-icon-layer { position: absolute; inset: 0; width: 100%; height: 100%; }
+.clipboard-file-icon-stack[data-stack-count="2"] .clipboard-file-icon-layer[data-layer="1"] { z-index: 1; transform: translate(1.6px, -1px) rotate(12deg) scale(.86); filter: drop-shadow(0 .5px 1px rgb(0 0 0 / .24)); }
+.clipboard-file-icon-stack[data-stack-count="2"] .clipboard-file-icon-layer[data-layer="0"] { z-index: 2; transform: translate(-.8px, .7px) scale(.88); filter: drop-shadow(0 1px 1.6px rgb(0 0 0 / .36)); }
+.clipboard-file-icon-stack[data-stack-count="3"] .clipboard-file-icon-layer[data-layer="2"] { z-index: 1; transform: translate(-1.5px, .2px) rotate(-9deg) scale(.84); filter: drop-shadow(0 .5px 1px rgb(0 0 0 / .22)); }
+.clipboard-file-icon-stack[data-stack-count="3"] .clipboard-file-icon-layer[data-layer="1"] { z-index: 2; transform: translate(1.6px, -1.2px) rotate(12deg) scale(.84); filter: drop-shadow(0 .8px 1.3px rgb(0 0 0 / .28)); }
+.clipboard-file-icon-stack[data-stack-count="3"] .clipboard-file-icon-layer[data-layer="0"] { z-index: 3; transform: translate(0, .7px) scale(.86); filter: drop-shadow(0 1px 1.8px rgb(0 0 0 / .38)); }
+.clipboard-file-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+.clipboard-file[data-missing=true] .clipboard-file-name,
+.clipboard-file-name-item[data-missing=true] { text-decoration: line-through; }
+.clipboard-file[data-missing=true] .clipboard-file-icon-stack { opacity: .55; filter: grayscale(.35); }
 .clipboard-record-body .clipboard-files, .clipboard-record-body .clipboard-media-placeholder { margin-top: 0; }
 
 
@@ -144,16 +156,18 @@
 .clipboard-image-trigger:focus-visible { outline: 2px solid var(--history-accent, hsl(var(--ring))); outline-offset: -2px; }
 .clipboard-detail .clipboard-files { margin: 0; gap: 10px; }
 .clipboard-detail .clipboard-file-name { white-space: normal; overflow-wrap: anywhere; }
-.clipboard-detail-metadata { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; gap: 5px; margin: 6px 0 10px; padding: 10px 14px 0; height: calc(10px + 16px * 3 + 5px * 2); overflow: hidden; font-size: 11px; line-height: 16px; }
+.clipboard-detail-metadata { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; gap: 5px; margin: 6px 0 10px; padding: 10px 14px 0; height: calc(10px + 16px * 4 + 5px * 3); overflow: hidden; font-size: 11px; line-height: 16px; }
 .clipboard-detail-metadata::before { content: ''; position: absolute; pointer-events: none; left: 3%; width: 94%; top: 0; height: 1px; background: linear-gradient(to right, transparent, hsl(var(--foreground) / .28) 25%, hsl(var(--foreground) / .28) 75%, transparent); }
 .clipboard-detail-metadata > div { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .clipboard-detail-metadata > div > span:first-child { color: var(--history-secondary); flex: 0 0 72px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clipboard-detail-metadata > div > :last-child { flex: 1; min-width: 0; text-align: left; }
-.clipboard-detail-metadata > div > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clipboard-detail-metadata > div > :is(span, time):last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clipboard-detail-metadata > div > time:last-child,
+.clipboard-detail-metadata > div[data-meta="count"] > span:last-child { font-variant-numeric: tabular-nums; }
 .clipboard-detail-metadata .history-row-heading { align-items: flex-start; height: auto; min-width: 0; padding: 0; color: var(--history-label); }
 .clipboard-detail-metadata .history-origin { margin-top: 1px; }
 .clipboard-detail-metadata .history-languages { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
-.clipboard-detail-metadata time { display: none; }
+.clipboard-detail-metadata .history-row-heading time { display: none; }
 .clipboard-detail button.clipboard-file { padding: 4px 6px; border-radius: 6px; transition: background-color 120ms ease-out; }
 .clipboard-detail button.clipboard-file:not(:disabled) { cursor: pointer; }
 :where(:root:not([data-window-moving=true])) .clipboard-detail button.clipboard-file:hover:not(:disabled),
