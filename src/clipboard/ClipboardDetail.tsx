@@ -124,7 +124,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [qrCodes, setQrCodes] = useState<string[]>([]);
   const [imagePalette, setImagePalette] = useState<string[]>([]);
   const [openTargetKind, setOpenTargetKind] = useState<'file' | 'link' | 'email' | null>(null);
-  const [recognizedEmpty, setRecognizedEmpty] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
   const [resolvedSpeech, setResolvedSpeech] = useState<{ key: string; language: string | null } | null>(null);
@@ -217,7 +216,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
-    setBusy(false); setEnlarging(false); setFailed(null); setRecognizedEmpty(false); setConfirmDelete(false); setTextViewMode('rich'); setImageViewMode('image'); setJsonMode('pretty'); setImageDataMode('preview'); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null);
+    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setTextViewMode('rich'); setImageViewMode('image'); setJsonMode('pretty'); setImageDataMode('preview'); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
     const cachedPalette = paletteCacheRef.current.get(id);
@@ -271,7 +270,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const shown = active && !failed ? (detail?.id === id ? detail : cachedForId ?? detail) : null;
   const current = shown?.id === id ? shown : null;
   const singleImage = shown?.kind === 'image' || shown?.kind === 'files' && isSingleImage(shown.files);
-  const canTranslate = shown?.kind === 'text' ? !!shown.text.trim() : shown?.kind === 'image' && snapshot.capabilities.imageOcr && shown.imageIndexStatus !== 'empty' && !recognizedEmpty;
   const smart = useMemo(() => (current?.kind === 'text' ? analyzeSmartDetail(current.text) : null), [current?.kind, current?.text]);
   const hasRichPreview = Boolean(current?.kind === 'text' && current.richTextHtml);
   const showingRich = hasRichPreview && textViewMode === 'rich';
@@ -405,11 +403,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       if (process) await invoke('clipboard_record_process', { recordId: current.id, action: type });
       else await invoke('clipboard_record_update', { recordId: current.id, action: type });
       return operation.current === revision;
-    } catch (error) {
-      const code = error instanceof Error ? error.message : String(error);
-      if (operation.current === revision && process && code === 'ocr_no_text' && current.kind === 'image') {
-        setRecognizedEmpty(true);
-      }
+    } catch {
       return false;
     } finally {
       if (process && operation.current === revision) { processing.current = false; setBusy(false); }
@@ -480,6 +474,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const ocrText = current?.kind === 'image' ? (current.ocrText ?? '') : '';
   const hasOcrText = Boolean(ocrText.trim());
   const showingImageText = Boolean(current?.kind === 'image' && hasOcrText && imageViewMode === 'text');
+  const canTranslate = current?.kind === 'text' ? Boolean(current.text.trim()) : showingImageText;
   const recognizedText = useMemo(
     () => (current?.kind === 'text' ? recognizeClipboardText(current.text) : null),
     [current?.kind, current?.text],
@@ -496,7 +491,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (current?.kind === 'text') translationSession.invalidateIfTextChanged(current.id, current.text);
   }, [current?.id, current?.kind, current?.text, translationSession.invalidateIfTextChanged]);
   useEffect(() => { list.current?.scrollTo(0, 0); }, [showingImageText]);
-  useEffect(() => { if (!translateActive) setImageViewMode('image'); }, [translateActive]);
   const enlargeInteractive = native && current !== null && !loading;
   const language = resolveLanguage(snapshot.locale);
   const mac = snapshot.capabilities.platform === 'macos';
