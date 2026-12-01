@@ -288,6 +288,82 @@ pub(crate) fn prune_stale_caches(
     (removed + lp_removed, bytes.saturating_add(lp_bytes))
 }
 
+fn dir_regular_bytes(directory: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return 0;
+    };
+    let mut bytes = 0u64;
+    for entry in entries.flatten() {
+        if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
+            if meta.is_file() {
+                bytes = bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    bytes
+}
+
+pub(crate) fn clear_dir_regular_files(directory: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return 0;
+    };
+    let mut removed_bytes = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.is_file() && std::fs::remove_file(&path).is_ok() {
+                removed_bytes = removed_bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    removed_bytes
+}
+
+pub(crate) fn app_cache_bytes_in(cache_root: &Path) -> u64 {
+    let lp = cache_root.join("link-previews");
+    [
+        cache_root.join("clipboard-thumbs"),
+        cache_root.join("drag-exports"),
+        lp.join("meta"),
+        lp.join("favicons"),
+        lp.join("images"),
+    ]
+    .iter()
+    .fold(0u64, |acc, dir| acc.saturating_add(dir_regular_bytes(dir)))
+}
+
+pub(crate) fn app_cache_bytes(app: &AppHandle) -> u64 {
+    let Ok(cache_root) = app.path().app_cache_dir() else {
+        return 0;
+    };
+    app_cache_bytes_in(&cache_root)
+}
+
+pub(crate) async fn clear_all_app_caches(app: &AppHandle) -> u64 {
+    let state = app.state::<AppState>();
+    let lp_root = crate::link_preview::cache_root(app);
+    let cache_root = app.path().app_cache_dir().ok();
+
+    let lp_bytes = state.link_preview.clear_all_caches(lp_root.as_deref());
+    let media_bytes = if let Some(root) = cache_root {
+        tauri::async_runtime::spawn_blocking(move || {
+            clear_dir_regular_files(&root.join("clipboard-thumbs"))
+                .saturating_add(clear_dir_regular_files(&root.join("drag-exports")))
+        })
+        .await
+        .unwrap_or(0)
+    } else {
+        0
+    };
+
+    state.verified_image_cache.clear();
+    state.vision_work.lock().await.clear();
+    platform::clear_icon_caches();
+    platform::release_allocator_memory();
+    crate::link_preview::emit_cache_cleared(app);
+    lp_bytes.saturating_add(media_bytes)
+}
+
 fn prune_stale_caches_in(
     cache_root: &Path,
     referenced_images: &std::collections::HashSet<String>,
@@ -1402,5 +1478,48 @@ mod tests {
         );
 
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn app_cache_bytes_counts_all_buckets_skips_symlinks_and_clear_reclaims_bytes() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-app-cache-bytes-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let thumbs = root.join("clipboard-thumbs");
+        let drags = root.join("drag-exports");
+        let lp = root.join("link-previews");
+        for dir in [
+            &thumbs,
+            &drags,
+            &lp.join("meta"),
+            &lp.join("favicons"),
+            &lp.join("images"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(thumbs.join("img_1.png"), vec![1u8; 100]).unwrap();
+        std::fs::write(drags.join("clip.png"), vec![2u8; 200]).unwrap();
+        std::fs::write(lp.join("meta").join("m.json"), vec![3u8; 50]).unwrap();
+        std::fs::write(lp.join("favicons").join("f.png"), vec![4u8; 75]).unwrap();
+        std::fs::write(lp.join("images").join("i.img"), vec![5u8; 300]).unwrap();
+        std::fs::create_dir_all(thumbs.join("nested-dir")).unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = root.join("outside.bin");
+            std::fs::write(&outside, vec![9u8; 999]).unwrap();
+            std::os::unix::fs::symlink(&outside, thumbs.join("link.png")).unwrap();
+        }
+
+        assert_eq!(app_cache_bytes_in(&root), 100 + 200 + 50 + 75 + 300);
+
+        let cleared_thumbs = clear_dir_regular_files(&thumbs);
+        let cleared_drags = clear_dir_regular_files(&drags);
+        assert_eq!(cleared_thumbs, 100);
+        assert_eq!(cleared_drags, 200);
+        assert_eq!(app_cache_bytes_in(&root), 50 + 75 + 300);
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

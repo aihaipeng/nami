@@ -63,6 +63,11 @@ impl ImageTextCache {
         }
         self.qr.push_back((key, codes));
     }
+
+    pub(crate) fn clear(&mut self) {
+        self.ocr.clear();
+        self.qr.clear();
+    }
 }
 
 #[cfg(all(

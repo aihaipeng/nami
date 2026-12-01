@@ -16,13 +16,13 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{watch, Notify, Semaphore};
 
 const MAX_HTML_BYTES: usize = 512 * 1024;
 const MAX_FAVICON_HTML_BYTES: usize = 128 * 1024;
@@ -86,6 +86,11 @@ const IMAGE_ACCEPT: &str =
 const JSON_ACCEPT: &str = "application/json,text/plain;q=0.5";
 
 static CACHE_WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static LINK_PREVIEW_CACHE_DIRTY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn take_cache_dirty() -> bool {
+    LINK_PREVIEW_CACHE_DIRTY.swap(false, Ordering::AcqRel)
+}
 
 const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "token",
@@ -339,11 +344,13 @@ pub(crate) struct LinkPreviewRuntime {
     detail_generation: AtomicU64,
     detail_stage1_cancel: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     detail_stage2_cancel: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    bg_refresh_cancel: watch::Sender<u64>,
     detail_refreshing: Mutex<HashSet<String>>,
 }
 
 impl Default for LinkPreviewRuntime {
     fn default() -> Self {
+        let (bg_refresh_cancel, _) = watch::channel(0);
         Self {
             favicon_state: Mutex::new(FaviconQueueState::default()),
             favicon_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_FAVICONS)),
@@ -354,6 +361,7 @@ impl Default for LinkPreviewRuntime {
             detail_generation: AtomicU64::new(0),
             detail_stage1_cancel: Mutex::new(None),
             detail_stage2_cancel: Mutex::new(None),
+            bg_refresh_cancel,
             detail_refreshing: Mutex::new(HashSet::new()),
         }
     }
@@ -362,11 +370,18 @@ impl Default for LinkPreviewRuntime {
 impl LinkPreviewRuntime {
     pub(crate) fn on_clipboard_hidden(&self) {
         self.cancel_detail();
+        self.cancel_bg_refreshes();
         let mut state = self.favicon_state.lock().unwrap();
         state.pending.clear();
         state.queued.clear();
         drop(state);
         platform::release_allocator_memory();
+    }
+
+    pub(crate) fn cancel_bg_refreshes(&self) {
+        self.bg_refresh_cancel.send_modify(|generation| {
+            *generation = generation.wrapping_add(1);
+        });
     }
 
     fn begin_detail_generation(
@@ -400,16 +415,22 @@ impl LinkPreviewRuntime {
         state.status_order.clear();
     }
 
-    pub(crate) fn clear_all_caches(&self, root: Option<&Path>) {
+    pub(crate) fn clear_all_caches(&self, root: Option<&Path>) -> u64 {
         self.cancel_detail();
+        self.cancel_bg_refreshes();
         self.reset_favicon_state();
         self.detail_refreshing.lock().unwrap().clear();
+        clear_http_clients();
+        LINK_PREVIEW_CACHE_DIRTY.store(false, Ordering::Release);
+        let mut removed_bytes = 0u64;
         if let Some(root) = root {
-            clear_dir_files(&root.join("meta"));
-            clear_dir_files(&root.join("images"));
-            clear_dir_files(&root.join("favicons"));
+            removed_bytes = removed_bytes
+                .saturating_add(media::clear_dir_regular_files(&root.join("meta")))
+                .saturating_add(media::clear_dir_regular_files(&root.join("images")))
+                .saturating_add(media::clear_dir_regular_files(&root.join("favicons")));
         }
         platform::release_allocator_memory();
+        removed_bytes
     }
 }
 
@@ -628,18 +649,6 @@ fn ensure_private_dir(directory: &Path) -> std::io::Result<()> {
         let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
     }
     Ok(())
-}
-
-fn clear_dir_files(directory: &Path) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
-            let _ = std::fs::remove_file(path);
-        }
-    }
 }
 
 fn sha256_hex(prefix: &[u8], value: &str) -> String {
@@ -972,9 +981,17 @@ struct ClientCacheKey {
     allow_loopback: bool,
 }
 
-fn http_client(proxy: Option<&str>, policy: &FetchPolicy) -> Result<Client, FetchErrorKind> {
+fn http_client_pool() -> &'static Mutex<Vec<(ClientCacheKey, Client)>> {
     static CLIENTS: OnceLock<Mutex<Vec<(ClientCacheKey, Client)>>> = OnceLock::new();
-    let pool = CLIENTS.get_or_init(|| Mutex::new(Vec::new()));
+    CLIENTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub(crate) fn clear_http_clients() {
+    http_client_pool().lock().unwrap().clear();
+}
+
+fn http_client(proxy: Option<&str>, policy: &FetchPolicy) -> Result<Client, FetchErrorKind> {
+    let pool = http_client_pool();
 
     #[cfg(test)]
     let allow_loopback = policy.allow_loopback;
@@ -2130,7 +2147,7 @@ fn maybe_schedule_throttled_prune(root: &Path) {
     if count.is_multiple_of(PRUNE_WRITE_INTERVAL) {
         let root_buf = root.to_path_buf();
         tauri::async_runtime::spawn_blocking(move || {
-            let _ = prune_caches_in(&root_buf);
+            let _ = prune_caches_in_throttled(&root_buf);
         });
     }
 }
@@ -2148,6 +2165,7 @@ fn read_cached_meta(root: &Path, url_hash: &str) -> Option<CachedMeta> {
 fn write_cached_meta(root: &Path, url_hash: &str, meta: &CachedMeta) {
     if let Ok(bytes) = serde_json::to_vec(meta) {
         if write_atomic_file(&root.join("meta"), &format!("{url_hash}.json"), &bytes).is_ok() {
+            LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
             maybe_schedule_throttled_prune(root);
         }
     }
@@ -2169,6 +2187,7 @@ async fn write_cached_asset(root: &Path, subdir: &str, filename: String, bytes: 
     tauri::async_runtime::spawn_blocking(move || {
         let ok = write_atomic_file(&dir, &filename, &bytes).is_ok();
         if ok {
+            LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
             maybe_schedule_throttled_prune(&root_for_prune);
         }
         ok
@@ -2363,10 +2382,36 @@ fn collect_referenced_image_hashes(meta_dir: &Path) -> HashSet<String> {
     referenced
 }
 
+fn dir_regular_file_stats(directory: &Path) -> (usize, u64) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') && name.ends_with(".tmp") {
+            continue;
+        }
+        count += 1;
+        bytes = bytes.saturating_add(meta.len());
+    }
+    (count, bytes)
+}
+
 fn prune_caches_in_with_ages(
     root: &Path,
     min_tmp_age: Duration,
     min_orphan_age: Duration,
+    force_orphan_scan: bool,
 ) -> (usize, u64) {
     let meta_dir = root.join("meta");
     let (m_count, m_bytes) = prune_bucket(
@@ -2377,7 +2422,6 @@ fn prune_caches_in_with_ages(
         None,
         min_orphan_age,
     );
-    let referenced_images = collect_referenced_image_hashes(&meta_dir);
     let (f_count, f_bytes) = prune_bucket(
         &root.join("favicons"),
         MAX_FAVICON_CACHE_FILES,
@@ -2386,12 +2430,20 @@ fn prune_caches_in_with_ages(
         None,
         min_orphan_age,
     );
+    let images_dir = root.join("images");
+    let (img_files, img_bytes) = dir_regular_file_stats(&images_dir);
+    let should_scan_orphans = img_files > 0
+        && (force_orphan_scan
+            || m_count > 0
+            || img_files >= MAX_IMAGE_CACHE_FILES * 4 / 5
+            || img_bytes >= MAX_IMAGE_CACHE_BYTES * 4 / 5);
+    let referenced_images = should_scan_orphans.then(|| collect_referenced_image_hashes(&meta_dir));
     let (i_count, i_bytes) = prune_bucket(
-        &root.join("images"),
+        &images_dir,
         MAX_IMAGE_CACHE_FILES,
         MAX_IMAGE_CACHE_BYTES,
         min_tmp_age,
-        Some(&referenced_images),
+        referenced_images.as_ref(),
         min_orphan_age,
     );
     (
@@ -2400,8 +2452,12 @@ fn prune_caches_in_with_ages(
     )
 }
 
+fn prune_caches_in_throttled(root: &Path) -> (usize, u64) {
+    prune_caches_in_with_ages(root, ORPHAN_IMAGE_MIN_AGE, ORPHAN_IMAGE_MIN_AGE, false)
+}
+
 pub(crate) fn prune_caches_in(root: &Path) -> (usize, u64) {
-    prune_caches_in_with_ages(root, ORPHAN_IMAGE_MIN_AGE, ORPHAN_IMAGE_MIN_AGE)
+    prune_caches_in_with_ages(root, ORPHAN_IMAGE_MIN_AGE, ORPHAN_IMAGE_MIN_AGE, true)
 }
 
 pub(crate) fn prune_caches(app: &AppHandle) -> (usize, u64) {
@@ -2594,6 +2650,26 @@ fn emit_detail_preview_updated(app: &AppHandle, payload: LinkPreviewUpdatedEvent
     }
 }
 
+pub(crate) fn emit_cache_cleared(app: &AppHandle) {
+    for label in ["translation", "clipboard"] {
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.emit("clipboard_cache_cleared", ());
+        }
+    }
+}
+
+fn favicon_write_still_valid(app: &AppHandle, epoch: u64) -> bool {
+    let state = app.state::<AppState>();
+    let enabled = state.clipboard_options.lock().unwrap().link_preview_enabled;
+    enabled && state.link_preview.favicon_state.lock().unwrap().epoch == epoch
+}
+
+fn detail_stage2_still_valid(app: &AppHandle, generation: u64) -> bool {
+    let state = app.state::<AppState>();
+    state.link_preview.detail_generation.load(Ordering::SeqCst) == generation
+        && state.clipboard_options.lock().unwrap().link_preview_enabled
+}
+
 fn ensure_favicon_worker(app: &AppHandle) {
     let state = app.state::<AppState>();
     let mut started = state.link_preview.favicon_worker_started.lock().unwrap();
@@ -2668,11 +2744,16 @@ fn ensure_favicon_worker(app: &AppHandle) {
                 )
                 .await;
 
-                let saved = match (result, cache_root(&task_app), favicon_hash(&host)) {
-                    (Some(bytes), Some(root), Some(hash)) => {
-                        write_cached_asset(&root, "favicons", format!("{hash}.png"), bytes).await
+                let saved = if favicon_write_still_valid(&task_app, epoch) {
+                    match (result, cache_root(&task_app), favicon_hash(&host)) {
+                        (Some(bytes), Some(root), Some(hash)) => {
+                            write_cached_asset(&root, "favicons", format!("{hash}.png"), bytes)
+                                .await
+                        }
+                        _ => false,
                     }
-                    _ => false,
+                } else {
+                    false
                 };
 
                 let should_emit = {
@@ -2776,11 +2857,15 @@ fn spawn_resolved_host_favicon_backfill(
             }
         }
 
-        let saved = match (fetched_bytes, favicon_hash(&host)) {
-            (Some(bytes), Some(hash)) => {
-                write_cached_asset(&root, "favicons", format!("{hash}.png"), bytes).await
+        let saved = if favicon_write_still_valid(&task_app, epoch) {
+            match (fetched_bytes, favicon_hash(&host)) {
+                (Some(bytes), Some(hash)) => {
+                    write_cached_asset(&root, "favicons", format!("{hash}.png"), bytes).await
+                }
+                _ => false,
             }
-            _ => false,
+        } else {
+            false
         };
 
         let should_emit = {
@@ -3255,29 +3340,60 @@ fn pending_stage2_resume(meta: &CachedMeta, now: u64) -> Option<(Url, Vec<CoverI
     Some((resolved, meta.pending_image_candidates.clone()))
 }
 
-async fn refresh_detail_full(
+struct BgRefreshJob {
     url: Url,
     origin_hash: String,
     root: PathBuf,
     proxy: Option<String>,
     decode_semaphore: Option<Arc<Semaphore>>,
     policy: FetchPolicy,
-) -> CachedMeta {
-    let mut stage1 = fetch_detail_stage1(url, &origin_hash, &root, proxy.as_deref(), &policy).await;
-    if !stage1.should_persist {
-        return stage1.meta;
+}
+
+async fn run_cancellable_bg_refresh<F>(
+    job: BgRefreshJob,
+    mut cancel_rx: watch::Receiver<u64>,
+    can_commit: F,
+) -> Option<CachedMeta>
+where
+    F: Fn() -> bool,
+{
+    let BgRefreshJob {
+        url,
+        origin_hash,
+        root,
+        proxy,
+        decode_semaphore,
+        policy,
+    } = job;
+    let aborted = |rx: &watch::Receiver<u64>| !can_commit() || rx.has_changed().unwrap_or(true);
+    if aborted(&cancel_rx) {
+        return None;
+    }
+    let mut stage1 = tokio::select! {
+        biased;
+        _ = cancel_rx.changed() => return None,
+        res = fetch_detail_stage1(url, &origin_hash, &root, proxy.as_deref(), &policy) => res,
+    };
+    if !stage1.should_persist || aborted(&cancel_rx) {
+        return None;
     }
     if !stage1.reused_target_cache && !stage1.image_candidates.is_empty() {
         if let Some(ref resolved) = stage1.resolved_url {
-            let outcome = fetch_and_store_cover_image(
-                &stage1.image_candidates,
-                resolved,
-                &root,
-                proxy.as_deref(),
-                decode_semaphore.as_ref(),
-                &policy,
-            )
-            .await;
+            let outcome = tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => return None,
+                res = fetch_and_store_cover_image(
+                    &stage1.image_candidates,
+                    resolved,
+                    &root,
+                    proxy.as_deref(),
+                    decode_semaphore.as_ref(),
+                    &policy,
+                ) => res,
+            };
+            if aborted(&cancel_rx) {
+                return None;
+            }
             apply_cover_outcome(&mut stage1.meta, outcome, now_secs());
         }
     }
@@ -3287,8 +3403,37 @@ async fn refresh_detail_full(
             stage1.meta.negative_ttl_secs = NEGATIVE_TRANSIENT_TTL_SECS;
         }
     }
+    if aborted(&cancel_rx) {
+        return None;
+    }
     save_cached_meta(&root, &origin_hash, &stage1.meta).await;
-    stage1.meta
+    Some(stage1.meta)
+}
+
+#[cfg(test)]
+async fn refresh_detail_full(
+    url: Url,
+    origin_hash: String,
+    root: PathBuf,
+    proxy: Option<String>,
+    decode_semaphore: Option<Arc<Semaphore>>,
+    policy: FetchPolicy,
+) -> CachedMeta {
+    let (_tx, rx) = watch::channel(0);
+    run_cancellable_bg_refresh(
+        BgRefreshJob {
+            url,
+            origin_hash,
+            root,
+            proxy,
+            decode_semaphore,
+            policy,
+        },
+        rx,
+        || true,
+    )
+    .await
+    .unwrap_or_default()
 }
 
 fn effective_negative_ttl(meta: &CachedMeta) -> u64 {
@@ -3341,6 +3486,9 @@ struct Stage2Job {
 
 fn spawn_background_refresh(app: &AppHandle, url: Url, origin_hash: String, root: PathBuf) {
     let state = app.state::<AppState>();
+    if !state.clipboard_options.lock().unwrap().link_preview_enabled {
+        return;
+    }
     let should_refresh = {
         let mut set = state.link_preview.detail_refreshing.lock().unwrap();
         if set.len() < MAX_PENDING_BG_REFRESHES && !set.contains(&origin_hash) {
@@ -3355,24 +3503,43 @@ fn spawn_background_refresh(app: &AppHandle, url: Url, origin_hash: String, root
     }
 
     let bg_app = app.clone();
+    let check_app = app.clone();
     let proxy = app_proxy(app);
     let bg_sem = state.link_preview.bg_refresh_semaphore.clone();
     let decode_sem = state.link_preview.image_decode_semaphore.clone();
+    let mut cancel_rx = state.link_preview.bg_refresh_cancel.subscribe();
     tauri::async_runtime::spawn(async move {
         let _guard = RefreshingGuard {
             app: bg_app,
             key: origin_hash.clone(),
         };
-        let Ok(_permit) = bg_sem.acquire_owned().await else {
-            return;
+        let permit = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => return,
+            res = bg_sem.acquire_owned() => match res {
+                Ok(permit) => permit,
+                Err(_) => return,
+            },
         };
-        let _ = refresh_detail_full(
-            url,
-            origin_hash,
-            root,
-            proxy,
-            Some(decode_sem),
-            FetchPolicy::default(),
+        let _permit = permit;
+        let _ = run_cancellable_bg_refresh(
+            BgRefreshJob {
+                url,
+                origin_hash,
+                root,
+                proxy,
+                decode_semaphore: Some(decode_sem),
+                policy: FetchPolicy::default(),
+            },
+            cancel_rx,
+            move || {
+                check_app
+                    .state::<AppState>()
+                    .clipboard_options
+                    .lock()
+                    .unwrap()
+                    .link_preview_enabled
+            },
         )
         .await;
     });
@@ -3420,15 +3587,24 @@ fn spawn_detail_stage2(app: &AppHandle, job: Stage2Job) -> bool {
             ) => res,
         };
 
+        if !detail_stage2_still_valid(&bg_app, generation) {
+            return;
+        }
+
         apply_cover_outcome(&mut meta, image_outcome, now_secs());
 
         save_cached_meta(&root, &origin_hash, &meta).await;
 
-        let runtime = &bg_app.state::<AppState>().link_preview;
-        if runtime.detail_generation.load(Ordering::SeqCst) != generation {
+        if !detail_stage2_still_valid(&bg_app, generation) {
             return;
         }
-        runtime.detail_stage2_cancel.lock().unwrap().take();
+        bg_app
+            .state::<AppState>()
+            .link_preview
+            .detail_stage2_cancel
+            .lock()
+            .unwrap()
+            .take();
 
         let result = meta_to_result(&meta, &origin_hash, &root, false);
         emit_detail_preview_updated(
@@ -4595,12 +4771,12 @@ mod tests {
         // Deleting shortlink record removes its meta but keeps shared image while landing still references it.
         remove_detail_cache_for_text_in(&root, short_url.as_str());
         assert!(read_cached_meta(&root, &short_hash).is_none());
-        let _ = prune_caches_in_with_ages(&root, Duration::ZERO, Duration::ZERO);
+        let _ = prune_caches_in_with_ages(&root, Duration::ZERO, Duration::ZERO, true);
         assert!(preview_image_file_exists(&root, &shared_img_hash));
 
         // Deleting the last referencing record lets orphan pruning reclaim the shared image.
         remove_detail_cache_for_text_in(&root, landing_url.as_str());
-        let (removed, _) = prune_caches_in_with_ages(&root, Duration::ZERO, Duration::ZERO);
+        let (removed, _) = prune_caches_in_with_ages(&root, Duration::ZERO, Duration::ZERO, true);
         assert!(removed >= 1);
         assert!(!preview_image_file_exists(&root, &shared_img_hash));
 
@@ -5120,6 +5296,154 @@ mod tests {
         );
 
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bg_refresh_respects_cancel_and_disabled_toggle_and_clear_all_caches_reclaims_bytes_and_clients(
+    ) {
+        let root = std::env::temp_dir().join(format!(
+            "nami-link-preview-bg-cancel-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let policy = FetchPolicy {
+            allow_loopback: true,
+            oembed_override: None,
+        };
+
+        // Case A: disabled toggle immediately aborts without writing meta or hitting network.
+        let url = Url::parse("http://127.0.0.1:9/disabled").unwrap();
+        let origin_hash = meta_url_hash(&url);
+        let (tx, rx) = watch::channel(0);
+        let outcome = tauri::async_runtime::block_on(run_cancellable_bg_refresh(
+            BgRefreshJob {
+                url: url.clone(),
+                origin_hash: origin_hash.clone(),
+                root: root.clone(),
+                proxy: None,
+                decode_semaphore: None,
+                policy: policy.clone(),
+            },
+            rx,
+            || false,
+        ));
+        assert!(outcome.is_none());
+        assert!(read_cached_meta(&root, &origin_hash).is_none());
+        drop(tx);
+
+        // Case B: in-flight slow background refresh cancelled via watch channel never persists meta.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = read_mock_http_request(&mut stream);
+                std::thread::sleep(Duration::from_millis(250));
+                let body = "<html><head><title>Late Title</title></head></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let slow_url = Url::parse(&format!("http://{addr}/slow")).unwrap();
+        let slow_hash = meta_url_hash(&slow_url);
+        let runtime = LinkPreviewRuntime::default();
+        let rx = runtime.bg_refresh_cancel.subscribe();
+        let root_for_task = root.clone();
+        let slow_hash_for_task = slow_hash.clone();
+        let policy_for_task = policy.clone();
+        let outcome = tauri::async_runtime::block_on(async move {
+            let handle = tokio::spawn(run_cancellable_bg_refresh(
+                BgRefreshJob {
+                    url: slow_url,
+                    origin_hash: slow_hash_for_task,
+                    root: root_for_task,
+                    proxy: None,
+                    decode_semaphore: None,
+                    policy: policy_for_task,
+                },
+                rx,
+                || true,
+            ));
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            runtime.cancel_bg_refreshes();
+            handle.await.unwrap()
+        });
+        assert!(outcome.is_none());
+        assert!(read_cached_meta(&root, &slow_hash).is_none());
+        server.join().unwrap();
+
+        // Case C: write sets dirty flag; clear_http_clients + clear_all_caches reclaim bytes and reset dirty.
+        let _ = http_client(None, &policy).unwrap();
+        assert!(!http_client_pool().lock().unwrap().is_empty());
+        write_cached_meta(
+            &root,
+            &origin_hash,
+            &CachedMeta {
+                version: META_CACHE_VERSION,
+                title: Some("Saved".into()),
+                fetched_at_secs: now_secs(),
+                ..CachedMeta::default()
+            },
+        );
+        assert!(take_cache_dirty());
+        assert!(!take_cache_dirty());
+
+        let img_bytes = vec![1u8; 256];
+        let fav_bytes = vec![2u8; 128];
+        write_atomic_file(&root.join("images"), "a.img", &img_bytes).unwrap();
+        write_atomic_file(&root.join("favicons"), "b.png", &fav_bytes).unwrap();
+        LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+
+        let meta_len = std::fs::metadata(root.join("meta").join(format!("{origin_hash}.json")))
+            .unwrap()
+            .len();
+        let runtime = LinkPreviewRuntime::default();
+        let reclaimed = runtime.clear_all_caches(Some(&root));
+        assert_eq!(reclaimed, meta_len + 256 + 128);
+        assert!(http_client_pool().lock().unwrap().is_empty());
+        assert!(!take_cache_dirty());
+        // Recreating a client after clearing works cleanly.
+        assert!(http_client(None, &policy).is_ok());
+        clear_http_clients();
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn throttled_prune_skips_orphan_scan_below_watermark_while_full_prune_reclaims_orphans() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-link-preview-throttled-prune-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let orphan_hash = "a".repeat(64);
+        write_atomic_file(
+            &root.join("images"),
+            &format!("{orphan_hash}.img"),
+            b"orphan",
+        )
+        .unwrap();
+
+        // Below watermark and with no meta eviction, throttled prune avoids scanning meta/*.json.
+        let (throttled_removed, _) =
+            prune_caches_in_with_ages(&root, Duration::ZERO, Duration::ZERO, false);
+        assert_eq!(throttled_removed, 0);
+        assert!(preview_image_file_exists(&root, &orphan_hash));
+
+        // Full prune scans meta/ and reclaims the unreferenced image.
+        let (full_removed, full_bytes) =
+            prune_caches_in_with_ages(&root, Duration::ZERO, Duration::ZERO, true);
+        assert_eq!(full_removed, 1);
+        assert_eq!(full_bytes, 6);
+        assert!(!preview_image_file_exists(&root, &orphan_hash));
+
+        // Empty images/ directory exits cleanly with zero removals.
+        let (empty_removed, empty_bytes) =
+            prune_caches_in_with_ages(&root, Duration::ZERO, Duration::ZERO, true);
+        assert_eq!((empty_removed, empty_bytes), (0, 0));
+
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -213,11 +213,14 @@ impl Default for HistoryPolicy {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CleanupPreview {
     pub count: usize,
     pub token: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub categories: Option<[usize; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_bytes: Option<u64>,
 }
 
 impl HistoryPolicy {

@@ -440,8 +440,20 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     let state = app.state::<AppState>();
     let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
     let dirty = state.cache_cleanup_dirty.swap(false, Ordering::SeqCst);
+    let link_preview_dirty = crate::link_preview::take_cache_dirty();
     let last_rev = state.cache_cleanup_revision.load(Ordering::SeqCst);
     if !dirty && last_rev == current_rev {
+        if link_preview_dirty {
+            let app_for_lp = app.clone();
+            let (lp_removed, _) = tauri::async_runtime::spawn_blocking(move || {
+                crate::link_preview::prune_caches(&app_for_lp)
+            })
+            .await
+            .unwrap_or((0, 0));
+            if lp_removed > 0 {
+                crate::tray_menu::refresh_disk_usage(app, 0);
+            }
+        }
         return;
     }
 

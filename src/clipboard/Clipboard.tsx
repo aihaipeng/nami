@@ -20,7 +20,7 @@ import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyA
 import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
-import { clearMediaSessionCache, ClipboardMedia } from './ClipboardMedia';
+import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS } from './ClipboardMedia';
 import { clearNotePreviewCache, ClipboardNotePreview, invalidateNotePreview } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { recognizeClipboardText } from './contentRecognition';
@@ -201,15 +201,36 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   useEffect(() => {
     if (!native) return;
     let disposed = false;
-    let remove: (() => void) | undefined;
+    let removeFavicon: (() => void) | undefined;
+    let removeCacheCleared: (() => void) | undefined;
     void listen<{ host: string; ready: boolean }>('clipboard_favicon_updated', ({ payload }) => {
       if (!disposed && payload?.host) applyFaviconUpdate(payload.host, Boolean(payload.ready));
     }).then((unlisten) => {
       if (disposed) unlisten();
-      else remove = unlisten;
+      else removeFavicon = unlisten;
     }).catch(() => {});
-    return () => { disposed = true; remove?.(); };
+    void listen('clipboard_cache_cleared', () => {
+      if (disposed) return;
+      resetFaviconSessionCache(true);
+      clearMediaSessionCache();
+      clearNotePreviewCache();
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else removeCacheCleared = unlisten;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      removeFavicon?.();
+      removeCacheCleared?.();
+    };
   }, [native]);
+  useEffect(() => {
+    if (active) return;
+    const timer = window.setTimeout(() => {
+      resetFaviconSessionCache(false);
+    }, IMAGE_HIBERNATE_MS);
+    return () => window.clearTimeout(timer);
+  }, [active]);
   const cancelHoverPreview = useCallback(() => {
     if (hoverPreviewTimer.current !== null) {
       window.clearTimeout(hoverPreviewTimer.current);

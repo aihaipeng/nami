@@ -263,6 +263,7 @@
 .storage-usage-segment[data-kind=text], .storage-usage-dot[data-kind=text] { background: hsl(var(--primary) / .85); }
 .storage-usage-segment[data-kind=image], .storage-usage-dot[data-kind=image] { background: color-mix(in srgb, var(--record-success-color) 88%, transparent); }
 .storage-usage-segment[data-kind=files], .storage-usage-dot[data-kind=files] { background: color-mix(in srgb, var(--record-favorite-color) 88%, transparent); }
+.storage-usage-segment[data-kind=cache], .storage-usage-dot[data-kind=cache] { background: hsl(var(--foreground) / .38); }
 .storage-usage-row { gap: 10px; }
 .storage-usage-meta { display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; }
 .storage-usage-count { color: var(--settings-secondary); font-size: 12px; }

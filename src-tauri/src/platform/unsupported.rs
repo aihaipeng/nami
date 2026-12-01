@@ -292,6 +292,8 @@ pub fn file_icon_data_url_for_extension(_: &str, _: bool) -> Option<String> {
     None
 }
 
+pub(crate) fn clear_icon_caches() {}
+
 pub fn open_translation_language_settings() -> Result<(), String> {
     Err("platform_unavailable".into())
 }
