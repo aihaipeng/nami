@@ -694,7 +694,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       ? {
         origin: document.activeElement,
         scrollToFirst: Boolean(options.scrollToFirst),
-        syncDetail: Boolean(options.scrollToFirst),
+        syncDetail: true,
       }
       : null;
   }

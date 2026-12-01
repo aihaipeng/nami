@@ -147,7 +147,11 @@ export function ClipboardDetailTranslate({
   const retryRequest = partial ? partialTicket?.request : failedRequest?.request;
   const retryServices = currentRetryEngine && retryRequest
     ? translationRetryServices(capabilities.appleTranslation, currentRetryEngine, retryRequest.source,
-      retryRequest.targets.filter((_, index) => !partial || !!partial.errors[index]))
+      retryRequest.targets.filter((_, index) => {
+        if (!partial) return true;
+        const slotIndex = partialTicket?.mapping?.slotIndices[index] ?? index;
+        return Boolean(partial.errors[slotIndex]);
+      }))
     : [];
 
   const languagePackAction = (error: string | null | undefined) => capabilities.appleTranslation && appleLanguagePackMissing(error) &&
@@ -176,9 +180,13 @@ export function ClipboardDetailTranslate({
   const activeIndex = currentTab === 'secondary' ? 1 : 0;
   const activeResult = currentTab === 'source' ? '' : (notice ? '' : cachedResults[activeIndex] ?? '');
   const activePartialError = currentTab === 'source' ? null : partial?.errors[activeIndex] ?? null;
+  const activeServiceError = currentTab === 'source' || !activeTabSupported
+    ? null
+    : (failedRequest?.mapping && !failedRequest.mapping.slotIndices.includes(activeIndex) ? null : serviceError);
   const displayedPartialError = localizeTranslationError(activePartialError, t);
-  const displayedServiceError = localizeTranslationError(serviceError, t);
+  const displayedServiceError = localizeTranslationError(activeServiceError, t);
   const taskStatus = displayedServiceError ?? (notice ? t(notice) : !activeTabSupported ? t('languageNotSupported') : null);
+  const activeColumnPending = currentTab !== 'source' && !activeResult && !activePartialError && !taskStatus && (translating || retrying);
   const activeEngine: Engine = (currentTab !== 'source'
     ? (completedOutput?.translation.targetEngines?.[activeIndex] ?? completedOutput?.translation.engine ?? partialEngine ?? failedRequest?.engine)
     : (completedOutput?.translation.engine ?? partialEngine ?? failedRequest?.engine)) ?? effectiveEngine;
@@ -296,7 +304,7 @@ export function ClipboardDetailTranslate({
               {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
             </TranslateContentActionButton>
           </AnimatedDetailAction>}
-          {canSpeak && <AnimatedDetailAction key="speak" actionId="speak" reduceMotion={reduceMotion}>
+          {(canSpeak || isSpeakingHere) && <AnimatedDetailAction key="speak" actionId="speak" reduceMotion={reduceMotion}>
             <TranslateContentActionButton
               className={isSpeakingHere ? 'icon-button speech-active' : 'icon-button'}
               label={isSpeakingHere ? t('stopSpeaking') : activeSpeakTooltip}
@@ -327,6 +335,8 @@ export function ClipboardDetailTranslate({
             triggerTitle={activePickerTooltip}
             iconTrigger={<Globe aria-hidden="true" />}
             side="bottom"
+            align="end"
+            swallowOutside
             showTooltip={false}
             open={popup === 'language'}
             onOpenChange={(open) => setPopup(open ? 'language' : null)}
@@ -348,6 +358,8 @@ export function ClipboardDetailTranslate({
             triggerTitle={t('switchTranslationEngine')}
             iconTrigger={<ArrowLeftRight aria-hidden="true" />}
             side="bottom"
+            align="end"
+            swallowOutside
             showTooltip={false}
             open={popup === 'engine'}
             onOpenChange={(open) => setPopup(open ? 'engine' : null)}
@@ -360,27 +372,38 @@ export function ClipboardDetailTranslate({
         ? <div className="clipboard-translate-result" role="region" aria-label={t('sourceLabel')}>
           {draft && <div className="clipboard-detail-text">{draft}</div>}
         </div>
-        : <div className="clipboard-translate-result" role="region" aria-label={currentTab === 'secondary' ? t('secondaryLanguage') : t('primaryLanguage')}>
+        : <div className="clipboard-translate-result" role="region" aria-busy={activeColumnPending || undefined} aria-label={currentTab === 'secondary' ? t('secondaryLanguage') : t('primaryLanguage')}>
           {activeResult && <div className="clipboard-detail-text">{activeResult}</div>}
+          {activeColumnPending && <div className="translation-detail-skeleton" aria-hidden="true"><span /><span /><span /></div>}
           {activePartialError && <div className="result-error">
             <span role="alert">{displayedPartialError}</span>
-            {languagePackAction(activePartialError)}
-            <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId); }}>{t(retrying ? 'translationRetrying' : 'retry')}</button>
-            {retryElsewhere}
+            <div className="translation-error-actions">
+              {languagePackAction(activePartialError)}
+              <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => { stopSpeech(); if (recordId) session.retryTranslation(recordId); }}>{t(retrying ? 'translationRetrying' : 'retry')}</button>
+              {retryElsewhere}
+            </div>
           </div>}
           {taskStatus && !activeResult && !activePartialError && <div className="translation-status">
-            <span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>
-            {languagePackAction(serviceError)}{retryCurrent}{serviceError && retryElsewhere}
+            <span role={activeServiceError ? 'alert' : 'status'}>{taskStatus}</span>
+            {activeServiceError && (languagePackAction(activeServiceError) || retryCurrent || retryElsewhere.length > 0) && (
+              <div className="translation-error-actions">
+                {languagePackAction(activeServiceError)}{retryCurrent}{retryElsewhere}
+              </div>
+            )}
           </div>}
-          {taskStatus && activeResult && <div className="translation-status with-results">
-            <span role={serviceError ? 'alert' : 'status'}>{taskStatus}</span>
-            {languagePackAction(serviceError)}{retryCurrent}{serviceError && !partial && retryElsewhere}
+          {taskStatus && activeResult && !activePartialError && <div className="translation-status with-results">
+            <span role={activeServiceError ? 'alert' : 'status'}>{taskStatus}</span>
+            {activeServiceError && (languagePackAction(activeServiceError) || retryCurrent || (!partial && retryElsewhere.length > 0)) && (
+              <div className="translation-error-actions">
+                {languagePackAction(activeServiceError)}{retryCurrent}{!partial && retryElsewhere}
+              </div>
+            )}
           </div>}
         </div>}
     </HistoryList>
     <footer className="clipboard-detail-metadata">
       <div><span>{activeMetaRoleLabel}</span><span title={activeMetaLanguageLabel}>{activeMetaLanguageLabel}</span></div>
-      <div><span>{t('translateMetaCharacters')}</span><span>{characterCount.toLocaleString('en')}</span></div>
+      <div data-meta="characters"><span>{t('translateMetaCharacters')}</span><span>{characterCount.toLocaleString('en')}</span></div>
       <div>
         <span>{t('translateMetaService')}</span>
         <span className="history-row-heading">
