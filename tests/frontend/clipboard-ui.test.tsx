@@ -5122,4 +5122,54 @@ describe('clipboard open target', () => {
     expectEmailRow('em-fallback', null, false);
     expect(faviconCalls).toBe(0);
   });
+
+  it('resets favicon session cache with bumped epoch on clipboard_cache_cleared and hibernates favicon cache after 20s hidden', async () => {
+    records = [
+      { id: 'link-wiki', kind: 'text', textSubtype: 'link', text: 'https://zh.wikipedia.org/wiki/Rust', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
+    ];
+    let prefetchCount = 0;
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_link_favicons_prefetch') {
+        prefetchCount += 1;
+        return { ready: ['zh.wikipedia.org'], missing: [] };
+      }
+      return original(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(prefetchCount).toBe(1));
+    await waitFor(() => expect(row('link-wiki').querySelector('img.clipboard-favicon-img')).not.toBeNull());
+    const initialSrc = row('link-wiki').querySelector('img.clipboard-favicon-img')?.getAttribute('src') ?? '';
+
+    // Receiving clipboard_cache_cleared bumps the favicon epoch and refetches instead of getting stuck on deleted cache.
+    await emit('clipboard_cache_cleared', null);
+    await waitFor(() => expect(prefetchCount).toBe(2));
+    await waitFor(() => {
+      const nextSrc = row('link-wiki').querySelector('img.clipboard-favicon-img')?.getAttribute('src') ?? '';
+      expect(nextSrc).not.toBe(initialSrc);
+      expect(nextSrc).toContain('?v=');
+    });
+
+    // Hiding the clipboard panel for 20s clears the session favicon cache; reopening triggers a fresh prefetch.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      bridge.snapshot = {
+        ...bridge.snapshot,
+        window: { ...bridge.snapshot.window, clipboardVisible: false },
+      };
+      await emit('window_state', bridge.snapshot.window);
+      await act(async () => { vi.advanceTimersByTime(20_100); });
+
+      bridge.snapshot = {
+        ...bridge.snapshot,
+        window: { ...bridge.snapshot.window, clipboardVisible: true },
+      };
+      await emit('window_state', bridge.snapshot.window);
+      await act(async () => { vi.advanceTimersByTime(120); });
+      await waitFor(() => expect(prefetchCount).toBeGreaterThanOrEqual(3));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

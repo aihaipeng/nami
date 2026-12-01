@@ -339,6 +339,7 @@ fn cleanup_preview_with_sequences(
             count,
             token: format!("{:x}", hash.finalize()),
             categories: (!scoped).then_some(counts),
+            cache_bytes: None,
         },
         scoped_sequences,
     ))
