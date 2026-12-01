@@ -226,7 +226,7 @@ export function ClipboardFilesCard({ entries, compact = false, canCopy, onCopy, 
       const revealKey = `reveal-${index}`;
       const revealDone = copied === revealKey;
       return <div className="clipboard-smart-card clipboard-smart-files clipboard-smart-file-item" key={`${index}:${entry.path}`}>
-        <div className="clipboard-smart-row clipboard-smart-file-head">
+        <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-file-head">
           <span className="clipboard-file" title={entry.exists ? entry.path : undefined} data-missing={!entry.exists}>
             <FileIcon entry={entry} />
             <span className="clipboard-file-name">{entry.name}</span>

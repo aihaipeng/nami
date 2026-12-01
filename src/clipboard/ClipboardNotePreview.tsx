@@ -4,6 +4,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import type { Translate } from '../shared/i18n';
+import { ClipboardMedia } from './ClipboardMedia';
 import {
   ClipboardRowTypeIcon,
   ClipboardTextPreview,
@@ -44,7 +45,11 @@ function putNotePreview(key: string, text: string) {
 }
 
 function truncateNotePreview(text: string): string {
-  return text.length > MAX_NOTE_PREVIEW_CHARS ? `${text.slice(0, MAX_NOTE_PREVIEW_CHARS)}…` : text;
+  if (text.length <= MAX_NOTE_PREVIEW_CHARS) return text;
+  let end = MAX_NOTE_PREVIEW_CHARS;
+  const lastCode = text.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
+  return `${text.slice(0, end)}…`;
 }
 
 export function invalidateNotePreview(recordId: string) {
@@ -70,7 +75,9 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
   revealed,
   native,
   active = true,
+  mediaActive = active,
   linkPreviewEnabled = true,
+  imageHeight,
   media,
   t,
 }: {
@@ -78,7 +85,9 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
   revealed: boolean;
   native: boolean;
   active?: boolean;
+  mediaActive?: boolean;
   linkPreviewEnabled?: boolean;
+  imageHeight?: number;
   media?: ReactNode;
   t?: Translate;
 }) {
@@ -96,7 +105,9 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     return hit !== undefined ? { key: stateKey, text: hit } : null;
   });
   const [failedKey, setFailedKey] = useState<string | null>(null);
-  const resolvedText = cached?.key === stateKey ? cached.text : notePreviewCache.get(cacheKey);
+  const resolvedText = !native && record.kind === 'text'
+    ? truncateNotePreview(record.text)
+    : (cached?.key === stateKey ? cached.text : notePreviewCache.get(cacheKey));
   const ready = record.kind !== 'text' || resolvedText !== undefined || failedKey === stateKey;
   const expanded = revealed && ready;
   const reduceMotion = useReducedMotion();
@@ -136,6 +147,9 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     return () => { active = false; };
   }, [record.id, record.kind, cacheKey, stateKey, revealed, native]);
   const text = resolvedText ?? '';
+  const resolvedMedia = record.kind !== 'text'
+    ? (media ?? <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} t={t} />)
+    : null;
   return <motion.span className="clipboard-record-body" data-expanded={expanded} initial={false} animate={{ height }} transition={transition}>
     <motion.span ref={title} className="clipboard-record-title" aria-hidden={expanded} initial={false} animate={{ opacity: expanded ? 0 : 1 }} transition={transition}>
       <span className="clipboard-row-entry">
@@ -154,7 +168,7 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     </motion.span>
     <ActivityBeam label={t ? t('working') : 'Working'} active={revealed && !ready} />
     <motion.span ref={content} className="clipboard-record-content" aria-hidden={!expanded} initial={false} animate={{ opacity: expanded ? 1 : 0 }} transition={transition}><span className="clipboard-record-original">
-      {failedKey === stateKey ? <span role="alert">{t ? t('clipboardNoteLoadError') : 'Could not load content. Hover again to retry.'}</span> : record.kind !== 'text' ? media : <ClipboardTextPreview text={text} className="history-preview history-text-preview" />}
+      {failedKey === stateKey ? <span role="alert">{t ? t('clipboardNoteLoadError') : 'Could not load content. Hover again to retry.'}</span> : record.kind !== 'text' ? resolvedMedia : <ClipboardTextPreview text={text} className="history-preview history-text-preview" />}
     </span></motion.span>
   </motion.span>;
 });

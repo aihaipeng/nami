@@ -12,7 +12,7 @@ import {
 } from './clipboardShortcuts';
 import { editsText, matchesBinding, recordWindowActions, sameBinding, shortcutActions } from './shortcuts';
 
-const BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .clipboard-navigation-confirm, .clipboard-delete-confirm';
+export const CLIPBOARD_BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .language-popover, .clipboard-navigation-confirm, .clipboard-delete-confirm';
 const EXCLUDED_CONTAINERS = '.translation-panel, .preview-bar';
 export const CLIPBOARD_DETAIL_ACTION_EVENT = 'nami:clipboard-detail-action';
 
@@ -39,7 +39,7 @@ function isQuickPasteModifier(event: KeyboardEvent) {
 }
 
 function isBlockedTarget(target: EventTarget | null, nativeHistory: boolean) {
-  if (document.querySelector(BLOCKING_OVERLAY_SELECTOR)) return true;
+  if (document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) return true;
   if (target instanceof Element) {
     if (target.closest('input, textarea, [contenteditable=true], [role=dialog], [role=menu], [role=listbox]')) return true;
     if (target.closest(EXCLUDED_CONTAINERS)) return true;

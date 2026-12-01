@@ -6,7 +6,7 @@ import { editsText, globalTranslationActions, keycapLabels, matchesBinding, reco
 import type { ClipboardKind } from '../clipboard/useClipboard';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { ActionTooltipHost } from './ActionTooltip';
-import { createOutsideInteractionSwallower } from './FloatingPanel';
+import { createOutsideInteractionSwallower, isEditableOutsideTarget } from './FloatingPanel';
 
 export { createOutsideInteractionSwallower };
 
@@ -292,9 +292,11 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     const outside = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && (popover.current?.contains(target) || button.current?.contains(target))) return;
-      event.preventDefault();
-      event.stopPropagation();
-      swallowOutsideInteraction(event.target);
+      if (!isEditableOutsideTarget(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        swallowOutsideInteraction(event.target);
+      }
       previousFocus.current = null;
       closePopover();
     };

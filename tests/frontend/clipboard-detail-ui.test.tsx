@@ -3528,6 +3528,7 @@ it('reserves the intrinsic aspect-ratio box for detail image previews before dec
     disconnect() {}
   });
   try {
+    bridge.snapshot.capabilities.nativeChrome = true;
     bridge.snapshot.window.clipboardVisible = true;
     bridge.snapshot.window.clipboardDetailVisible = true;
     bridge.snapshot.window.clipboardDetailId = 'first';
@@ -3540,7 +3541,7 @@ it('reserves the intrinsic aspect-ratio box for detail image previews before dec
     expect(placeholder.style.aspectRatio).toBe('1200 / 600');
     expect(placeholder.style.width).toBe('min(100%, 1200px)');
 
-    // Once intersecting, the <img> carries explicit intrinsic width/height attributes to prevent CLS.
+    // Once intersecting, BOTH the trigger button and <img> reserve the exact intrinsic box while decoding (0 CLS).
     const previewEl = detail.querySelector('.clipboard-image-preview')!;
     act(() => {
       observerCallback?.([{ target: previewEl, isIntersecting: true }] as unknown as IntersectionObserverEntry[], {} as IntersectionObserver);
@@ -3550,8 +3551,18 @@ it('reserves the intrinsic aspect-ratio box for detail image previews before dec
       expect(node).toBeTruthy();
       return node!;
     });
+    const trigger = img.closest<HTMLButtonElement>('.clipboard-image-trigger')!;
+    expect(trigger.dataset.intrinsic).toBe('true');
+    expect(trigger.dataset.loading).toBe('true');
+    expect(trigger.style.width).toBe('min(100%, 1200px)');
+    expect(trigger.style.aspectRatio).toBe('1200 / 600');
     expect(img.getAttribute('width')).toBe('1200');
     expect(img.getAttribute('height')).toBe('600');
+
+    // Decoding clears the loading mask while keeping the intrinsic box stable.
+    fireEvent.load(img);
+    expect(trigger.dataset.loading).toBeUndefined();
+    expect(trigger.style.aspectRatio).toBe('1200 / 600');
 
     // On decode error, fallback placeholder drops the reserved aspect-ratio box.
     fireEvent.error(img);

@@ -3,6 +3,11 @@ import { createPortal } from 'react-dom';
 
 let pendingOutsideFocusFrame = 0;
 
+export function isEditableOutsideTarget(target: EventTarget | null): boolean {
+  return target instanceof Element
+    && Boolean(target.closest('input:not(:disabled), textarea:not(:disabled), [contenteditable="true"]'));
+}
+
 export function createOutsideInteractionSwallower() {
   let cleanup: (() => void) | undefined;
   const clear = () => {
@@ -147,7 +152,8 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
     }
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !element.contains(event.target) && !trigger.contains(event.target)) {
-        if (swallowOutside && event.button !== 2) {
+        const clickedEditable = isEditableOutsideTarget(event.target);
+        if (swallowOutside && event.button !== 2 && !clickedEditable) {
           event.preventDefault();
           event.stopPropagation();
           panelOutsideSwallower.swallow(event.target);
@@ -155,7 +161,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
         const target = returnFocus.current;
         const customRestore = restoreCallback.current;
         close.current();
-        if (role !== 'tooltip') {
+        if (role !== 'tooltip' && !clickedEditable) {
           cancelAnimationFrame(pendingOutsideFocusFrame);
           pendingOutsideFocusFrame = requestAnimationFrame(() => {
             pendingOutsideFocusFrame = 0;
