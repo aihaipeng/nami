@@ -15,13 +15,13 @@ function orderIndex<T>(order: readonly T[], item: T) {
   return index === -1 ? order.length : index;
 }
 
-interface ShortcutEntry {
+export interface ShortcutEntry {
   key: string;
   label: string;
   chords: readonly (readonly string[])[];
 }
 
-interface ShortcutGroup {
+export interface ShortcutGroup {
   id: string;
   title: string;
   items: readonly ShortcutEntry[];
@@ -43,7 +43,7 @@ function prefersReducedMotion() {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, closing, groups }: {
+export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, closing, groups }: {
   panelRef: RefObject<HTMLDivElement | null>; label: string; scrollLabel: string; headerKeys?: readonly string[] | null; closing: boolean; groups: readonly ShortcutGroup[];
 }) {
   const scrollId = useId();

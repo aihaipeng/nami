@@ -7,8 +7,9 @@ import type { TranslationOutput } from '../../src/shared/contracts';
 
 const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
 const resultRow = (item: 'primary' | 'secondary' | 'source') => document.querySelector<HTMLButtonElement>(`.translation-result-row[data-item="${item}"]`)!;
-const detailPanel = () => document.querySelector<HTMLElement>('.translation-detail')!;
-const detailLangButton = () => detailPanel().querySelector<HTMLButtonElement>('[data-action="language"] button')!;
+function openDetailLanguagePicker() {
+  fireEvent.click(document.querySelector<HTMLButtonElement>('.translation-footer [data-action="language"] button')!);
+}
 
 const result = (text: string, id = 'translation-runtime'): TranslationOutput => ({
   id,
@@ -71,10 +72,11 @@ describe('live translation bridge', () => {
     await submitSelection('Synthetic input');
     await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1'));
     source().setSelectionRange(0, 0);
-    await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
-    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
-    expect(calls('translation_run').at(-1)?.[1]).toEqual({ text: 'Synthetic input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone' });
     await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
+    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
+    expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
+    expect(calls('translation_run').at(-1)?.[1]).toEqual({ text: 'Synthetic input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone' });
+    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter', metaKey: true }); });
     expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 1' });
   });
 
@@ -82,7 +84,7 @@ describe('live translation bridge', () => {
     const user = userEvent.setup(); await mount();
     await submitSelection('Switch language');
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
     expect(calls('translation_run')[1][1]).toEqual({ text: 'Switch language', source: 'auto', targets: ['de', 'zh-CN'], scope: 'standalone', reuseTargetIndex: 0 });
@@ -95,7 +97,7 @@ describe('live translation bridge', () => {
     const pending = deferred(); const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run' ? pending.promise : invoke(name, args));
     fireEvent.click(resultRow('secondary'));
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'French' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
@@ -123,7 +125,7 @@ describe('live translation bridge', () => {
     expect(calls('translation_run')).toHaveLength(0);
     await submitSelection('Same language');
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'English' }));
     expect(calls('translation_run')).toHaveLength(1);
   });
@@ -133,7 +135,7 @@ describe('live translation bridge', () => {
     await submitSelection('Swap targets');
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
     fireEvent.click(resultRow('secondary'));
-    await user.click(detailLangButton());
+    openDetailLanguagePicker();
     expect(screen.queryByRole('option', { name: 'None' })).toBeNull();
     await user.click(screen.getByRole('option', { name: 'English' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
@@ -447,10 +449,10 @@ describe('translation engine settings', () => {
     expect(document.activeElement).toBe(source());
     await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('你好'));
 
-    // Opening a FloatingPanel language picker and clicking blank outside area restores focus after unmount.
+    // Opening a FloatingPanel language picker from footer and clicking outside restores focus to its trigger.
     const focusedSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     try {
-      const primaryPicker = detailLangButton();
+      const primaryPicker = document.querySelector<HTMLButtonElement>('.translation-footer [data-action="language"] button')!;
       fireEvent.click(primaryPicker);
       expect(await screen.findByRole('dialog', { name: 'Primary language' })).toBeTruthy();
       act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
