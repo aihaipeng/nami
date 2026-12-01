@@ -1996,32 +1996,119 @@ describe('database clipboard history', () => {
     expect(document.querySelector('.history-search > .history-command-hint')?.textContent).toBe('J');
   });
 
-  it('floats right-centered quick-paste badges only while Command is held and renders no inline row action strip', async () => {
+  it('replaces row icons with centered 18px Command badges and overlays top-left on iconless image or expanded note rows', async () => {
     const style = document.createElement('style');
     const css = readFileSync('src/clipboard/clipboard.css', 'utf8') as string;
-    const hintRule = css.split('\n').find((line) => line.startsWith('.clipboard-quick-paste-hint '))!;
-    expect(hintRule).toBeTruthy();
-    style.textContent = hintRule;
+    const hintRules = css
+      .split('\n')
+      .filter((line) => (
+        line.startsWith('.clipboard-file[data-missing=true] .clipboard-file-icon-stack ')
+        || line.startsWith('.clipboard-quick-paste-hint ')
+        || line.startsWith('.history-row[data-quick-hint')
+      ));
+    const replaceRule = hintRules.find((line) => line.startsWith('.clipboard-quick-paste-hint '))!;
+    const overlayRule = hintRules.find((line) => line.startsWith('.history-row[data-quick-hint=overlay]'))!;
+    expect(hintRules.length).toBeGreaterThanOrEqual(4);
+    expect(replaceRule).not.toContain('box-shadow:');
+    expect(overlayRule).toContain('box-shadow:');
+    style.textContent = hintRules.join('\n');
     document.head.append(style);
+    records = [
+      { id: 'first', date: '2026-11-16T00:00:05Z', kind: 'text', text: 'First text', title: '', isFavorite: false, isPinned: false },
+      { id: 'image-row', date: '2026-11-16T00:00:04Z', kind: 'image', text: '', title: '', isFavorite: false, isPinned: false },
+      { id: 'img-file', date: '2026-11-16T00:00:03Z', kind: 'files', text: '["/Users/demo/Pictures/photo.png"]', title: '', isFavorite: false, isPinned: false },
+      { id: 'note-text', date: '2026-11-16T00:00:02Z', kind: 'text', text: 'Expanded body line 1\nExpanded body line 2', title: 'Text note', isFavorite: false, isPinned: false },
+      { id: 'note-image', date: '2026-11-16T00:00:01Z', kind: 'image', text: '', title: 'Image note', isFavorite: false, isPinned: false },
+      { id: 'pinned', date: '2026-11-15T00:00:02Z', kind: 'files', text: '["/tmp/missing.txt"]', title: '', isFavorite: true, isPinned: true, pinPasteKey: 'B' },
+      { id: 'pinned-note-file', date: '2026-11-15T00:00:01Z', kind: 'files', text: '["/tmp/kept.txt"]', title: 'File note', isFavorite: false, isPinned: true, pinPasteKey: 'E' },
+    ];
+    const filesById: Record<string, { path: string; name: string; exists: boolean; isDir: boolean; isImage: boolean; iconDataUrl: null }[]> = {
+      pinned: [{ path: '/tmp/missing.txt', name: 'missing.txt', exists: false, isDir: false, isImage: false, iconDataUrl: null }],
+      'img-file': [{ path: '/Users/demo/Pictures/photo.png', name: 'photo.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }],
+      'pinned-note-file': [{ path: '/tmp/kept.txt', name: 'kept.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }],
+    };
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => (
+      name === 'clipboard_files'
+        ? Promise.resolve(filesById[(args as { recordId: string }).recordId] ?? filesById['pinned-note-file'])
+        : original(name, args)
+    ));
+    const badge = (id: string) => row(id).querySelector<HTMLElement>('.clipboard-quick-paste-hint');
+    const opacityOf = (element: Element) => getComputedStyle(element).opacity;
     try {
       await mount('clipboard');
-      await waitFor(() => expect(listRows()).toHaveLength(2));
+      await waitFor(() => expect(listRows()).toHaveLength(7));
+      await waitFor(() => expect(row('pinned').querySelector('.clipboard-file-icon-stack')).toBeTruthy());
+      await waitFor(() => expect(row('img-file').querySelector('.clipboard-file-thumb')).toBeTruthy());
       expect(row('first').querySelector('.history-row-actions')).toBeNull();
       expect(row('first').querySelector('.history-row-heading')).toBeNull();
-      expect(row('first').querySelector('.clipboard-quick-paste-hint')).toBeNull();
+      expect(badge('first')).toBeNull();
+      expect(row('first').dataset.quickHint).toBeUndefined();
+      const firstIconBefore = row('first').querySelector<HTMLElement>('.clipboard-row-icon')!;
+      const missingFileIconBefore = row('pinned').querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
+      const imageFileThumbBefore = row('img-file').querySelector<HTMLElement>('.clipboard-file-thumb')!;
+      expect(opacityOf(missingFileIconBefore)).toBe('0.55');
+
       fireEvent.keyDown(window, { key: 'Meta', code: 'MetaLeft', metaKey: true });
-      const badge = row('first').querySelector<HTMLElement>('.clipboard-quick-paste-hint')!;
-      expect(badge).toBeTruthy();
-      expect(badge.textContent).toBe('1');
-      expect(badge.getAttribute('aria-hidden')).toBe('true');
-      const computed = getComputedStyle(badge);
-      expect(computed.position).toBe('absolute');
-      expect(computed.right).toBe('8px');
-      expect(computed.top).toBe('50%');
-      expect(computed.transform).toBe('translateY(-50%)');
-      expect(computed.pointerEvents).toBe('none');
+
+      // Text row: flat 18x18 centered replacement with underlying icon kept mounted at opacity 0.
+      const firstBadge = badge('first')!;
+      expect(firstBadge.textContent).toBe('1');
+      expect(firstBadge.getAttribute('aria-hidden')).toBe('true');
+      expect(row('first').dataset.quickHint).toBe('replace');
+      const firstStyle = getComputedStyle(firstBadge);
+      expect(firstStyle.position).toBe('absolute');
+      expect(firstStyle.left).toBe('11px');
+      expect(firstStyle.top).toBe('50%');
+      expect(firstStyle.transform).toBe('translateY(-50%)');
+      expect(firstStyle.width).toBe('18px');
+      expect(firstStyle.height).toBe('18px');
+      expect(firstStyle.pointerEvents).toBe('none');
+      expect(firstStyle.boxShadow).toMatch(/none/i);
+      expect(row('first').querySelector('.clipboard-row-icon')).toBe(firstIconBefore);
+      expect(opacityOf(firstIconBefore)).toBe('0');
+
+      // Missing file & single-image file rows: icon stack / thumb kept mounted and fully hidden.
+      expect(row('pinned').dataset.quickHint).toBe('replace');
+      expect(badge('pinned')?.textContent).toBe('B');
+      expect(opacityOf(missingFileIconBefore)).toBe('0');
+      expect(row('img-file').dataset.quickHint).toBe('replace');
+      expect(badge('img-file')?.textContent).toBe('3');
+      expect(opacityOf(imageFileThumbBefore)).toBe('0');
+
+      // Pure image row: top-left overlay aligned on the same x-axis; image stays visible.
+      const imageBadge = badge('image-row')!;
+      expect(imageBadge.textContent).toBe('2');
+      expect(row('image-row').dataset.quickHint).toBe('overlay');
+      const imageBadgeStyle = getComputedStyle(imageBadge);
+      expect(imageBadgeStyle.left).toBe('11px');
+      expect(imageBadgeStyle.top).toBe('9px');
+      expect(imageBadgeStyle.transform).toBe('none');
+      const pureImage = row('image-row').querySelector<HTMLImageElement>('.clipboard-image-preview img')!;
+      expect(opacityOf(pureImage)).not.toBe('0');
+
+      // Noted rows: collapsed uses replace; expanding text/image notes switches to overlay while file notes stay replace.
+      expect(row('note-text').dataset.quickHint).toBe('replace');
+      expect(row('note-image').dataset.quickHint).toBe('replace');
+      expect(row('pinned-note-file').dataset.quickHint).toBe('replace');
+      expect(opacityOf(row('note-text').querySelector('.clipboard-row-icon')!)).toBe('0');
+
+      fireEvent.mouseEnter(row('note-text'));
+      await waitFor(() => expect(row('note-text').dataset.quickHint).toBe('overlay'));
+      expect(getComputedStyle(badge('note-text')!).top).toBe('9px');
+
+      fireEvent.mouseEnter(row('note-image'));
+      await waitFor(() => expect(row('note-image').dataset.quickHint).toBe('overlay'));
+
+      fireEvent.mouseEnter(row('pinned-note-file'));
+      expect(row('pinned-note-file').dataset.quickHint).toBe('replace');
+
       fireEvent.keyUp(window, { key: 'Meta', code: 'MetaLeft', metaKey: false });
-      expect(row('first').querySelector('.clipboard-quick-paste-hint')).toBeNull();
+      expect(badge('first')).toBeNull();
+      expect(row('first').dataset.quickHint).toBeUndefined();
+      expect(row('first').querySelector('.clipboard-row-icon')).toBe(firstIconBefore);
+      expect(opacityOf(firstIconBefore)).not.toBe('0');
+      expect(opacityOf(missingFileIconBefore)).toBe('0.55');
     } finally { style.remove(); }
   });
 

@@ -5375,11 +5375,15 @@ const hints=[...document.querySelectorAll('.clipboard-quick-paste-hint')];
 const pinnedHint=hints.find(node=>node.closest('[data-record-id]')?.dataset.recordId==='p1-pinned');
 const favHint=hints.find(node=>node.closest('[data-record-id]')?.dataset.recordId==='p1-favorite');
 const favRow=document.querySelector('[data-record-id="p1-favorite"]');
+const favIcon=favRow?.querySelector('.clipboard-row-icon');
 const rowBox=favRow.getBoundingClientRect();
+const iconBox=favIcon?.getBoundingClientRect();
 const hintBox=favHint?.getBoundingClientRect();
-const rightAligned=hintBox&&hintBox.right<=rowBox.right&&hintBox.left>rowBox.left+rowBox.width/2;
-const verticallyCentered=hintBox&&Math.abs((hintBox.top+hintBox.height/2)-(rowBox.top+rowBox.height/2))<=2;
-return {ready:hints.length===2&&pinnedHint?.textContent==='B'&&favHint?.textContent==='1'&&rightAligned&&verticallyCentered&&Math.abs(rowBox.height-window.__quickPasteRowHeight)<=0.5, action:'Command badges float right-centered without shifting row height'};
+const sized=hintBox&&Math.abs(hintBox.width-18)<=0.5&&Math.abs(hintBox.height-18)<=0.5;
+const iconAligned=hintBox&&iconBox&&Math.abs((hintBox.left+hintBox.width/2)-(iconBox.left+iconBox.width/2))<=1&&Math.abs((hintBox.top+hintBox.height/2)-(iconBox.top+iconBox.height/2))<=1;
+const iconHidden=favIcon&&getComputedStyle(favIcon).opacity==='0';
+const flatBadge=favHint&&getComputedStyle(favHint).boxShadow==='none';
+return {ready:hints.length===2&&pinnedHint?.textContent==='B'&&favHint?.textContent==='1'&&favRow.dataset.quickHint==='replace'&&sized&&iconAligned&&iconHidden&&flatBadge&&Math.abs(rowBox.height-window.__quickPasteRowHeight)<=0.5, action:'Command badges replace row icons without shifting row height'};
 "#)?);
         evaluate_view_dom(
             app,
@@ -5388,7 +5392,7 @@ return {ready:hints.length===2&&pinnedHint?.textContent==='B'&&favHint?.textCont
 document.activeElement.dispatchEvent(new KeyboardEvent('keyup',{key:'Meta',code:'MetaLeft',bubbles:true}));return true;
 "#,
         )?;
-        samples.push(wait_records(app, r#"return {ready:!document.querySelector('.clipboard-quick-paste-hint'),action:'Command release clears quick-paste badges'};"#)?);
+        samples.push(wait_records(app, r#"const favIcon=document.querySelector('[data-record-id="p1-favorite"] .clipboard-row-icon');return {ready:!document.querySelector('.clipboard-quick-paste-hint')&&favIcon&&getComputedStyle(favIcon).opacity==='1',action:'Command release clears quick-paste badges and restores row icon'};"#)?);
         for plain_mode in [false, true] {
             if plain_mode {
                 set_test_paste_format(app, true)?;

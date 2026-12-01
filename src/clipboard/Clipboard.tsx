@@ -32,6 +32,14 @@ import './clipboard.css';
 
 const clipboardRecordKey = (record: ClipboardRecord) => record.id;
 
+type QuickHintPlacement = 'replace' | 'overlay';
+
+function resolveQuickHintPlacement(record: ClipboardRecord, revealed: boolean): QuickHintPlacement {
+  if (record.kind === 'image' && !record.title) return 'overlay';
+  if (record.title && revealed && record.kind !== 'files') return 'overlay';
+  return 'replace';
+}
+
 function isQuickPasteModifier(event: KeyboardEvent) {
   return event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
 }
@@ -98,6 +106,7 @@ const ClipboardRow = memo(function ClipboardRow({
     record.isPinned ? t('rowPinnedDescription') : null,
     record.isFavorite ? t('rowFavoriteDescription') : null,
   ].filter(Boolean).join(', ') || undefined;
+  const quickHintPlacement = quickHint === undefined ? undefined : resolveQuickHintPlacement(record, revealed);
   return <article
     data-record-target={isTarget || undefined}
     data-keyboard-current={keyboardCurrent || undefined}
@@ -111,6 +120,7 @@ const ClipboardRow = memo(function ClipboardRow({
     onContextMenu={(event) => handlersRef.current.onContextMenuRow(event, record.id)}
     hidden={!visible}
     data-record-id={record.id}
+    data-quick-hint={quickHintPlacement}
     className={cn('history-row', isSelected && 'selected', isMenuTarget && 'context-target', record.isPinned && 'pinned')}
   >
     <button
