@@ -393,6 +393,27 @@ pub(super) fn migrate_v10(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
+pub(super) fn migrate_v16(connection: &mut Connection) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    tx.execute_batch(&format!(
+        "CREATE TABLE clipboard_text_formatting_v16 (
+            sequence INTEGER PRIMARY KEY REFERENCES clipboard_records(sequence) ON DELETE CASCADE,
+            html BLOB CHECK(html IS NULL OR (typeof(html)='blob' AND length(html) BETWEEN 1 AND {MAX_RICH_TEXT_BYTES})),
+            rtf BLOB CHECK(rtf IS NULL OR (typeof(rtf)='blob' AND length(rtf) BETWEEN 1 AND {MAX_RICH_TEXT_BYTES})),
+            CHECK(html IS NOT NULL OR rtf IS NOT NULL)
+        );
+        INSERT INTO clipboard_text_formatting_v16(sequence, html, rtf)
+            SELECT sequence, html, rtf FROM clipboard_text_formatting;
+        DROP TABLE clipboard_text_formatting;
+        ALTER TABLE clipboard_text_formatting_v16 RENAME TO clipboard_text_formatting;
+        PRAGMA user_version=16;"
+    ))
+    .map_err(storage_error)?;
+    tx.commit().map_err(storage_error)
+}
+
 fn save_ocr(
     connection: &Connection,
     id: &str,
@@ -3510,6 +3531,65 @@ mod tests {
                 .total_records,
             0
         );
+    }
+
+    #[test]
+    fn migrate_v16_relaxes_rich_text_constraint_to_16_mib_without_losing_rows() {
+        let root = std::env::temp_dir().join(format!("nami-migrate-v16-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("history.sqlite3");
+        let existing_formatting = ClipboardTextFormatting {
+            html: Some(b"<p>Existing</p>".to_vec()),
+            rtf: Some(br#"{\rtf1 Existing}"#.to_vec()),
+        };
+        {
+            let mut db = HistoryDatabase::open(&path).unwrap();
+            db.clipboard_insert_capture(
+                &record("legacy-rich", "Existing"),
+                None,
+                Some(&existing_formatting),
+            )
+            .unwrap();
+            // Simulate a v15 database whose clipboard_text_formatting table still has the legacy 1 MiB CHECK.
+            db.connection
+                .execute_batch(
+                    "PRAGMA foreign_keys = OFF;
+                     CREATE TABLE clipboard_text_formatting_v15 (
+                        sequence INTEGER PRIMARY KEY REFERENCES clipboard_records(sequence) ON DELETE CASCADE,
+                        html BLOB CHECK(html IS NULL OR (typeof(html)='blob' AND length(html) BETWEEN 1 AND 1048576)),
+                        rtf BLOB CHECK(rtf IS NULL OR (typeof(rtf)='blob' AND length(rtf) BETWEEN 1 AND 1048576)),
+                        CHECK(html IS NOT NULL OR rtf IS NOT NULL)
+                     );
+                     INSERT INTO clipboard_text_formatting_v15(sequence, html, rtf)
+                        SELECT sequence, html, rtf FROM clipboard_text_formatting;
+                     DROP TABLE clipboard_text_formatting;
+                     ALTER TABLE clipboard_text_formatting_v15 RENAME TO clipboard_text_formatting;
+                     PRAGMA user_version = 15;",
+                )
+                .unwrap();
+        }
+        let mut db = HistoryDatabase::open(&path).unwrap();
+        assert_eq!(
+            db.clipboard_text_formatting("legacy-rich").unwrap(),
+            Some(existing_formatting)
+        );
+        let large_html = format!("<p>{}</p>", "a".repeat(2 * 1024 * 1024));
+        let large_formatting = ClipboardTextFormatting {
+            html: Some(large_html.into_bytes()),
+            rtf: None,
+        };
+        db.clipboard_insert_capture(
+            &record("large-rich", "Large body"),
+            None,
+            Some(&large_formatting),
+        )
+        .unwrap();
+        assert_eq!(
+            db.clipboard_text_formatting("large-rich").unwrap(),
+            Some(large_formatting)
+        );
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

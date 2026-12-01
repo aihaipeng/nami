@@ -622,7 +622,8 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     ignore_regexps,
                 )
             };
-            let capture_ignored = payload_exceeds_capture_limits(&capture.payload, capture_limits)
+            let mut capture = capture;
+            let capture_ignored = !apply_capture_size_limits(&mut capture.payload, capture_limits)
                 || payload_ignored_by_text_rules(&capture.payload, |text| {
                     crate::clipboard_preferences::matches_text_filter(
                         ignore_secrets,
@@ -757,30 +758,43 @@ fn payload_ignored_by_text_rules(
     }
 }
 
-fn payload_exceeds_capture_limits(
-    payload: &platform::ClipboardPayload,
+/// Applies capture size limits in place.
+/// Returns `false` when the entry itself must be skipped (oversized plain text or image);
+/// for `RichText` whose plain text fits, strips any oversized HTML/RTF attachment and falls back
+/// to plain text if neither rich attachment remains.
+fn apply_capture_size_limits(
+    payload: &mut platform::ClipboardPayload,
     limits: clipboard::CaptureSizeLimits,
 ) -> bool {
     match payload {
-        platform::ClipboardPayload::Text(text) => limits.exceeds_text(text.len()),
+        platform::ClipboardPayload::Text(text) => !limits.exceeds_text(text.len()),
         platform::ClipboardPayload::RichText { text, formatting } => {
-            if clipboard::classify::classify_text_subtype(text).is_some() {
-                limits.exceeds_text(text.len())
-            } else {
-                limits.exceeds_text(text.len())
-                    || formatting
-                        .html
-                        .as_deref()
-                        .is_some_and(|bytes| limits.exceeds_text(bytes.len()))
-                    || formatting
-                        .rtf
-                        .as_deref()
-                        .is_some_and(|bytes| limits.exceeds_text(bytes.len()))
+            if limits.exceeds_text(text.len()) {
+                return false;
             }
+            if formatting
+                .html
+                .as_deref()
+                .is_some_and(|bytes| limits.exceeds_text(bytes.len()))
+            {
+                formatting.html = None;
+            }
+            if formatting
+                .rtf
+                .as_deref()
+                .is_some_and(|bytes| limits.exceeds_text(bytes.len()))
+            {
+                formatting.rtf = None;
+            }
+            if !formatting.valid() {
+                let plain = std::mem::take(text);
+                *payload = platform::ClipboardPayload::Text(plain);
+            }
+            true
         }
-        platform::ClipboardPayload::Image { bytes, .. } => limits.exceeds_image(bytes.len()),
+        platform::ClipboardPayload::Image { bytes, .. } => !limits.exceeds_image(bytes.len()),
         platform::ClipboardPayload::Files(_) | platform::ClipboardPayload::FilesImage { .. } => {
-            false
+            true
         }
     }
 }
@@ -2288,73 +2302,81 @@ mod tests {
     }
 
     #[test]
-    fn capture_size_limits_skip_oversized_text_rich_text_and_images_without_touching_files() {
+    fn capture_size_limits_skip_oversized_text_and_images_and_downgrade_oversized_rich_text() {
         let limits = clipboard::CaptureSizeLimits {
             max_text_bytes: Some(16),
             max_image_bytes: Some(8),
             skip_over_hard_limit: true,
         };
-        assert!(!payload_exceeds_capture_limits(
-            &platform::ClipboardPayload::Text("1234567890123456".into()),
-            limits
-        ));
-        assert!(payload_exceeds_capture_limits(
-            &platform::ClipboardPayload::Text("12345678901234567".into()),
-            limits
-        ));
-        assert!(payload_exceeds_capture_limits(
-            &platform::ClipboardPayload::RichText {
-                text: "short".into(),
-                formatting: ClipboardTextFormatting {
-                    html: Some(vec![b'a'; 17]),
-                    rtf: None,
-                },
+        let mut ok_text = platform::ClipboardPayload::Text("1234567890123456".into());
+        assert!(apply_capture_size_limits(&mut ok_text, limits));
+        let mut big_text = platform::ClipboardPayload::Text("12345678901234567".into());
+        assert!(!apply_capture_size_limits(&mut big_text, limits));
+
+        let mut big_html_only = platform::ClipboardPayload::RichText {
+            text: "short".into(),
+            formatting: ClipboardTextFormatting {
+                html: Some(vec![b'a'; 17]),
+                rtf: None,
             },
-            limits
-        ));
-        assert!(payload_exceeds_capture_limits(
-            &platform::ClipboardPayload::RichText {
-                text: "short".into(),
-                formatting: ClipboardTextFormatting {
-                    html: None,
-                    rtf: Some(vec![b'b'; 17]),
-                },
+        };
+        assert!(apply_capture_size_limits(&mut big_html_only, limits));
+        assert_eq!(
+            big_html_only,
+            platform::ClipboardPayload::Text("short".into())
+        );
+
+        let mut big_rtf_keep_html = platform::ClipboardPayload::RichText {
+            text: "short".into(),
+            formatting: ClipboardTextFormatting {
+                html: Some(b"<b>short</b>".to_vec()),
+                rtf: Some(vec![b'b'; 17]),
             },
-            limits
-        ));
-        assert!(!payload_exceeds_capture_limits(
-            &platform::ClipboardPayload::RichText {
+        };
+        assert!(apply_capture_size_limits(&mut big_rtf_keep_html, limits));
+        assert_eq!(
+            big_rtf_keep_html,
+            platform::ClipboardPayload::RichText {
                 text: "short".into(),
                 formatting: ClipboardTextFormatting {
                     html: Some(b"<b>short</b>".to_vec()),
-                    rtf: Some(b"{\\rtf1 short}".to_vec()),
+                    rtf: None,
                 },
+            }
+        );
+
+        let mut small_rich = platform::ClipboardPayload::RichText {
+            text: "short".into(),
+            formatting: ClipboardTextFormatting {
+                html: Some(b"<b>short</b>".to_vec()),
+                rtf: Some(b"{\\rtf1 short}".to_vec()),
             },
-            limits
+        };
+        assert!(apply_capture_size_limits(&mut small_rich, limits));
+        assert!(matches!(
+            small_rich,
+            platform::ClipboardPayload::RichText { .. }
         ));
-        assert!(!payload_exceeds_capture_limits(
-            &platform::ClipboardPayload::Image {
-                bytes: vec![0; 8],
-                extension: "png".into(),
-            },
-            limits
-        ));
-        assert!(payload_exceeds_capture_limits(
-            &platform::ClipboardPayload::Image {
-                bytes: vec![0; 9],
-                extension: "png".into(),
-            },
-            limits
-        ));
-        assert!(!payload_exceeds_capture_limits(
-            &platform::ClipboardPayload::Files(vec!["/very/long/path/to/large-image.png".into()]),
-            limits
-        ));
-        assert!(!payload_exceeds_capture_limits(
-            &platform::ClipboardPayload::Image {
-                bytes: vec![0; 1024],
-                extension: "png".into(),
-            },
+
+        let mut ok_img = platform::ClipboardPayload::Image {
+            bytes: vec![0; 8],
+            extension: "png".into(),
+        };
+        assert!(apply_capture_size_limits(&mut ok_img, limits));
+        let mut big_img = platform::ClipboardPayload::Image {
+            bytes: vec![0; 9],
+            extension: "png".into(),
+        };
+        assert!(!apply_capture_size_limits(&mut big_img, limits));
+        let mut files =
+            platform::ClipboardPayload::Files(vec!["/very/long/path/to/large-image.png".into()]);
+        assert!(apply_capture_size_limits(&mut files, limits));
+        let mut unbounded_img = platform::ClipboardPayload::Image {
+            bytes: vec![0; 1024],
+            extension: "png".into(),
+        };
+        assert!(apply_capture_size_limits(
+            &mut unbounded_img,
             clipboard::CaptureSizeLimits::from_mb(0, 0)
         ));
     }
@@ -2430,16 +2452,15 @@ mod tests {
             skip_over_hard_limit: true,
         };
         for sample in [link, "team@example.com", "rgb(14, 165, 233)"] {
-            assert!(!payload_exceeds_capture_limits(
-                &platform::ClipboardPayload::RichText {
-                    text: sample.into(),
-                    formatting: ClipboardTextFormatting {
-                        html: Some(vec![b'a'; 256]),
-                        rtf: None,
-                    },
+            let mut payload = platform::ClipboardPayload::RichText {
+                text: sample.into(),
+                formatting: ClipboardTextFormatting {
+                    html: Some(vec![b'a'; 256]),
+                    rtf: None,
                 },
-                tiny_limit,
-            ));
+            };
+            assert!(apply_capture_size_limits(&mut payload, tiny_limit));
+            assert_eq!(payload, platform::ClipboardPayload::Text(sample.into()));
         }
 
         // Hyperlink with descriptive anchor text is NOT a structured subtype and preserves rich formatting.

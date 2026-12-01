@@ -17,7 +17,7 @@ use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::{cell::Cell, path::Path, time::Duration};
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 15;
+const VERSION: i64 = 16;
 pub const PAGE_SIZE: usize = 100;
 
 #[derive(Clone, Copy)]
@@ -262,6 +262,9 @@ impl HistoryDatabase {
         }
         if version < 15 {
             migrate_v15(&mut connection)?;
+        }
+        if version < 16 {
+            clipboard::migrate_v16(&mut connection)?;
         }
         clipboard::ensure_filter_indexes(&connection)?;
         clipboard::ensure_translation_preferences(&connection)?;
