@@ -82,7 +82,7 @@ function renderListTextContent(text: string, display: ListTextDisplay): ReactNod
   if (linkParts) {
     const cleanLeading = collapseSingleLine(linkParts.leading);
     const cleanTrailing = collapseSingleLine(linkParts.trailing);
-    const restParts = linkParts.rest ? splitMiddleTruncate(linkParts.rest) : null;
+    const restParts = linkParts.rest ? splitMiddleTruncate(linkParts.rest, 10) : null;
     if (restParts) {
       return (
         <span className="clipboard-row-middle-truncate">

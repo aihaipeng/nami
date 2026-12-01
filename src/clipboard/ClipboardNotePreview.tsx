@@ -107,7 +107,10 @@ export function ClipboardNotePreview({
   useLayoutEffect(() => {
     const node = expanded ? content.current : title.current;
     if (!node) return;
-    const measure = () => setHeight(node.getBoundingClientRect().height);
+    const measure = () => {
+      const next = node.getBoundingClientRect().height;
+      if (next > 0) setHeight(next);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);

@@ -5372,4 +5372,44 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(calls('clipboard_details_select').length).toBeGreaterThan(selectsBefore));
     expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'img-1', browsing: true });
   });
+
+  it('dismisses the dialog delete confirm when clicking outside on the backdrop and keeps long link tails compact', async () => {
+    records = [
+      {
+        id: 'fav-link',
+        kind: 'text',
+        textSubtype: 'link',
+        text: 'https://github.com/aihaipeng/nami/blob/main/docs/architecture/clipboard-design-guide',
+        date: '2026-12-02T12:00:00Z',
+        isFavorite: true,
+        isPinned: false,
+      },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+
+    const linkRow = row('fav-link');
+    expect(linkRow.querySelector('.clipboard-row-truncate-host')?.textContent).toBe('github.com');
+    const tailText = linkRow.querySelector('.clipboard-row-truncate-end')?.textContent ?? '';
+    expect(tailText.length).toBeGreaterThan(0);
+    expect(tailText.length).toBeLessThanOrEqual(11);
+
+    fireEvent.contextMenu(linkRow);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue({
+      x: 100, y: 120, left: 100, top: 120, right: 420, bottom: 240, width: 320, height: 120, toJSON: () => ({}),
+    });
+
+    // Clicking inside the dialog card or right-clicking the backdrop keeps the confirm open.
+    fireEvent.pointerDown(dialog, { button: 0, clientX: 200, clientY: 180 });
+    expect(screen.queryByRole('alertdialog')).toBe(dialog);
+    fireEvent.pointerDown(dialog, { button: 2, clientX: 10, clientY: 10 });
+    expect(screen.queryByRole('alertdialog')).toBe(dialog);
+
+    // Primary click outside the dialog rect cancels cleanly without deleting.
+    fireEvent.pointerDown(dialog, { button: 0, clientX: 10, clientY: 10 });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls('clipboard_record_update')).toHaveLength(0);
+  });
 });

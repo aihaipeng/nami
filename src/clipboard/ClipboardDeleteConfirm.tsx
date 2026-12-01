@@ -98,7 +98,15 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
 
   if (scoped && portalTarget) {
     return createPortal(
-      <div className="clipboard-delete-confirm-layer">
+      <div
+        className="clipboard-delete-confirm-layer"
+        onPointerDown={(event) => {
+          if (event.button !== 0 || event.target !== event.currentTarget) return;
+          event.preventDefault();
+          event.stopPropagation();
+          cancelRef.current();
+        }}
+      >
         <div ref={scopedBox} tabIndex={-1} className="clipboard-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}>
           {body}
         </div>
@@ -109,6 +117,15 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
 
   return createPortal(
     <dialog ref={dialog} className="clipboard-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || event.target !== event.currentTarget) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (rect.width > 0 && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelRef.current();
+        }
+      }}
       onCancel={(event) => { event.preventDefault(); cancelRef.current(); }}>
       {body}
     </dialog>,
