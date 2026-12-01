@@ -40,11 +40,17 @@ describe('clipboard recording settings', () => {
 
     const linkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' });
     expect(linkToggle.checked).toBe(true);
+    expect(linkToggle.getAttribute('aria-description')).toContain('default link icon');
     expect(screen.queryByRole('button', { name: /Favicon Source/i })).toBeNull();
 
     fireEvent.click(linkToggle);
     await waitFor(() => expect(calls('clipboard_link_preview_set').at(-1)?.[1]).toEqual({ enabled: false }));
     expect(linkToggle.checked).toBe(false);
+
+    await emit('locale_changed', 'zh-CN');
+    const zhLinkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: '链接预览' });
+    expect(zhLinkToggle.checked).toBe(false);
+    expect(zhLinkToggle.getAttribute('aria-description')).toContain('默认链接图标');
   });
 
   it('saves the shared opening focus from General', async () => {
