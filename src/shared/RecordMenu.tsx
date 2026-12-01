@@ -35,7 +35,7 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
   const showKeys = items.some((item) => item.shortcut !== undefined);
   return <>
     <span ref={anchor} tabIndex={-1} onFocus={() => onReturnFocus()} className="record-menu-anchor" style={{ left: x, top: y }} />
-    <FloatingPanel anchor={anchor} onClose={onClose} label={label} role="menu" width={showKeys ? 220 : 176} side="bottom" className={`record-context-menu clipboard-context-menu${showKeys ? ' record-context-menu-keys' : ''}`}>
+    <FloatingPanel anchor={anchor} onRestoreFocus={() => onReturnFocus()} onClose={onClose} label={label} role="menu" width={showKeys ? 220 : 176} side="bottom" swallowOutside className={`record-context-menu clipboard-context-menu${showKeys ? ' record-context-menu-keys' : ''}`}>
       <div onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Dead') return;
         const item = items.find((item) => !item.disabled && item.shortcut && matchesBinding(item.shortcut.binding, event));
@@ -64,7 +64,7 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
           {item.separatorBefore && <div role="separator" className="record-menu-divider" />}
           <button type="button" role="menuitem" disabled={item.disabled}
             onPointerMove={(event) => {
-              if (item.disabled) return;
+              if (item.disabled || document.documentElement.dataset.windowMoving === 'true') return;
               if (pointer.current.x === event.clientX && pointer.current.y === event.clientY) return;
               pointer.current = { x: event.clientX, y: event.clientY };
               if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });

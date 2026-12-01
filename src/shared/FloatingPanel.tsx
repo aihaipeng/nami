@@ -2,46 +2,59 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, 
 import { createPortal } from 'react-dom';
 
 let pendingOutsideFocusFrame = 0;
-let activeOutsideSwallowCleanup: (() => void) | undefined;
 
-function clearOutsideSwallow() {
-  activeOutsideSwallowCleanup?.();
-  activeOutsideSwallowCleanup = undefined;
-}
-
-function swallowOutsideGesture() {
-  clearOutsideSwallow();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+export function createOutsideInteractionSwallower() {
+  let cleanup: (() => void) | undefined;
   const clear = () => {
-    window.clearTimeout(timer);
-    document.removeEventListener('mousedown', stop, true);
-    document.removeEventListener('click', stop, true);
-    document.removeEventListener('auxclick', stop, true);
-    document.removeEventListener('contextmenu', stop, true);
-    document.removeEventListener('pointerup', onPointerUp, true);
-    document.removeEventListener('pointercancel', onPointerUp, true);
-    document.removeEventListener('pointerdown', clear, true);
-    if (activeOutsideSwallowCleanup === clear) activeOutsideSwallowCleanup = undefined;
+    cleanup?.();
+    cleanup = undefined;
   };
-  const stop = (ev: Event) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (ev.type === 'click' || ev.type === 'auxclick' || ev.type === 'contextmenu') clear();
+  const swallow = (originTarget?: EventTarget | null) => {
+    clear();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const matchesOrigin = (target: EventTarget | null) => {
+      if (!originTarget) return true;
+      if (target === originTarget) return true;
+      return target instanceof Node && originTarget instanceof Node && target.contains(originTarget);
+    };
+    const stop = (ev: Event) => {
+      if (!matchesOrigin(ev.target)) {
+        clear();
+        return;
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.type === 'click' || ev.type === 'auxclick' || ev.type === 'contextmenu') clear();
+    };
+    const onPointerUp = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(clear, 0);
+    };
+    document.addEventListener('mousedown', stop, true);
+    document.addEventListener('click', stop, true);
+    document.addEventListener('auxclick', stop, true);
+    document.addEventListener('contextmenu', stop, true);
+    document.addEventListener('pointerup', onPointerUp, true);
+    document.addEventListener('pointercancel', onPointerUp, true);
+    document.addEventListener('pointerdown', clear, true);
+    window.addEventListener('blur', clear);
+    timer = window.setTimeout(clear, 400);
+    cleanup = () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('mousedown', stop, true);
+      document.removeEventListener('click', stop, true);
+      document.removeEventListener('auxclick', stop, true);
+      document.removeEventListener('contextmenu', stop, true);
+      document.removeEventListener('pointerup', onPointerUp, true);
+      document.removeEventListener('pointercancel', onPointerUp, true);
+      document.removeEventListener('pointerdown', clear, true);
+      window.removeEventListener('blur', clear);
+    };
   };
-  const onPointerUp = () => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(clear, 0);
-  };
-  document.addEventListener('mousedown', stop, true);
-  document.addEventListener('click', stop, true);
-  document.addEventListener('auxclick', stop, true);
-  document.addEventListener('contextmenu', stop, true);
-  document.addEventListener('pointerup', onPointerUp, true);
-  document.addEventListener('pointercancel', onPointerUp, true);
-  document.addEventListener('pointerdown', clear, true);
-  timer = window.setTimeout(clear, 400);
-  activeOutsideSwallowCleanup = clear;
+  return { swallow, clear };
 }
+
+const panelOutsideSwallower = createOutsideInteractionSwallower();
 
 export function restorePanelFocus(trigger: HTMLElement | null) {
   if (trigger?.isConnected && !trigger.closest('[inert], [hidden]')
@@ -61,13 +74,15 @@ export function panelHorizontalPosition(anchorLeft: number, width: number, visib
   return { left: Math.max(visibleLeft + 8, Math.min(anchorLeft, visibleLeft + visibleWidth - maxWidth - 8)), maxWidth };
 }
 
-export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label, role, width, side, align = 'start', swallowOutside = false, children, className = '', dismissOnSettingsScroll = false }: {
-  anchor: RefObject<HTMLElement | null>; returnFocus?: RefObject<HTMLElement | null>; onClose: () => void; id?: string; label?: string;
+export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, onClose, id, label, role, width, side, align = 'start', swallowOutside = false, children, className = '', dismissOnSettingsScroll = false }: {
+  anchor: RefObject<HTMLElement | null>; returnFocus?: RefObject<HTMLElement | null>; onRestoreFocus?: () => void; onClose: () => void; id?: string; label?: string;
   role: 'dialog' | 'menu' | 'tooltip'; width: number; side: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; swallowOutside?: boolean; children: ReactNode; className?: string; dismissOnSettingsScroll?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  const restoreCallback = useRef(onRestoreFocus);
+  restoreCallback.current = onRestoreFocus;
   const [position, setPosition] = useState<{ left: number; top: number; maxWidth: number; maxHeight?: number; side: 'top' | 'bottom'; originX: number }>({ left: 8, top: 8, maxWidth: width, side, originX: 0 });
 
   useLayoutEffect(() => {
@@ -125,26 +140,28 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
     observer.observe(element);
     place();
     if (role !== 'tooltip') {
-      clearOutsideSwallow();
+      panelOutsideSwallower.clear();
       cancelAnimationFrame(pendingOutsideFocusFrame);
       pendingOutsideFocusFrame = 0;
       (element.querySelector<HTMLElement>('input') ?? element.querySelector<HTMLElement>('[data-active=true]') ?? element.querySelector<HTMLElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
     }
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !element.contains(event.target) && !trigger.contains(event.target)) {
-        if (swallowOutside) {
+        if (swallowOutside && event.button !== 2) {
           event.preventDefault();
           event.stopPropagation();
-          swallowOutsideGesture();
+          panelOutsideSwallower.swallow(event.target);
         }
         const target = returnFocus.current;
+        const customRestore = restoreCallback.current;
         close.current();
         if (role !== 'tooltip') {
           cancelAnimationFrame(pendingOutsideFocusFrame);
           pendingOutsideFocusFrame = requestAnimationFrame(() => {
             pendingOutsideFocusFrame = 0;
             if (document.hasFocus() && document.activeElement === document.body) {
-              restorePanelFocus(target);
+              if (customRestore) customRestore();
+              else restorePanelFocus(target);
             }
           });
         }
@@ -191,7 +208,8 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onClose, id, label
 
   function restoreFocus() {
     close.current();
-    restorePanelFocus(returnFocus.current);
+    if (restoreCallback.current) restoreCallback.current();
+    else restorePanelFocus(returnFocus.current);
   }
 
   return createPortal(<div ref={panel} id={id} role={role} aria-label={label} tabIndex={-1} data-side={position.side} className={`floating-panel ${className}`}

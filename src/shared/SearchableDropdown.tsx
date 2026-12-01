@@ -4,9 +4,9 @@ import { FloatingPanel, restorePanelFocus } from './FloatingPanel';
 import { normalizeSearchText } from './languages';
 import type { Translate } from './i18n';
 
-export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, disabled = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName, selectFocusTarget, showTooltip = true }: {
+export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', align = 'start', swallowOutside = false, open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, disabled = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName, selectFocusTarget, showTooltip = true }: {
   value: string; onChange: (value: string) => void; label: string; items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean }[];
-  t: Translate; side?: 'top' | 'bottom'; open: boolean; onOpenChange: (open: boolean) => void; searchable?: boolean; id?: string; capsule?: boolean; settings?: boolean; menuWidth?: number;
+  t: Translate; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; swallowOutside?: boolean; open: boolean; onOpenChange: (open: boolean) => void; searchable?: boolean; id?: string; capsule?: boolean; settings?: boolean; menuWidth?: number;
   hiddenTrigger?: boolean; disabled?: boolean; description?: string; valueLabel?: string; iconTrigger?: ReactNode; triggerTitle?: string; triggerClassName?: string; selectFocusTarget?: RefObject<HTMLElement | null>; showTooltip?: boolean;
 }) {
   const [query, setQuery] = useState('');
@@ -79,7 +79,7 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
       onClick={() => { if (!disabled) onOpenChange(!open); }}>
       {iconTrigger ?? <><span>{selected}</span><ChevronDown aria-hidden="true" /></>}
     </button>
-    {open && <FloatingPanel anchor={trigger} onClose={() => onOpenChange(false)} label={label} role="dialog" width={menuWidth} side={side} className={settings ? 'language-popover settings-popover' : 'language-popover'} dismissOnSettingsScroll={settings}>
+    {open && <FloatingPanel anchor={trigger} onClose={() => onOpenChange(false)} label={label} role="dialog" width={menuWidth} side={side} align={align} swallowOutside={swallowOutside} className={settings ? 'language-popover settings-popover' : 'language-popover'} dismissOnSettingsScroll={settings}>
       {searchable && <label className="language-search"><Search aria-hidden="true" /><input role="combobox" aria-label={t('searchLanguage')}
         aria-expanded="true" aria-controls={id} aria-activedescendant={current >= 0 ? `${id}-${current}` : undefined}
         placeholder={t('searchPlaceholder')} value={query} onChange={(event) => {

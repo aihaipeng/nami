@@ -5,7 +5,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@te
 import { StrictMode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { bridge, calls, emit, mount, windowState } from './harness';
+import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
 import { classifyRecordTextSubtype, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
@@ -5321,5 +5321,55 @@ describe('clipboard open target', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('swallows outside clicks on the context menu without pasting another row and restores focus to the triggering row', async () => {
+    const user = userEvent.setup();
+    records = [
+      { id: 'first', kind: 'text', text: 'First row', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'second', kind: 'text', text: 'Second row', date: '2026-12-02T11:59:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+
+    fireEvent.contextMenu(row('first'), { clientX: 40, clientY: 60 });
+    expect(screen.getByRole('menu', { name: 'Actions' })).toBeTruthy();
+
+    // Clicking outside onto another row dismisses the menu without triggering paste.
+    const secondButton = row('second').querySelector<HTMLButtonElement>('.history-row-select')!;
+    await user.click(secondButton);
+    expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
+    expect(calls('clipboard_record_use')).toHaveLength(0);
+
+    // Focus returns to the triggering row instead of falling back to document.body.
+    await flushFrames();
+    expect(document.activeElement).toBe(row('first').querySelector('.history-row-select'));
+
+    // The next click pastes normally.
+    await user.click(secondButton);
+    await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(1));
+    expect(calls('clipboard_record_use')[0]?.[1]).toEqual({ recordId: 'second', action: 'activate' });
+  });
+
+  it('syncs the locked detail pane to the newly focused record when switching filters via the toolbar dropdown', async () => {
+    const user = userEvent.setup();
+    records = [
+      { id: 'text-top', kind: 'text', text: 'Top text', date: '2026-12-02T12:05:00Z', isFavorite: false, isPinned: false },
+      { id: 'img-1', kind: 'image', text: '', date: '2026-12-02T12:04:00Z', isFavorite: false, isPinned: false },
+      { id: 'img-2', kind: 'image', text: '', date: '2026-12-02T12:03:00Z', isFavorite: false, isPinned: false },
+    ];
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'img-2';
+    bridge.snapshot.window.recordsBrowsing = false;
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(3));
+
+    const selectsBefore = calls('clipboard_details_select').length;
+    await user.click(filterTrigger());
+    const popover = screen.getByRole('dialog', { name: 'Filter records' });
+    await user.click(within(popover).getByRole('option', { name: 'Images' }));
+
+    await waitFor(() => expect(calls('clipboard_details_select').length).toBeGreaterThan(selectsBefore));
+    expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'img-1', browsing: true });
   });
 });
