@@ -1122,27 +1122,39 @@ async fn cleanup_locked(
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ImageDeletionRetry {
+    pub(crate) unlinked: usize,
+    pub(crate) failed: bool,
+    pub(crate) deferred: bool,
+}
+
 // Keep clipboard_writes held across the reference check and unlink, but not the database mutex.
-pub(crate) async fn retry_image_deletions_locked(
+pub(crate) async fn retry_image_deletions_detailed_locked(
     app: &AppHandle,
     root: PathBuf,
-) -> Result<bool, String> {
+) -> Result<ImageDeletionRetry, String> {
     if app
         .state::<AppState>()
         .backup_image_gate
         .defer_pending_deletion_if_exporting()
     {
-        return Ok(false);
+        return Ok(ImageDeletionRetry {
+            unlinked: 0,
+            failed: false,
+            deferred: true,
+        });
     }
     let pending = database(app, |db| db.pending_clipboard_image_deletions()).await?;
     if pending.is_empty() {
-        return Ok(false);
+        return Ok(ImageDeletionRetry::default());
     }
     let (complete, failed) = tauri::async_runtime::spawn_blocking(move || {
         nami::database::unlink_pending_clipboard_images(&root, pending)
     })
     .await
     .map_err(|_| "storage_worker")?;
+    let unlinked = complete.len();
     if !complete.is_empty() {
         crate::media::remove_thumbs_for_image_paths(app, &complete);
         database(app, move |db| {
@@ -1150,7 +1162,20 @@ pub(crate) async fn retry_image_deletions_locked(
         })
         .await?;
     }
-    Ok(failed)
+    Ok(ImageDeletionRetry {
+        unlinked,
+        failed,
+        deferred: false,
+    })
+}
+
+pub(crate) async fn retry_image_deletions_locked(
+    app: &AppHandle,
+    root: PathBuf,
+) -> Result<bool, String> {
+    Ok(retry_image_deletions_detailed_locked(app, root)
+        .await?
+        .failed)
 }
 
 const LIVE_CAPTURE_HEAVY_RETENTION_INTERVAL: std::time::Duration =

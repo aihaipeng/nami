@@ -95,6 +95,17 @@ impl BackupImageGate {
             false
         }
     }
+
+    pub(crate) fn rearm_deferred_if_exporting(&self, deferred: DeferredImageCleanup) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.active_exports > 0 {
+            state.deferred_pending_deletions |= deferred.pending_deletions;
+            state.deferred_orphan_cleanup |= deferred.orphan_cleanup;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl BackupImageReadGuard {
@@ -154,23 +165,36 @@ fn spawn_deferred_image_cleanup(app: AppHandle, deferred: DeferredImageCleanup) 
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let _write = state.clipboard_writes.lock().await;
+        if state
+            .backup_image_gate
+            .rearm_deferred_if_exporting(deferred)
+        {
+            if deferred.orphan_cleanup {
+                state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
+            }
+            return;
+        }
         if deferred.orphan_cleanup {
             state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
             crate::storage_location::run_auto_cache_cleanup_locked(&app).await;
-            if deferred.pending_deletions {
-                crate::tray_menu::refresh_disk_usage(&app, 0);
-            }
             return;
         }
         if deferred.pending_deletions {
             let result = match clipboard_runtime::image_root(&app) {
-                Ok(root) => clipboard_preferences::retry_image_deletions_locked(&app, root).await,
+                Ok(root) => {
+                    clipboard_preferences::retry_image_deletions_detailed_locked(&app, root).await
+                }
                 Err(error) => Err(error),
             };
             match result {
-                Ok(true) => eprintln!("Nami clipboard maintenance: clipboard_cleanup_failed"),
+                Ok(outcome) if outcome.failed => {
+                    eprintln!("Nami clipboard maintenance: clipboard_cleanup_failed")
+                }
                 Err(error) => eprintln!("Nami clipboard maintenance: {error}"),
-                Ok(false) => crate::tray_menu::refresh_disk_usage(&app, 0),
+                Ok(outcome) if !outcome.deferred && outcome.unlinked > 0 => {
+                    crate::tray_menu::refresh_disk_usage(&app, 0);
+                }
+                Ok(_) => (),
             }
         }
     });
@@ -568,7 +592,6 @@ pub async fn backup_import_apply(
     .await?;
 
     let _ = clipboard_runtime::changed_immediate(&app);
-    crate::tray_menu::refresh_disk_usage(&app, 0);
 
     if let Some((
         ui_locale,
@@ -633,6 +656,7 @@ pub async fn backup_import_apply(
 
         let _ = clipboard_preferences::retry_image_deletions_locked(&app, image_root).await;
     }
+    crate::tray_menu::refresh_disk_usage(&app, 0);
 
     Ok(report)
 }
@@ -913,5 +937,145 @@ mod tests {
             }
         );
         assert!(!gate.defer_pending_deletion_if_exporting());
+    }
+
+    #[tokio::test]
+    async fn backup_export_gate_preserves_all_deferred_flags_when_rearmed_by_next_export() {
+        let gate = Arc::new(BackupImageGate::default());
+        let mut first = gate.acquire_export().await;
+        assert!(gate.defer_pending_deletion_if_exporting());
+        assert!(gate.defer_orphan_cleanup_if_exporting());
+        let deferred = first.release();
+        assert_eq!(
+            deferred,
+            DeferredImageCleanup {
+                pending_deletions: true,
+                orphan_cleanup: true,
+            }
+        );
+
+        // Before the spawned cleanup acquires clipboard_writes, a second export starts.
+        let mut second = gate.acquire_export().await;
+        assert!(gate.rearm_deferred_if_exporting(deferred));
+
+        // Both deferred flags survive re-arming and surface intact when the second export ends.
+        assert_eq!(second.release(), deferred);
+        assert!(!gate.rearm_deferred_if_exporting(deferred));
+    }
+
+    #[tokio::test]
+    async fn backup_export_gate_preserves_snapshot_images_during_concurrent_replace_import() {
+        let root =
+            std::env::temp_dir().join(format!("nami-backup-replace-race-{}", uuid::Uuid::new_v4()));
+        let image_root = root.join("resources").join("clipboard-images");
+        let import_src_images = root.join("import_src_images");
+        let export_verify_images = root.join("export_verify_images");
+        std::fs::create_dir_all(&image_root).unwrap();
+        std::fs::create_dir_all(&import_src_images).unwrap();
+        std::fs::create_dir_all(&export_verify_images).unwrap();
+
+        // Build an incoming backup containing a distinct replacement PNG (2x1).
+        let replacement_png: Vec<u8> = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x7D, 0xD4, 0x95, 0xA2, 0x00, 0x00, 0x00, 0x0F, b'I', b'D', b'A', b'T', 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x02, 0x01, 0xFF,
+            0x9C, 0x3D, 0x2A, 0x39, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42,
+            0x60, 0x82,
+        ];
+        let incoming_backup = database::TempFileGuard(root.join("incoming.namibak"));
+        let rel_new =
+            nami::clipboard::store_image(&import_src_images, &replacement_png, "png").unwrap();
+        {
+            let mut src_db =
+                database::HistoryDatabase::open(&root.join("incoming.sqlite3")).unwrap();
+            src_db
+                .clipboard_insert(&image_record("new-img", &rel_new, &replacement_png))
+                .unwrap();
+            src_db
+                .export_backup(&import_src_images, &incoming_backup.0)
+                .unwrap();
+        }
+
+        // Live database starts with the original PNG.
+        let mut live_db = database::HistoryDatabase::open(&root.join("live.sqlite3")).unwrap();
+        let original_png = sample_png();
+        let rel_old = nami::clipboard::store_image(&image_root, &original_png, "png").unwrap();
+        assert_ne!(rel_old, rel_new);
+        live_db
+            .clipboard_insert(&image_record("old-img", &rel_old, &original_png))
+            .unwrap();
+
+        let gate = Arc::new(BackupImageGate::default());
+        let clipboard_writes = Arc::new(tokio::sync::Mutex::new(()));
+        let export_staging = database::TempFileGuard(root.join("export.namibak"));
+
+        // Phase 1: Export pins image tree and snapshots live_db under clipboard_writes.
+        let mut export_guard = gate.acquire_export().await;
+        {
+            let _write = clipboard_writes.lock().await;
+            live_db.snapshot_for_backup(&export_staging.0).unwrap();
+        }
+
+        // Concurrent Replace import runs while clipboard_writes is unlocked during image streaming.
+        {
+            let _write = clipboard_writes
+                .try_lock()
+                .expect("clipboard_writes must stay unlocked during export image streaming");
+            let mut prepared = database::prepare_backup_import(&incoming_backup.0, None).unwrap();
+            prepared.restore_images(&image_root).unwrap();
+            let report = live_db
+                .commit_prepared_backup_import(prepared, BackupImportMode::Replace)
+                .unwrap();
+            assert_eq!(report.imported_clipboard, 1);
+            assert_eq!(report.restored_images, 1);
+            // Replace queued rel_old for deletion, which must be deferred while export is active.
+            assert!(gate.defer_pending_deletion_if_exporting());
+            assert!(image_root.join(&rel_old).exists());
+            assert!(image_root.join(&rel_new).exists());
+        }
+
+        // Phase 2: Export streams rel_old cleanly and releases guard.
+        let summary = database::finalize_backup_snapshot(&export_staging.0, &image_root).unwrap();
+        assert_eq!(summary.clipboard_count, 1);
+        assert_eq!(summary.image_count, 1);
+        let deferred = export_guard.release();
+        assert!(deferred.pending_deletions);
+
+        // Verify exported backup contains original_png intact.
+        let mut verify_db = database::HistoryDatabase::open(&root.join("verify.sqlite3")).unwrap();
+        let verify_report = verify_db
+            .import_backup(
+                &export_staging.0,
+                &export_verify_images,
+                BackupImportMode::Replace,
+            )
+            .unwrap();
+        assert_eq!(verify_report.imported_clipboard, 1);
+        assert_eq!(verify_report.restored_images, 1);
+        assert_eq!(
+            nami::clipboard::read_image(&export_verify_images, &rel_old).unwrap(),
+            original_png
+        );
+
+        // Phase 3: Post-export drain deletes rel_old while preserving the newly imported rel_new.
+        assert!(!gate.defer_pending_deletion_if_exporting());
+        let pending = live_db.pending_clipboard_image_deletions().unwrap();
+        assert_eq!(pending.len(), 1);
+        let (complete, failed) = database::unlink_pending_clipboard_images(&image_root, pending);
+        assert!(!failed);
+        live_db
+            .acknowledge_clipboard_image_deletions(&complete)
+            .unwrap();
+        assert!(!image_root.join(&rel_old).exists());
+        assert!(image_root.join(&rel_new).exists());
+        assert_eq!(
+            nami::clipboard::read_image(&image_root, &rel_new).unwrap(),
+            replacement_png
+        );
+
+        drop(live_db);
+        drop(verify_db);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
