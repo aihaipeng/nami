@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { CircleCheck, Copy, ExternalLink, FolderOpen, ScanQrCode } from 'lucide-react';
 import type { Translate } from '../shared/i18n';
 import { useActionDone } from '../shared/useActionDone';
@@ -259,7 +259,8 @@ export function ClipboardFilesCard({ entries, compact = false, canCopy, onCopy, 
   </div>;
 }
 
-export function ClipboardUrlCard({ url, title = null, finalUrl = null, canCopy, onCopy, t }: {
+export function ClipboardUrlCard({ source = null, url, title = null, finalUrl = null, canCopy, onCopy, t }: {
+  source?: ReactNode;
   url: SmartUrl | null;
   title?: string | null;
   finalUrl?: string | null;
@@ -274,10 +275,13 @@ export function ClipboardUrlCard({ url, title = null, finalUrl = null, canCopy, 
   const displayFinalUrl = cleanFinalUrl && cleanFinalUrl !== cleanUrl ? cleanFinalUrl : null;
   const decodedUrl = url?.decodedUrl ?? null;
   const params = url?.params ?? [];
+  const hasSource = source !== null && source !== undefined && source !== false;
   const hasTopRows = cleanTitle !== null || displayFinalUrl !== null || cleanUrl !== null || decodedUrl !== null;
-  if (!hasTopRows && params.length === 0) return null;
+  const hasParams = params.length > 0;
+  if (!hasSource && !hasTopRows && !hasParams) return null;
   return <div className="clipboard-smart-card clipboard-smart-url" data-tauri-drag-region="false">
-    <div className="clipboard-smart-rows">
+    {hasSource && <div className="clipboard-smart-url-source" data-meta="source">{source}</div>}
+    {(hasTopRows || hasParams) && <div className={`clipboard-smart-rows${hasSource ? ' clipboard-smart-divider' : ''}`}>
       {hasTopRows && <div className="clipboard-smart-section">
         {cleanTitle !== null && <div className="clipboard-smart-row" data-meta="title">
           <span className="clipboard-smart-key" title={t('clipboardDetailTitle')}>{t('clipboardDetailTitle')}</span>
@@ -304,7 +308,7 @@ export function ClipboardUrlCard({ url, title = null, finalUrl = null, canCopy, 
             onClick={() => { void copyValue('decoded', decodedUrl, onCopy); }} />
         </div>}
       </div>}
-      {params.length > 0 && <div className={`clipboard-smart-section${hasTopRows ? ' clipboard-smart-divider' : ''} clipboard-smart-params`}>
+      {hasParams && <div className={`clipboard-smart-section${hasTopRows ? ' clipboard-smart-divider' : ''} clipboard-smart-params`}>
         {params.map((param, index) => {
           const linkParam = isOpenableQrLink(param.value);
           const key = `param-${index}`;
@@ -316,7 +320,7 @@ export function ClipboardUrlCard({ url, title = null, finalUrl = null, canCopy, 
           </div>;
         })}
       </div>}
-    </div>
+    </div>}
   </div>;
 }
 

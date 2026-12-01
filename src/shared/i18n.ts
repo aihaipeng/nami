@@ -329,10 +329,10 @@ export const messages = {
   clipboardExclusionsFull: ['已达到忽略规则数量上限。', 'Ignore rule limit reached.'],
   openSettings: ['打开偏好设置', 'Open Settings'],
   clipboardPreviewLines: ['剪贴板显示行数', 'Clipboard Preview Lines'],
-  clipboardLinkPreviews: ['链接预览与站点图标', 'Link Previews'],
+  clipboardLinkPreviews: ['链接预览', 'Link Previews'],
   clipboardLinkPreviewsHelp: [
-    '为公网链接直连目标站点展示站点图标与详情页预览图\n自动跳过本地与内网地址、凭据及敏感参数\n关闭后不发起任何链接网络请求',
-    'Directly fetches website icons in the list and preview images in details for public links\nAutomatically skips localhost, private networks, credentials, and sensitive parameters\nTurn off to disable all link network requests',
+    '为公网链接直连目标站点展示站点图标、详情页预览图、标题与重定向目标\n自动跳过本地与内网地址、凭据及敏感参数\n关闭后不发起网络请求，统一使用默认链接图标，仅保留原链接与本地参数解析',
+    'Directly fetches website icons in the list and preview images, titles, and redirect targets in details for public links\nAutomatically skips localhost, private networks, credentials, and sensitive parameters\nTurn off to disable network requests, use the default link icon for all links, and keep only the URL and local parameter parsing',
   ],
   clipboardImageHeight: ['图片高度', 'Image Height'],
   clipboardImageHeightHelp: ['剪贴板列表中图片缩略图的最大高度\n范围 32–200 px，默认 64 px', 'Maximum height of image thumbnails in the clipboard list\nRange 32–200 px, default 64 px'],

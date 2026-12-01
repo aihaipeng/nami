@@ -953,11 +953,20 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                       onDimensions={setImageDataDims}
                       t={t}
                     />
-                    : <ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                    : isLinkRecord
+                      ? <ClipboardUrlCard
+                        source={<ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                        url={smart?.kind === 'url' ? smart : null}
+                        title={activeLinkPreviewTitle}
+                        finalUrl={activeLinkPreviewFinalUrl}
+                        canCopy={canCopyDerived}
+                        onCopy={copyDerivedText}
+                        t={t}
+                      />
+                      : <ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
                   {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
                   {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
                   {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
-                  {(smart?.kind === 'url' || Boolean(activeLinkPreviewTitle) || Boolean(activeLinkPreviewFinalUrl)) && <ClipboardUrlCard url={smart?.kind === 'url' ? smart : null} title={activeLinkPreviewTitle} finalUrl={activeLinkPreviewFinalUrl} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
                   {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
                   {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
                   {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
