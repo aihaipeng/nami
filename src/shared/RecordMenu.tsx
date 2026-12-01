@@ -34,7 +34,7 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
   const pointer = useRef({ x, y });
   const showKeys = items.some((item) => item.shortcut !== undefined);
   return <>
-    <span ref={anchor} tabIndex={-1} onFocus={() => onReturnFocus()} className="record-menu-anchor" style={{ left: x, top: y }} />
+    <span ref={anchor} className="record-menu-anchor" style={{ left: x, top: y }} />
     <FloatingPanel anchor={anchor} onRestoreFocus={() => onReturnFocus()} onClose={onClose} label={label} role="menu" width={showKeys ? 220 : 176} side="bottom" swallowOutside className={`record-context-menu clipboard-context-menu${showKeys ? ' record-context-menu-keys' : ''}`}>
       <div onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Dead') return;

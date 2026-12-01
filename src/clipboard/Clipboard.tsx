@@ -14,7 +14,7 @@ import { historyPreview } from '../shared/recordPreview';
 import { cn } from '../lib/utils';
 import { useClipboard, type ClipboardKind, type ClipboardRecord } from './useClipboard';
 import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
-import { dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
+import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
 import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey, normalizeClipboardImageHeight } from '../shared/clipboardShortcuts';
 import { translationShortcutEnabled } from '../shared/contracts';
@@ -95,7 +95,6 @@ const ClipboardRow = memo(function ClipboardRow({
   t: ViewProps['t'];
   handlersRef: RefObject<ClipboardRowHandlers>;
 }) {
-  const media = record.kind !== 'text' && <ClipboardMedia record={record} native={native} active={active} maxDisplayHeight={imageHeight} t={t} />;
   const kind = record.kind === 'image'
     ? t('clipboardImage')
     : record.kind === 'files'
@@ -140,9 +139,9 @@ const ClipboardRow = memo(function ClipboardRow({
       onClick={() => handlersRef.current.onClickRow(record.id)}
     >
       {record.title
-        ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} media={media} t={t} />
-        : media
-          ? media
+        ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} mediaActive={active} linkPreviewEnabled={linkPreviewEnabled} imageHeight={imageHeight} t={t} />
+        : record.kind !== 'text'
+          ? <ClipboardMedia record={record} native={native} active={active} maxDisplayHeight={imageHeight} t={t} />
           : <ClipboardTextPreview layout="list" text={historyPreview(record.text)} textSubtype={record.textSubtype} summaryTruncated={hasAtLeastUnicodeScalars(record.text, TEXT_SUMMARY_MAX_CHARS)} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} className="history-preview history-text-preview" />}
     </button>
     {quickHint !== undefined && <span className="clipboard-quick-paste-hint" aria-hidden="true">{quickHint}</span>}
@@ -763,7 +762,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
 
   const handleClipboardKeyDown = useEffectEvent((key: KeyboardEvent) => {
     if (!active || menuOpen || editorBlocked || pendingDelete || key.defaultPrevented || composing.current || key.isComposing || key.keyCode === 229 || key.key === 'Dead') return;
-    if (document.querySelector('.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .history-filter-popover, .clipboard-navigation-confirm, .clipboard-delete-confirm')) return;
+    if (document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) return;
     const target = key.target;
     const fromPage = target === document.body || target === document.documentElement || target === document || target === window;
     if (!fromPage && !(target instanceof Node && panel.current?.contains(target))) return;

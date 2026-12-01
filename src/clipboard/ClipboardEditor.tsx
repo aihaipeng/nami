@@ -151,7 +151,12 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
   const content = nonEditable ? t('editorNonEditable') : text;
   const target = portalTarget ?? document.body;
   const scoped = target !== document.body;
-  return createPortal(<div className={`clipboard-editor-layer${scoped ? ' scoped' : ''}${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && navigation) event.preventDefault(); }} onPointerDown={(event) => { if (event.target === event.currentTarget && !navigation) close(); }}>
+  return createPortal(<div className={`clipboard-editor-layer${scoped ? ' scoped' : ''}${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && navigation) event.preventDefault(); }} onPointerDown={(event) => {
+    if (event.button !== 0 || event.target !== event.currentTarget || navigation) return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  }}>
     <form ref={card} className="floating-panel clipboard-editor" role="dialog" aria-modal="true" aria-label={t('recordNote')} tabIndex={-1}
       onSubmit={(event) => { event.preventDefault(); if (!navigation) void save(); }}>
       <ActivityBeam label={t('working')} active={!detail && !error || saving} />

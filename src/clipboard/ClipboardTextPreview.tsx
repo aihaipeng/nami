@@ -86,14 +86,16 @@ function renderListTextContent(text: string, display: ListTextDisplay): ReactNod
     if (restParts) {
       return (
         <span className="clipboard-row-middle-truncate">
-          {cleanLeading && <span className="clipboard-row-truncate-fixed">{cleanLeading}</span>}
-          {linkParts.prefix && <span className="clipboard-link-muted clipboard-row-truncate-fixed">{linkParts.prefix}</span>}
-          <span className="clipboard-link-host clipboard-row-truncate-host">{linkParts.host}</span>
-          <span className="clipboard-link-rest clipboard-row-truncate-rest">
-            <span className="clipboard-row-truncate-start">{restParts[0]}</span>
-            <span className="clipboard-row-truncate-end">{restParts[1]}</span>
+          <span className="clipboard-row-truncate-start">
+            {cleanLeading}
+            {linkParts.prefix && <span className="clipboard-link-muted">{linkParts.prefix}</span>}
+            <span className="clipboard-link-host">{linkParts.host}</span>
+            <span className="clipboard-link-rest">{restParts[0]}</span>
           </span>
-          {cleanTrailing && <span className="clipboard-row-truncate-fixed">{cleanTrailing}</span>}
+          <span className="clipboard-link-rest clipboard-row-truncate-end">
+            {restParts[1]}
+            {cleanTrailing}
+          </span>
         </span>
       );
     }

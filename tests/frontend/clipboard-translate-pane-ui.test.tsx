@@ -1252,11 +1252,15 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(zhTranslateView()).toBeTruthy());
     await waitFor(() => expect(zhTranslateView().querySelector('.clipboard-detail-text')?.textContent?.startsWith('AAAA')).toBe(true));
 
-    // C12: translate pane HistoryList uses localized zh-CN scrollLabel when scrollbar renders.
+    // C12: translate pane HistoryList uses localized zh-CN translation/source scrollLabel when scrollbar renders.
     const scroller = zhTranslateView().querySelector<HTMLElement>('.history-list')!;
     Object.defineProperties(scroller, { clientHeight: { configurable: true, value: 120 }, scrollHeight: { configurable: true, value: 800 } });
     fireEvent.scroll(scroller);
-    expect(within(zhTranslateView()).getByRole('scrollbar', { name: '滚动记录列表' })).toBeTruthy();
+    expect(within(zhTranslateView()).getByRole('scrollbar', { name: '滚动译文' })).toBeTruthy();
+    fireEvent.click(zhTranslateView().querySelector('[data-tab="source"]')!);
+    fireEvent.scroll(scroller);
+    expect(within(zhTranslateView()).getByRole('scrollbar', { name: '滚动原文' })).toBeTruthy();
+    fireEvent.click(zhTranslateView().querySelector('[data-tab="primary"]')!);
 
     // Translate oversized record 'second' -> replaces transientEntryRef and forgets 'first' on backend (C7).
     clickRowMenu('second', '翻译');
@@ -1370,5 +1374,71 @@ describe('clipboard detail translate view', () => {
     await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="primary"]')!);
     expect(within(translateView()).getByText('Primary succeeded')).toBeTruthy();
     expect(within(translateView()).queryByText('Second secondary failure')).toBeNull();
+  });
+
+  it('keeps Copy/Paste/Speak usable on the succeeded tab during partial retry and isolates single-column refresh errors', async () => {
+    const user = userEvent.setup();
+    let callNum = 0;
+    let resolveRetry!: (value: unknown) => void;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'speech_supported_languages') return Promise.resolve(['en', 'zh-CN', 'ja']);
+      if (name === 'translation_run') {
+        callNum += 1;
+        if (callNum === 1) {
+          return Promise.resolve({
+            partial: {
+              id: 'partial-keep',
+              sourceLanguage: 'en',
+              translations: ['Primary ready', ''],
+              errors: [null, 'Secondary timed out'],
+            },
+          });
+        }
+        if (callNum === 2) {
+          return new Promise((resolve) => { resolveRetry = resolve; });
+        }
+        return Promise.reject('Single-column Japanese error');
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(within(translateView()).getByText('Primary ready')).toBeTruthy());
+
+    // Start retrying failed Secondary tab; while retry is in flight, switching to succeeded Primary keeps Copy/Paste/Speak!
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
+    await waitFor(() => expect(within(translateView()).getByText('Secondary timed out')).toBeTruthy());
+    await user.click(within(translateView()).getByRole('button', { name: 'Retry' }));
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="primary"]')!);
+    expect(within(translateView()).getByRole('button', { name: 'Copy primary translation' })).toBeTruthy();
+    expect(within(translateView()).getByRole('button', { name: 'Paste primary translation' })).toBeTruthy();
+    await waitFor(() => expect(within(translateView()).getByRole('button', { name: 'Speak primary translation' })).toBeTruthy());
+
+    // Finish retry so both columns succeed, then change Secondary language -> single-column refresh fails.
+    await act(async () => {
+      resolveRetry({
+        id: 't-ok',
+        text: 'Hello world',
+        sourceLanguage: 'en',
+        targetLanguages: ['en', 'zh-CN'],
+        translations: ['Primary ready', 'Secondary ready'],
+        translation: { requestedSource: 'auto', engine: 'edge', strategyVersion: 1, detections: [] },
+      });
+    });
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
+    await waitFor(() => expect(within(translateView()).getByText('Secondary ready')).toBeTruthy());
+
+    await user.click(within(translateView()).getByRole('button', { name: /secondary language/i }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Secondary language' })).getByRole('option', { name: 'Japanese' }));
+    await waitFor(() => expect(within(translateView()).getByText('Single-column Japanese error')).toBeTruthy());
+
+    // Switching back to Primary must NOT show Secondary's single-column refresh error!
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="primary"]')!);
+    expect(within(translateView()).getByText('Primary ready')).toBeTruthy();
+    expect(within(translateView()).queryByText('Single-column Japanese error')).toBeNull();
   });
 });
