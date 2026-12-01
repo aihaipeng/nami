@@ -28,20 +28,20 @@ export function recordMenuItems(groups: readonly (readonly RecordMenuItem[])[], 
 
 export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onReturnFocus, onAction }: {
   x: number; y: number; items: readonly RecordMenuItem[]; mac: boolean; label?: string;
-  onClose: () => void; onReturnFocus: () => void; onAction: (action: string) => void;
+  onClose: () => void; onReturnFocus: (action?: string) => void; onAction: (action: string) => void;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
   const pointer = useRef({ x, y });
   const showKeys = items.some((item) => item.shortcut !== undefined);
   return <>
-    <span ref={anchor} tabIndex={-1} onFocus={onReturnFocus} className="record-menu-anchor" style={{ left: x, top: y }} />
+    <span ref={anchor} tabIndex={-1} onFocus={() => onReturnFocus()} className="record-menu-anchor" style={{ left: x, top: y }} />
     <FloatingPanel anchor={anchor} onClose={onClose} label={label} role="menu" width={showKeys ? 220 : 176} side="bottom" className={`record-context-menu clipboard-context-menu${showKeys ? ' record-context-menu-keys' : ''}`}>
       <div onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Dead') return;
         const item = items.find((item) => !item.disabled && item.shortcut && matchesBinding(item.shortcut.binding, event));
         if (item) {
           event.preventDefault(); event.stopPropagation();
-          if (!event.repeat) { onReturnFocus(); onAction(item.action); }
+          if (!event.repeat) { onReturnFocus(item.action); onAction(item.action); }
           return;
         }
         if (isRecordBrowserDefaultNavigation(event.nativeEvent)) {
@@ -69,7 +69,7 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
               pointer.current = { x: event.clientX, y: event.clientY };
               if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
             }}
-            onClick={() => { if (item.action !== 'note') onReturnFocus(); onAction(item.action); }}
+            onClick={() => { if (item.action !== 'note') onReturnFocus(item.action); onAction(item.action); }}
             aria-description={item.description} aria-keyshortcuts={item.shortcut?.aria}
             className={item.destructive ? 'clipboard-menu-delete' : item.action === 'favorite' && item.active ? 'record-favorite' : undefined}>
             {item.icon}<span className="record-menu-label">{item.label}</span>
