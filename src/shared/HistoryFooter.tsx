@@ -209,7 +209,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     outsideSwallower.current?.clear();
   }
   function swallowOutsideInteraction(originTarget?: EventTarget | null) {
-    outsideSwallower.current?.swallow(originTarget);
+    outsideSwallower.current?.swallow(originTarget, footer.current?.closest('.app-surface') ?? footer.current);
   }
   function openPopover() {
     onShortcutsOpen?.();
@@ -292,7 +292,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     const outside = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && (popover.current?.contains(target) || button.current?.contains(target))) return;
-      if (!isEditableOutsideTarget(event.target)) {
+      if (event.button !== 2 && !isEditableOutsideTarget(event.target)) {
         event.preventDefault();
         event.stopPropagation();
         swallowOutsideInteraction(event.target);

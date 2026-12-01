@@ -57,9 +57,9 @@
 .clipboard-file[data-missing=true] > svg { opacity: .5; filter: grayscale(.45); }
 
 .clipboard-record-body { position: relative; display: block; overflow: hidden; }
-.clipboard-record-title, .clipboard-record-content { position: absolute; top: 0; left: 0; right: 0; min-width: 0; transition: visibility 0s linear 0s; }
-.clipboard-record-title { display: block; white-space: nowrap; overflow: hidden; font-size: 13px; line-height: 22px; }
-.clipboard-record-content { display: block; }
+.clipboard-record-title, .clipboard-record-content { min-width: 0; transition: visibility 0s linear 0s; }
+.clipboard-record-title { position: relative; display: block; white-space: nowrap; overflow: hidden; font-size: 13px; line-height: 22px; }
+.clipboard-record-content { position: absolute; top: 0; left: 0; right: 0; display: block; }
 .clipboard-record-original { display: block; min-height: 0; max-height: 240px; overflow-y: auto; }
 .clipboard-record-body .history-preview { display: block; -webkit-line-clamp: unset; -webkit-box-orient: initial; overflow: visible; }
 .clipboard-record-body[data-expanded=true] .clipboard-record-title,
@@ -97,7 +97,8 @@
 @media (prefers-reduced-motion: reduce) {
   .clipboard-record-title, .clipboard-record-content { transition-duration: 0ms !important; transition-delay: 0ms !important; }
   .clipboard-editor-layer, .clipboard-editor.floating-panel { transition-duration: 1ms !important; }
-  .clipboard-delete-confirm, .clipboard-delete-confirm::backdrop, .clipboard-delete-confirm-layer, .clipboard-link-preview-image { animation: none !important; }
+  .clipboard-delete-confirm, .clipboard-delete-confirm::backdrop, .clipboard-delete-confirm-layer { animation: none !important; }
+  .clipboard-link-preview-image { transition: none !important; }
 }
 
 @keyframes clipboard-confirm-in {
@@ -132,7 +133,7 @@
 .clipboard-navigation-confirm p { color: hsl(var(--muted-foreground)); margin: 8px 0; }
 
 /* The detail pane shares the records toolbar, actions, edge mask and scrollbar. */
-.clipboard-detail.history-panel { position: relative; inset: auto; width: 100%; min-width: 0; user-select: none; -webkit-user-select: none; }
+.clipboard-detail.history-panel { position: relative; inset: auto; width: 100%; min-width: 0; container-type: inline-size; user-select: none; -webkit-user-select: none; }
 .clipboard-detail.history-panel:focus { outline: none; }
 .translation-panel[hidden] { display: none; }
 .clipboard-detail-toolbar { height: 38px; flex: 0 0 38px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 10px 0; }
@@ -140,6 +141,10 @@
 .clipboard-detail-toolbar > .clipboard-detail-mode { min-width: 0; max-width: 100%; overflow: hidden; }
 .clipboard-detail-mode button { height: 22px; padding: 0 8px; border-radius: 5px; font-size: 11px; color: var(--history-secondary); transition: background-color 120ms ease-out, color 120ms ease-out; }
 .clipboard-detail-toolbar > .clipboard-detail-mode button { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container (max-width: 400px) {
+  .clipboard-detail-toolbar { gap: 6px; }
+  .clipboard-detail-toolbar > .clipboard-detail-mode button { padding: 0 6px; }
+}
 .clipboard-detail-mode button:not(:disabled) { cursor: pointer; }
 :where(:root:not([data-window-moving=true])) .clipboard-detail-mode button:hover:not(:disabled):not([aria-pressed=true]) { background: hsl(var(--foreground) / .08); color: var(--history-label); }
 .clipboard-detail-mode button[aria-pressed=true] { background: hsl(var(--foreground) / .13); color: var(--history-label); font-weight: 500; }
@@ -158,15 +163,18 @@
 .clipboard-detail-text { font-size: 13px; line-height: 1.38; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 28px; user-select: text; -webkit-user-select: text; }
 .clipboard-detail-chunk { content-visibility: auto; contain-intrinsic-block-size: auto calc(var(--chunk-lines, 80) * 1.38em); }
 .clipboard-detail .clipboard-image-preview { display: flex; justify-content: center; margin: 0; overflow: hidden; }
-.clipboard-detail .clipboard-image-preview img { max-height: none; max-width: 100%; border-radius: 6px; outline: 1px solid hsl(var(--foreground) / .09); outline-offset: -1px; }
+.clipboard-detail .clipboard-image-preview img { max-height: none; max-width: 100%; border-radius: 6px; }
+.clipboard-detail .clipboard-image-preview > img { outline: 1px solid hsl(var(--foreground) / .09); outline-offset: -1px; }
 .clipboard-detail .clipboard-image-preview img[data-loading=true] { background: hsl(var(--foreground) / .04); color: transparent; }
-.clipboard-detail .clipboard-media-placeholder[data-intrinsic=true] { border-radius: 6px; background: hsl(var(--foreground) / .04); }
-.clipboard-image-trigger { display: inline-flex; align-items: center; justify-content: center; max-width: 100%; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: zoom-in; overflow: hidden; clip-path: inset(0 round 6px); }
-.clipboard-image-trigger[data-intrinsic=true] { position: relative; }
+.clipboard-detail .clipboard-media-placeholder[data-intrinsic=true] { border-radius: 6px; background: hsl(var(--foreground) / .04); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .09); }
+.clipboard-detail .clipboard-media-placeholder:not([data-intrinsic=true]) { width: 100%; justify-content: center; }
+.clipboard-image-trigger { position: relative; display: inline-flex; align-items: center; justify-content: center; max-width: 100%; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: zoom-in; overflow: hidden; clip-path: inset(0 round 6px); }
+.clipboard-image-trigger::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .09); pointer-events: none; }
 .clipboard-image-trigger[data-intrinsic=true] > img { width: 100%; height: 100%; }
 .clipboard-image-trigger[data-loading=true] { background: hsl(var(--foreground) / .04); }
+.clipboard-image-trigger[data-loading=true]:not([data-intrinsic=true]) { width: 100%; min-height: 96px; }
 .clipboard-image-trigger[data-loading=true] > img { opacity: 0; }
-.clipboard-image-trigger img { transition: transform 140ms ease-out; }
+.clipboard-image-trigger img { opacity: 1; transition: opacity 160ms ease-out, transform 140ms ease-out; }
 :where(:root:not([data-window-moving=true])) .clipboard-image-trigger:hover img { transform: scale(1.01); }
 .clipboard-image-trigger:active img { transform: scale(.99); }
 .clipboard-image-trigger:focus-visible { outline: 2px solid hsl(var(--foreground) / .36); outline-offset: -2px; }
@@ -224,14 +232,11 @@
 .clipboard-row-entry-text.history-preview { display: block; -webkit-line-clamp: unset; -webkit-box-orient: initial; white-space: nowrap; overflow-wrap: normal; }
 .clipboard-row-middle-truncate { display: inline-flex; align-items: baseline; max-width: 100%; min-width: 0; vertical-align: bottom; }
 .clipboard-row-truncate-start { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.clipboard-row-truncate-end { flex: 0 0 auto; max-width: 45%; overflow: hidden; white-space: pre; }
+.clipboard-row-truncate-end { flex: 0 0 auto; max-width: 50%; overflow: hidden; white-space: pre; }
 
-@keyframes clipboard-cover-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
 .clipboard-link-preview-stage { display: flex; align-items: center; justify-content: center; width: 100%; max-height: 216px; overflow: hidden; }
-.clipboard-link-preview-image { display: block; max-width: 100%; max-height: 216px; width: auto; height: auto; border-radius: 12px; outline: 1px solid hsl(var(--foreground) / .09); outline-offset: -1px; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-select: none; animation: clipboard-cover-in 160ms ease-out; }
+.clipboard-link-preview-image { display: block; max-width: 100%; max-height: 216px; width: auto; height: auto; border-radius: 12px; outline: 1px solid hsl(var(--foreground) / .09); outline-offset: -1px; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-select: none; opacity: 0; transition: opacity 160ms ease-out; }
+.clipboard-link-preview-image[data-loaded=true] { opacity: 1; }
 
 .clipboard-smart-card { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid hsl(var(--foreground) / .09); background: hsl(var(--foreground) / .04); }
 .clipboard-smart-image-card { padding: 8px; }
@@ -258,8 +263,8 @@
 :where(:root:not([data-window-moving=true])) .clipboard-palette-swatch:hover:not(:disabled) .clipboard-palette-chip,
 .clipboard-palette-swatch:focus-visible:not(:disabled) .clipboard-palette-chip { transform: translateY(-1px); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .32), 0 2px 6px rgb(0 0 0 / .16); }
 .clipboard-palette-swatch.record-copied .clipboard-palette-chip { box-shadow: inset 0 0 0 1.5px var(--record-success-color); }
-.clipboard-palette-check { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 999px; background: transparent; color: var(--record-success-color); }
-.clipboard-palette-check > svg { width: 14px; height: 14px; stroke-width: 2; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .45)); }
+.clipboard-palette-check { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 999px; background: hsl(var(--popover) / .94); color: var(--record-success-color); box-shadow: 0 1px 4px rgb(0 0 0 / .28), 0 0 0 1px hsl(var(--foreground) / .14); }
+.clipboard-palette-check > svg { width: 13px; height: 13px; stroke-width: 2.15; }
 .clipboard-palette-hex { display: block; text-align: center; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 10.5px; line-height: 14px; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .clipboard-palette-swatch, .clipboard-palette-chip { transition: none; transform: none !important; } }
 .clipboard-smart-files-list { display: flex; flex-direction: column; gap: 10px; }

@@ -120,6 +120,30 @@ function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && sameFileEntries(a.files, b.files);
 }
 
+function LinkPreviewCover({ src, alt, onError }: { src: string; alt: string; onError: () => void }) {
+  const imgRef = useRef<HTMLImageElement>(null);
+  const [loaded, setLoaded] = useState(false);
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) setLoaded(true);
+  }, [src]);
+
+  return <div className="clipboard-link-preview-stage" data-tauri-drag-region="false">
+    <img
+      ref={imgRef}
+      src={src}
+      alt={alt}
+      decoding="async"
+      draggable={false}
+      className="clipboard-link-preview-image"
+      data-loaded={loaded ? 'true' : undefined}
+      onLoad={() => setLoaded(true)}
+      onError={onError}
+    />
+  </div>;
+}
+
 export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
   const id = snapshot.window.clipboardDetailId;
   const active = snapshot.window.clipboardVisible && snapshot.window.clipboardDetailVisible;
@@ -961,20 +985,16 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           onTranslate={showToolbarTranslate ? () => { detailSpeech.stopSpeech(); return action('translate'); } : undefined}
           onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } return action(type); }} busy={busy} retainDelete />}
       </header>
-      <HistoryList scrollOnly active={active} scrollLabel={t('scrollRecordsAria')} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
+      <HistoryList scrollOnly active={active} scrollLabel={t('scrollClipboardDetailsAria')} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
         {current ? <div className="clipboard-detail-content" key={current.id}>
           {current.kind === 'text'
             ? <>
-              {activeLinkPreviewImage && <div className="clipboard-link-preview-stage" data-tauri-drag-region="false">
-                <img
-                  src={activeLinkPreviewImage}
-                  alt={activeLinkPreviewTitle ?? ''}
-                  decoding="async"
-                  draggable={false}
-                  className="clipboard-link-preview-image"
-                  onError={() => setLinkPreviewImageFailed(true)}
-                />
-              </div>}
+              {activeLinkPreviewImage && <LinkPreviewCover
+                key={activeLinkPreviewImage}
+                src={activeLinkPreviewImage}
+                alt={activeLinkPreviewTitle ?? ''}
+                onError={() => setLinkPreviewImageFailed(true)}
+              />}
               {smart?.kind === 'imageData' && imageDataMode === 'preview'
                 ? <ClipboardImageDataPreview
                   imageData={smart}

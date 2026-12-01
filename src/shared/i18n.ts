@@ -486,6 +486,7 @@ export const messages = {
   emailClipboardRecordsAria: ['邮箱剪贴板记录', 'Email clipboard records'],
   colorClipboardRecordsAria: ['色值剪贴板记录', 'Color clipboard records'],
   scrollRecordsAria: ['滚动记录列表', 'Scroll records'],
+  scrollClipboardDetailsAria: ['滚动剪贴板详情', 'Scroll clipboard details'],
   scrollTranslationAria: ['滚动译文', 'Scroll translation'],
   scrollSourceAria: ['滚动原文', 'Scroll source text'],
   scrollNamedAria: ['滚动{label}', 'Scroll {label}'],

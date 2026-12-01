@@ -1,8 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
 import type { Translate } from '../shared/i18n';
+
+// Module-scoped so the gesture swallower survives dialog unmount on scrim pointerdown.
+const deleteConfirmOutsideSwallower = createOutsideInteractionSwallower();
 
 export function markedDeleteDescription(t: Translate, record: { isFavorite: boolean; isPinned: boolean }) {
   if (record.isPinned && record.isFavorite) return t('clipboardDeletePinnedFavorite');
@@ -45,12 +49,13 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
   useLayoutEffect(() => {
     const element = scoped ? scopedBox.current : dialog.current;
     if (!element) return;
+    deleteConfirmOutsideSwallower.clear();
     const trigger = document.activeElement;
     if (!scoped && element instanceof HTMLDialogElement) element.showModal();
     element.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (scoped && event.key === 'Tab') {
+      if (event.key === 'Tab') {
         const focusables = [...element.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])')];
         if (focusables.length > 0) {
           const first = focusables[0];
@@ -87,6 +92,13 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
     };
   }, [scoped]);
 
+  function dismissFromBackdrop(event: ReactPointerEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    deleteConfirmOutsideSwallower.swallow(undefined, portalTarget ?? document.querySelector('.app-surface'));
+    cancelRef.current();
+  }
+
   const body = <>
     <strong id={titleId}>{t('clipboardDeleteMarkedTitle')}</strong>
     <p id={descriptionId}>{description}</p>
@@ -102,9 +114,7 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
         className="clipboard-delete-confirm-layer"
         onPointerDown={(event) => {
           if (event.button !== 0 || event.target !== event.currentTarget) return;
-          event.preventDefault();
-          event.stopPropagation();
-          cancelRef.current();
+          dismissFromBackdrop(event);
         }}
       >
         <div ref={scopedBox} tabIndex={-1} className="clipboard-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}>
@@ -116,14 +126,12 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
   }
 
   return createPortal(
-    <dialog ref={dialog} className="clipboard-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}
+    <dialog ref={dialog} tabIndex={-1} className="clipboard-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}
       onPointerDown={(event) => {
         if (event.button !== 0 || event.target !== event.currentTarget) return;
         const rect = event.currentTarget.getBoundingClientRect();
         if (rect.width > 0 && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) {
-          event.preventDefault();
-          event.stopPropagation();
-          cancelRef.current();
+          dismissFromBackdrop(event);
         }
       }}
       onCancel={(event) => { event.preventDefault(); cancelRef.current(); }}>
