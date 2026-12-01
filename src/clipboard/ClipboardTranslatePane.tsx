@@ -343,7 +343,7 @@ export function ClipboardDetailTranslate({
             items={engineItems}
             t={t}
             searchable={false}
-            menuWidth={232}
+            menuWidth={216}
             triggerTitle={t('switchTranslationEngine')}
             iconTrigger={<ArrowLeftRight aria-hidden="true" />}
             side="bottom"

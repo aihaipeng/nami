@@ -618,8 +618,8 @@ describe('language dropdown keyboard behavior and target swap', () => {
       const panel = screen.getByRole('dialog');
       const longName = within(panel).getByRole('option', { name: 'Chinese (Traditional)' });
       const row = getComputedStyle(longName), text = getComputedStyle(longName.querySelector('span')!);
-      expect(row.minHeight).toBe('40px');
-      expect(row.height).not.toBe('40px');
+      expect(row.minHeight).toBe('29px');
+      expect(row.height).not.toBe('29px');
       expect(text.whiteSpace).toBe('normal');
       expect(text.overflowWrap).toBe('anywhere');
       expect(text.textOverflow).not.toBe('ellipsis');
@@ -1124,5 +1124,82 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(liveRegion.textContent).toBe('');
     await flushFrames();
     expect(liveRegion.textContent).toBe('Copied to Clipboard');
+  });
+
+  it('unifies floating popover glass, compact single-highlight dropdowns, and read-only shortcuts popover styling', async () => {
+    const styles = readFileSync('src/styles.css', 'utf8');
+    // Shared floating panel uses concentric 10px radius and lighter glass/border tokens.
+    expect(styles).toMatch(/\.floating-panel\s*\{[^}]*border-radius:\s*10px;[^}]*backdrop-filter:\s*blur\(28px\)\s+saturate\(160%\)/);
+    // Language/engine dropdown aligns with compact 29px / 12px menu density, 1.5 stroke icons, and symmetric spacing when unsearchable.
+    expect(styles).toMatch(/\.language-search\s*\{[^}]*height:\s*30px/);
+    expect(styles).toMatch(/\.language-search::after\s*\{[^}]*linear-gradient\(to right,/);
+    expect(styles).toMatch(/\.language-search svg\s*\{[^}]*stroke-width:\s*1\.5/);
+    expect(styles).toMatch(/\.language-search \+ \.language-options\s*\{\s*margin-top:\s*4px;\s*\}/);
+    expect(styles).not.toMatch(/^\s*\.language-options\s*\{[^}]*margin-top:\s*4px/m);
+    expect(styles).toMatch(/\.language-options button\s*\{[^}]*min-height:\s*29px;[^}]*font-size:\s*12px;[^}]*border-radius:\s*6px/);
+    expect(styles).toMatch(/\.language-options button svg\s*\{[^}]*stroke-width:\s*1\.5/);
+    expect(styles).toMatch(/\.language-options button:not\(\[data-active=true\]\):hover:not\(:disabled\)\s*\{\s*background:\s*transparent;\s*\}/);
+    // Shortcuts popover declares its own --history-secondary token, drops misleading row hover background, and softens keycap borders.
+    expect(styles).toMatch(/\.history-shortcuts-panel\s*\{[^}]*--history-label:\s*hsl\(var\(--foreground\)\);[^}]*--history-secondary:\s*hsl\(var\(--muted-foreground\)\)/);
+    expect(styles).not.toMatch(/\.history-shortcuts-row:hover/);
+    expect(styles).toMatch(/\.history-shortcut-keycap\s*\{[^}]*border:\s*1px solid hsl\(var\(--foreground\) \/ \.07\)/);
+    expect(styles).not.toMatch(/\.history-shortcut-keycap\s*\{[^}]*box-shadow:/);
+
+    const user = userEvent.setup();
+    await mount();
+
+    // Searchable source dropdown: real pointer movement transfers single data-active highlight without stealing combobox focus or ignoring window-moving guard.
+    const sourceTrigger = screen.getByRole('button', { name: 'Source language: Auto-Detect' });
+    await user.click(sourceTrigger);
+    const sourceDialog = screen.getByRole('dialog', { name: 'Source language' });
+    const combobox = within(sourceDialog).getByRole('combobox');
+    const autoOption = within(sourceDialog).getByRole('option', { name: 'Auto-Detect' });
+    const englishOption = within(sourceDialog).getByRole('option', { name: 'English' });
+    const frenchOption = within(sourceDialog).getByRole('option', { name: 'French' });
+    expect(autoOption.dataset.active).toBe('true');
+    expect(autoOption.getAttribute('aria-selected')).toBe('true');
+    expect(sourceDialog.querySelectorAll('[data-active="true"]')).toHaveLength(1);
+
+    // Pointer movement onto English transfers single highlight while Auto-Detect keeps aria-selected="true" (checkmark only).
+    fireEvent.pointerMove(englishOption, { clientX: 90, clientY: 140 });
+    expect(englishOption.dataset.active).toBe('true');
+    expect(autoOption.dataset.active).toBe('false');
+    expect(autoOption.getAttribute('aria-selected')).toBe('true');
+    expect(sourceDialog.querySelectorAll('[data-active="true"]')).toHaveLength(1);
+    expect(document.activeElement).toBe(combobox);
+
+    // Same coordinates or active window move guard do not steal highlight from keyboard navigation.
+    fireEvent.keyDown(combobox, { key: 'ArrowDown' });
+    const afterArrow = sourceDialog.querySelector<HTMLElement>('[data-active="true"]')!;
+    fireEvent.pointerMove(englishOption, { clientX: 90, clientY: 140 });
+    expect(sourceDialog.querySelector<HTMLElement>('[data-active="true"]')).toBe(afterArrow);
+    document.documentElement.dataset.windowMoving = 'true';
+    try {
+      fireEvent.pointerMove(frenchOption, { clientX: 120, clientY: 180 });
+      expect(sourceDialog.querySelector<HTMLElement>('[data-active="true"]')).toBe(afterArrow);
+    } finally {
+      delete document.documentElement.dataset.windowMoving;
+    }
+
+    // Close source dropdown via Escape and verify unsearchable engine dropdown keeps single highlight + synced focus without scroll mask.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    const engineTrigger = footerBar().querySelector<HTMLButtonElement>('.translation-footer-engine')!;
+    await user.click(engineTrigger);
+    const engineDialog = screen.getByRole('dialog', { name: 'Translation Service' });
+    const engineList = within(engineDialog).getByRole('listbox');
+    expect(engineDialog.querySelector('.language-search')).toBeNull();
+    expect(engineList.dataset.scrollable).toBeUndefined();
+    const edgeOption = within(engineDialog).getByRole('option', { name: 'Microsoft Edge Translate' });
+    const googleOption = within(engineDialog).getByRole('option', { name: 'Google Translate' });
+    expect(edgeOption.dataset.active).toBe('true');
+    expect(document.activeElement).toBe(edgeOption);
+
+    fireEvent.pointerMove(googleOption, { clientX: 60, clientY: 220 });
+    expect(googleOption.dataset.active).toBe('true');
+    expect(edgeOption.dataset.active).toBe('false');
+    expect(engineDialog.querySelectorAll('[data-active="true"]')).toHaveLength(1);
+    expect(document.activeElement).toBe(googleOption);
   });
 });
