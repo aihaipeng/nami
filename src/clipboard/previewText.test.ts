@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  countUnicodeScalars,
   formatListTitle,
+  hasAtLeastUnicodeScalars,
   PREVIEW_MAX_PARAGRAPH_BYTES,
   splitLargeDetailChunks,
   splitMiddleTruncate,
@@ -98,5 +100,26 @@ describe('previewText (Maccy 2.8.0 alignment)', () => {
     expect(chunks!.length).toBe(4);
     expect(chunks!.map((c) => c.text).join('\n')).toBe(full);
     expect(chunks!.reduce((sum, c) => sum + c.lines, 0)).toBe(250);
+  });
+
+  it('counts Unicode scalars and checks scalar thresholds without splitting surrogate pairs', () => {
+    expect(countUnicodeScalars('')).toBe(0);
+    expect(countUnicodeScalars('hello')).toBe(5);
+    expect(countUnicodeScalars('中文🌊😀')).toBe(4);
+    expect(countUnicodeScalars('a\uD800b')).toBe(3);
+
+    expect(hasAtLeastUnicodeScalars('', 0)).toBe(true);
+    expect(hasAtLeastUnicodeScalars('', 1)).toBe(false);
+    // 5 emoji = 10 UTF-16 code units, 5 Unicode scalars.
+    const fiveEmoji = '🌊'.repeat(5);
+    expect(hasAtLeastUnicodeScalars(fiveEmoji, 5)).toBe(true);
+    expect(hasAtLeastUnicodeScalars(fiveEmoji, 6)).toBe(false);
+    // Fast-path: 10 ASCII chars >= 5 * 2 guarantees >= 5 scalars.
+    expect(hasAtLeastUnicodeScalars('abcdefghij', 5)).toBe(true);
+    // Exact 256-scalar boundary with mixed astral emojis.
+    const exact256 = '😀'.repeat(128) + 'a'.repeat(128);
+    expect(countUnicodeScalars(exact256)).toBe(256);
+    expect(hasAtLeastUnicodeScalars(exact256, 256)).toBe(true);
+    expect(hasAtLeastUnicodeScalars(exact256.slice(0, -1), 256)).toBe(false);
   });
 });

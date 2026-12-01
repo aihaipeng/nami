@@ -1,5 +1,5 @@
 // Adapted from EcoPaste NoteContentSwitcher; retains Nami's lazy content loading. See licenses/EcoPaste.txt.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
 import { ActivityBeam } from '../shared/ActivityBeam';
@@ -10,7 +10,7 @@ import {
   renderMiddleTruncatedTitle,
   resolveListTextDisplay,
 } from './ClipboardTextPreview';
-import { formatListTitle } from './previewText';
+import { formatListTitle, hasAtLeastUnicodeScalars } from './previewText';
 import { TEXT_SUMMARY_MAX_CHARS } from './openTarget';
 import type { ClipboardRecord } from './useClipboard';
 
@@ -65,7 +65,7 @@ export function clearNotePreviewCache() {
   notifyNotePreviewCache();
 }
 
-export function ClipboardNotePreview({
+export const ClipboardNotePreview = memo(function ClipboardNotePreview({
   record,
   revealed,
   native,
@@ -84,7 +84,7 @@ export function ClipboardNotePreview({
 }) {
   const summaryDisplay = useMemo(
     () => (record.kind === 'text'
-      ? resolveListTextDisplay(record.text, record.textSubtype, [...record.text].length >= TEXT_SUMMARY_MAX_CHARS)
+      ? resolveListTextDisplay(record.text, record.textSubtype, hasAtLeastUnicodeScalars(record.text, TEXT_SUMMARY_MAX_CHARS))
       : null),
     [record.kind, record.text, record.textSubtype],
   );
@@ -157,4 +157,4 @@ export function ClipboardNotePreview({
       {failedKey === stateKey ? <span role="alert">{t ? t('clipboardNoteLoadError') : 'Could not load content. Hover again to retry.'}</span> : record.kind !== 'text' ? media : <ClipboardTextPreview text={text} className="history-preview history-text-preview" />}
     </span></motion.span>
   </motion.span>;
-}
+});

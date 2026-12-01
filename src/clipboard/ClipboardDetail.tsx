@@ -43,6 +43,7 @@ import {
   type LinkPreviewUpdatedPayload,
 } from './linkPreview';
 import { recognizeClipboardText } from './contentRecognition';
+import { countUnicodeScalars } from './previewText';
 import { resolveEmailProviderLabel } from './emailIcons';
 import { extractImagePalette } from './imagePalette';
 import { prepareSmartImageForEnlarge } from './imageDataExport';
@@ -186,10 +187,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       deleteDetailCache(oldest);
     }
   };
+  const lastSessionRef = useRef<number | undefined>(undefined);
   useEffect(() => {
+    const sessionChanged = lastSessionRef.current !== snapshot.window.recordsSession;
+    lastSessionRef.current = snapshot.window.recordsSession;
     setEditing(null);
-    if (!active) {
-      returnFocusAction.current = null;
+    if (!active) returnFocusAction.current = null;
+    if (!active || sessionChanged) {
       clearDetailCache();
       paletteCacheRef.current.clear();
       speechLanguageCacheRef.current.clear();
@@ -200,16 +204,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       setLinkPreviewImageFailed(false);
     }
   }, [active, snapshot.window.recordsSession]);
-  useEffect(() => {
-    clearDetailCache();
-    paletteCacheRef.current.clear();
-    speechLanguageCacheRef.current.clear();
-    clearDetailLinkPreviewCache();
-    setResolvedSpeech(null);
-    setLinkPreview(null);
-    setLinkPreviewLoading(false);
-    setLinkPreviewImageFailed(false);
-  }, [snapshot.window.recordsSession]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -889,12 +883,18 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           <button key="text" type="button" data-tab="text" aria-pressed={showingImageText} onClick={() => setImageViewMode('text')}>{t('text')}</button>
         </div>
         : null;
+  const ocrCharacterCount = useMemo(
+    () => (showingImageText ? countUnicodeScalars(ocrText) : null),
+    [showingImageText, ocrText],
+  );
   const renderImagePreviewContent = () => current ? <>
     <ImagePreview
       key={current.id}
       recordId={current.id}
       native={native}
       active={active}
+      intrinsicWidth={current.width}
+      intrinsicHeight={current.height}
       t={t}
       enlargeLabel={t('clipboardImageEnlarge')}
       onEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome ? () => enlargeRecordImage(current.id) : undefined}
@@ -985,7 +985,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                 />
                 : isLinkRecord
                   ? <ClipboardUrlCard
-                    source={<ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                    source={<ClipboardTextPreview as="div" text={displayedText} recognized={displayedText === current.text ? recognizedText : undefined} className="clipboard-detail-text" data-tauri-drag-region="false" />}
                     url={smart?.kind === 'url' ? smart : null}
                     title={activeLinkPreviewTitle}
                     finalUrl={activeLinkPreviewFinalUrl}
@@ -993,7 +993,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                     onCopy={copyDerivedText}
                     t={t}
                   />
-                  : <ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                  : <ClipboardTextPreview as="div" text={displayedText} recognized={displayedText === current.text ? recognizedText : undefined} className="clipboard-detail-text" data-tauri-drag-region="false" />}
               {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
               {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
               {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
@@ -1017,7 +1017,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         {detailTypeLabel !== null && <div data-meta="type"><span>{t('clipboardDetailType')}</span><span title={detailTypeLabel}>{detailTypeLabel}</span></div>}
         {current.kind === 'files' && current.files.length > 1 && <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{current.files.length.toLocaleString('en')}</span></div>}
         {detailSizeLabel !== null && <div data-meta="size"><span>{t('clipboardDetailSize')}</span><span title={detailSizeLabel}>{detailSizeLabel}</span></div>}
-        {((current.kind === 'text' && effectiveTextSubtype === null) || showingImageText) && <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : Array.from(ocrText).length)?.toLocaleString('en')}</span></div>}
+        {((current.kind === 'text' && effectiveTextSubtype === null) || showingImageText) && <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : ocrCharacterCount)?.toLocaleString('en')}</span></div>}
         {copiedTimeLabel !== null && <div data-meta="copied"><span>{t('clipboardDetailCopied')}</span><time dateTime={current.date}>{copiedTimeLabel}</time></div>}
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /><div /></footer> : null}
     </>}
@@ -1031,7 +1031,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           ...(saved.kind === 'text'
             ? {
               text: saved.text,
-              characterCount: Array.from(saved.text).length,
+              characterCount: countUnicodeScalars(saved.text),
               textSubtype: classifyRecordTextSubtype(saved.text),
               ...(saved.text !== value.text ? { speechLanguage: undefined } : {}),
             }

@@ -184,9 +184,9 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
   </div>;
 }
 
-export function HistoryFooter({ t, snapshot, command, native, active, search, total, clipboard = false, favoritesOnly = false, onFavorites, kind = null, shortcutsHint, onShortcutsOpen }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
+export function HistoryFooter({ t, snapshot, command, native, active, search, total, clipboard = false, favoritesOnly = false, onFavorites, kind = null, shortcutsHint, onShortcutsOpen, resetSignal }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
   active: boolean; search: RefObject<HTMLInputElement | null>; total: number; clipboard?: boolean; favoritesOnly?: boolean; onFavorites?: () => void;
-  kind?: ClipboardKind | null; shortcutsHint?: string; onShortcutsOpen?: () => void;
+  kind?: ClipboardKind | null; shortcutsHint?: string; onShortcutsOpen?: () => void; resetSignal?: number;
 }) {
   const [panelState, setPanelState] = useState<'closed' | 'open' | 'closing'>('closed');
   const panelStateRef = useRef(panelState);
@@ -253,6 +253,17 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
       button.current.blur();
     }
   }
+  const lastResetSignal = useRef(resetSignal);
+  useEffect(() => {
+    if (lastResetSignal.current === resetSignal) return;
+    lastResetSignal.current = resetSignal;
+    clearOutsideSwallow();
+    previousFocus.current = null;
+    previousFilter.current = { favoritesOnly, kind };
+    filterAnnounce.current = false;
+    setAnnouncement('');
+    closePopover(true);
+  }, [resetSignal]);
   useEffect(() => {
     const previous = previousFilter.current;
     previousFilter.current = { favoritesOnly, kind };

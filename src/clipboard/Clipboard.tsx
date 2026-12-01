@@ -24,6 +24,7 @@ import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS } from './Cl
 import { clearNotePreviewCache, ClipboardNotePreview, invalidateNotePreview } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { recognizeClipboardText } from './contentRecognition';
+import { hasAtLeastUnicodeScalars } from './previewText';
 import { applyFaviconUpdate, resetFaviconSessionCache } from './linkPreview';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardEditor } from './ClipboardEditor';
@@ -142,7 +143,7 @@ const ClipboardRow = memo(function ClipboardRow({
         ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} media={media} t={t} />
         : media
           ? media
-          : <ClipboardTextPreview layout="list" text={historyPreview(record.text)} textSubtype={record.textSubtype} summaryTruncated={[...record.text].length >= TEXT_SUMMARY_MAX_CHARS} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} className="history-preview history-text-preview" />}
+          : <ClipboardTextPreview layout="list" text={historyPreview(record.text)} textSubtype={record.textSubtype} summaryTruncated={hasAtLeastUnicodeScalars(record.text, TEXT_SUMMARY_MAX_CHARS)} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} className="history-preview history-text-preview" />}
     </button>
     {quickHint !== undefined && <span className="clipboard-quick-paste-hint" aria-hidden="true">{quickHint}</span>}
   </article>;
@@ -254,7 +255,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (record.kind !== 'text' || !record.text.trim()) return false;
     if (record.textSubtype === 'link' || record.textSubtype === 'email' || record.textSubtype === 'color') return false;
     // Summaries >= 256 chars may be truncated multi-line text; rely on backend textSubtype there.
-    if ([...record.text].length >= TEXT_SUMMARY_MAX_CHARS) return true;
+    if (hasAtLeastUnicodeScalars(record.text, TEXT_SUMMARY_MAX_CHARS)) return true;
     const matchKind = recognizeClipboardText(record.text).match.kind;
     return matchKind !== 'link' && matchKind !== 'email' && matchKind !== 'color';
   };
@@ -1089,7 +1090,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         }}>{t('clipboardResumeRecording')}</button>}
       </div>}
     </HistoryList>
-    <HistoryFooter key={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={favoritesOnly} kind={kindFilter} total={clipboard.page.totalRecords} clipboard shortcutsHint={windowShortcut('showShortcuts')} onShortcutsOpen={() => { setFilterDismiss((value) => value + 1); }} />
+    <HistoryFooter resetSignal={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={favoritesOnly} kind={kindFilter} total={clipboard.page.totalRecords} clipboard shortcutsHint={windowShortcut('showShortcuts')} onShortcutsOpen={() => { setFilterDismiss((value) => value + 1); }} />
     {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} openTargetKind={menu.openTargetKind} canPaste={native && snapshot.capabilities.autoPaste} canTranslate={canTranslateRecord(menuRecord)} translateDisabled={processing !== null || !usableShortcut('translate')} canOpenTarget={usableShortcut('openTarget')} t={t} deleteBusy={processing === menuRecord.id} onClose={closeMenu} onReturnFocus={(action) => focusRow(menuRecord.id, action !== 'translate')} onAction={(action) => {
       closeMenu();
       if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths' || action === 'pasteOcr') void useRecord(menuRecord.id, action);

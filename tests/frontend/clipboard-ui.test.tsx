@@ -5412,4 +5412,87 @@ describe('clipboard open target', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls('clipboard_record_update')).toHaveLength(0);
   });
+
+  it('shares a single IntersectionObserver and resize listener across multiple image and file rows', async () => {
+    records = [
+      { id: 'img-a', kind: 'image', text: '', date: '2026-12-02T12:04:00Z', isFavorite: false, isPinned: false },
+      { id: 'img-b', kind: 'image', text: '', date: '2026-12-02T12:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'file-a', kind: 'files', text: JSON.stringify(['/tmp/a.txt']), date: '2026-12-02T12:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'file-b', kind: 'files', text: JSON.stringify(['/tmp/b.txt']), date: '2026-12-02T12:01:00Z', isFavorite: false, isPinned: false },
+    ];
+    const previousObserver = globalThis.IntersectionObserver;
+    let ctorCount = 0;
+    let observerCallback: IntersectionObserverCallback | null = null;
+    const observed = new Set<Element>();
+    const unobserve = vi.fn((el: Element) => { observed.delete(el); });
+    const disconnect = vi.fn(() => { observed.clear(); });
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) {
+        ctorCount += 1;
+        observerCallback = callback;
+      }
+      observe(el: Element) { observed.add(el); }
+      unobserve = unobserve;
+      disconnect = disconnect;
+    });
+    const addListenerSpy = vi.spyOn(window, 'addEventListener');
+    try {
+      const view = await mount('clipboard');
+      await waitFor(() => expect(listRows()).toHaveLength(4));
+
+      // All 4 media rows share a single IntersectionObserver instance.
+      expect(ctorCount).toBe(1);
+      expect(observed.size).toBe(4);
+
+      const resizeAddsBefore = addListenerSpy.mock.calls.filter(([type]) => type === 'resize').length;
+      const imgTargetA = row('img-a').querySelector('.clipboard-image-preview')!;
+      const imgTargetB = row('img-b').querySelector('.clipboard-image-preview')!;
+      const fileTargetA = row('file-a').querySelector('.clipboard-media')!;
+
+      // Intersecting only img-a and img-b activates both images while registering only ONE shared resize listener.
+      act(() => {
+        observerCallback?.([
+          { target: imgTargetA, isIntersecting: true },
+          { target: imgTargetB, isIntersecting: true },
+        ] as unknown as IntersectionObserverEntry[], {} as IntersectionObserver);
+      });
+      await waitFor(() => expect(row('img-a').querySelector('img')).toBeTruthy());
+      expect(row('img-b').querySelector('img')).toBeTruthy();
+      expect(calls('clipboard_files')).toHaveLength(0);
+      const resizeAddsAfter = addListenerSpy.mock.calls.filter(([type]) => type === 'resize').length;
+      expect(resizeAddsAfter - resizeAddsBefore).toBe(1);
+
+      // Intersecting file-a loads only file-a and unobserves it without disconnecting the shared observer.
+      act(() => {
+        observerCallback?.([{ target: fileTargetA, isIntersecting: true }] as unknown as IntersectionObserverEntry[], {} as IntersectionObserver);
+      });
+      await waitFor(() => expect(calls('clipboard_files')).toHaveLength(1));
+      expect(calls('clipboard_files')[0]?.[1]).toEqual({ recordId: 'file-a' });
+      expect(unobserve).toHaveBeenCalledWith(fileTargetA);
+      expect(disconnect).not.toHaveBeenCalled();
+
+      view.unmount();
+      expect(disconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      addListenerSpy.mockRestore();
+      vi.stubGlobal('IntersectionObserver', previousObserver);
+    }
+  });
+
+  it('preserves the HistoryFooter DOM node across recordsSession increments while resetting popovers', async () => {
+    const user = userEvent.setup();
+    records = [{ id: 'row-1', kind: 'text', text: 'Alpha', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false }];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+
+    const footerBefore = document.querySelector<HTMLElement>('footer.history-footer');
+    expect(footerBefore).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'HotKey' }));
+    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+
+    await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1, clipboardVisible: true });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull());
+    expect(document.querySelector('footer.history-footer')).toBe(footerBefore);
+  });
 });
