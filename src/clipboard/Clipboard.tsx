@@ -24,7 +24,7 @@ import { clearMediaSessionCache, ClipboardMedia } from './ClipboardMedia';
 import { clearNotePreviewCache, ClipboardNotePreview, invalidateNotePreview } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { recognizeClipboardText } from './contentRecognition';
-import { applyFaviconUpdate, resetFaviconSessionCache, type FaviconProvider } from './linkPreview';
+import { applyFaviconUpdate, resetFaviconSessionCache } from './linkPreview';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardEditor } from './ClipboardEditor';
 import { ClipboardMenu } from './ClipboardMenu';
@@ -65,7 +65,6 @@ const ClipboardRow = memo(function ClipboardRow({
   draggable,
   imageHeight,
   linkPreviewEnabled,
-  faviconProvider,
   t,
   handlersRef,
 }: {
@@ -84,7 +83,6 @@ const ClipboardRow = memo(function ClipboardRow({
   draggable: boolean;
   imageHeight: number;
   linkPreviewEnabled: boolean;
-  faviconProvider: FaviconProvider;
   t: ViewProps['t'];
   handlersRef: RefObject<ClipboardRowHandlers>;
 }) {
@@ -131,10 +129,10 @@ const ClipboardRow = memo(function ClipboardRow({
       onClick={() => handlersRef.current.onClickRow(record.id)}
     >
       {record.title
-        ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} faviconProvider={faviconProvider} media={media} t={t} />
+        ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} media={media} t={t} />
         : media
           ? media
-          : <ClipboardTextPreview layout="list" text={historyPreview(record.text)} textSubtype={record.textSubtype} summaryTruncated={[...record.text].length >= TEXT_SUMMARY_MAX_CHARS} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} faviconProvider={faviconProvider} className="history-preview history-text-preview" />}
+          : <ClipboardTextPreview layout="list" text={historyPreview(record.text)} textSubtype={record.textSubtype} summaryTruncated={[...record.text].length >= TEXT_SUMMARY_MAX_CHARS} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} className="history-preview history-text-preview" />}
     </button>
     {quickHint !== undefined && <span className="clipboard-quick-paste-hint" aria-hidden="true">{quickHint}</span>}
   </article>;
@@ -183,15 +181,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const hoverPreviewEnabled = Boolean(snapshot.clipboardControls.hoverPreviewEnabled);
   const hoverPreviewDelayMs = snapshot.clipboardControls.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
   const linkPreviewEnabled = snapshot.clipboardControls.linkPreviewEnabled !== false;
-  const faviconProvider: FaviconProvider = snapshot.clipboardControls.faviconProvider ?? 'direct';
-  const prevLinkPreviewConfig = useRef({ linkPreviewEnabled, faviconProvider });
+  const prevLinkPreviewEnabled = useRef(linkPreviewEnabled);
   useEffect(() => {
-    const prev = prevLinkPreviewConfig.current;
-    if (prev.linkPreviewEnabled !== linkPreviewEnabled || prev.faviconProvider !== faviconProvider) {
-      prevLinkPreviewConfig.current = { linkPreviewEnabled, faviconProvider };
+    if (prevLinkPreviewEnabled.current !== linkPreviewEnabled) {
+      prevLinkPreviewEnabled.current = linkPreviewEnabled;
       resetFaviconSessionCache(true);
     }
-  }, [linkPreviewEnabled, faviconProvider]);
+  }, [linkPreviewEnabled]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -997,7 +993,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       draggable={draggableRows}
       imageHeight={record.kind === 'text' ? DEFAULT_CLIPBOARD_IMAGE_HEIGHT : imageHeight}
       linkPreviewEnabled={linkPreviewEnabled}
-      faviconProvider={faviconProvider}
       t={t}
       handlersRef={rowHandlersRef}
     />;
