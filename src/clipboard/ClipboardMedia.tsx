@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { File, Folder, Image } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
@@ -256,20 +256,45 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   const [src, setSrc] = useState<string | null>(() => (native && active ? warmImageUrls.get(cacheKey) ?? null : null));
   const [loaded, setLoaded] = useState(() => Boolean(native && active && warmImageUrls.has(cacheKey)));
   const [failed, setFailed] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const srcRef = useRef(src);
+  srcRef.current = src;
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
+  const onImageLoadRef = useRef(onImageLoad);
+  onImageLoadRef.current = onImageLoad;
+  const reportedLoadRef = useRef<string | null>(null);
+
+  function resetImageState(nextSrc: string | null, nextFailed = false) {
+    const nextLoaded = nextSrc !== null;
+    srcRef.current = nextSrc;
+    loadedRef.current = nextLoaded;
+    reportedLoadRef.current = null;
+    setSrc(nextSrc);
+    setLoaded(nextLoaded);
+    setFailed(nextFailed);
+  }
+
+  function markLoaded(img: HTMLImageElement, readySrc: string) {
+    loadedRef.current = true;
+    setLoaded(true);
+    putBounded(warmImageUrls, cacheKey, readySrc);
+    const reportKey = `${cacheKey}:${readySrc}`;
+    if (reportedLoadRef.current !== reportKey) {
+      reportedLoadRef.current = reportKey;
+      onImageLoadRef.current?.(img);
+    }
+  }
 
   useEffect(() => {
     const warm = native && mediaActiveRef.current ? warmImageUrls.get(cacheKey) ?? null : null;
-    setSrc(warm);
-    setLoaded(warm !== null);
-    setFailed(false);
+    resetImageState(warm);
   }, [recordId, cacheKey, native]);
 
   useEffect(() => {
     if (!mediaActive) {
       warmImageUrls.delete(cacheKey);
-      setSrc(null);
-      setLoaded(false);
-      setFailed(false);
+      resetImageState(null);
     }
   }, [mediaActive, cacheKey]);
 
@@ -287,12 +312,20 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     if (!native || !mediaActive || !visible) return;
     const next = mediaImageUrl(recordId, maxPixels, maxHeight);
     setFailed(false);
-    setSrc((current) => {
-      if (current === next) return current;
-      setLoaded(warmImageUrls.get(cacheKey) === next);
-      return next;
-    });
+    if (srcRef.current === next) return;
+    srcRef.current = next;
+    setSrc(next);
+    if (!loadedRef.current && warmImageUrls.get(cacheKey) === next) {
+      loadedRef.current = true;
+      setLoaded(true);
+    }
   }, [native, mediaActive, visible, recordId, cacheKey, maxPixels, maxHeight]);
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (!src || !img || !img.complete || img.naturalWidth <= 0) return;
+    markLoaded(img, src);
+  }, [src, cacheKey]);
 
   const hasIntrinsicDimensions = !maxDisplayHeight
     && typeof intrinsicWidth === 'number' && intrinsicWidth > 0
@@ -304,6 +337,7 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
 
   const image = src
     ? <img
+      ref={imgRef}
       src={src}
       width={hasIntrinsicDimensions ? intrinsicWidth : undefined}
       height={hasIntrinsicDimensions ? intrinsicHeight : undefined}
@@ -313,12 +347,15 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
       crossOrigin={onImageLoad ? 'anonymous' : undefined}
       decoding="async"
       alt={t('clipboardImage')}
-      onLoad={(event) => { setLoaded(true); putBounded(warmImageUrls, cacheKey, src); onImageLoad?.(event.currentTarget); }}
-      onError={() => { warmImageUrls.delete(cacheKey); setSrc(null); setLoaded(false); setFailed(true); }}
+      onLoad={(event) => markLoaded(event.currentTarget, src)}
+      onError={() => {
+        warmImageUrls.delete(cacheKey);
+        resetImageState(null, true);
+      }}
     />
     : null;
 
-  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={intrinsicBoxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && hasIntrinsicDimensions && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span> : <span className="clipboard-media-placeholder" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} style={intrinsicBoxStyle}>{mediaActive && visible ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
+  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={intrinsicBoxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span> : <span className="clipboard-media-placeholder" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} style={intrinsicBoxStyle}>{mediaActive && visible ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
 }
 
 export function FileIcon({ entry }: { entry: FileEntry }) {

@@ -3,9 +3,25 @@ import { createPortal } from 'react-dom';
 
 let pendingOutsideFocusFrame = 0;
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
+]);
+
 export function isEditableOutsideTarget(target: EventTarget | null): boolean {
-  return target instanceof Element
-    && Boolean(target.closest('input:not(:disabled), textarea:not(:disabled), [contenteditable="true"]'));
+  if (!(target instanceof Element)) return false;
+  const field = target.closest('input, textarea, [contenteditable]');
+  if (!field || field.closest('[inert]')) return false;
+  if (field instanceof HTMLInputElement) {
+    return !field.disabled && !field.readOnly && !NON_TEXT_INPUT_TYPES.has(field.type.toLowerCase());
+  }
+  if (field instanceof HTMLTextAreaElement) {
+    return !field.disabled && !field.readOnly;
+  }
+  if (field instanceof HTMLElement) {
+    const editable = field.getAttribute('contenteditable');
+    return editable !== null && editable.toLowerCase() !== 'false';
+  }
+  return false;
 }
 
 export function createOutsideInteractionSwallower() {
@@ -14,7 +30,7 @@ export function createOutsideInteractionSwallower() {
     cleanup?.();
     cleanup = undefined;
   };
-  const swallow = (originTarget?: EventTarget | null) => {
+  const swallow = (originTarget?: EventTarget | null, scopeNode?: Node | null) => {
     clear();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const matchesOrigin = (target: EventTarget | null) => {
@@ -23,7 +39,7 @@ export function createOutsideInteractionSwallower() {
       return target instanceof Node && originTarget instanceof Node && target.contains(originTarget);
     };
     const stop = (ev: Event) => {
-      if (!matchesOrigin(ev.target)) {
+      if ((scopeNode && !scopeNode.isConnected) || !matchesOrigin(ev.target)) {
         clear();
         return;
       }
@@ -36,23 +52,27 @@ export function createOutsideInteractionSwallower() {
       timer = window.setTimeout(clear, 0);
     };
     document.addEventListener('mousedown', stop, true);
+    document.addEventListener('mouseup', stop, true);
     document.addEventListener('click', stop, true);
     document.addEventListener('auxclick', stop, true);
     document.addEventListener('contextmenu', stop, true);
     document.addEventListener('pointerup', onPointerUp, true);
     document.addEventListener('pointercancel', onPointerUp, true);
     document.addEventListener('pointerdown', clear, true);
+    window.addEventListener('keydown', clear, true);
     window.addEventListener('blur', clear);
     timer = window.setTimeout(clear, 400);
     cleanup = () => {
       window.clearTimeout(timer);
       document.removeEventListener('mousedown', stop, true);
+      document.removeEventListener('mouseup', stop, true);
       document.removeEventListener('click', stop, true);
       document.removeEventListener('auxclick', stop, true);
       document.removeEventListener('contextmenu', stop, true);
       document.removeEventListener('pointerup', onPointerUp, true);
       document.removeEventListener('pointercancel', onPointerUp, true);
       document.removeEventListener('pointerdown', clear, true);
+      window.removeEventListener('keydown', clear, true);
       window.removeEventListener('blur', clear);
     };
   };
@@ -156,7 +176,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
         if (swallowOutside && event.button !== 2 && !clickedEditable) {
           event.preventDefault();
           event.stopPropagation();
-          panelOutsideSwallower.swallow(event.target);
+          panelOutsideSwallower.swallow(event.target, trigger.closest('.app-surface') ?? trigger);
         }
         const target = returnFocus.current;
         const customRestore = restoreCallback.current;

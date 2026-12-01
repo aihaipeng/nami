@@ -10,6 +10,7 @@ import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
 import { classifyRecordTextSubtype, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
 import { HistoryFooter } from '../../src/shared/HistoryFooter';
+import { isEditableOutsideTarget } from '../../src/shared/FloatingPanel';
 import { RecordToolbar, type HistoryFilterId } from '../../src/shared/RecordToolbar';
 import { RecordHeading } from '../../src/shared/RecordHeading';
 import { useRecordBrowser } from '../../src/shared/useRecordBrowser';
@@ -5552,5 +5553,121 @@ describe('clipboard open target', () => {
     // Must not leave an unpaired high surrogate before the ellipsis.
     const charBeforeEllipsis = previewText.charCodeAt(previewText.length - 2);
     expect(charBeforeEllipsis < 0xd800 || charBeforeEllipsis > 0xdbff).toBe(true);
+  });
+
+  it('allows right-click passthrough outside ShortcutsPopover and restricts isEditableOutsideTarget to editable text controls', async () => {
+    const user = userEvent.setup();
+    records = [{ id: 'row-1', kind: 'text', text: 'Alpha row', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false }];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+
+    // Right-clicking a record while HotKey popover is open closes the popover without swallowing the context menu event.
+    await user.click(screen.getByRole('button', { name: 'HotKey' }));
+    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    const targetRow = row('row-1');
+    const rightDown = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 2 });
+    targetRow.dispatchEvent(rightDown);
+    expect(rightDown.defaultPrevented).toBe(false);
+    const contextEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+    targetRow.dispatchEvent(contextEv);
+    expect(await screen.findByRole('menu', { name: 'Actions' })).toBeTruthy();
+
+    // isEditableOutsideTarget distinguishes editable text fields from checkboxes/radios/ranges/readonly/disabled/inert controls.
+    const host = document.createElement('div');
+    host.innerHTML = `
+      <input id="t-text" type="text" />
+      <input id="t-search" type="search" />
+      <input id="t-readonly" type="text" readonly />
+      <input id="t-disabled" type="text" disabled />
+      <input id="t-checkbox" type="checkbox" />
+      <input id="t-radio" type="radio" />
+      <input id="t-range" type="range" />
+      <input id="t-button" type="button" value="x" />
+      <textarea id="t-area"></textarea>
+      <textarea id="t-area-ro" readonly></textarea>
+      <div id="t-ce-true" contenteditable="true"></div>
+      <div id="t-ce-false" contenteditable="false"></div>
+      <div inert><input id="t-inert" type="text" /></div>
+    `;
+    document.body.append(host);
+    try {
+      expect(isEditableOutsideTarget(host.querySelector('#t-text'))).toBe(true);
+      expect(isEditableOutsideTarget(host.querySelector('#t-search'))).toBe(true);
+      expect(isEditableOutsideTarget(host.querySelector('#t-area'))).toBe(true);
+      expect(isEditableOutsideTarget(host.querySelector('#t-ce-true'))).toBe(true);
+      expect(isEditableOutsideTarget(host.querySelector('#t-readonly'))).toBe(false);
+      expect(isEditableOutsideTarget(host.querySelector('#t-disabled'))).toBe(false);
+      expect(isEditableOutsideTarget(host.querySelector('#t-checkbox'))).toBe(false);
+      expect(isEditableOutsideTarget(host.querySelector('#t-radio'))).toBe(false);
+      expect(isEditableOutsideTarget(host.querySelector('#t-range'))).toBe(false);
+      expect(isEditableOutsideTarget(host.querySelector('#t-button'))).toBe(false);
+      expect(isEditableOutsideTarget(host.querySelector('#t-area-ro'))).toBe(false);
+      expect(isEditableOutsideTarget(host.querySelector('#t-ce-false'))).toBe(false);
+      expect(isEditableOutsideTarget(host.querySelector('#t-inert'))).toBe(false);
+    } finally {
+      host.remove();
+    }
+  });
+
+  it('traps Tab focus inside non-scoped delete confirm dialog and swallows trailing scrim click-through', async () => {
+    records = [
+      { id: 'fav-1', kind: 'text', text: 'Protected row', date: '2026-12-02T12:01:00Z', isFavorite: true, isPinned: false },
+      { id: 'plain-2', kind: 'text', text: 'Underlying row', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+
+    clickRowMenu('fav-1', 'Delete');
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    expect(dialog.tagName).toBe('DIALOG');
+    expect(dialog.getAttribute('tabindex')).toBe('-1');
+    const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+    const confirm = within(dialog).getByRole('button', { name: 'Delete' });
+
+    // Forward Tab from last button wraps to first; Shift+Tab from first wraps to last.
+    confirm.focus();
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(confirm);
+
+    // Clicking backdrop on pointerdown unmounts the dialog and swallows trailing mouseup/click on underlying rows.
+    vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue({
+      x: 100, y: 120, left: 100, top: 120, right: 420, bottom: 240, width: 320, height: 120, toJSON: () => ({}),
+    });
+    const underlyingSelect = row('plain-2').querySelector<HTMLButtonElement>('.history-row-select')!;
+    fireEvent.pointerDown(dialog, { button: 0, clientX: 10, clientY: 10 });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    fireEvent.mouseUp(underlyingSelect, { button: 0 });
+    fireEvent.click(underlyingSelect, { button: 0 });
+    expect(calls('clipboard_record_use')).toHaveLength(0);
+  });
+
+  it('defers noted image media mounting until first reveal and preserves it across hover-out without timers', () => {
+    vi.useFakeTimers();
+    try {
+      const record: ClipboardRecord = {
+        id: 'noted-lazy-img',
+        kind: 'image',
+        title: 'Lazy Image Note',
+        text: '',
+        date: '2026-12-02T12:00:00Z',
+        isFavorite: false,
+        isPinned: false,
+      };
+      const view = render(<ClipboardNotePreview record={record} revealed={false} native />);
+      expect(view.container.querySelector('.clipboard-image-preview')).toBeNull();
+      expect(view.container.querySelector('img')).toBeNull();
+
+      view.rerender(<ClipboardNotePreview record={record} revealed native />);
+      expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
+
+      view.rerender(<ClipboardNotePreview record={record} revealed={false} native />);
+      expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
+      expect(vi.getTimerCount()).toBe(0);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
