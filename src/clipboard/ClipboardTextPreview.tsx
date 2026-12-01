@@ -406,6 +406,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   layout = 'detail',
   textSubtype,
   summaryTruncated = false,
+  recognized,
   native = false,
   active = true,
   linkPreviewEnabled = true,
@@ -417,6 +418,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   layout?: 'list' | 'detail';
   textSubtype?: ClipboardTextSubtype;
   summaryTruncated?: boolean;
+  recognized?: TextRecognitionResult | null;
   native?: boolean;
   active?: boolean;
   linkPreviewEnabled?: boolean;
@@ -427,8 +429,8 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
     [layout, text, textSubtype, summaryTruncated],
   );
   const detailRecognized = useMemo(
-    () => (layout === 'list' ? null : recognizeClipboardText(text)),
-    [layout, text],
+    () => (layout === 'list' ? null : recognized ?? recognizeClipboardText(text)),
+    [layout, recognized, text],
   );
   const detailPreview = useMemo(() => {
     if (layout === 'list' || !detailRecognized) return null;
