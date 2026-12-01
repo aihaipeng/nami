@@ -198,8 +198,10 @@
 .clipboard-row-icon-brand { color: var(--history-label); }
 .clipboard-row-icon-email,
 .clipboard-row-icon-link { overflow: visible; }
-.clipboard-email-svg,
+.clipboard-row-icon-email-badge::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .12); }
 .clipboard-link-svg { width: 21px; height: 21px; display: block; }
+.clipboard-email-img { width: 21px; height: 21px; display: block; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.clipboard-email-badge { width: 22px; height: 22px; border-radius: 6px; }
 .clipboard-row-icon-loading { background: hsl(var(--foreground) / .08); }
 .clipboard-row-icon-svg { width: 15px; height: 15px; stroke-width: 1.65; }
 .clipboard-brand-svg { width: 20px; height: 20px; display: block; }

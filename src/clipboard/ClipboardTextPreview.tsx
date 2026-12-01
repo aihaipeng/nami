@@ -2,6 +2,7 @@ import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, 
 import { Code2, Folder, Image, Type } from 'lucide-react';
 import { BuiltinBrandIcon, resolveBuiltinBrand } from './BrandIcons';
 import { isCodeText, recognizeClipboardText, type RecognizedText, type TextRecognitionResult } from './contentRecognition';
+import { resolveEmailIconSpec } from './emailIcons';
 import {
   canonicalFaviconHost,
   getFaviconEpoch,
@@ -255,52 +256,35 @@ function LinkFallbackSvg() {
   );
 }
 
-function EmailRowIcon() {
-  const id = useId();
-  const clipId = `${id}-clip`;
-  const bodyGrad = `${id}-body`;
-  const shadeGrad = `${id}-shade`;
-  const flapGrad = `${id}-flap`;
+const EmailRowIcon = memo(function EmailRowIcon({ domain }: { domain: string | null }) {
+  const { provider, src, badge } = resolveEmailIconSpec(domain);
+  const size = badge ? 22 : 21;
+  const wrapperClass = badge
+    ? 'clipboard-row-icon clipboard-row-icon-email-badge'
+    : 'clipboard-row-icon clipboard-row-icon-email';
+  const imgClass = badge
+    ? 'clipboard-email-img clipboard-email-badge'
+    : 'clipboard-email-img';
+
   return (
-    <span className="clipboard-row-icon clipboard-row-icon-email" data-icon-kind="email" aria-hidden="true">
-      <svg className="clipboard-email-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <defs>
-          <clipPath id={clipId}>
-            <rect x="1.5" y="4" width="21" height="16" rx="2.4" />
-          </clipPath>
-          <linearGradient id={bodyGrad} x1="2" y1="5" x2="22" y2="20" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#26A9F7" />
-            <stop offset="100%" stopColor="#128AE4" />
-          </linearGradient>
-          <linearGradient id={shadeGrad} x1="11.5" y1="12.5" x2="22.5" y2="19.5" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#0C76D6" stopOpacity="0.34" />
-            <stop offset="100%" stopColor="#0962BF" stopOpacity="0.14" />
-          </linearGradient>
-          <linearGradient id={flapGrad} x1="12" y1="4" x2="12" y2="14.2" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#60ECFF" />
-            <stop offset="100%" stopColor="#42DEFF" />
-          </linearGradient>
-        </defs>
-        <g clipPath={`url(#${clipId})`}>
-          <rect x="1.5" y="4" width="21" height="16" rx="2.4" fill={`url(#${bodyGrad})`} />
-          <path d="M11.2 13.1 L22.5 5.8 V20 H21.6 Z" fill={`url(#${shadeGrad})`} />
-          <path
-            d="M1.5 6.3 L10.7 13.3 C11.48 13.9 12.52 13.9 13.3 13.3 L22.5 6.3"
-            stroke="#064B98"
-            strokeOpacity="0.22"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M1.5 4 H22.5 V5.8 L13.25 12.8 C12.5 13.38 11.5 13.38 10.75 12.8 L1.5 5.8 Z"
-            fill={`url(#${flapGrad})`}
-          />
-        </g>
-      </svg>
+    <span
+      className={wrapperClass}
+      data-icon-kind="email"
+      data-email-provider={provider ?? undefined}
+      aria-hidden="true"
+    >
+      <img
+        src={src}
+        alt=""
+        width={size}
+        height={size}
+        decoding="async"
+        draggable={false}
+        className={imgClass}
+      />
     </span>
   );
-}
+});
 
 export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
   kind,
@@ -365,7 +349,7 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
   }
 
   if (match?.kind === 'email' || textSubtype === 'email') {
-    return <EmailRowIcon />;
+    return <EmailRowIcon domain={match?.kind === 'email' ? match.domain : null} />;
   }
 
   if (match?.kind === 'code') {

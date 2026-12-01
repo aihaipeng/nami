@@ -3971,9 +3971,10 @@ describe('clipboard open target', () => {
     expect(emailPreview.dataset.contentKind).toBe('email');
     expect(emailPreview.textContent).toBe('hello@example.test');
     expect(emailEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('email');
-    const emailSvg = emailEntry.querySelector('.clipboard-row-icon-email .clipboard-email-svg');
-    expect(emailSvg).toBeTruthy();
-    expect(emailSvg?.querySelectorAll('linearGradient').length).toBeGreaterThanOrEqual(3);
+    expect(emailEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.emailProvider).toBeUndefined();
+    const emailImg = emailEntry.querySelector<HTMLImageElement>('.clipboard-row-icon-email .clipboard-email-img');
+    expect(emailImg).toBeTruthy();
+    expect(emailImg?.getAttribute('src')).toBeTruthy();
     expect(emailPreview.querySelector('.clipboard-link-host')?.textContent).toBe('hello');
 
     const codeEntry = row('code-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
@@ -4985,8 +4986,53 @@ describe('clipboard open target', () => {
     expect(row('bare-gh').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('brand');
     expect(row('bare-gh').querySelector('.clipboard-link-host')?.textContent).toBe('github.com');
     expect(row('mailto-row').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('email');
+    expect(row('mailto-row').querySelector('.clipboard-row-icon')?.getAttribute('data-email-provider')).toBeNull();
+    expect(row('mailto-row').querySelector('.clipboard-row-icon img.clipboard-email-img')).not.toBeNull();
     expect(row('mailto-row').querySelector('.history-text-preview')?.textContent).toBe('mailto:team@example.com');
     expect(row('pkg-ver').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
     expect(row('readme-md').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
+  });
+
+  it('renders static single-img provider icons for mainstream emails, falls back for unknown domains, and ignores Link Previews toggle', async () => {
+    records = [
+      { id: 'em-gmail', kind: 'text', textSubtype: 'email', text: 'alice@gmail.com', date: '2026-12-02T11:06:00Z', isFavorite: false, isPinned: false },
+      { id: 'em-icloud', kind: 'text', textSubtype: 'email', text: 'mailto:hello@icloud.com', date: '2026-12-02T11:05:00Z', isFavorite: false, isPinned: false },
+      { id: 'em-outlook', kind: 'text', textSubtype: 'email', text: 'ops@HOTMAIL.COM', date: '2026-12-02T11:04:00Z', isFavorite: false, isPinned: false },
+      { id: 'em-qq', kind: 'text', textSubtype: 'email', text: '123456@qq.com', date: '2026-12-02T11:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'em-netease-note', kind: 'text', textSubtype: 'email', title: 'Work Mail', text: 'user@163.com', date: '2026-12-02T11:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'em-fallback', kind: 'text', textSubtype: 'email', text: 'support@example.org', date: '2026-12-02T11:01:00Z', isFavorite: false, isPinned: false },
+    ];
+    bridge.snapshot.clipboardControls.linkPreviewEnabled = false;
+
+    const original = bridge.invoke.getMockImplementation()!;
+    let faviconCalls = 0;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_link_favicons_prefetch') {
+        faviconCalls += 1;
+        return { ready: [], missing: [] };
+      }
+      return original(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(6));
+
+    const expectEmailRow = (id: string, provider: string | null, badge: boolean) => {
+      const icon = row(id).querySelector('.clipboard-row-icon');
+      expect(icon?.getAttribute('data-icon-kind')).toBe('email');
+      expect(icon?.getAttribute('data-email-provider')).toBe(provider);
+      expect(icon?.querySelector('svg')).toBeNull();
+      const img = icon?.querySelector('img.clipboard-email-img');
+      expect(img).not.toBeNull();
+      expect(img?.classList.contains('clipboard-email-badge')).toBe(badge);
+    };
+
+    expectEmailRow('em-gmail', 'gmail', false);
+    expectEmailRow('em-icloud', 'icloud', true);
+    expectEmailRow('em-outlook', 'outlook', false);
+    expectEmailRow('em-qq', 'qq', true);
+    expectEmailRow('em-netease-note', 'netease', true);
+    expectEmailRow('em-fallback', null, false);
+    expect(faviconCalls).toBe(0);
   });
 });
