@@ -29,15 +29,16 @@ function notifyHostChange() {
 
 function resolveTooltipButton(node: EventTarget | null): HTMLElement | null {
   if (!(node instanceof Element)) return null;
-  const button = node.closest<HTMLElement>('button[data-tooltip]');
-  if (!button) return null;
-  if (button instanceof HTMLButtonElement && button.disabled) return null;
-  if (button.getAttribute('aria-disabled') === 'true' || button.hidden) return null;
-  if (button.closest('[inert], [hidden]')) return null;
+  const element = node.closest<HTMLElement>('[data-tooltip]');
+  if (!element) return null;
+  if ((element instanceof HTMLButtonElement && element.disabled) || element.closest('button:disabled')) return null;
+  if (element.getAttribute('aria-disabled') === 'true' || element.hidden) return null;
+  if (element.closest('[inert], [hidden]')) return null;
+  if (element.dataset.tooltipOverflow === 'true' && element.scrollWidth <= element.clientWidth + 1) return null;
   const popover = document.querySelector('.record-context-menu, .history-shortcuts-panel:not([data-closing=true]), .language-popover');
-  if (popover && !popover.contains(button)) return null;
-  const text = button.dataset.tooltip?.trim();
-  return text ? button : null;
+  if (popover && !popover.contains(element)) return null;
+  const text = element.dataset.tooltip?.trim();
+  return text ? element : null;
 }
 
 function tooltipContainer(element: HTMLElement): HTMLElement {

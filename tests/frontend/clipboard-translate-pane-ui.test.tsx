@@ -840,15 +840,15 @@ describe('clipboard detail translate view', () => {
     expect(secondaryTab.textContent).toBe('次选译文');
     expect(secondaryTab.dataset.tooltip).toBe('简体中文');
     expect(pane.querySelector('.clipboard-detail-metadata')?.textContent).toContain('简体中文');
-    expect(within(pane).getByRole('button', { name: '拷贝次选译文' }).dataset.tooltip).toBe('拷贝次选译文');
+    expect(within(pane).getByRole('button', { name: '复制次选译文' }).dataset.tooltip).toBe('复制次选译文');
     expect(within(pane).getByRole('button', { name: '粘贴次选译文' }).dataset.tooltip).toBe('粘贴次选译文');
     expect(within(pane).getByRole('button', { name: /次选语言:/ }).dataset.tooltip).toBe('切换次选语言');
     fireEvent.click(primaryTab);
-    expect(within(pane).getByRole('button', { name: '拷贝首选译文' }).dataset.tooltip).toBe('拷贝首选译文');
+    expect(within(pane).getByRole('button', { name: '复制首选译文' }).dataset.tooltip).toBe('复制首选译文');
     expect(within(pane).getByRole('button', { name: '粘贴首选译文' }).dataset.tooltip).toBe('粘贴首选译文');
     expect(within(pane).getByRole('button', { name: /首选语言:/ }).dataset.tooltip).toBe('切换首选语言');
     fireEvent.click(sourceTab);
-    expect(within(pane).getByRole('button', { name: '拷贝原文' }).dataset.tooltip).toBe('拷贝原文');
+    expect(within(pane).getByRole('button', { name: '复制原文' }).dataset.tooltip).toBe('复制原文');
     expect(within(pane).getByRole('button', { name: '粘贴原文' }).dataset.tooltip).toBe('粘贴原文');
     expect(within(pane).getByRole('button', { name: /源语言:/ }).dataset.tooltip).toBe('切换源语言');
     await emit('locale_changed', 'en');
