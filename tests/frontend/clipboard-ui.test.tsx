@@ -4027,6 +4027,51 @@ describe('clipboard open target', () => {
     expect(row('brand-gh').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
   });
 
+  it('shares a single IntersectionObserver instance across multiple link rows', async () => {
+    const OriginalIO = globalThis.IntersectionObserver;
+    let createdCount = 0;
+    const observed = new Set<Element>();
+    class SpyIntersectionObserver implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = '';
+      readonly scrollMargin = '';
+      readonly thresholds = [0];
+      private readonly cb: IntersectionObserverCallback;
+      constructor(cb: IntersectionObserverCallback) {
+        createdCount += 1;
+        this.cb = cb;
+      }
+      observe(target: Element) {
+        observed.add(target);
+        this.cb([{ isIntersecting: true, target } as IntersectionObserverEntry], this);
+      }
+      unobserve(target: Element) {
+        observed.delete(target);
+      }
+      disconnect() {
+        observed.clear();
+      }
+      takeRecords() {
+        return [];
+      }
+    }
+    globalThis.IntersectionObserver = SpyIntersectionObserver;
+    try {
+      records = [
+        { id: 'host-1', kind: 'text', text: 'https://alpha.example.org/a', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
+        { id: 'host-2', kind: 'text', text: 'https://beta.example.org/b', date: '2026-11-24T00:04:00Z', isFavorite: false, isPinned: false },
+        { id: 'host-3', kind: 'text', text: 'https://gamma.example.org/c', date: '2026-11-24T00:03:00Z', isFavorite: false, isPinned: false },
+        { id: 'host-4', kind: 'text', text: 'https://delta.example.org/d', date: '2026-11-24T00:02:00Z', isFavorite: false, isPinned: false },
+      ];
+      await mount('clipboard');
+      await waitFor(() => expect(listRows()).toHaveLength(4));
+      await waitFor(() => expect(calls('clipboard_link_favicons_prefetch')).toHaveLength(1));
+      expect(createdCount).toBe(1);
+    } finally {
+      globalThis.IntersectionObserver = OriginalIO;
+    }
+  });
+
   it('keeps Space and custom preview shortcuts working after selecting, pinning, favoriting, filter, and body/scrollbar focus loss', async () => {
     bridge.snapshot.window.clipboardDetailVisible = false;
     await mount('clipboard');
