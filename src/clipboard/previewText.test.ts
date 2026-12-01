@@ -80,6 +80,13 @@ describe('previewText (Maccy 2.8.0 alignment)', () => {
     expect(emojiSplit![0] + emojiSplit![1]).toBe(emoji);
     // Never leave an unpaired UTF-16 surrogate at the split boundary.
     expect(emojiSplit![0].charCodeAt(emojiSplit![0].length - 1)).not.toBeGreaterThanOrEqual(0xd800);
+
+    // Custom maxTailUnits keeps narrow link path tails compact while remaining lossless.
+    const urlRest = '/aihaipeng/nami/blob/main/docs/architecture/clipboard-design-guide';
+    const compactSplit = splitMiddleTruncate(urlRest, 10);
+    expect(compactSplit).not.toBeNull();
+    expect(compactSplit![0] + compactSplit![1]).toBe(urlRest);
+    expect(compactSplit![1].length).toBeLessThanOrEqual(11);
   });
 
   it('chunks large multi-line detail text losslessly while keeping short text unchunked', () => {

@@ -491,8 +491,9 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .record-context-menu .clipboard-menu-delete { color: var(--history-red); }
 
 :is(.history-row-actions, .history-toolbar, .history-footer) .icon-button.record-favorite, .record-context-menu button.record-favorite .history-symbol { color: var(--record-favorite-color); }
-.history-panel .history-toolbar > .icon-button.history-filter-trigger[data-filtered=true],
-.history-panel .history-toolbar > .icon-button.history-filter-trigger[aria-expanded=true] { color: var(--history-label); }
+.history-panel .history-toolbar > .icon-button.history-filter-trigger[data-filtered=true] { color: var(--history-label); }
+.history-panel .history-toolbar > .icon-button.history-filter-trigger[aria-expanded=true],
+.history-footer .history-shortcuts[aria-expanded=true] { background: hsl(var(--foreground) / .11); color: var(--history-label); }
 .history-panel .history-toolbar > .icon-button.history-filter-trigger.record-favorite,
 .history-panel .history-toolbar > .icon-button.history-filter-trigger.record-favorite[data-filtered=true],
 .history-panel .history-toolbar > .icon-button.history-filter-trigger.record-favorite[aria-expanded=true] { color: var(--record-favorite-color); }

@@ -3492,3 +3492,27 @@ it('caps overlong single-paragraph plain text previews at 10 KB without truncati
   expect(row('fffc-row').textContent).toContain('Inline中文');
   expect(row('fffc-row').textContent).not.toContain('\uFFFC');
 });
+
+it('dismisses the scoped detail delete confirm when clicking the scrim backdrop without cancelling on card clicks', async () => {
+  records = [{ ...first(), isPinned: true }];
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+
+  const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  const layer = dialog.parentElement as HTMLElement;
+  expect(layer.classList.contains('clipboard-delete-confirm-layer')).toBe(true);
+
+  // Clicking inside the dialog card or right-clicking the scrim keeps it open.
+  fireEvent.pointerDown(dialog, { button: 0 });
+  expect(screen.queryByRole('alertdialog')).toBe(dialog);
+  fireEvent.pointerDown(layer, { button: 2 });
+  expect(screen.queryByRole('alertdialog')).toBe(dialog);
+
+  // Primary click on the scrim backdrop cancels without deleting.
+  fireEvent.pointerDown(layer, { button: 0 });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(calls('clipboard_record_update')).toHaveLength(0);
+});
