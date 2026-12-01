@@ -401,21 +401,33 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       window.removeEventListener('blur', reset);
     };
   }, [active]);
+  const resetTransientState = useCallback(() => {
+    ++operation.current;
+    ++processingRevision.current;
+    pendingCategoryFocus.current = null;
+    setEditing(null);
+    closeMenu();
+    setPendingDelete(null);
+    setRevealed(null);
+    setProcessing(null);
+    setPastingOcr(false);
+    setSession((value) => value + 1);
+  }, [closeMenu]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
     let remove: (() => void) | undefined;
     void listen<{ label: string; visible: boolean }>('window://visibility', ({ payload }) => {
       if (disposed || payload.label !== 'clipboard' || snapshot.window.recordsSession !== undefined) return;
-      ++operation.current;
-      ++processingRevision.current;
-      setEditing(null); closeMenu(); setPendingDelete(null); setRevealed(null); setSelected(null);
-      setQuery(''); setFavoritesOnly(false); setKindFilter(null); setProcessing(null); setPastingOcr(false); setSession((value) => value + 1);
+      resetTransientState();
+      setSelected(null);
+      setQuery('');
+      setFilterDismiss((value) => value + 1);
       list.current?.scrollTo(0, 0); pinnedList.current?.scrollTo(0, 0);
       if (!payload.visible) (document.activeElement as HTMLElement | null)?.blur();
     }).then((unlisten) => { if (disposed) unlisten(); else remove = unlisten; }).catch(() => {});
     return () => { disposed = true; remove?.(); };
-  }, [native, snapshot.window.recordsSession, closeMenu]);
+  }, [native, snapshot.window.recordsSession, resetTransientState]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; ++operation.current; }; }, []);
   useEffect(() => { cancelHoverPreview(); closeMenu(); setRevealed(null); }, [query, favoritesOnly, kindFilter, cancelHoverPreview, closeMenu]);
   useEffect(() => {
@@ -428,14 +440,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   useEffect(() => {
     clearMediaSessionCache();
     clearNotePreviewCache();
-    ++operation.current;
-    ++processingRevision.current;
-    pendingCategoryFocus.current = null;
-    setKindFilter(null); setProcessing(null); setPastingOcr(false);
-    setEditing(null); closeMenu(); setPendingDelete(null); setRevealed(null); setSession((value) => value + 1);
+    resetTransientState();
+    setFilterDismiss((value) => value + 1);
     return () => { clearMediaSessionCache(); clearNotePreviewCache(); };
-  }, [snapshot.window.recordsSession, closeMenu]);
-  useEffect(() => { if (!active) { ++operation.current; ++processingRevision.current; pendingCategoryFocus.current = null; setEditing(null); closeMenu(); setPendingDelete(null); setRevealed(null); setProcessing(null); setPastingOcr(false); setSession((value) => value + 1); } }, [active, closeMenu]);
+  }, [snapshot.window.recordsSession, resetTransientState]);
+  useEffect(() => { if (!active) resetTransientState(); }, [active, resetTransientState]);
   useRecordsOpenFocus(search, active, snapshot.window.clipboardVisible, snapshot.window.recordsFocus, snapshot.clipboardControls.recordsOpenFocus === 'list',
     clipboard.displayReady, !clipboard.loading, setSelected, keyboardId);
 

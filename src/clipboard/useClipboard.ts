@@ -554,18 +554,23 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
   }
 
   const restoringDefault = !query && !kind && !favoritesOnly && (loadedFilters.current.query !== query || loadedFilters.current.favoritesOnly !== favoritesOnly || loadedFilters.current.kind !== kind);
+  const clearingSearch = !query && loadedFilters.current.query !== '';
   const home = defaultPage.current?.revision === defaultRevision.current ? defaultPage.current.page : null;
   const searchChanged = loadedFilters.current.searchKey !== searchKey;
   const sameQueryCache = !searchChanged && loadedFilters.current.query === query && !invalidPages.current.has(cacheKey(kind, favoritesOnly))
     ? pages.current.get(cacheKey(kind, favoritesOnly))
     : undefined;
-  const displayedPage = restoringDefault
-    ? home ?? sameQueryCache ?? emptyPage
-    : searchChanged
-      ? emptyPage
-      : filters.current.query === query && (loadedFilters.current.favoritesOnly !== favoritesOnly || loadedFilters.current.kind !== kind)
-        ? sameQueryCache ?? page
-        : page;
+  const restoredDefaultPage = restoringDefault ? (home ?? sameQueryCache ?? null) : null;
+  let displayedPage: ClipboardPage;
+  if (restoringDefault) {
+    displayedPage = restoredDefaultPage ?? emptyPage;
+  } else if (searchChanged || clearingSearch) {
+    displayedPage = emptyPage;
+  } else if (filters.current.query === query && (loadedFilters.current.favoritesOnly !== favoritesOnly || loadedFilters.current.kind !== kind)) {
+    displayedPage = sameQueryCache ?? page;
+  } else {
+    displayedPage = page;
+  }
   const retainedRecords = useMemo(() => {
     const displayedIds = new Set(displayedPage.records.map(({ id }) => id));
     const extra = new Map<string, ClipboardRecord>();
@@ -588,5 +593,12 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
   const refreshPending = panelActive && hiddenDirty.current;
   // Keep Retry available for an unacknowledged write even if a background search also failed.
   const searchError = writeError || queryError === 'load' ? null : queryError;
-  return { applyEdit, saveEdit, noteCopied, page: displayedPage, displayReady: !refreshPending && (Boolean(restoringDefault && (home || sameQueryCache)) || !searchChanged && loadedFilters.current.query === query && ((loadedFilters.current.favoritesOnly === favoritesOnly && loadedFilters.current.kind === kind) || Boolean(sameQueryCache))), retainedRecords, loading: (restoringDefault && (home || sameQueryCache) ? false : loading) || refreshPending, showActivity: restoringDefault ? false : showActivity, error: writeError || queryError !== null || captureError, searchError, update, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
+  const hasRestoredDefault = Boolean(restoredDefaultPage);
+  const filtersMatchLoaded = !searchChanged
+    && loadedFilters.current.query === query
+    && ((loadedFilters.current.favoritesOnly === favoritesOnly && loadedFilters.current.kind === kind) || Boolean(sameQueryCache));
+  const displayReady = !refreshPending && (hasRestoredDefault || filtersMatchLoaded);
+  const isLoading = refreshPending || (!hasRestoredDefault && (loading || clearingSearch));
+  const activityVisible = restoringDefault || clearingSearch ? false : showActivity;
+  return { applyEdit, saveEdit, noteCopied, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, update, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
 }

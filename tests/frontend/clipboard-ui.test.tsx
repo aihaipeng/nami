@@ -150,7 +150,7 @@ describe('clipboard type filters', () => {
     expect(view.result.current.page.records.map(({ id }) => id)).toEqual(['pinned', 'first']);
   });
 
-  it('switches favorite and all six mutually exclusive type filters without combining them and resets on a new records session', async () => {
+  it('switches favorite and all six mutually exclusive type filters without combining them and retains the active filter across records sessions', async () => {
     records.push(
       { ...records[0], id: 'picture', kind: 'image', isFavorite: true },
       { ...records[0], id: 'link-1', kind: 'text', textSubtype: 'link', text: 'https://example.test/path', isFavorite: false },
@@ -186,9 +186,15 @@ describe('clipboard type filters', () => {
     selectFooterFilter('link');
     await waitFor(() => expect(ids()).toEqual(['link-1']));
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
-    await waitFor(() => expect(listRows()).toHaveLength(6));
-    expect(filterTrigger().dataset.filter).toBe('all');
-    expect(document.querySelector('.history-record-count')?.textContent).toBe('6 records');
+    await waitFor(() => expect(ids()).toEqual(['link-1']));
+    expect(filterTrigger().dataset.filter).toBe('link');
+    expect(document.querySelector('.history-record-count')?.textContent).toBe('1 record');
+    selectFooterFilter('favorites');
+    await waitFor(() => expect(ids()).toEqual(['pinned', 'picture']));
+    await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
+    await waitFor(() => expect(ids()).toEqual(['pinned', 'picture']));
+    expect(filterTrigger().dataset.filter).toBe('favorites');
+    expect(document.querySelector('.history-record-count')?.textContent).toBe('2 records');
   });
 
   it('shows shared and relevant shortcuts for each record view', () => {
@@ -517,7 +523,7 @@ describe('clipboard type filters', () => {
     expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: 'Saved', favoritesOnly: false, kind: 'text', cursor });
   });
 
-  it('preserves independent scroll positions for type and favorite combinations and resets them per session', () => {
+  it('preserves independent scroll positions for type and favorite combinations, retains favorites and resets query and scroll per session', () => {
     const element = document.createElement('div');
     Object.defineProperties(element, { clientHeight: { value: 100 }, scrollHeight: { value: 2000 } });
     element.scrollTo = vi.fn((options?: ScrollToOptions | number, y?: number) => { element.scrollTop = typeof options === 'number' ? y ?? 0 : options?.top ?? 0; });
@@ -541,6 +547,115 @@ describe('clipboard type filters', () => {
     expect(element.scrollTop).toBe(0);
     hook.rerender({ kind: null, session: 2 });
     expect(element.scrollTop).toBe(0);
+    act(() => hook.result.current.toggleFavorites());
+    act(() => hook.result.current.setQuery('needle'));
+    element.scrollTop = 180;
+    act(() => hook.result.current.remember());
+    hook.rerender({ kind: null, session: 3 });
+    expect(hook.result.current.favoritesOnly).toBe(true);
+    expect(hook.result.current.query).toBe('');
+    expect(element.scrollTop).toBe(0);
+  });
+
+  it.each(['list', 'search'] as const)('retains type and favorites filters across hide/reopen while clearing search, resetting scroll and applying %s opening focus', async (openingFocus) => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = openingFocus;
+    records = [
+      { ...records[0], id: 'link-top', kind: 'text', textSubtype: 'link', text: 'https://alpha.example.test', isFavorite: false, isPinned: false },
+      { ...records[0], id: 'link-match', kind: 'text', textSubtype: 'link', text: 'https://needle.example.test', isFavorite: false, isPinned: false },
+      { ...records[0], id: 'fav-top', kind: 'text', text: 'Favorite note', isFavorite: true, isPinned: false },
+      { ...records[1], id: 'pinned', isFavorite: true, isPinned: true },
+    ];
+    let holdUnfiltered = false;
+    let finishUnfiltered: ((value: ClipboardPage) => void) | null = null;
+    queryHandler = async (request) => {
+      if (request.kind === 'link' && request.query === '' && holdUnfiltered) {
+        return new Promise((resolve) => { finishUnfiltered = resolve; });
+      }
+      return page(request.query, request.favoritesOnly, request.kind);
+    };
+    const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(4));
+    selectFooterFilter('link');
+    await waitFor(() => expect(ids()).toEqual(['link-top', 'link-match']));
+    const list = document.querySelector<HTMLElement>('.history-list')!;
+    Object.defineProperties(list, { clientHeight: { configurable: true, value: 100 }, scrollHeight: { configurable: true, value: 1000 } });
+    list.scrollTop = 240;
+    fireEvent.scroll(list);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } });
+    await waitFor(() => expect(ids()).toEqual(['link-match']));
+
+    // Pause the unfiltered link query on hide so we verify no stale search rows or empty state flash before it resolves.
+    holdUnfiltered = true;
+    await windowState({ clipboardVisible: false, clipboardExtent: 0, recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
+    await windowState({ clipboardVisible: true, clipboardExtent: bridge.snapshot.window.clipboardWidth, recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
+
+    expect(filterTrigger().dataset.filter).toBe('link');
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
+    expect(listRows()).toHaveLength(0);
+    expect(document.querySelector('.clipboard-empty')).toBeNull();
+    expect(document.querySelector('.clipboard-panel')?.hasAttribute('data-focus-ready')).toBe(false);
+
+    holdUnfiltered = false;
+    await act(async () => finishUnfiltered?.(page('', false, 'link')));
+    await waitFor(() => expect(ids()).toEqual(['link-top', 'link-match']));
+    expect(list.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(
+      openingFocus === 'list'
+        ? row('link-top').querySelector('.history-row-select')
+        : screen.getByRole('searchbox'),
+    );
+
+    // Also verify empty retained filter falls back focus safely to search.
+    selectFooterFilter('color');
+    await waitFor(() => expect(document.querySelector('.clipboard-empty')).toBeTruthy());
+    await windowState({ clipboardVisible: false, clipboardExtent: 0, recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
+    await windowState({ clipboardVisible: true, clipboardExtent: bridge.snapshot.window.clipboardWidth, recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
+    expect(filterTrigger().dataset.filter).toBe('color');
+    expect(document.activeElement).toBe(screen.getByRole('searchbox'));
+  });
+
+  it('retains a non-all filter after 20s hibernation and refreshes it on reopen after background capture', async () => {
+    records = [
+      { ...records[0], id: 'img-1', kind: 'image', text: 'First image', isFavorite: false, isPinned: false },
+      { ...records[0], id: 'txt-1', kind: 'text', text: 'Plain text', isFavorite: false, isPinned: false },
+    ];
+    const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+    selectFooterFilter('image');
+    await waitFor(() => expect(ids()).toEqual(['img-1']));
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await windowState({ clipboardVisible: false, clipboardExtent: 0, recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
+      records.unshift({ ...records[0], id: 'img-2', kind: 'image', text: 'Captured image', isFavorite: false, isPinned: false });
+      await emit('clipboard_changed', 1);
+      act(() => { vi.advanceTimersByTime(20_000); });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await windowState({ clipboardVisible: true, clipboardExtent: bridge.snapshot.window.clipboardWidth, recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
+    await waitFor(() => expect(ids()).toEqual(['img-2', 'img-1']));
+    expect(filterTrigger().dataset.filter).toBe('image');
+    expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: '', favoritesOnly: false, kind: 'image', cursor: null });
+  });
+
+  it('retains the active filter on legacy window://visibility resets when recordsSession is absent', async () => {
+    bridge.snapshot.window.recordsSession = undefined;
+    records.push({ ...records[0], id: 'img-1', kind: 'image', text: 'Only image', isFavorite: false });
+    const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(3));
+    selectFooterFilter('image');
+    await waitFor(() => expect(ids()).toEqual(['img-1']));
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Only' } });
+    await waitFor(() => expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: 'Only', favoritesOnly: false, kind: 'image', cursor: null }));
+    await emit('window://visibility', { label: 'clipboard', visible: false });
+    await waitFor(() => expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe(''));
+    expect(filterTrigger().dataset.filter).toBe('image');
+    await waitFor(() => expect(ids()).toEqual(['img-1']));
   });
 });
 
@@ -1530,10 +1645,16 @@ describe('database clipboard history', () => {
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     await windowState({ recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(filterTrigger().dataset.filter).toBe('all');
-    fireEvent.contextMenu(row('first'));
+    expect(filterTrigger().dataset.filter).toBe('favorites');
+    fireEvent.click(filterTrigger());
+    expect(document.querySelector('.history-filter-popover')).toBeTruthy();
+    await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
+    expect(document.querySelector('.history-filter-popover')).toBeNull();
+    expect(filterTrigger().dataset.filter).toBe('favorites');
+    fireEvent.contextMenu(row('pinned'));
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     expect(screen.queryByRole('menu')).toBeNull();
+    expect(filterTrigger().dataset.filter).toBe('favorites');
   });
 
   it('does not restore the editor after hiding during an in-flight save and removes the visibility listener', async () => {
