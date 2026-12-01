@@ -1127,6 +1127,13 @@ pub(crate) async fn retry_image_deletions_locked(
     app: &AppHandle,
     root: PathBuf,
 ) -> Result<bool, String> {
+    if app
+        .state::<AppState>()
+        .backup_image_gate
+        .defer_pending_deletion_if_exporting()
+    {
+        return Ok(false);
+    }
     let pending = database(app, |db| db.pending_clipboard_image_deletions()).await?;
     if pending.is_empty() {
         return Ok(false);

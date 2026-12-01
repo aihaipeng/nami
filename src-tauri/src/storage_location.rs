@@ -224,7 +224,7 @@ fn cleanup_target_rollback(target: &Path, temp_db: &Path, copied_images: bool) {
     }
 }
 
-fn cleanup_migrated_source(source: &Path) {
+pub(crate) fn cleanup_migrated_source(source: &Path) {
     let _ = fs::remove_file(source.join(DB_FILENAME));
     let _ = fs::remove_file(source.join(format!("{DB_FILENAME}-wal")));
     let _ = fs::remove_file(source.join(format!("{DB_FILENAME}-shm")));
@@ -244,7 +244,7 @@ fn cleanup_migrated_source(source: &Path) {
     }
 }
 
-fn migrate_database_and_images(
+pub(crate) fn migrate_database_and_images(
     db: &HistoryDatabase,
     source_dir: &Path,
     target_dir: &Path,
@@ -299,8 +299,6 @@ async fn perform_data_dir_migration(
     target_dir: PathBuf,
 ) -> Result<StorageLocationInfo, String> {
     let _task_guard = crate::StorageTaskGuard::new(app);
-    let default_dir = default_data_dir(app)?;
-    let source_dir = active_data_dir(app)?;
     let mut forbidden = Vec::new();
     if let Ok(cache) = app.path().app_cache_dir() {
         forbidden.push(cache);
@@ -309,7 +307,12 @@ async fn perform_data_dir_migration(
         forbidden.push(log);
     }
     let state = app.state::<AppState>();
+    // Wait for any in-flight backup image streaming to finish before migrating and removing
+    // the source image tree, without holding clipboard_writes while waiting.
+    let _migration_lock = state.backup_image_gate.lock_migration().await;
     let _write = state.clipboard_writes.lock().await;
+    let default_dir = default_data_dir(app)?;
+    let source_dir = active_data_dir(app)?;
     let app_clone = app.clone();
     let source_for_worker = source_dir.clone();
     let default_for_worker = default_dir.clone();
@@ -439,6 +442,11 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     let dirty = state.cache_cleanup_dirty.swap(false, Ordering::SeqCst);
     let last_rev = state.cache_cleanup_revision.load(Ordering::SeqCst);
     if !dirty && last_rev == current_rev {
+        return;
+    }
+
+    if state.backup_image_gate.defer_orphan_cleanup_if_exporting() {
+        state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
         return;
     }
 

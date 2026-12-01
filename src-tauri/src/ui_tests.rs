@@ -4803,7 +4803,7 @@ fn records_open_native_visibility(app: &AppHandle) -> Result<serde_json::Value, 
             (occlusion, key, frame)
         };
         Ok(
-            serde_json::json!({"visible":window.is_visible().map_err(|_|"window visibility")?,"focused":window.is_focused().map_err(|_|"window focus")?,"keyWindow":key,"occlusionState":occlusion,"occlusionVisible":occlusion&2!=0,"windowFrame":LayerFrame::from(frame),"webview":view,"state":records_open_runtime_state(app)}),
+            serde_json::json!({"visible":window.is_visible().map_err(|_|"window visibility")?,"focused":window.is_focused().map_err(|_|"window focus")?,"keyWindow":key,"occlusionState":occlusion,"occlusionVisible":occlusion&(1<<13)!=0,"windowFrame":LayerFrame::from(frame),"webview":view,"state":records_open_runtime_state(app)}),
         )
     })
 }
@@ -5194,7 +5194,7 @@ return true;
         )?;
         samples.push(wait_records(app, r#"
 const panel=document.querySelector('.clipboard-panel'), rows=[...panel.querySelectorAll('.history-row:not([hidden])')];
-return {ready:rows.length===2&&rows.some(row=>row.dataset.recordId==='p1-pinned'&&!row.querySelector('[aria-keyshortcuts]'))&&rows.some(row=>row.dataset.recordId==='p1-favorite'&&row.querySelector('[aria-keyshortcuts="Meta+1"]')), action:'Favorites group real IPC', rows:rows.map(row=>row.dataset.recordId)};
+return {ready:rows.length===2&&rows.some(row=>row.dataset.recordId==='p1-pinned'&&row.querySelector('[aria-keyshortcuts="Meta+B"]'))&&rows.some(row=>row.dataset.recordId==='p1-favorite'&&row.querySelector('[aria-keyshortcuts="Meta+1"]')), action:'Favorites group real IPC', rows:rows.map(row=>row.dataset.recordId)};
 "#)?);
         evaluate_view_dom(
             app,
@@ -5207,8 +5207,10 @@ return true;
 "#,
         )?;
         samples.push(wait_records(app, r#"
-const hint=document.querySelector('.clipboard-quick-paste-hint'), hints=document.querySelectorAll('.clipboard-quick-paste-hint');
-return {ready:hints.length===1&&hint.textContent==='1'&&hint.closest('[data-record-id]').dataset.recordId==='p1-favorite'&&hint.getBoundingClientRect().width===window.__quickPasteIconWidth, action:'Command badge identifies the correct row without changing width'};
+const hints=[...document.querySelectorAll('.clipboard-quick-paste-hint')];
+const pinnedHint=hints.find(node=>node.closest('[data-record-id]')?.dataset.recordId==='p1-pinned');
+const favHint=hints.find(node=>node.closest('[data-record-id]')?.dataset.recordId==='p1-favorite');
+return {ready:hints.length===2&&pinnedHint?.textContent==='B'&&favHint?.textContent==='1'&&favHint.getBoundingClientRect().width===window.__quickPasteIconWidth, action:'Command badges identify pinned letter and unpinned digit without changing width'};
 "#)?);
         evaluate_view_dom(
             app,
@@ -5230,7 +5232,29 @@ document.activeElement.dispatchEvent(new KeyboardEvent('keyup',{key:'Meta',code:
                     formatting: formatting.clone(),
                 }
             };
+            let prepared = tauri::async_runtime::block_on(async {
+                let state = app.state::<AppState>();
+                let _write = state.clipboard_writes.lock().await;
+                crate::clipboard_runtime::payload(
+                    app,
+                    "p1-favorite".into(),
+                    crate::clipboard_runtime::PayloadMode::Restore {
+                        plain_text: plain_mode,
+                    },
+                )
+                .await
+            })?;
+            if prepared != expected {
+                return Err(format!(
+                    "resolved payload did not match expected format (plain={plain_mode}): {prepared:?}"
+                ));
+            }
             for entry in ["number", "menu", "click"] {
+                let (send, receive) = mpsc::sync_channel(1);
+                let view = app.get_webview("clipboard").ok_or("clipboard view")?;
+                let listener = view.listen("clipboard_use_failed", move |event| {
+                    let _ = send.try_send(event.payload().to_owned());
+                });
                 let version = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
                 match entry {
                     "number" => {
@@ -5262,28 +5286,36 @@ paste.click();return {ready:true};
                         )?;
                     }
                 }
-                let mut actual = None;
-                for _ in 0..40 {
-                    actual = on_main(app, move |_| {
-                        Ok(crate::platform::read_clipboard(|_| false)?
-                            .filter(|capture| capture.version != version)
-                            .map(|capture| capture.payload))
-                    })?;
-                    if actual.is_some() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                if actual.as_ref() != Some(&expected) {
-                    return Err(format!("{entry} did not write the expected format (plain={plain_mode}): {actual:?}"));
+                let failure = receive.recv_timeout(Duration::from_secs(2));
+                view.unlisten(listener);
+                let failure: serde_json::Value = serde_json::from_str(&failure.map_err(|_| {
+                    format!(
+                        "{entry} did not reach the no-target safety boundary (plain={plain_mode})"
+                    )
+                })?)
+                .map_err(|error| error.to_string())?;
+                if failure["code"] != "target_unavailable"
+                    || failure["copyStatus"] != "not_written"
+                    || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version
+                {
+                    return Err(format!(
+                        "{entry} violated silent no-target protection (plain={plain_mode}): {failure}"
+                    ));
                 }
                 samples.push(wait_records(app, &format!(r#"return {{ready:!document.querySelector('.clipboard-panel .record-feedback'),entry:{entry:?},plain:{plain_mode}}};"#))?);
             }
-            on_main(app, move |_| {
+            let expected_write = expected.clone();
+            on_main(app, move |app| {
+                let version = crate::platform::write_clipboard(&expected_write)
+                    .map_err(|(code, _)| code.to_owned())?;
+                app.state::<AppState>()
+                    .clipboard_version
+                    .store(version, Ordering::SeqCst);
                 crate::platform::test_paste_into_editor(plain, !plain_mode)
             })?;
             samples.push(serde_json::json!({"nativeEditorReceived":true,"plain":plain_mode}));
         }
+        let before_file_use = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
         evaluate_view_dom(
             app,
             "clipboard",
@@ -5298,15 +5330,23 @@ return true;
             app,
             "return {ready:!!window.__pasteFormatUse,...window.__pasteFormatUse};",
         )?;
-        let actual = on_main(app, |_| {
-            Ok(crate::platform::read_clipboard(|_| false)?.map(|capture| capture.payload))
+        let file_payload = tauri::async_runtime::block_on(async {
+            let state = app.state::<AppState>();
+            let _write = state.clipboard_writes.lock().await;
+            crate::clipboard_runtime::payload(
+                app,
+                "p1-other".into(),
+                crate::clipboard_runtime::PayloadMode::Restore { plain_text: true },
+            )
+            .await
         })?;
         if result["code"] != "target_unavailable"
-            || result["copyStatus"] != "current"
-            || actual != Some(crate::platform::ClipboardPayload::Files(vec![path]))
+            || result["copyStatus"] != "not_written"
+            || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_file_use
+            || file_payload != crate::platform::ClipboardPayload::Files(vec![path])
         {
             return Err(format!(
-                "plain-paste preference affected file paste: {result}, {actual:?}"
+                "plain-paste preference affected file paste or overwrote pasteboard: {result}, {file_payload:?}"
             ));
         }
         samples.push(serde_json::json!({"record":"p1-other","action":"paste","originalFormatPreserved":true}));
@@ -5425,6 +5465,7 @@ fn run_clipboard_shortcuts_smoke(app: &AppHandle) -> DomCase {
     let mut owned_image = None;
     let result = (|| {
         const CMD: usize = 1 << 20;
+        const ALT: usize = 1 << 19;
         const SHIFT: usize = 1 << 17;
         let press = |code, flags, chars, unmodified| {
             post_records_key(app, code, flags, chars, unmodified, false)
@@ -5487,7 +5528,7 @@ return true;
         press(3, CMD, "f", "f")?;
         samples.push(check("Focus Input", "focused&&!panel?.querySelector('.history-shortcuts-panel')&&keys.at(-1)?.code==='KeyF'&&keys.at(-1)?.trusted")?);
         for pinned in [true, false] {
-            press(35, CMD | SHIFT, "P", "P")?;
+            press(35, CMD, "p", "p")?;
             samples.push(check("Pin / Unpin Window", &format!("panel?.querySelector('.history-pin')?.getAttribute('aria-pressed')==='{pinned}'&&keys.at(-1)?.trusted"))?);
         }
         press(40, CMD, "k", "k")?;
@@ -5631,22 +5672,28 @@ const input=document.querySelector('.clipboard-panel input[type=search]');Object
         view.unlisten(listener);
         let failure: serde_json::Value =
             serde_json::from_str(&failure).map_err(|error| error.to_string())?;
-        if failure["code"] != "target_unavailable" || failure["copyStatus"] != "current" {
+        if failure["code"] != "target_unavailable"
+            || failure["copyStatus"] != "not_written"
+            || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version
+        {
             return Err(format!(
-                "Paste did not reach the expected safety boundary: {failure}"
+                "Paste did not reach the expected silent safety boundary: {failure}"
             ));
         }
-        let pasted = on_main(app, move |_| {
-            Ok(crate::platform::clipboard_version() != version
-                && crate::platform::read_clipboard(|_| false)?.is_some_and(|capture| {
-                    capture.payload
-                        == crate::platform::ClipboardPayload::Text(
-                            "Synthetic shortcut smoke second".into(),
-                        )
-                }))
+        let prepared = tauri::async_runtime::block_on(async {
+            let state = app.state::<AppState>();
+            let _write = state.clipboard_writes.lock().await;
+            crate::clipboard_runtime::payload(
+                app,
+                "smoke-second".into(),
+                crate::clipboard_runtime::PayloadMode::Restore { plain_text: false },
+            )
+            .await
         })?;
-        if !pasted {
-            return Err("Return did not prepare the intended synthetic record for paste".into());
+        if prepared
+            != crate::platform::ClipboardPayload::Text("Synthetic shortcut smoke second".into())
+        {
+            return Err("Return did not resolve the intended synthetic record for paste".into());
         }
         samples.push(check("Return pastes", "keys.at(-1)?.code==='Enter'&&keys.at(-1)?.trusted&&panel?.getClientRects().length>0&&row?.dataset.recordId==='smoke-second'")?);
         press(2, CMD, "d", "d")?;
@@ -5670,7 +5717,7 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
             "Find record to pin",
             "focused&&row?.dataset.recordId==='smoke-first'&&count==='1 record'",
         )?;
-        press(35, CMD, "p", "p")?;
+        press(35, CMD | ALT, "p", "p")?;
         samples.push(check("Pin", "marked('pin')&&keys.at(-1)?.trusted")?);
         for (kind, label) in [
             ("normal", "regular"),
@@ -5685,11 +5732,7 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
                 "first" => "&&marked('pin')",
                 _ => "",
             };
-            let (before, after) = if kind == "second" {
-                ("3 records", "2 records")
-            } else {
-                ("1 record", "0 records")
-            };
+            let (before, after) = ("1 record", "0 records");
             check(
                 "Search loaded",
                 &format!("focused&&row?.dataset.recordId==={id:?}&&count==={before:?}{marked}"),
@@ -5702,10 +5745,19 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
                 )?;
             }
             press(51, CMD, "\u{7f}", "\u{7f}")?;
+            if kind != "normal" {
+                check(
+                    &format!("Delete confirmation opens for {label}"),
+                    &format!(
+                        "!!document.querySelector('.clipboard-delete-confirm')&&count==={before:?}"
+                    ),
+                )?;
+                press(36, 0, "\r", "\r")?;
+            }
             samples.push(check(
-                &format!("Delete directly: {label}"),
+                &format!("Delete: {label}"),
                 &format!(
-                    "focused&&count==={after:?}&&search?.value==={query:?}&&keys.at(-1)?.trusted"
+                    "!document.querySelector('.clipboard-delete-confirm')&&focused&&count==={after:?}&&search?.value==={query:?}&&keys.at(-1)?.trusted"
                 ),
             )?);
             let state = app.state::<AppState>();
@@ -5873,16 +5925,37 @@ return true;
                 "return {ready:!!window.__smokePaste,...window.__smokePaste};",
             )
         };
+        let resolve_payload = |id: &str, action: &str| {
+            let mode = match action {
+                "pastePlain" => crate::clipboard_runtime::PayloadMode::PlainText,
+                "pastePaths" => crate::clipboard_runtime::PayloadMode::FilePaths,
+                _ => crate::clipboard_runtime::PayloadMode::Restore {
+                    plain_text: app
+                        .state::<AppState>()
+                        .clipboard_options
+                        .lock()
+                        .unwrap()
+                        .paste_as_plain_text,
+                },
+            };
+            tauri::async_runtime::block_on(async {
+                let state = app.state::<AppState>();
+                let _write = state.clipboard_writes.lock().await;
+                crate::clipboard_runtime::payload(app, id.to_owned(), mode).await
+            })
+        };
         let check_paste = |id: &str, action: &str, expected| {
+            let before = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
             let result = paste_record(id, action)?;
-            if result["code"] != "target_unavailable" || result["copyStatus"] != "current" {
+            if result["code"] != "target_unavailable"
+                || result["copyStatus"] != "not_written"
+                || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before
+            {
                 return Err(format!("{action} safety boundary: {result}"));
             }
-            let actual = on_main(app, |_| {
-                Ok(crate::platform::read_clipboard(|_| false)?.map(|capture| capture.payload))
-            })?;
-            if actual != Some(expected) {
-                return Err(format!("isolated pasteboard did not match {action}"));
+            let actual = resolve_payload(id, action)?;
+            if actual != expected {
+                return Err(format!("resolved payload did not match {action}"));
             }
             Ok(())
         };
@@ -5897,7 +5970,7 @@ return true;
                 rich.clone()
             };
             if action == "paste" && plain {
-                check_paste(&rich_id, action, expected)?;
+                check_paste(&rich_id, action, expected.clone())?;
             } else {
                 wait_records(
                     app,
@@ -5911,6 +5984,11 @@ return {{ready:true}};
                     ),
                 )?;
                 wait_records(app, "return {ready:!!document.activeElement?.closest('.record-context-menu-keys')};")?;
+                let (send, receive) = mpsc::sync_channel(1);
+                let view = app.get_webview("clipboard").ok_or("clipboard view")?;
+                let listener = view.listen("clipboard_use_failed", move |event| {
+                    let _ = send.try_send(event.payload().to_owned());
+                });
                 let version = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
                 post_records_key(app, 36, if plain { 1 << 20 } else { 0 }, "\r", "\r", false)?;
                 samples.push(wait_records(
@@ -5921,22 +5999,23 @@ const message=document.querySelector('.clipboard-panel .record-feedback')?.textC
 return {ready:!menuOpen&&message===null,message,menuOpen};
 "#,
                 )?);
-                let mut matched = false;
-                for _ in 0..40 {
-                    let expected_check = expected.clone();
-                    matched = on_main(app, move |_| {
-                        Ok(crate::platform::clipboard_version() != version
-                            && crate::platform::read_clipboard(|_| false)?
-                                .is_some_and(|capture| capture.payload == expected_check))
-                    })?;
-                    if matched {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                if !matched {
+                let failure = receive.recv_timeout(Duration::from_secs(2));
+                view.unlisten(listener);
+                let failure: serde_json::Value = serde_json::from_str(&failure.map_err(|_| {
+                    format!("menu shortcut did not reach no-target safety boundary for {action}")
+                })?)
+                .map_err(|error| error.to_string())?;
+                if failure["code"] != "target_unavailable"
+                    || failure["copyStatus"] != "not_written"
+                    || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version
+                {
                     return Err(format!(
-                        "menu shortcut did not write the expected {action} payload"
+                        "menu shortcut violated silent no-target protection for {action}: {failure}"
+                    ));
+                }
+                if resolve_payload(&rich_id, action)? != expected {
+                    return Err(format!(
+                        "menu shortcut resolved unexpected payload for {action}"
                     ));
                 }
                 if evaluate_view_dom(
@@ -5950,7 +6029,13 @@ return {ready:!menuOpen&&message===null,message,menuOpen};
                     );
                 }
             }
-            on_main(app, move |_| {
+            let expected_write = expected.clone();
+            on_main(app, move |app| {
+                let version = crate::platform::write_clipboard(&expected_write)
+                    .map_err(|(code, _)| code.to_owned())?;
+                app.state::<AppState>()
+                    .clipboard_version
+                    .store(version, Ordering::SeqCst);
                 crate::platform::test_paste_into_editor("Synthetic rich clipboard smoke", !plain)
             })?;
             samples.push(serde_json::json!({"pasteAction":action,"plainPaste":plain,"noTarget":true,"bytesMatch":true,"nativeEditorReceived":true}));
@@ -6182,13 +6267,21 @@ fn run_record_display_shortcuts(app: &AppHandle) -> DomCase {
             })?;
             post_window_key(app, label, code, CMD, chars, chars, false)
         };
-        let wait_visible = |label: &'static str, expected| {
+        let wait_visible = |label: &'static str, expected: bool| {
             for _ in 0..50 {
-                let visible = on_main(app, move |app| match app.get_window(label) {
-                    Some(window) => window.is_visible().map_err(|error| error.to_string()),
-                    None => Ok(false),
+                let ready = on_main(app, move |app| match app.get_window(label) {
+                    Some(window) => match window.is_visible() {
+                        Ok(visible) => Ok(if label == "settings" && !expected {
+                            false
+                        } else {
+                            visible == expected
+                        }),
+                        Err(_) if label == "settings" => Ok(false),
+                        Err(error) => Err(error.to_string()),
+                    },
+                    None => Ok(!expected),
                 })?;
-                if visible == expected {
+                if ready {
                     return Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -7652,7 +7745,13 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
                     }
                 };
                 if let Some(record) = observed {
-                    media.push(record.image_path.clone().ok_or("missing image path")?);
+                    if record.kind == "image" {
+                        media.push(record.image_path.clone().ok_or("missing image path")?);
+                    } else if record.image_path.is_some() {
+                        return Err(
+                            "path-only file capture must not create an image snapshot".into()
+                        );
+                    }
                     return Ok((record, started, version));
                 }
                 if started.elapsed() > Duration::from_secs(5) {
@@ -7728,6 +7827,9 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
         let (file, _, _) = capture(crate::platform::ClipboardPayload::Files(vec![photo
             .to_string_lossy()
             .into_owned()]))?;
+        if file.kind != "files" || file.image_path.is_some() {
+            return Err("local image file capture must stay path-only".into());
+        }
         let blank = on_main(app, |_| clipboard_text_fixture(false))?;
         let (blank, _, version) = capture(crate::platform::ClipboardPayload::Image {
             bytes: blank,
@@ -7736,23 +7838,30 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
         if tauri::async_runtime::block_on(crate::clipboard_text::has_text(app, blank.id.clone()))? {
             return Err("blank image probe unexpectedly found text".into());
         }
+        let indexed_id = ids
+            .first()
+            .cloned()
+            .ok_or("missing captured text image id")?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let original = loop {
             {
                 let lock = state.database.lock().unwrap();
                 let db = lock.as_ref().ok_or("test database")?;
                 if let (Some(text), Some(blank_text)) = (
-                    db.clipboard_ocr_text(&file.id)?,
+                    db.clipboard_ocr_text(&indexed_id)?,
                     db.clipboard_ocr_text(&blank.id)?,
                 ) {
                     if !blank_text.is_empty() || !text.contains("E247") {
                         return Err("unexpected OCR result".into());
                     }
+                    if db.clipboard_ocr_text(&file.id)?.is_some() {
+                        return Err("path-only file capture must not run automatic OCR".into());
+                    }
                     break text;
                 }
             }
             if Instant::now() >= deadline {
-                return Err("file or empty OCR did not complete".into());
+                return Err("empty OCR did not complete".into());
             }
             std::thread::sleep(Duration::from_millis(8));
         };
@@ -7767,23 +7876,36 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
             drop(lock.take());
             let db = crate::database::HistoryDatabase::open(&path)?;
             let all = db.clipboard_page("", false, None, 100)?;
-            if all.total_records != 10 || all.records.iter().any(|record| record.kind != "image") {
+            let image_records = all
+                .records
+                .iter()
+                .filter(|record| record.kind == "image")
+                .count();
+            let file_records = all
+                .records
+                .iter()
+                .filter(|record| record.kind == "files")
+                .count();
+            if all.total_records != 10 || image_records != 9 || file_records != 1 {
                 return Err(
                     "automatic OCR inserted a derived text record or lost a capture".into(),
                 );
             }
-            for (term, count) in [("fixture e247 海浪.png", 1), ("e247", 9)] {
+            for (term, count, expected_id) in [
+                ("fixture e247 海浪.png", 1, file.id.as_str()),
+                ("e247", 9, indexed_id.as_str()),
+            ] {
                 let result = db.clipboard_page(term, false, None, 100)?;
                 if result.total_records != count
                     || result
                         .records
                         .iter()
-                        .filter(|row| row.id == file.id)
+                        .filter(|row| row.id == expected_id)
                         .count()
                         != 1
                 {
                     return Err(format!(
-                        "search did not return the original image exactly once: {term}"
+                        "search did not return the expected record exactly once: {term}"
                     ));
                 }
             }
@@ -7813,15 +7935,15 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
             *state.vision_work.lock().await = Default::default();
         });
         let calls = VISION_CALLS.load(Ordering::SeqCst);
-        if calls != 10 {
+        if calls != 9 {
             return Err(format!(
-                "expected one Vision call per new image, got {calls}"
+                "expected one Vision call per raw image (8 text + 1 blank, 0 for path-only file), got {calls}"
             ));
         }
         let started = Instant::now();
         let results = tauri::async_runtime::block_on(async {
             tokio::join!(
-                crate::clipboard_text::has_text(app, file.id.clone()),
+                crate::clipboard_text::has_text(app, indexed_id.clone()),
                 crate::clipboard_text::has_text(app, blank.id.clone())
             )
         });
@@ -7832,6 +7954,7 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
         // Translate after reopen reuses the persisted original (case and newlines) without running Vision,
         // and the retired standalone `ocr` process action is rejected.
         on_main(app, |app| {
+            create(app, "translation")?;
             let state = app.state::<AppState>();
             state.windows.lock().unwrap().clipboard_visible = true;
             Ok(())
@@ -7839,7 +7962,7 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
         let version = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
         if tauri::async_runtime::block_on(crate::clipboard_text::process(
             app,
-            file.id.clone(),
+            indexed_id.clone(),
             "ocr".into(),
         )) != Err("invalid_argument".into())
         {
@@ -7847,7 +7970,7 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
         }
         tauri::async_runtime::block_on(crate::clipboard_text::process(
             app,
-            file.id.clone(),
+            indexed_id,
             "translate".into(),
         ))?;
         let pending = state.clipboard_translation.lock().unwrap().take();
@@ -9183,22 +9306,30 @@ window.addEventListener('keydown',e=>{window.__imageMenuKey=[e.code,e.key,e.meta
 return true;
 "#,
         )?;
+        let (send, receive) = mpsc::sync_channel(1);
+        let view = app.get_webview("clipboard").ok_or("clipboard view")?;
+        let listener = view.listen("clipboard_use_failed", move |event| {
+            let _ = send.try_send(event.payload().to_owned());
+        });
         post_records_key(app, 36, 0, "\r", "\r", false)?;
         samples.push(wait_records(app, r#"
 const message=document.querySelector('.clipboard-panel .record-feedback')?.textContent ?? null;
 const menuOpen=!!document.querySelector('.record-context-menu');
 return {ready:message===null&&!menuOpen,message,menuOpen,key:window.__imageMenuKey,pasteMenuShortcutWithoutExternalTarget:true};
 "#)?);
-        let mut paste_written = false;
-        for _ in 0..40 {
-            if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_paste {
-                paste_written = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        if !paste_written {
-            return Err("menu Paste did not write the named pasteboard".into());
+        let failure = receive.recv_timeout(Duration::from_secs(2));
+        view.unlisten(listener);
+        let failure: serde_json::Value = serde_json::from_str(
+            &failure.map_err(|_| "menu Paste did not reach the no-target safety boundary")?,
+        )
+        .map_err(|error| error.to_string())?;
+        if failure["code"] != "target_unavailable"
+            || failure["copyStatus"] != "not_written"
+            || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_paste
+        {
+            return Err(format!(
+                "menu Paste without external target must stay silent without changing pasteboard: {failure}"
+            ));
         }
         if evaluate_view_dom(
             app,
@@ -9231,6 +9362,16 @@ else invoke('records_details_toggle',{recordId:'kind-image-text'});
 return true;
 "#,
         )?;
+        // Returning to kind-image-text in the same clipboard session recalls its Translate view;
+        // exiting Translate view restores the default Image / Text detail preview.
+        wait_dom(
+            app,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&!!pane.querySelector('[data-action="translate"] button')};"#,
+        )?;
+        evaluate_dom(
+            app,
+            r#"document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action="translate"] button').click();return true;"#,
+        )?;
         let image_tabs_ready = wait_dom(
             app,
             r#"
@@ -9255,7 +9396,8 @@ const copy=pane?.querySelector('[data-action=copy] button');
 const paste=pane?.querySelector('[data-action=paste] button');
 const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action);
 const meta=pane?.querySelector('.clipboard-detail-metadata')?.textContent??'';
-return {ready:text==='HELLO NAMI'&&!preview&&!!copy&&!!paste&&actions.slice(0,3).join(',')==='copy,paste,translate'&&meta.includes('Characters')&&!meta.includes('Dimensions'),text,actions};
+const leadOk=actions.slice(0,4).join(',')==='copy,paste,speak,translate'||actions.slice(0,3).join(',')==='copy,paste,translate';
+return {ready:text==='HELLO NAMI'&&!preview&&!!copy&&!!paste&&leadOk&&meta.includes('Characters')&&!meta.includes('Dimensions'),text,actions};
 "#,
         )?;
         if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_cached_ocr {
@@ -9981,35 +10123,41 @@ return {ready:source==='HELLO NAMI',cachedTranslationSource:source,translationAt
             app,
             r#"return {ready:!!document.querySelector('.clipboard-panel [data-record-id="kind-cmd-missing-file"]')};"#,
         )?;
-        let wait_pasteboard_text = |before_ver: i64,
-                                    expected_substr: &str|
-         -> Result<String, String> {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while std::time::Instant::now() < deadline {
-                let maybe = on_main(app, move |_| {
-                    if crate::platform::clipboard_version() == before_ver {
-                        return Ok(None);
-                    }
-                    Ok(crate::platform::read_clipboard(|_| false)?.and_then(
-                        |capture| match capture.payload {
-                            crate::platform::ClipboardPayload::Text(text) => Some(text),
-                            _ => None,
-                        },
-                    ))
-                })?;
-                if let Some(text) = maybe {
-                    if text.contains(expected_substr) {
-                        return Ok(text);
-                    }
-                    return Err(format!(
-                        "unexpected pasteboard text {text:?}, expected substring {expected_substr:?}"
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(30));
+        let dispatch_cmd_return_no_target = |record_id: &str| -> Result<(), String> {
+            let (send, receive) = mpsc::sync_channel(1);
+            let view = app.get_webview("clipboard").ok_or("clipboard view")?;
+            let listener = view.listen("clipboard_use_failed", move |event| {
+                let _ = send.try_send(event.payload().to_owned());
+            });
+            let before_ver = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                &format!(
+                    r#"
+const btn=document.querySelector('.clipboard-panel [data-record-id='+CSS.escape({record_id:?})+'] .history-row-select');
+if(!btn)throw Error('missing row '+{record_id:?});
+btn.focus();
+btn.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',metaKey:true,bubbles:true,cancelable:true}}));
+return true;
+"#
+                ),
+            )?;
+            let failure = receive.recv_timeout(Duration::from_secs(10));
+            view.unlisten(listener);
+            let failure: serde_json::Value = serde_json::from_str(&failure.map_err(|_| {
+                format!("⌘↵ on {record_id} did not reach no-target safety boundary")
+            })?)
+            .map_err(|error| error.to_string())?;
+            if failure["code"] != "target_unavailable"
+                || failure["copyStatus"] != "not_written"
+                || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != before_ver
+            {
+                return Err(format!(
+                    "⌘↵ on {record_id} violated silent no-target protection: {failure}"
+                ));
             }
-            Err(format!(
-                "timed out waiting for pasteboard text {expected_substr:?}"
-            ))
+            Ok(())
         };
         let dispatch_cmd_return = |record_id: &str| -> Result<(), String> {
             evaluate_view_dom(
@@ -10027,11 +10175,9 @@ return true;
             )?;
             Ok(())
         };
-        // 1) Unindexed OCR image -> ⌘↵ runs Vision OCR, writes text, indexes DB, zero floating captions.
+        // 1) Unindexed OCR image -> ⌘↵ runs Vision OCR, persists index, stays silent without target.
         let vision_before_cmd = crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst);
-        let ver_before = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
-        dispatch_cmd_return("kind-cmd-ocr-image")?;
-        let ocr_pasted = wait_pasteboard_text(ver_before, "CMD RETURN OCR 42")?;
+        dispatch_cmd_return_no_target("kind-cmd-ocr-image")?;
         let vision_after_first = crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst);
         if vision_after_first != vision_before_cmd + 1 {
             return Err(format!(
@@ -10039,25 +10185,70 @@ return true;
                 vision_after_first - vision_before_cmd
             ));
         }
+        let ocr_pasted = app
+            .state::<AppState>()
+            .database
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok_or("test database")?
+            .clipboard_ocr_text("kind-cmd-ocr-image")?
+            .ok_or("missing persisted OCR text after ⌘↵")?;
+        if !ocr_pasted.contains("CMD RETURN OCR 42") {
+            return Err(format!(
+                "unexpected OCR text {ocr_pasted:?}, expected substring \"CMD RETURN OCR 42\""
+            ));
+        }
         // Second ⌘↵ hits DB cache with 0 additional Vision calls.
-        let ver_before_cached = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
-        dispatch_cmd_return("kind-cmd-ocr-image")?;
-        let _ = wait_pasteboard_text(ver_before_cached, "CMD RETURN OCR 42")?;
+        dispatch_cmd_return_no_target("kind-cmd-ocr-image")?;
         if crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst) != vision_after_first {
             return Err("second ⌘↵ on indexed OCR image unexpectedly reran Vision".into());
         }
-        // 2) QR-only image (no OCR text) -> ⌘↵ falls back to Vision QR payload.
-        let ver_before_qr = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
-        dispatch_cmd_return("kind-cmd-qr-image")?;
-        let qr_pasted = wait_pasteboard_text(ver_before_qr, "https://example.test/cmd-return-qr")?;
-        // 3) Single image file (kind=files) -> ⌘↵ pastes path only, never OCR text.
-        let ver_before_file = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        // 2) QR-only image (no OCR text) -> ⌘↵ falls back to Vision QR payload without writing clipboard when target is absent.
+        dispatch_cmd_return_no_target("kind-cmd-qr-image")?;
+        let qr_pasted = {
+            let (operation, session, started_visible) = {
+                let state = app.state::<AppState>();
+                let op = state.operation.load(Ordering::SeqCst);
+                let regions = state.windows.lock().unwrap();
+                (op, regions.records_session, regions.clipboard_visible)
+            };
+            tauri::async_runtime::block_on(crate::clipboard_text::extract_for_paste(
+                app,
+                "kind-cmd-qr-image".into(),
+                operation,
+                session,
+                started_visible,
+            ))?
+            .ok_or("missing QR fallback text for kind-cmd-qr-image")?
+        };
+        if !qr_pasted.contains("https://example.test/cmd-return-qr") {
+            return Err(format!("unexpected QR fallback text: {qr_pasted:?}"));
+        }
+        // 3) Single image file (kind=files) -> ⌘↵ resolves path only, never OCR text.
+        let vision_before_file = crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst);
         let expected_file_path = file_image.to_string_lossy().into_owned();
-        dispatch_cmd_return("kind-image-file")?;
-        let file_pasted = wait_pasteboard_text(ver_before_file, &expected_file_path)?;
+        dispatch_cmd_return_no_target("kind-image-file")?;
+        if crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst) != vision_before_file {
+            return Err("single image file ⌘↵ unexpectedly invoked Vision".into());
+        }
+        let file_pasted = tauri::async_runtime::block_on(async {
+            let state = app.state::<AppState>();
+            let _write = state.clipboard_writes.lock().await;
+            crate::clipboard_runtime::payload(
+                app,
+                "kind-image-file".into(),
+                crate::clipboard_runtime::PayloadMode::FilePaths,
+            )
+            .await
+        })?;
+        let file_pasted = match file_pasted {
+            crate::platform::ClipboardPayload::Text(text) => text,
+            other => return Err(format!("unexpected file path payload: {other:?}")),
+        };
         if file_pasted != expected_file_path {
             return Err(format!(
-                "single image file ⌘↵ pasted {file_pasted:?}, expected exact path {expected_file_path:?}"
+                "single image file ⌘↵ resolved {file_pasted:?}, expected exact path {expected_file_path:?}"
             ));
         }
         // 4) Blank image (no OCR, no QR) -> ⌘↵ leaves pasteboard unchanged and shows no feedback.

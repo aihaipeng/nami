@@ -64,6 +64,7 @@ const ClipboardRow = memo(function ClipboardRow({
   isSelected,
   isMenuTarget,
   keyboardCurrent,
+  quickKey,
   quickHint,
   revealed,
   translating,
@@ -84,6 +85,7 @@ const ClipboardRow = memo(function ClipboardRow({
   isSelected: boolean;
   isMenuTarget: boolean;
   keyboardCurrent: boolean;
+  quickKey: string | undefined;
   quickHint: string | undefined;
   revealed: boolean;
   translating: boolean;
@@ -133,7 +135,7 @@ const ClipboardRow = memo(function ClipboardRow({
       onDragStart={(event) => handlersRef.current.onDragStartRow(event, record.id)}
       aria-label={`${t('clipboard')}: ${record.text || kind}`}
       aria-description={description}
-      aria-keyshortcuts={quickHint ? `Meta+${quickHint}` : undefined}
+      aria-keyshortcuts={quickKey ? `Meta+${quickKey}` : undefined}
       aria-current={keyboardCurrent || undefined}
       aria-pressed={isSelected}
       aria-haspopup="menu"
@@ -995,9 +997,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   function row(record: ClipboardRecord, tabbable: boolean) {
     const canTranslate = canTranslateRecord(record);
     const visible = visibleIds.has(record.id);
-    const quickHint = showHintsNow
+    const quickKey = quickPaste && clipboard.displayReady && !clipboard.error
       ? (record.isPinned ? record.pinPasteKey : quickSlotById.get(record.id))
       : undefined;
+    const quickHint = showHintsNow ? quickKey : undefined;
     const translating = Boolean(snapshot.window.clipboardDetailVisible && snapshot.window.clipboardDetailTranslate && snapshot.window.clipboardDetailId === record.id);
     return <ClipboardRow
       key={record.id}
@@ -1010,6 +1013,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       isSelected={selection === record.id}
       isMenuTarget={menu?.id === record.id}
       keyboardCurrent={keyboardId === record.id}
+      quickKey={quickKey}
       quickHint={quickHint}
       revealed={revealed === record.id}
       translating={translating}

@@ -490,7 +490,9 @@ pub(crate) fn open_storage_settings(app: &AppHandle) -> Result<(), String> {
 
 pub(crate) fn finish_open_storage_settings(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let already_open = app.get_window("settings").is_some();
+    let already_open = app
+        .get_window("settings")
+        .is_some_and(|window| window.is_visible().is_ok());
     if already_open {
         *state.pending_settings_page.lock().unwrap() = None;
     } else {
