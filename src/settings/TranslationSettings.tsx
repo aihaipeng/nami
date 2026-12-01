@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ViewProps } from '../App';
 import { SPEECH_RATES } from '../shared/contracts';
-import { languageName, providerLanguages, supportsLanguage, supportsTranslation } from '../shared/languages';
+import { autoDetectOption, languageName, providerLanguages, supportsLanguage, supportsTranslation } from '../shared/languages';
 import { availableTranslationServices, translationServices } from '../shared/translationServices';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { type Translate } from '../shared/i18n';
@@ -16,8 +16,8 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
   const storageUnavailable = native && Boolean(snapshot.storageError);
   const unavailableLabel = storageUnavailable ? t('storageUnavailable') : undefined;
   const [open, setOpen] = useState<'engine' | 'source' | 'primary' | 'secondary' | 'speechRate' | null>(null);
-  const sourceItems = providerLanguages(preferences.engine, 'source');
-  const targetItems = providerLanguages(preferences.engine, 'target');
+  const sourceItems = providerLanguages(preferences.engine, 'source', t);
+  const targetItems = providerLanguages(preferences.engine, 'target', t);
   const speechRateItems = SPEECH_RATES.map((rate) => ({
     code: rate,
     name: rate === '1.0' ? t('speechRateDefault') : `${rate}×`,
@@ -37,7 +37,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           unavailableLabel={unavailableLabel}
           onChange={(engine) => void command('translation_preferences_set', { engine })} t={t} />
         <SettingsChoice label={t('settingsSource')} value={preferences.sourceLanguage} open={open === 'source'} onOpenChange={(value) => setOpen(value ? 'source' : null)}
-          items={[{ code: 'auto', name: t('autoDetect') }, ...sourceItems]} valueLabel={selectedLabel(preferences.sourceLanguage, 'source')} unavailableLabel={unavailableLabel} onChange={(sourceLanguage) => void command('translation_preferences_set', { sourceLanguage })} t={t} />
+          items={[autoDetectOption(t), ...sourceItems]} valueLabel={selectedLabel(preferences.sourceLanguage, 'source')} unavailableLabel={unavailableLabel} onChange={(sourceLanguage) => void command('translation_preferences_set', { sourceLanguage })} t={t} />
         <SettingsChoice label={t('settingsPrimary')} value={preferences.primaryLanguage} open={open === 'primary'} onOpenChange={(value) => setOpen(value ? 'primary' : null)}
           items={targetItems} valueLabel={selectedLabel(preferences.primaryLanguage, 'target')} unavailableLabel={unavailableLabel} onChange={(primaryLanguage) => void command('translation_preferences_set', { primaryLanguage })} t={t} />
         <SettingsChoice label={t('settingsSecondary')} value={preferences.secondaryLanguage} open={open === 'secondary'} onOpenChange={(value) => setOpen(value ? 'secondary' : null)}
@@ -69,7 +69,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
 }
 
 function SettingsChoice({ label, hint, value, items, open, onOpenChange, onChange, t, searchable = true, menuWidth = 200, valueLabel, unavailableLabel }: {
-  label: string; hint?: string; value: string; items: readonly { code: string; name: string }[]; open: boolean; onOpenChange: (open: boolean) => void; onChange: (value: string) => void; t: Translate; searchable?: boolean; menuWidth?: number; valueLabel?: string; unavailableLabel?: string;
+  label: string; hint?: string; value: string; items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean }[]; open: boolean; onOpenChange: (open: boolean) => void; onChange: (value: string) => void; t: Translate; searchable?: boolean; menuWidth?: number; valueLabel?: string; unavailableLabel?: string;
 }) {
   return <div className="settings-field">
     {hint ? <div className="settings-shortcut-name">

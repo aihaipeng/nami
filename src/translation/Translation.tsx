@@ -10,8 +10,8 @@ import { ShortcutsPopover, type ShortcutEntry, type ShortcutGroup } from '../sha
 import { HistoryList } from '../shared/HistoryList';
 import { AnimatedDetailAction } from '../shared/RecordActions';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
-import { languageName, providerLanguages, supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
-import { appleLanguagePackMissing, availableTranslationServices, translationRetryServices, translationServices } from '../shared/translationServices';
+import { autoDetectOption, languageName, providerLanguages, supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
+import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, translationRetryServices, translationServices } from '../shared/translationServices';
 import { inputWithinLimits } from '../shared/input';
 import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from '../shared/source';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
@@ -829,7 +829,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const activeResult = activeItem === 'source' ? '' : (notice ? '' : cachedResults[activeIndex] ?? '');
   const activePartialError = activeItem === 'source' ? null : partial?.errors[activeIndex] ?? null;
   const displayedText = activeItem === 'source' ? draft : activeResult;
-  const taskStatus = serviceError ?? (notice ? t(notice) : !activeItemSupported ? t('languageNotSupported') : null);
+  const displayedPartialError = localizeTranslationError(activePartialError, t);
+  const displayedServiceError = localizeTranslationError(serviceError, t);
+  const taskStatus = displayedServiceError ?? (notice ? t(notice) : !activeItemSupported ? t('languageNotSupported') : null);
   const activeEngine: Engine = (activeItem !== 'source'
     ? (completedOutputState?.translation.targetEngines?.[activeIndex]
       ?? completedOutputState?.translation.engine
@@ -1102,8 +1104,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const activePickerValue = activeItem === 'source' ? source : activeItem === 'primary' ? primary : secondary;
   const activePickerValueLabel = activeItem === 'source' ? sourceLabel : activeItem === 'primary' ? primaryLabel : secondaryLabel;
   const activePickerItems = [
-    ...(activeItem === 'source' ? [{ code: 'auto', name: t('autoDetect') }] : []),
-    ...providerLanguages(effectiveEngine, activeItem === 'source' ? 'source' : 'target'),
+    ...(activeItem === 'source' ? [autoDetectOption(t)] : []),
+    ...providerLanguages(effectiveEngine, activeItem === 'source' ? 'source' : 'target', t),
   ];
   const activePickerDescription = activeItem === 'source' && source === 'auto' && detectedSource
     ? `${t('detectedLanguage')}: ${languageName(detectedSource, t)}`
@@ -1266,7 +1268,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               value={source}
               onChange={(value) => changeLanguage('source', value)}
               label={t('sourceLanguage')}
-              items={[{ code: 'auto', name: t('autoDetect') }, ...providerLanguages(effectiveEngine, 'source')]}
+              items={[autoDetectOption(t), ...providerLanguages(effectiveEngine, 'source', t)]}
               t={t}
               valueLabel={sourceLabel}
               description={source === 'auto' && detectedSource ? `${t('detectedLanguage')}: ${languageName(detectedSource, t)}` : undefined}
@@ -1314,7 +1316,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                 <div className="clipboard-translate-result" role="region" aria-label={activeItem === 'source' ? t('sourceLabel') : activeItem === 'secondary' ? t('secondaryLanguage') : t('primaryLanguage')}>
                   {displayedText && <div className="clipboard-detail-text" data-tauri-drag-region="false">{displayedText}</div>}
                   {activePartialError && <div className="result-error" data-tauri-drag-region="false">
-                    <span role="alert">{activePartialError}</span>
+                    <span role="alert">{displayedPartialError}</span>
                     {languagePackAction(activePartialError)}
                     <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => retryTranslation()}>{t(retrying ? 'translationRetrying' : 'retry')}</button>
                     {retryElsewhere}
@@ -1431,7 +1433,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         </> : <div className="translation-empty" data-state={isWaitingTranslation ? 'loading' : 'empty'} data-tauri-drag-region>
           {serviceError || notice ? (
             <div className="translation-status translation-empty-status" data-tauri-drag-region="false">
-              <span role={serviceError ? 'alert' : 'status'}>{serviceError ?? (notice ? t(notice) : '')}</span>
+              <span role={serviceError ? 'alert' : 'status'}>{localizeTranslationError(serviceError, t) ?? (notice ? t(notice) : '')}</span>
             </div>
           ) : (
             <div className="translation-empty-content">

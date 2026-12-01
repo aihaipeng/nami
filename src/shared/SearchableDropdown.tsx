@@ -5,7 +5,7 @@ import { normalizeSearchText } from './languages';
 import type { Translate } from './i18n';
 
 export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName }: {
-  value: string; onChange: (value: string) => void; label: string; items: readonly { code: string; name: string; icon?: string; monochrome?: boolean }[];
+  value: string; onChange: (value: string) => void; label: string; items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean }[];
   t: Translate; side?: 'top' | 'bottom'; open: boolean; onOpenChange: (open: boolean) => void; searchable?: boolean; id?: string; capsule?: boolean; settings?: boolean; menuWidth?: number;
   hiddenTrigger?: boolean; description?: string; valueLabel?: string; iconTrigger?: ReactNode; triggerTitle?: string; triggerClassName?: string;
 }) {
@@ -16,13 +16,18 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
   const id = useId();
   const options = items;
   const indexed = useMemo(() => open
-    ? options.map((option) => ({ option, name: normalizeSearchText(option.name), code: normalizeSearchText(option.code) }))
+    ? options.map((option) => ({
+      option,
+      name: normalizeSearchText(option.name),
+      code: normalizeSearchText(option.code),
+      searchText: option.searchText ? normalizeSearchText(option.searchText) : '',
+    }))
     : [], [open, options]);
   const visible = useMemo(() => {
     if (!open) return [];
     const term = normalizeSearchText(query.trim());
     if (!term) return options;
-    return indexed.filter((entry) => entry.name.includes(term) || entry.code.includes(term)).map((entry) => entry.option);
+    return indexed.filter((entry) => entry.name.includes(term) || entry.code.includes(term) || (entry.searchText !== '' && entry.searchText.includes(term))).map((entry) => entry.option);
   }, [open, query, options, indexed]);
   const current = open ? visible.findIndex((option) => option.code === active) : -1;
   const selected = valueLabel ?? options.find((option) => option.code === value)?.name ?? value;
@@ -57,7 +62,7 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
           setQuery(nextQuery);
           const term = normalizeSearchText(nextQuery.trim());
           const matches = term
-            ? indexed.filter((entry) => entry.name.includes(term) || entry.code.includes(term)).map((entry) => entry.option)
+            ? indexed.filter((entry) => entry.name.includes(term) || entry.code.includes(term) || (entry.searchText !== '' && entry.searchText.includes(term))).map((entry) => entry.option)
             : options;
           setActive(matches.find((option) => option.code === value)?.code ?? matches[0]?.code ?? '');
         }} onKeyDown={(event) => {
