@@ -1,5 +1,5 @@
 use crate::platform;
-use nami::clipboard::{self, open_target, rich_text, ClipboardDetail, ClipboardTextFormatting};
+use nami::clipboard::{self, open_target, ClipboardDetail};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -148,7 +148,6 @@ pub(crate) fn enrich(
         image_file_paths,
         directory_paths,
         None,
-        None,
         false,
     )
 }
@@ -160,20 +159,9 @@ pub(crate) fn enrich_with_options(
     measure_files: bool,
     image_file_paths: Option<Vec<String>>,
     directory_paths: &[String],
-    formatting: Option<&ClipboardTextFormatting>,
     verified_cache: Option<&VerifiedImageCache>,
     resolve_open_target: bool,
 ) -> Result<ClipboardDetail, String> {
-    if let Some(formatting) = formatting {
-        if detail.kind == "text"
-            && detail.text_subtype.is_none()
-            && clipboard::classify::classify_text_subtype(&detail.text).is_none()
-        {
-            let (format, html) = rich_text::preview(formatting);
-            detail.rich_text_format = format;
-            detail.rich_text_html = html;
-        }
-    }
     let image = match detail.kind.as_str() {
         "image" => {
             if let Some(paths) = image_file_paths {
@@ -509,7 +497,6 @@ mod tests {
             None,
             &[],
             None,
-            None,
             true,
         )
         .unwrap();
@@ -521,7 +508,6 @@ mod tests {
             false,
             None,
             &[],
-            None,
             None,
             true,
         )
@@ -540,7 +526,6 @@ mod tests {
             false,
             None,
             &[],
-            None,
             Some(&cache),
             false,
         )
@@ -550,17 +535,8 @@ mod tests {
         let mut tampered = WIDE_PNG.to_vec();
         *tampered.last_mut().unwrap() ^= 0xFF;
         std::fs::write(root.join(&relative), &tampered).unwrap();
-        let after_tamper = enrich_with_options(
-            img_detail,
-            &root,
-            false,
-            None,
-            &[],
-            None,
-            Some(&cache),
-            false,
-        )
-        .unwrap();
+        let after_tamper =
+            enrich_with_options(img_detail, &root, false, None, &[], Some(&cache), false).unwrap();
         assert_eq!(
             (after_tamper.width, after_tamper.height, after_tamper.size),
             (None, None, None)

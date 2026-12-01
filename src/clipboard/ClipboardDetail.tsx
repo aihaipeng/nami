@@ -12,7 +12,6 @@ import { useClipboardEscape } from '../shared/clipboardEscape';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardEditor } from './ClipboardEditor';
 import { ImagePreview, isSingleImage, type FileEntry } from './ClipboardMedia';
-import { ClipboardRichText } from './ClipboardRichText';
 import { ClipboardDetailTranslate } from './ClipboardTranslatePane';
 import { useClipboardTranslationSession } from './translationSession';
 import {
@@ -59,8 +58,6 @@ export interface ClipboardDetailData extends ClipboardRecord {
   height: number | null;
   size: number | null;
   characterCount: number | null;
-  richTextFormat?: 'html' | 'rtf' | 'html+rtf';
-  richTextHtml?: string;
   files: FileEntry[];
   imageIndexStatus?: 'unindexed' | 'pending' | 'failed' | 'empty' | 'indexed';
   ocrText?: string;
@@ -111,8 +108,6 @@ function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && a.isPinned === b.isPinned
     && a.ocrText === b.ocrText
     && a.imageIndexStatus === b.imageIndexStatus
-    && a.richTextFormat === b.richTextFormat
-    && a.richTextHtml === b.richTextHtml
     && a.openTargetKind === b.openTargetKind
     && a.speechLanguage === b.speechLanguage
     && a.characterCount === b.characterCount
@@ -353,12 +348,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const isLinkRecord = current?.kind === 'text' && effectiveTextSubtype === 'link';
   const isHttpLinkRecord = isLinkRecord
     && (recognizedText?.match.kind === 'link' ? recognizedText.match.httpPreviewable : true);
-  const showingRich = Boolean(
-    current?.kind === 'text'
-      && current.richTextHtml
-      && effectiveTextSubtype === null
-      && smart === null,
-  );
   const displayedText = current?.kind === 'text' && smart?.kind === 'json'
     ? (jsonMode === 'pretty' ? smart.pretty : jsonMode === 'minified' ? smart.minified : current.text)
     : current?.text ?? '';
@@ -986,37 +975,33 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                   onError={() => setLinkPreviewImageFailed(true)}
                 />
               </div>}
-              {showingRich && current.richTextHtml
-                ? <ClipboardRichText html={current.richTextHtml} />
-                : <>
-                  {smart?.kind === 'imageData' && imageDataMode === 'preview'
-                    ? <ClipboardImageDataPreview
-                      imageData={smart}
-                      canEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome}
-                      onEnlarge={(img) => enlargeSmartImage(smart, img)}
-                      onDimensions={setImageDataDims}
-                      t={t}
-                    />
-                    : isLinkRecord
-                      ? <ClipboardUrlCard
-                        source={<ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
-                        url={smart?.kind === 'url' ? smart : null}
-                        title={activeLinkPreviewTitle}
-                        finalUrl={activeLinkPreviewFinalUrl}
-                        canCopy={canCopyDerived}
-                        onCopy={copyDerivedText}
-                        t={t}
-                      />
-                      : <ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
-                  {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
-                  {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
-                  {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
-                  {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
-                  {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
-                  {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
-                  {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
-                  {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
-                </>}
+              {smart?.kind === 'imageData' && imageDataMode === 'preview'
+                ? <ClipboardImageDataPreview
+                  imageData={smart}
+                  canEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome}
+                  onEnlarge={(img) => enlargeSmartImage(smart, img)}
+                  onDimensions={setImageDataDims}
+                  t={t}
+                />
+                : isLinkRecord
+                  ? <ClipboardUrlCard
+                    source={<ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                    url={smart?.kind === 'url' ? smart : null}
+                    title={activeLinkPreviewTitle}
+                    finalUrl={activeLinkPreviewFinalUrl}
+                    canCopy={canCopyDerived}
+                    onCopy={copyDerivedText}
+                    t={t}
+                  />
+                  : <ClipboardTextPreview as="div" text={displayedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+              {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
+              {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
+              {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
+              {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
+              {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
+              {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
+              {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
+              {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
             </>
             : showingImageText
               ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div>

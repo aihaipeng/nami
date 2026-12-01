@@ -225,6 +225,22 @@ describe('clipboard L1 text content recognition', () => {
       'docker is a container tool',
       '[1]',
       'First line of a note.\nSecond line of a note.\nThird line of a note.',
+      // Technical document / Markdown / Typora rendered plain text with an embedded code block and `::` symbol must stay plain text.
+      [
+        'Nami Rich Text Preview Max Threshold Test (256 KB)',
+        '用于测试 Nami 详情页渲染富文本 HTML 在最大预览阈值下的性能、内存与排版表现。',
+        '第 1 节：富文本渲染与表格、代码、列表压测',
+        '一级列表项 1.1：关键指标 — 清洗耗时、DOM 节点数、首帧绘制延迟',
+        '二级列表项 1.1.a：包含 const threshold = 256 * 1024; 等代码片段',
+        '编号\t模块\t阈值说明\t状态',
+        '1-A\trich_text::sanitize_html\t原始上限 1 MB，预览上限 256 KB\tActive',
+        '1-B\tClipboardRichText\t前端 DOMParser 二次清洗与对比度适配\tTesting',
+        '',
+        'export function benchmarkSection1(input: string): { bytes: number; lines: number } {',
+        '  const bytes = new TextEncoder().encode(input).length;',
+        '  return { bytes, lines: 1 };',
+        '}',
+      ].join('\n'),
     ]) {
       expect(recognizeClipboardText(prose).match.kind, prose).toBe('plain');
     }

@@ -191,6 +191,12 @@ pub fn read_clipboard_filtered(
 ) -> Result<Option<super::ClipboardCapture>, &'static str> {
     Err(UNAVAILABLE)
 }
+pub fn probe_clipboard_rich_settle(
+    _: impl Fn(&str) -> bool,
+    _: Option<super::ClipboardRichSettleProbe>,
+) -> Result<Option<super::ClipboardRichSettleProbe>, &'static str> {
+    Ok(None)
+}
 pub(crate) fn pick_excluded_app(
     _: &tauri::Window,
     _: bool,

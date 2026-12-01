@@ -1390,10 +1390,11 @@ mod tests {
         assert_eq!(report.imported_clipboard, 2);
         assert_eq!(report.restored_images, 1);
         assert_eq!(clipboard::read_image(&dst_images, &rel_img).unwrap(), png);
-        assert_eq!(
-            dst.clipboard_detail("enc-rich").unwrap().rich_text_format,
-            Some("html")
-        );
+        assert!(dst
+            .clipboard_text_formatting("enc-rich")
+            .unwrap()
+            .and_then(|fmt| fmt.html)
+            .is_some());
         assert_eq!(
             dst.preference("ui_locale").unwrap().as_deref(),
             Some("zh-CN")

@@ -2205,9 +2205,9 @@ pub async fn clipboard_record_detail(
     authorize(&window, &["clipboard", "translation"])?;
     let status_app = app.clone();
     let record_id_for_backfill = record_id.clone();
-    let (detail, formatting, measure_files, image_file_paths, directory_paths) =
+    let (detail, measure_files, image_file_paths, directory_paths) =
         crate::clipboard_runtime::database(&app, move |database| {
-            let (mut detail, formatting) = database.clipboard_detail_raw(&record_id)?;
+            let mut detail = database.clipboard_detail(&record_id)?;
             if detail.kind == "image" && platform::capabilities().image_ocr {
                 let state = status_app.state::<AppState>();
                 let jobs = state.image_index_jobs.lock().unwrap();
@@ -2238,13 +2238,7 @@ pub async fn clipboard_record_detail(
             } else {
                 Vec::new()
             };
-            Ok((
-                detail,
-                formatting,
-                measure_files,
-                image_file_paths,
-                directory_paths,
-            ))
+            Ok((detail, measure_files, image_file_paths, directory_paths))
         })
         .await?;
     let root = crate::clipboard_runtime::image_root(&app)?;
@@ -2257,7 +2251,6 @@ pub async fn clipboard_record_detail(
             measure_files,
             image_file_paths,
             &directory_paths,
-            formatting.as_ref(),
             Some(&verified_cache),
             resolve_open_target,
         )?;

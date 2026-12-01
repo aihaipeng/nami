@@ -10828,14 +10828,11 @@ return {ready:!!item&&item.querySelector('kbd')?.textContent==='⌘↵',shortcut
         let rich_dark = wait_dom(
             app,
             r#"
+const text=document.querySelector('.clipboard-detail .clipboard-detail-text');
 const rich=document.querySelector('.clipboard-detail .clipboard-detail-rich');
-if(!rich)return {ready:false};
-const p=rich.querySelector('p');
-const spans=[...rich.querySelectorAll('span')];
-const pColor=p?getComputedStyle(p).color:'';
-const markBg=spans[0]?getComputedStyle(spans[0]).backgroundColor:'';
-const noColorInk=spans[1]?getComputedStyle(spans[1]).color:'';
-return {ready:!!p&&pColor!=='rgb(0, 0, 0)'&&!!markBg&&markBg!=='rgba(0, 0, 0, 0)'&&noColorInk==='rgb(17, 17, 17)',pColor,markBg,noColorInk};
+if(!text||rich)return {ready:false};
+const textColor=getComputedStyle(text).color;
+return {ready:!!textColor&&textColor!=='rgb(0, 0, 0)',textColor};
 "#,
         )?;
         let detail_list_highlight = wait_records(

@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import {
+  formatListTitle,
+  PREVIEW_MAX_PARAGRAPH_BYTES,
+  splitLargeDetailChunks,
+  splitMiddleTruncate,
+  stripUnsafeTitleScalars,
+  truncatePreviewByParagraphBytes,
+} from './previewText';
+
+describe('previewText (Maccy 2.8.0 alignment)', () => {
+  it('returns short text untouched via fast path and keeps multi-paragraph documents when each paragraph fits', () => {
+    const short = 'Hello Nami\tWorld';
+    expect(truncatePreviewByParagraphBytes(short)).toEqual({ text: short, truncated: false });
+
+    // 25 paragraphs × 2,000 bytes = 50,000 bytes total, but each paragraph <= 10,000 bytes.
+    const multi = Array.from({ length: 25 }, (_, i) => `p${i}: ${'a'.repeat(1990)}`).join('\n');
+    expect(truncatePreviewByParagraphBytes(multi)).toEqual({ text: multi, truncated: false });
+  });
+
+  it('truncates at the first paragraph exceeding 10,000 UTF-8 bytes without splitting multibyte scalars or surrogate pairs', () => {
+    const prefix = 'Header line\n';
+    const longAscii = `${prefix}${'x'.repeat(12_000)}\nTrailing line`;
+    const asciiResult = truncatePreviewByParagraphBytes(longAscii);
+    expect(asciiResult.truncated).toBe(true);
+    expect(asciiResult.text).toBe(`${prefix}${'x'.repeat(PREVIEW_MAX_PARAGRAPH_BYTES)}`);
+
+    // Each Chinese character is 3 UTF-8 bytes: 10,000 / 3 = 3,333 chars (9,999 bytes).
+    const longZh = '汉'.repeat(4_000);
+    const zhResult = truncatePreviewByParagraphBytes(longZh);
+    expect(zhResult.truncated).toBe(true);
+    expect(zhResult.text.length).toBe(3333);
+    expect(new TextEncoder().encode(zhResult.text).length).toBe(9999);
+
+    // Emoji surrogate pair (4 UTF-8 bytes, 2 UTF-16 units) straddling the 10-byte boundary must not produce an unpaired surrogate.
+    const emojiEdge = 'abcdefg😀tail'; // 7 ASCII + 4-byte emoji = 11 bytes > 10
+    const emojiResult = truncatePreviewByParagraphBytes(emojiEdge, 10);
+    expect(emojiResult).toEqual({ text: 'abcdefg', truncated: true });
+  });
+
+  it('resets paragraph byte counts on CRLF and Unicode line separators', () => {
+    const sepCases = ['\r\n', '\r', '\u000b', '\u000c', '\u0085', '\u2028', '\u2029'];
+    for (const sep of sepCases) {
+      const sample = `${'a'.repeat(8)}${sep}${'b'.repeat(8)}`;
+      expect(truncatePreviewByParagraphBytes(sample, 10)).toEqual({ text: sample, truncated: false });
+    }
+  });
+
+  it('strips U+FFFC object replacement scalars from single-line titles without altering normal strings', () => {
+    const clean = 'Ordinary title 中文';
+    expect(stripUnsafeTitleScalars(clean)).toBe(clean);
+    expect(stripUnsafeTitleScalars('图\uFFFC\u0301片\uFFFC标题')).toBe('图\u0301片标题');
+  });
+
+  it('formats list titles like Maccy: trims whitespace, strips U+FFFC, and keeps only the first line', () => {
+    expect(formatListTitle('First line\nSecond line\nThird line')).toBe('First line');
+    expect(formatListTitle('\n\n  \uFFFCLeading line  \r\nSecond line')).toBe('Leading line');
+    expect(formatListTitle('Alpha\u2028Beta')).toBe('Alpha');
+    expect(formatListTitle('   \n\t  ')).toBe('');
+  });
+
+  it('splits long list titles on valid Unicode scalar boundaries for middle truncation', () => {
+    expect(splitMiddleTruncate('First line')).toBeNull();
+    expect(splitMiddleTruncate('Copied in background')).toBeNull();
+
+    const ascii = 'Nami Rich Text Preview Max Threshold Test (256 KB)';
+    const asciiSplit = splitMiddleTruncate(ascii);
+    expect(asciiSplit).not.toBeNull();
+    expect(asciiSplit![0] + asciiSplit![1]).toBe(ascii);
+    expect(asciiSplit![1]).toBe(' Test (256 KB)');
+
+    const cjk = '用于测试 Nami 详情页渲染富文本 HTML 在最大预览阈值下的性能、内存与排版表现。';
+    const cjkSplit = splitMiddleTruncate(cjk);
+    expect(cjkSplit).not.toBeNull();
+    expect(cjkSplit![0] + cjkSplit![1]).toBe(cjk);
+
+    const emoji = 'Alpha 🌊 Beta 🌊 Gamma 🌊 Delta 🌊 Omega';
+    const emojiSplit = splitMiddleTruncate(emoji);
+    expect(emojiSplit).not.toBeNull();
+    expect(emojiSplit![0] + emojiSplit![1]).toBe(emoji);
+    // Never leave an unpaired UTF-16 surrogate at the split boundary.
+    expect(emojiSplit![0].charCodeAt(emojiSplit![0].length - 1)).not.toBeGreaterThanOrEqual(0xd800);
+  });
+
+  it('chunks large multi-line detail text losslessly while keeping short text unchunked', () => {
+    expect(splitLargeDetailChunks('short\ntext')).toBeNull();
+    const lines = Array.from({ length: 250 }, (_, i) => `Line ${i}: ${'x'.repeat(80)}`);
+    const full = lines.join('\n');
+    const chunks = splitLargeDetailChunks(full);
+    expect(chunks).not.toBeNull();
+    expect(chunks!.length).toBe(4);
+    expect(chunks!.map((c) => c.text).join('\n')).toBe(full);
+    expect(chunks!.reduce((sum, c) => sum + c.lines, 0)).toBe(250);
+  });
+});

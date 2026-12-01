@@ -24,6 +24,17 @@ pub struct ClipboardCapture {
     pub source_app: Option<serde_json::Value>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipboardRichSettleProbe {
+    pub version: i64,
+    pub declared_type_count: usize,
+    pub has_html: bool,
+    pub has_rtf: bool,
+    pub incomplete_declared_data: bool,
+    pub text_len: Option<usize>,
+    pub text_edge_hash: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DragItem {
     Text(String),

@@ -447,6 +447,73 @@ async fn retry_capture(app: &AppHandle, error: String, previous: &mut Option<Str
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 }
 
+const RICH_SETTLE_DWELL_MS: u64 = 100;
+const RICH_RTF_ONLY_SETTLE_DWELL_MS: u64 = 220;
+const RICH_SETTLE_MAX_WAIT_MS: u64 = 1500;
+
+#[derive(Clone, Debug)]
+struct RichSettleTracker {
+    version: i64,
+    first_seen: std::time::Instant,
+    stable_since: std::time::Instant,
+    last_probe: platform::ClipboardRichSettleProbe,
+}
+
+impl RichSettleTracker {
+    fn ready_to_capture(
+        current: Option<&Self>,
+        probe: &platform::ClipboardRichSettleProbe,
+        now: std::time::Instant,
+    ) -> bool {
+        let Some(state) = current.filter(|state| state.version == probe.version) else {
+            return false;
+        };
+        if now.saturating_duration_since(state.first_seen)
+            >= std::time::Duration::from_millis(RICH_SETTLE_MAX_WAIT_MS)
+        {
+            return true;
+        }
+        if probe.incomplete_declared_data || state.last_probe != *probe {
+            return false;
+        }
+        let required_dwell = if probe.has_rtf && !probe.has_html {
+            std::time::Duration::from_millis(RICH_RTF_ONLY_SETTLE_DWELL_MS)
+        } else {
+            std::time::Duration::from_millis(RICH_SETTLE_DWELL_MS)
+        };
+        now.saturating_duration_since(state.stable_since) >= required_dwell
+    }
+
+    fn observe(
+        current: &mut Option<Self>,
+        probe: platform::ClipboardRichSettleProbe,
+        now: std::time::Instant,
+    ) {
+        match current {
+            Some(state) if state.version == probe.version => {
+                if state.last_probe != probe {
+                    state.last_probe = probe;
+                    state.stable_since = now;
+                }
+            }
+            _ => {
+                *current = Some(Self {
+                    version: probe.version,
+                    first_seen: now,
+                    stable_since: now,
+                    last_probe: probe,
+                });
+            }
+        }
+    }
+}
+
+enum PollReadOutcome {
+    Idle,
+    WaitRich(platform::ClipboardRichSettleProbe),
+    Captured(i64, platform::ClipboardCapture, Option<String>),
+}
+
 pub(crate) fn start(app: &AppHandle) {
     start_with_poll_interval(app, std::time::Duration::from_millis(120));
 }
@@ -536,6 +603,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut failure = None;
+        let mut pending_rich: Option<RichSettleTracker> = None;
         loop {
             tokio::time::sleep(interval).await;
             if !app
@@ -544,6 +612,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                 .load(Ordering::SeqCst)
             {
                 failure = None;
+                pending_rich = None;
                 continue;
             }
             let state = app.state::<AppState>();
@@ -551,6 +620,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
             if state.selection_copy_busy.load(Ordering::SeqCst)
                 || platform::clipboard_version() == state.clipboard_version.load(Ordering::SeqCst)
             {
+                pending_rich = None;
                 continue;
             }
             // Keep exclusions stable from the pre-read check through persistence.
@@ -559,12 +629,37 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                 || state.selection_copy_busy.load(Ordering::SeqCst)
                 || platform::clipboard_version() == state.clipboard_version.load(Ordering::SeqCst)
             {
+                pending_rich = None;
                 continue;
             }
-            let read = on_main(&app, |app| {
+            let settle_snapshot = pending_rich.clone();
+            let now = std::time::Instant::now();
+            let read = on_main(&app, move |app| {
                 let state = app.state::<AppState>();
                 if !state.clipboard_enabled.load(Ordering::SeqCst) {
-                    return Ok(None);
+                    return Ok(PollReadOutcome::Idle);
+                }
+                if state.clipboard_recording_types.lock().unwrap().any() {
+                    let probe = {
+                        let options = state.clipboard_options.lock().unwrap();
+                        platform::probe_clipboard_rich_settle(
+                            |kind| options.ignores_pasteboard_type(kind),
+                            settle_snapshot.as_ref().map(|state| state.last_probe),
+                        )
+                    };
+                    match probe {
+                        Ok(Some(probe))
+                            if !RichSettleTracker::ready_to_capture(
+                                settle_snapshot.as_ref(),
+                                &probe,
+                                now,
+                            ) =>
+                        {
+                            return Ok(PollReadOutcome::WaitRich(probe));
+                        }
+                        Ok(_) => {}
+                        Err(error) => return Err(error.to_owned()),
+                    }
                 }
                 let self_ocr_source_id = if platform::frontmost_is_self() {
                     let regions = state.windows.lock().unwrap();
@@ -593,15 +688,30 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         }
                     },
                 )
-                .map(|pending| {
-                    pending.map(|(baseline, capture)| (baseline, capture, self_ocr_source_id))
+                .map(|pending| match pending {
+                    Some((baseline, capture)) => {
+                        PollReadOutcome::Captured(baseline, capture, self_ocr_source_id)
+                    }
+                    None => PollReadOutcome::Idle,
                 })
                 .map_err(str::to_owned)
             })
             .await;
             let (baseline, capture, self_ocr_source_id) = match read {
-                Ok(Ok(Some(pending))) => pending,
-                Ok(Ok(None)) => continue,
+                Ok(Ok(PollReadOutcome::Captured(baseline, capture, self_ocr_source_id))) => {
+                    pending_rich = None;
+                    (baseline, capture, self_ocr_source_id)
+                }
+                Ok(Ok(PollReadOutcome::WaitRich(probe))) => {
+                    RichSettleTracker::observe(&mut pending_rich, probe, now);
+                    failure = None;
+                    drop(_write);
+                    continue;
+                }
+                Ok(Ok(PollReadOutcome::Idle)) => {
+                    pending_rich = None;
+                    continue;
+                }
                 Ok(Err(error)) | Err(error) => {
                     drop(_write);
                     retry_capture(&app, error, &mut failure).await;
@@ -2489,5 +2599,115 @@ mod tests {
         .unwrap());
         assert!(anchor_has_formatting);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rich_settle_tracker_waits_for_incomplete_and_mutating_writes_with_bounded_cap() {
+        let base = std::time::Instant::now();
+        let mut tracker: Option<RichSettleTracker> = None;
+
+        // 1. Mid-write WebKit state (declared HTML still nil): never ready until complete or cap.
+        let incomplete = platform::ClipboardRichSettleProbe {
+            version: 491,
+            declared_type_count: 6,
+            has_html: false,
+            has_rtf: true,
+            incomplete_declared_data: true,
+            text_len: None,
+            text_edge_hash: 0,
+        };
+        assert!(!RichSettleTracker::ready_to_capture(
+            tracker.as_ref(),
+            &incomplete,
+            base
+        ));
+        RichSettleTracker::observe(&mut tracker, incomplete, base);
+        let t1 = base + std::time::Duration::from_millis(120);
+        assert!(!RichSettleTracker::ready_to_capture(
+            tracker.as_ref(),
+            &incomplete,
+            t1
+        ));
+
+        // 2. HTML arrives with intermediate RTF-synthesized text: state changed -> must wait.
+        let pre_string = platform::ClipboardRichSettleProbe {
+            version: 491,
+            declared_type_count: 6,
+            has_html: true,
+            has_rtf: true,
+            incomplete_declared_data: false,
+            text_len: Some(235_828),
+            text_edge_hash: 0x1111,
+        };
+        let t2 = base + std::time::Duration::from_millis(240);
+        assert!(!RichSettleTracker::ready_to_capture(
+            tracker.as_ref(),
+            &pre_string,
+            t2
+        ));
+        RichSettleTracker::observe(&mut tracker, pre_string, t2);
+
+        // 3. Final plain text overwrites synthesized string on same changeCount -> resets stable timer.
+        let final_probe = platform::ClipboardRichSettleProbe {
+            text_len: Some(227_590),
+            text_edge_hash: 0x2222,
+            ..pre_string
+        };
+        let t3 = t2 + std::time::Duration::from_millis(120);
+        assert!(!RichSettleTracker::ready_to_capture(
+            tracker.as_ref(),
+            &final_probe,
+            t3
+        ));
+        RichSettleTracker::observe(&mut tracker, final_probe, t3);
+        assert!(!RichSettleTracker::ready_to_capture(
+            tracker.as_ref(),
+            &final_probe,
+            t3 + std::time::Duration::from_millis(50)
+        ));
+        assert!(RichSettleTracker::ready_to_capture(
+            tracker.as_ref(),
+            &final_probe,
+            t3 + std::time::Duration::from_millis(RICH_SETTLE_DWELL_MS)
+        ));
+
+        // 4. RTF-only (without HTML) uses the longer dwell to catch apps adding HTML/String without declareTypes.
+        let rtf_only = platform::ClipboardRichSettleProbe {
+            version: 492,
+            declared_type_count: 3,
+            has_html: false,
+            has_rtf: true,
+            incomplete_declared_data: false,
+            text_len: Some(128),
+            text_edge_hash: 0x3333,
+        };
+        RichSettleTracker::observe(&mut tracker, rtf_only, base);
+        assert!(!RichSettleTracker::ready_to_capture(
+            tracker.as_ref(),
+            &rtf_only,
+            base + std::time::Duration::from_millis(RICH_SETTLE_DWELL_MS)
+        ));
+        assert!(RichSettleTracker::ready_to_capture(
+            tracker.as_ref(),
+            &rtf_only,
+            base + std::time::Duration::from_millis(RICH_RTF_ONLY_SETTLE_DWELL_MS)
+        ));
+
+        // 5. Permanently incomplete declared type still flushes at the bounded max wait cap.
+        let stuck = platform::ClipboardRichSettleProbe {
+            version: 493,
+            ..incomplete
+        };
+        RichSettleTracker::observe(&mut tracker, stuck, base);
+        assert!(!RichSettleTracker::ready_to_capture(
+            tracker.as_ref(),
+            &stuck,
+            base + std::time::Duration::from_millis(RICH_SETTLE_MAX_WAIT_MS - 1)
+        ));
+        assert!(RichSettleTracker::ready_to_capture(
+            tracker.as_ref(),
+            &stuck,
+            base + std::time::Duration::from_millis(RICH_SETTLE_MAX_WAIT_MS)
+        ));
     }
 }
