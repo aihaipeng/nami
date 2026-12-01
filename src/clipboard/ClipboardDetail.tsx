@@ -44,6 +44,7 @@ import {
   type LinkPreviewUpdatedPayload,
 } from './linkPreview';
 import { recognizeClipboardText } from './contentRecognition';
+import { resolveEmailProviderLabel } from './emailIcons';
 import { extractImagePalette } from './imagePalette';
 import { prepareSmartImageForEnlarge } from './imageDataExport';
 import { analyzeSmartDetail, formatLocalTimestamp, type SmartImageData } from './smartDetail';
@@ -803,6 +804,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const activeLinkPreviewImage = activeLinkPreview?.imageUrl && !linkPreviewImageFailed ? activeLinkPreview.imageUrl : null;
   const activeLinkPreviewTitle = activeLinkPreview?.title ?? null;
   const activeLinkPreviewFinalUrl = activeLinkPreview?.finalUrl ?? null;
+  const emailDomain = recognizedText?.match.kind === 'email' ? recognizedText.match.domain : null;
   const detailTypeLabel = !current
     ? null
     : current.kind === 'image'
@@ -812,7 +814,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         : effectiveTextSubtype === 'link'
           ? t('clipboardFormatLink')
           : effectiveTextSubtype === 'email'
-            ? t('clipboardFormatEmail')
+            ? (resolveEmailProviderLabel(emailDomain, t.locale) ?? t('clipboardFormatEmail'))
             : effectiveTextSubtype === 'color'
               ? t('clipboardFormatColor')
               : t('text');

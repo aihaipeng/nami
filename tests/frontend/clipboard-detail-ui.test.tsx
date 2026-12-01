@@ -3332,3 +3332,37 @@ it('renders Stage 1 title and cross-domain Target URL immediately, ignores stale
   expect(calls('clipboard_link_preview_get')).toHaveLength(1);
 });
 
+it('displays localized mainstream email provider names in Type metadata and falls back to Email for unknown domains', async () => {
+  const sampleDate = '2026-12-02T15:30:21Z';
+
+  records = [
+    { ...first(), id: 'first', kind: 'text', textSubtype: 'email', text: 'alice@gmail.com', characterCount: 15, date: sampleDate },
+    { ...first(), id: 'second', kind: 'text', textSubtype: 'email', text: 'mailto:vip@foxmail.com', characterCount: 22, date: sampleDate },
+    { ...first(), id: 'third', kind: 'text', textSubtype: 'email', text: 'support@example.com', characterCount: 19, date: sampleDate },
+  ];
+  const rendered = direct();
+  const typeMeta = () => rendered.container.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
+  await waitFor(() => expect(typeMeta()).toBe('Gmail'));
+
+  const rerenderDetail = (clipboardDetailId: string, locale: 'en' | 'zh-CN') => rendered.rerender(
+    <ClipboardDetail
+      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId } }}
+      native
+      t={translator(locale)}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={vi.fn()}
+    />,
+  );
+
+  rerenderDetail('second', 'en');
+  await waitFor(() => expect(typeMeta()).toBe('QQ Mail'));
+
+  rerenderDetail('third', 'en');
+  await waitFor(() => expect(typeMeta()).toBe('Email'));
+
+  rerenderDetail('second', 'zh-CN');
+  await waitFor(() => expect(typeMeta()).toBe('QQ 邮箱'));
+
+  rerenderDetail('third', 'zh-CN');
+  await waitFor(() => expect(typeMeta()).toBe('邮箱'));
+});
