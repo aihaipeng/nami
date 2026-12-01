@@ -3290,3 +3290,75 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
     expect(within(detail).getByRole('button', { name: 'Translate' })).toBeTruthy();
   }
 });
+
+it('renders Stage 1 title and cross-domain Target URL immediately, ignores stale events, and merges Stage 2 cover image', async () => {
+  const sampleDate = '2026-12-02T13:00:00Z';
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'link',
+    text: 'https://t.co/short123',
+    characterCount: 21,
+    date: sampleDate,
+  };
+  const stage2ImageUrl = 'nami-media://localhost/link-preview/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd?v=10';
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_link_preview_get') {
+      return Promise.resolve({
+        title: 'Nami Repository',
+        imageUrl: null,
+        finalUrl: 'https://github.com/aihaipeng/nami',
+        imagePending: true,
+      });
+    }
+    return baseInvoke(name, args);
+  });
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('translation');
+
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  await waitFor(() => expect(calls('clipboard_link_preview_get')).toHaveLength(1));
+
+  // Stage 1: Title and cross-domain Target row appear immediately before Stage 2 image arrives.
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Nami Repository'));
+  const targetRow = detail.querySelector<HTMLElement>('.clipboard-smart-url [data-meta="final-url"]');
+  expect(targetRow).toBeTruthy();
+  expect(targetRow?.querySelector('.clipboard-smart-value')?.textContent).toBe('https://github.com/aihaipeng/nami');
+  expect(detail.querySelector('.clipboard-link-preview-stage')).toBeNull();
+
+  // Target row supports one-click copy.
+  fireEvent.click(within(targetRow!).getByRole('button', { name: 'Copy Target' }));
+  await waitFor(() => expect(calls('clipboard_text_copy')).toHaveLength(1));
+  expect(calls('clipboard_text_copy')[0][1]).toEqual({ text: 'https://github.com/aihaipeng/nami' });
+
+  // Stale Stage 2 update for another record must be strictly ignored.
+  await emit('clipboard_link_preview_updated', {
+    recordId: 'other-record',
+    title: 'Wrong Record',
+    imageUrl: 'nami-media://localhost/link-preview/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee?v=11',
+    finalUrl: null,
+  });
+  expect(detail.querySelector('.clipboard-link-preview-stage')).toBeNull();
+  expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Nami Repository');
+
+  // Matching Stage 2 update renders the cover image without re-invoking IPC.
+  await emit('clipboard_link_preview_updated', {
+    recordId: 'first',
+    title: 'Nami Repository',
+    imageUrl: stage2ImageUrl,
+    finalUrl: 'https://github.com/aihaipeng/nami',
+  });
+  const img = await waitFor(() => {
+    const el = detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image');
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  expect(img.getAttribute('src')).toBe(stage2ImageUrl);
+  expect(calls('clipboard_link_preview_get')).toHaveLength(1);
+});
