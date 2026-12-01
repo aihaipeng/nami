@@ -30,9 +30,8 @@ describe('clipboard recording settings', () => {
     bridge.snapshot.clipboardShortcutEnabled = false;
     prefs.shortcuts.openTranslation = { code: 'F8', modifiers: [] };
     prefs.shortcuts.focusSearch = { code: 'KeyJ', modifiers: ['alt'] };
-    prefs.shortcuts.translate = null;
     prefs.selectionEnabled = false;
-    prefs.disabledShortcuts = ['openTranslation', 'focusSearch', 'translate'];
+    prefs.disabledShortcuts = ['openTranslation', 'focusSearch'];
     records.note = { binding: null, enabled: false };
     records.preview = { binding: null, enabled: false };
     await mount('settings');
@@ -44,25 +43,17 @@ describe('clipboard recording settings', () => {
     expect(screen.getByRole('checkbox', { name: 'Focus Input' })).toHaveProperty('checked', true);
     expect(records.note).toEqual({ binding: null, enabled: false });
     expect(records.preview).toEqual({ binding: null, enabled: false });
-    expect(prefs.shortcuts.translate).toBeNull();
     expect(prefs.selectionEnabled).toBe(false);
     expect(bridge.snapshot.clipboardShortcutEnabled).toBe(false);
-    expect(prefs.disabledShortcuts).toEqual(['openTranslation', 'translate']);
+    expect(prefs.disabledShortcuts).toEqual(['openTranslation']);
 
     fireEvent.click(restore('Record Actions'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Preview shortcut' }).textContent).toBe('Space'));
     expect(screen.getByRole('checkbox', { name: 'Add/Remove Note' })).toHaveProperty('checked', true);
     expect(records.note.binding?.code).toBe('KeyN');
     expect(records.preview).toEqual({ binding: { code: 'Space', modifiers: [] }, enabled: true });
-    expect(prefs.shortcuts.translate).toBeNull();
     expect(prefs.selectionEnabled).toBe(false);
-
-    await waitFor(() => expect(restore('Translation')).toHaveProperty('disabled', false));
-    fireEvent.click(restore('Translation'));
-    await waitFor(() => expect(prefs.shortcuts.translate).toEqual({ code: 'Enter', modifiers: ['meta'] }));
     expect(screen.getByRole('checkbox', { name: 'Open Translation' })).toHaveProperty('checked', false);
-    expect(prefs.selectionEnabled).toBe(false);
-    expect(prefs.disabledShortcuts).toEqual(['openTranslation']);
 
     fireEvent.click(restore('Global'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Open Clipboard History shortcut' }).textContent).toBe('⌃`'));
@@ -88,11 +79,11 @@ describe('clipboard recording settings', () => {
     expect(screen.getByRole('button', { name: 'Manual Cleanup' })).toBeTruthy();
   });
 
-  it('groups global, window, record, and translation shortcuts and keeps them out of the Clipboard settings page', async () => {
+  it('groups global, window, and record shortcuts and keeps them out of the Clipboard settings page', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
     expect(screen.getByRole('heading', { level: 1, name: 'HotKey' })).toBeTruthy();
-    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Global', 'Window', 'Record Actions', 'Translation']);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Global', 'Window', 'Record Actions']);
     const rowTitle = (toggle: Element) => toggle.closest('.settings-shortcut-row')?.querySelector('.settings-field-content')?.textContent;
     const globalGroup = within(screen.getByRole('group', { name: 'Global' }));
     expect(globalGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual([
@@ -108,7 +99,7 @@ describe('clipboard recording settings', () => {
     expect(windowGroup.getAllByRole('checkbox').map((toggle) => toggle.closest('.settings-shortcut-row')?.querySelector('.keycaps')?.textContent)).toEqual([
       '⌘F', '⌘P', '⌘K', '⌘,',
     ]);
-    for (const retired of ['Switch Group', 'Switch Record View', 'Open Translation History', 'Focus Record List', 'Navigate Up', 'Navigate Down', 'Previous Category', 'Next Category', 'Paste (Context Menu)']) {
+    for (const retired of ['Switch Group', 'Switch Record View', 'Open Translation History', 'Focus Record List', 'Navigate Up', 'Navigate Down', 'Previous Category', 'Next Category', 'Paste (Context Menu)', 'Copy Primary Translation', 'Copy Secondary Translation']) {
       expect(screen.queryByRole('checkbox', { name: retired })).toBeNull();
     }
     const recordGroup = within(screen.getByRole('group', { name: 'Record Actions' }));
@@ -124,12 +115,9 @@ describe('clipboard recording settings', () => {
       expect(recordGroup.getByRole('button', { name: `${name} shortcut` })).toBeTruthy();
       expect(recordGroup.getByRole<HTMLInputElement>('checkbox', { name }).checked).toBe(true);
     }
-    const translation = within(screen.getByRole('group', { name: 'Translation' }));
-    expect(translation.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual([
-      'Translate', 'Copy Primary Translation', 'Copy Secondary Translation',
-    ]);
+    expect(screen.queryByRole('group', { name: 'Translation' })).toBeNull();
     await emit('locale_changed', 'zh-CN');
-    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['全局', '窗口', '记录操作', '翻译']);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['全局', '窗口', '记录操作']);
     expect(screen.getByRole('checkbox', { name: '打开翻译' })).toBeTruthy();
     await emit('locale_changed', 'en');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
@@ -155,20 +143,20 @@ describe('clipboard recording settings', () => {
     expect(search.textContent).toBe('⌘F');
   });
 
-  it('switches the recorder between matching labels and releases capture on navigation', async () => {
+  it('switches the recorder between sections and releases capture on navigation', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'HotKey' }));
     const recordTranslate = within(screen.getByRole('group', { name: 'Record Actions' })).getByRole('button', { name: 'Translate shortcut' });
-    const translation = within(screen.getByRole('group', { name: 'Translation' })).getByRole('button', { name: 'Translate shortcut' });
+    const windowPin = within(screen.getByRole('group', { name: 'Window' })).getByRole('button', { name: 'Pin / Unpin Window shortcut' });
     await user.click(recordTranslate);
     expect(recordTranslate.getAttribute('aria-pressed')).toBe('true');
-    await user.click(translation);
+    await user.click(windowPin);
     expect(recordTranslate.getAttribute('aria-pressed')).toBe('false');
-    expect(translation.getAttribute('aria-pressed')).toBe('true');
+    expect(windowPin.getAttribute('aria-pressed')).toBe('true');
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', metaKey: true });
-    await waitFor(() => expect(translation.textContent).toBe('⌘J'));
+    await waitFor(() => expect(windowPin.textContent).toBe('⌘J'));
     expect(calls('clipboard_record_shortcut_set')).toHaveLength(0);
-    expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'translate', binding: { code: 'KeyJ', modifiers: ['meta'] } });
+    expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'pin', binding: { code: 'KeyJ', modifiers: ['meta'] } });
     fireEvent.click(recordTranslate);
     expect(calls('translation_shortcut_capture').at(-1)?.[1]).toEqual({ active: true });
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
@@ -177,23 +165,11 @@ describe('clipboard recording settings', () => {
     expect(calls('clipboard_record_shortcut_set')).toHaveLength(0);
   });
 
-  it('keeps the secondary copy shortcut when the second language is off', async () => {
-    const prefs = bridge.snapshot.translationPreferences;
-    const saved = { code: 'KeyU', modifiers: ['meta'] as const };
-    prefs.shortcuts.copySecondary = { ...saved, modifiers: [...saved.modifiers] };
-    prefs.secondaryLanguage = 'none';
-    await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
-    expect(screen.getByRole('button', { name: 'Copy Secondary Translation shortcut' }).textContent).toBe('⌘U');
-    await emit('translation_preferences_changed', { ...prefs, secondaryLanguage: 'fr' });
-    expect(screen.getByRole('button', { name: 'Copy Secondary Translation shortcut' }).textContent).toBe('⌘U');
-  });
-
   it('describes both operations for note, favorite, and pin in Simplified Chinese', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
     await emit('locale_changed', 'zh-CN');
-    expect(screen.getAllByRole('button', { name: '恢复默认快捷键' })).toHaveLength(4);
+    expect(screen.getAllByRole('button', { name: '恢复默认快捷键' })).toHaveLength(3);
     for (const name of ['备注/取消备注', '收藏/取消收藏', '置顶/取消置顶']) {
       expect(screen.getByRole('checkbox', { name })).toBeTruthy();
       expect(screen.getByRole('button', { name: `${name} 快捷键` })).toBeTruthy();
@@ -367,7 +343,7 @@ describe('clipboard recording settings', () => {
     });
   });
 
-  it('reuses a chord across clipboard-only record actions and Translation, but rejects it for a shared record action', async () => {
+  it('rejects reusing a record chord across Record Actions and preserves valid updates', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
     const group = (name: string) => within(screen.getByRole('group', { name }));
@@ -376,12 +352,6 @@ describe('clipboard recording settings', () => {
       fireEvent.keyDown(window, key);
     };
     const plain = group('Record Actions').getByRole('button', { name: 'Paste as Plain Text shortcut' });
-    const translate = group('Translation').getByRole('button', { name: 'Translate shortcut' });
-    record(translate, { key: 'j', code: 'KeyJ', metaKey: true });
-    await waitFor(() => expect(translate.textContent).toBe('⌘J'));
-    record(translate, { key: 'Enter', code: 'Enter', metaKey: true });
-    await waitFor(() => expect(translate.textContent).toBe('⌘↵'));
-    expect(plain.textContent).toBe('⌘↵');
     record(plain, { key: 'i', code: 'KeyI', metaKey: true });
     await waitFor(() => expect(plain.textContent).toBe('⌘I'));
     record(plain, { key: 'Enter', code: 'Enter', metaKey: true });
@@ -1000,11 +970,12 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ pasteAsPlainText: false });
   });
 
-  it('removes the clipboard Copy shortcut without affecting independent translation copy shortcuts', async () => {
+  it('removes retired Copy and Translation shortcut groups from HotKey settings', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
     expect(screen.queryByRole('button', { name: 'Copy shortcut' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Copy Primary Translation shortcut' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Copy Primary Translation shortcut' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Translation' })).toBeNull();
   });
 
   it('previews and applies custom MB clipboard storage space limits while preserving existing retention fields', async () => {

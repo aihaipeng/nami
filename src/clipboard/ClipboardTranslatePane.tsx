@@ -66,12 +66,12 @@ export function ClipboardDetailTranslate({
   const serviceError = entry?.serviceError ?? null;
   const sessionEngine = entry?.sessionEngine ?? null;
 
-  const currentTab: TranslationTab = secondary === 'none' && activeTab === 'secondary' ? 'primary' : activeTab;
+  const currentTab: TranslationTab = activeTab;
   const { doneKey, run } = useActionDone(`${recordId ?? ''}:${currentTab}`);
   const effectiveEngine: Engine = sessionEngine ?? snapshot.translationEngine;
   const sourceSupported = supportsLanguage(effectiveEngine, 'source', source);
   const primarySupported = supportsLanguage(effectiveEngine, 'target', primary);
-  const secondarySupported = secondary === 'none' || supportsLanguage(effectiveEngine, 'target', secondary);
+  const secondarySupported = supportsLanguage(effectiveEngine, 'target', secondary);
   const activeTabSupported = currentTab === 'source'
     ? sourceSupported
     : currentTab === 'secondary'
@@ -79,7 +79,7 @@ export function ClipboardDetailTranslate({
       : sourceSupported && primarySupported;
   const sourceLabel = `${languageName(source === 'auto' && detectedSource ? detectedSource : source, t)}${supportsLanguage(effectiveEngine, 'source', source) ? '' : ` (${t('languageUnavailable')})`}`;
   const primaryLabel = `${languageName(primary, t)}${supportsLanguage(effectiveEngine, 'target', primary) ? '' : ` (${t('languageUnavailable')})`}`;
-  const secondaryLabel = `${languageName(secondary, t)}${secondary === 'none' || supportsLanguage(effectiveEngine, 'target', secondary) ? '' : ` (${t('languageUnavailable')})`}`;
+  const secondaryLabel = `${languageName(secondary, t)}${supportsLanguage(effectiveEngine, 'target', secondary) ? '' : ` (${t('languageUnavailable')})`}`;
 
   function selectTab(next: TranslationTab) {
     setPopup(null);
@@ -103,7 +103,7 @@ export function ClipboardDetailTranslate({
 
   const resolvedSourceLanguage = source === 'auto' ? detectedSource : source;
   const speechCandidatesKey = [...new Set(
-    [resolvedSourceLanguage, primary, secondary === 'none' ? null : secondary].filter(isSpeakableLanguage),
+    [resolvedSourceLanguage, primary, secondary].filter(isSpeakableLanguage),
   )].join(',');
 
   const consumedVoiceRefreshSeq = useRef(voiceRefreshSeq);
@@ -166,7 +166,7 @@ export function ClipboardDetailTranslate({
   const activePickerValue = currentTab === 'source' ? source : currentTab === 'primary' ? primary : secondary;
   const activePickerValueLabel = currentTab === 'source' ? sourceLabel : currentTab === 'primary' ? primaryLabel : secondaryLabel;
   const activePickerItems = [
-    ...(currentTab === 'source' ? [{ code: 'auto', name: t('autoDetect') }] : currentTab === 'secondary' ? [{ code: 'none', name: t('noneOption') }] : []),
+    ...(currentTab === 'source' ? [{ code: 'auto', name: t('autoDetect') }] : []),
     ...providerLanguages(effectiveEngine, currentTab === 'source' ? 'source' : 'target'),
   ];
   const activePickerDescription = currentTab === 'source' && source === 'auto' && detectedSource
@@ -187,7 +187,7 @@ export function ClipboardDetailTranslate({
   const sourceDisplayLabel = source === 'auto'
     ? (detectedSource ? `${t('autoDetect')} · ${languageName(detectedSource, t)}` : t('autoDetect'))
     : sourceLabel;
-  const activeMetaRoleLabel = t(currentTab === 'source' ? 'translateTabSource' : currentTab === 'secondary' ? 'translateTabSecondary' : 'translateTabPrimary');
+  const activeMetaRoleLabel = t(currentTab === 'source' ? 'translateMetaSource' : 'translateMetaTarget');
   const activeMetaLanguageLabel = currentTab === 'source'
     ? sourceDisplayLabel
     : currentTab === 'secondary'
@@ -276,7 +276,7 @@ export function ClipboardDetailTranslate({
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       <div key={recordId ?? ''} className="clipboard-detail-mode clipboard-translate-tabs" role="group" aria-label={t('translateViewTabs')} data-tauri-drag-region="false">
         <button key="primary" type="button" data-tab="primary" aria-pressed={currentTab === 'primary'} data-tooltip={primaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
-        {secondary !== 'none' && <button key="secondary" type="button" data-tab="secondary" aria-pressed={currentTab === 'secondary'} data-tooltip={secondaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>}
+        <button key="secondary" type="button" data-tab="secondary" aria-pressed={currentTab === 'secondary'} data-tooltip={secondaryTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>
         <button key="source" type="button" data-tab="source" aria-pressed={currentTab === 'source'} data-tooltip={sourceTabTooltip} data-tooltip-side="bottom" onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
       </div>
       <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
@@ -378,8 +378,8 @@ export function ClipboardDetailTranslate({
         </div>}
     </HistoryList>
     <footer className="clipboard-detail-metadata">
-      <div><span>{t('translateMetaCharacters')}</span><span>{characterCount.toLocaleString('en')}</span></div>
       <div><span>{activeMetaRoleLabel}</span><span title={activeMetaLanguageLabel}>{activeMetaLanguageLabel}</span></div>
+      <div><span>{t('translateMetaCharacters')}</span><span>{characterCount.toLocaleString('en')}</span></div>
       <div>
         <span>{t('translateMetaService')}</span>
         <span className="history-row-heading">

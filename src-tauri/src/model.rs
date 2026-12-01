@@ -192,11 +192,14 @@ pub fn compute_window_origin(
 pub const CLIPBOARD_MIN_WIDTH: f64 = 280.0;
 pub const CLIPBOARD_MAX_WIDTH: f64 = 720.0;
 pub const CLIPBOARD_DEFAULT_WIDTH: f64 = 360.0;
+pub const CLIPBOARD_DEFAULT_HEIGHT: f64 = 620.0;
+pub const CLIPBOARD_MIN_HEIGHT: f64 = 440.0;
 pub const CLIPBOARD_DETAIL_MIN_WIDTH: f64 = 360.0;
 pub const CLIPBOARD_DETAIL_DEFAULT_WIDTH: f64 = 480.0;
-pub const STANDALONE_TRANSLATION_DEFAULT_WIDTH: f64 = 920.0;
-pub const STANDALONE_TRANSLATION_SINGLE_MIN_WIDTH: f64 = 480.0;
-pub const STANDALONE_TRANSLATION_DUAL_MIN_WIDTH: f64 = 700.0;
+pub const STANDALONE_TRANSLATION_DEFAULT_WIDTH: f64 = 760.0;
+pub const STANDALONE_TRANSLATION_MIN_WIDTH: f64 = 560.0;
+pub const STANDALONE_TRANSLATION_DEFAULT_HEIGHT: f64 = 480.0;
+pub const STANDALONE_TRANSLATION_MIN_HEIGHT: f64 = 380.0;
 
 pub const CLIPBOARD_DETAIL_MODE_LIMIT: usize = 32;
 
@@ -231,9 +234,12 @@ pub struct WindowState {
     pub clipboard_width: f64,
     pub clipboard_detail_width: f64,
     pub translation_width: f64,
+    #[serde(skip)]
+    pub clipboard_height: f64,
+    #[serde(skip)]
+    pub translation_height: f64,
     pub clipboard_extent: f64,
     pub right_extent: f64,
-    pub secondary_enabled: bool,
     #[serde(skip)]
     pub motion_revision: u64,
     #[serde(skip)]
@@ -268,9 +274,10 @@ impl Default for WindowState {
             clipboard_width: CLIPBOARD_DEFAULT_WIDTH,
             clipboard_detail_width: CLIPBOARD_DETAIL_DEFAULT_WIDTH,
             translation_width: STANDALONE_TRANSLATION_DEFAULT_WIDTH,
+            clipboard_height: CLIPBOARD_DEFAULT_HEIGHT,
+            translation_height: STANDALONE_TRANSLATION_DEFAULT_HEIGHT,
             clipboard_extent: 0.0,
             right_extent: 0.0,
-            secondary_enabled: true,
             motion_revision: 0,
             motion_anchor: None,
             motion_velocity: PanelFrame::default(),
@@ -301,10 +308,33 @@ impl WindowState {
     }
 
     pub fn standalone_translation_min_width(&self) -> f64 {
-        if self.secondary_enabled {
-            STANDALONE_TRANSLATION_DUAL_MIN_WIDTH
+        STANDALONE_TRANSLATION_MIN_WIDTH
+    }
+
+    pub fn active_target_height(&self) -> f64 {
+        if self.standalone_translation_visible {
+            self.translation_height
         } else {
-            STANDALONE_TRANSLATION_SINGLE_MIN_WIDTH
+            self.clipboard_height
+        }
+    }
+
+    pub fn active_min_height(&self) -> f64 {
+        if self.standalone_translation_visible {
+            STANDALONE_TRANSLATION_MIN_HEIGHT
+        } else {
+            CLIPBOARD_MIN_HEIGHT
+        }
+    }
+
+    pub fn resize_visible_height(&mut self, visible_height: f64) {
+        if !visible_height.is_finite() || visible_height <= 0.0 {
+            return;
+        }
+        if self.standalone_translation_visible {
+            self.translation_height = visible_height.max(STANDALONE_TRANSLATION_MIN_HEIGHT);
+        } else if self.clipboard_visible {
+            self.clipboard_height = visible_height.max(CLIPBOARD_MIN_HEIGHT);
         }
     }
 
@@ -773,11 +803,37 @@ mod tests {
         state.translation_width = 1600.0;
         state.clamp_right_panes_to_available(1100.0);
         assert_eq!(state.translation_width, 1100.0);
-        state.secondary_enabled = true;
         state.clamp_right_panes_to_available(400.0);
         assert_eq!(
             state.translation_width,
             state.standalone_translation_min_width()
+        );
+    }
+
+    #[test]
+    fn standalone_translation_and_clipboard_keep_independent_heights() {
+        let mut state = WindowState::default();
+        state.summon_standalone_translation();
+        assert_eq!(
+            state.active_target_height(),
+            STANDALONE_TRANSLATION_DEFAULT_HEIGHT
+        );
+        assert_eq!(state.active_min_height(), STANDALONE_TRANSLATION_MIN_HEIGHT);
+        state.resize_visible_height(520.0);
+        assert_eq!(state.translation_height, 520.0);
+        state.resize_visible_height(200.0);
+        assert_eq!(state.translation_height, STANDALONE_TRANSLATION_MIN_HEIGHT);
+
+        state.show_clipboard();
+        assert_eq!(state.active_target_height(), CLIPBOARD_DEFAULT_HEIGHT);
+        assert_eq!(state.active_min_height(), CLIPBOARD_MIN_HEIGHT);
+        state.resize_visible_height(700.0);
+        assert_eq!(state.clipboard_height, 700.0);
+
+        state.summon_standalone_translation();
+        assert_eq!(
+            state.active_target_height(),
+            STANDALONE_TRANSLATION_MIN_HEIGHT
         );
     }
 

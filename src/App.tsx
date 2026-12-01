@@ -177,14 +177,22 @@ export default function App() {
         const width = Math.min(720, Math.max(280, Number(args?.width)));
         return { ...value, window: { ...value.window, clipboardWidth: width, clipboardExtent: value.window.clipboardVisible ? width : 0 } };
       });
-      if (name === 'translation_columns_set') setSnapshot((value) => ({ ...value, window: { ...value.window, secondaryEnabled: Boolean(args?.secondaryEnabled) } }));
       if (name === 'window_pin') setSnapshot((value) => ({ ...value, window: { ...value.window, [args?.region === 'clipboard' ? 'clipboardPinned' : 'translationPinned']: Boolean(args?.pinned) } }));
       if (name === 'records_open_focus_set') setSnapshot((value) => ({ ...value, clipboardControls: { ...value.clipboardControls, recordsOpenFocus: args?.focus as 'search' | 'list' } }));
       if (name === 'locale_set') setSnapshot((value) => ({ ...value, locale: args?.locale as Locale }));
       if (name === 'appearance_set') setSnapshot((value) => ({ ...value, appearance: args?.mode as AppearanceMode }));
       if (name === 'window_position_mode_set') setSnapshot((value) => ({ ...value, windowPositionMode: args?.mode as WindowPositionMode }));
       if (name === 'translation_preferences_set') setSnapshot((value) => {
-        const next = { ...value.translationPreferences, ...args, engine: (args?.engine as TranslationPreferences['engine']) ?? value.translationPreferences.engine };
+        const current = value.translationPreferences;
+        const primaryArg = args?.primaryLanguage as string | undefined;
+        const secondaryArg = args?.secondaryLanguage as string | undefined;
+        const swapped: Partial<TranslationPreferences> = {};
+        if (primaryArg && !secondaryArg && primaryArg === current.secondaryLanguage) {
+          swapped.secondaryLanguage = current.primaryLanguage;
+        } else if (secondaryArg && !primaryArg && secondaryArg === current.primaryLanguage) {
+          swapped.primaryLanguage = current.secondaryLanguage;
+        }
+        const next = { ...current, ...args, ...swapped, engine: (args?.engine as TranslationPreferences['engine']) ?? current.engine };
         return { ...value, translationEngine: next.engine, translationPreferences: next };
       });
       if (name === 'window_show') {

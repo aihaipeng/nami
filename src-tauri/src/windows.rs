@@ -1,7 +1,8 @@
 use crate::{
     model::{
-        PanelFrame, WindowState, CLIPBOARD_MAX_WIDTH, CLIPBOARD_MIN_WIDTH,
-        STANDALONE_TRANSLATION_DEFAULT_WIDTH,
+        PanelFrame, WindowState, CLIPBOARD_DEFAULT_HEIGHT, CLIPBOARD_MAX_WIDTH,
+        CLIPBOARD_MIN_WIDTH, STANDALONE_TRANSLATION_DEFAULT_WIDTH,
+        STANDALONE_TRANSLATION_MIN_HEIGHT, STANDALONE_TRANSLATION_MIN_WIDTH,
     },
     platform, AppState,
 };
@@ -21,9 +22,6 @@ const TRANSLATION_WIDTH: f64 = STANDALONE_TRANSLATION_DEFAULT_WIDTH;
 const STAGE_TRANSLATION_TAG: isize = 2;
 const STAGE_CLIPBOARD_TAG: isize = 3;
 
-#[path = "windows/native_controls.rs"]
-mod native_controls;
-pub use native_controls::update as update_translation_chrome;
 #[path = "windows/native_resize.rs"]
 mod native_resize;
 
@@ -62,10 +60,6 @@ unsafe fn palette_ink_color(dark: bool, alpha: f64) -> *mut AnyObject {
         (0.0_f64, 0.0_f64, 0.0_f64)
     };
     objc2::msg_send![objc2::class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: alpha]
-}
-
-unsafe fn palette_muted_color(dark: bool, alpha: f64) -> *mut AnyObject {
-    palette_ink_color(dark, alpha * if dark { 0.78 } else { 0.75 })
 }
 
 objc2::define_class!(
@@ -538,12 +532,6 @@ impl TranslationStage {
                     let _: () = objc2::msg_send![divider, setHidden: hidden];
                 }
             }
-            native_controls::layout(
-                self,
-                frames,
-                bounds.size.height,
-                state.standalone_translation.get() && detail_shown,
-            );
             if !state.animating.get() {
                 let window: *mut AnyObject = objc2::msg_send![self, window];
                 if !window.is_null() {
@@ -575,13 +563,6 @@ impl TranslationStage {
         unsafe {
             let _: () = objc2::msg_send![self, setNeedsLayout: true];
         }
-    }
-
-    fn invalidate_layout(&self) {
-        let state = self.ivars();
-        state
-            .geometry_version
-            .set(state.geometry_version.get().wrapping_add(1));
     }
 
     fn finish_layout(&self) {
@@ -737,7 +718,6 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
         let _: () = objc2::msg_send![&*divider, setAccessibilityLabel: &*label];
         let _: () = objc2::msg_send![&*stage, addSubview: &*divider];
     }
-    native_controls::install(window.app_handle(), &stage)?;
     native_resize::install(window.app_handle(), &stage)?;
     let state = window
         .app_handle()
@@ -854,7 +834,6 @@ pub fn sync_settings_title(app: &AppHandle) {
                     let _: () = objc2::msg_send![divider, setAccessibilityLabel: &*label];
                 }
             }
-            native_controls::sync_accessibility_label(app, &stage);
         }
     }
 }
@@ -867,8 +846,8 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         return Ok(window);
     }
     let (width, height) = match label {
-        "translation" => (TRANSLATION_WIDTH, 620.0),
-        "clipboard" => (420.0, 620.0),
+        "translation" => (TRANSLATION_WIDTH, CLIPBOARD_DEFAULT_HEIGHT),
+        "clipboard" => (420.0, CLIPBOARD_DEFAULT_HEIGHT),
         "settings" => (840.0, 640.0),
         _ => return Err("invalid_argument".into()),
     };
@@ -885,9 +864,15 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             } else if label == "clipboard" {
                 340.0
             } else {
-                700.0
+                STANDALONE_TRANSLATION_MIN_WIDTH
             },
-            if label == "clipboard" { 320.0 } else { 440.0 },
+            if label == "clipboard" {
+                320.0
+            } else if label == "settings" {
+                440.0
+            } else {
+                STANDALONE_TRANSLATION_MIN_HEIGHT
+            },
         )
         .decorations(label == "settings")
         .transparent(true)
@@ -1111,8 +1096,9 @@ fn update_size_limits(app: &AppHandle, window: &Window) -> Result<(), String> {
     } else {
         CLIPBOARD_MIN_WIDTH
     };
+    let min_height = state.active_min_height();
     window
-        .set_min_size(Some(LogicalSize::new(minimum, 440.0)))
+        .set_min_size(Some(LogicalSize::new(minimum, min_height)))
         .map_err(|_| "window_geometry")?;
     window
         .set_max_size(if right_visible {
@@ -1183,6 +1169,7 @@ fn end_translation_resize(app: &AppHandle, window: &Window) -> Result<(), String
             return Ok(());
         }
         state.resize_visible_width(size.width);
+        state.resize_visible_height(size.height);
         let save = state.clipboard_visible && !state.right_visible();
         let clipboard_width = save.then_some(state.clipboard_width);
         state.native_resizing = false;
@@ -1214,6 +1201,7 @@ fn track_translation_resize(app: &AppHandle, window: &Window) -> Result<(), Stri
             return Ok(());
         }
         state.resize_visible_width(size.width);
+        state.resize_visible_height(size.height);
         if state.clipboard_visible && !state.right_visible() {
             platform::save_history_width(state.clipboard_width);
         }
@@ -1558,7 +1546,7 @@ fn layout_translation_with_visibility(
     } else {
         None
     };
-    let (start, velocity, mut target, revision) = {
+    let (start, velocity, mut target, target_height, min_height, revision) = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
         state.motion_revision += 1;
@@ -1601,10 +1589,17 @@ fn layout_translation_with_visibility(
             clipboard: target_clipboard,
             right: state.right_target_width(),
         };
-        (start, state.motion_velocity, target, state.motion_revision)
+        (
+            start,
+            state.motion_velocity,
+            target,
+            state.active_target_height(),
+            state.active_min_height(),
+            state.motion_revision,
+        )
     };
     let mut top = position.y;
-    let mut height = size.height;
+    let mut height = target_height;
     let mut ns_y_override: Option<f64> = None;
     if let Some((mode, anchor)) = placement_anchor {
         height = height.min(anchor.visible_frame.height);
@@ -1636,7 +1631,7 @@ fn layout_translation_with_visibility(
         current_ns.origin.y + current_ns.size.height - height + position.y - top
     };
     window
-        .set_min_size(Some(LogicalSize::new(1.0, 440.0)))
+        .set_min_size(Some(LogicalSize::new(1.0, min_height.min(height))))
         .map_err(|_| "window_geometry")?;
     window
         .set_max_size::<LogicalSize<f64>>(None)
@@ -1645,6 +1640,7 @@ fn layout_translation_with_visibility(
     if !animated
         || !visible
         || platform::reduce_motion()
+        || (size.height - height).abs() >= 0.5
         || ((start.clipboard - target.clipboard).abs() < 0.5
             && (start.right - target.right).abs() < 0.5
             && (start.left - target.left).abs() < 0.5)
@@ -2054,7 +2050,9 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
 
 pub fn hide_after_clipboard_use(app: &AppHandle) -> Result<(), String> {
     platform::speech_stop();
-    app.state::<AppState>().windows.lock().unwrap().dismiss();
+    let state = app.state::<AppState>();
+    state.standalone_translation.bump_revision();
+    state.windows.lock().unwrap().dismiss();
     apply_translation(app)
 }
 

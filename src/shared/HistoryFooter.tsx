@@ -2,7 +2,7 @@ import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, us
 import type { ViewProps } from '../App';
 import { clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
 import { translationShortcutEnabled } from './contracts';
-import { editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, translationWindowActions, type ShortcutAction } from './shortcuts';
+import { editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, type ShortcutAction } from './shortcuts';
 import type { ClipboardKind } from '../clipboard/useClipboard';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { ActionTooltipHost } from './ActionTooltip';
@@ -328,7 +328,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const contextualShortcuts = clipboard
     ? snapshot.clipboardShortcutEnabled && snapshot.clipboardBinding && capabilities.selection && native && !snapshot.storageError
       ? [{ label: 'clipboardOpenHistory' as const, binding: snapshot.clipboardBinding }] : []
-    : [...(capabilities.selection ? globalTranslationActions : []), ...translationWindowActions].flatMap((action) => {
+    : (capabilities.selection ? globalTranslationActions : []).flatMap((action) => {
       const binding = preferences.shortcuts[action];
       return binding && translationShortcutEnabled(preferences, action)
         ? [{ label: shortcutTitles[action], binding }] : [];
