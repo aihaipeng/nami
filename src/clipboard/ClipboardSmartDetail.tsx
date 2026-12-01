@@ -259,19 +259,22 @@ export function ClipboardFilesCard({ entries, compact = false, canCopy, onCopy, 
   </div>;
 }
 
-export function ClipboardUrlCard({ url, title = null, canCopy, onCopy, t }: {
+export function ClipboardUrlCard({ url, title = null, finalUrl = null, canCopy, onCopy, t }: {
   url: SmartUrl | null;
   title?: string | null;
+  finalUrl?: string | null;
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
   t: Translate;
 }) {
   const { copied, copyValue } = useCopiedKey();
-  const cleanTitle = title?.trim() ? title.trim() : null;
+  const cleanTitle = title?.trim() || null;
   const cleanUrl = url?.cleanUrl ?? null;
+  const cleanFinalUrl = finalUrl?.trim() || null;
+  const displayFinalUrl = cleanFinalUrl && cleanFinalUrl !== cleanUrl ? cleanFinalUrl : null;
   const decodedUrl = url?.decodedUrl ?? null;
   const params = url?.params ?? [];
-  const hasTopRows = cleanTitle !== null || cleanUrl !== null || decodedUrl !== null;
+  const hasTopRows = cleanTitle !== null || displayFinalUrl !== null || cleanUrl !== null || decodedUrl !== null;
   if (!hasTopRows && params.length === 0) return null;
   return <div className="clipboard-smart-card clipboard-smart-url" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
@@ -281,6 +284,12 @@ export function ClipboardUrlCard({ url, title = null, canCopy, onCopy, t }: {
           <span className="clipboard-smart-value clipboard-smart-value-plain" title={cleanTitle}>{cleanTitle}</span>
           <SmartCopyButton active={copied === 'title'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardDetailTitle')}`}
             onClick={() => { void copyValue('title', cleanTitle, onCopy); }} />
+        </div>}
+        {displayFinalUrl !== null && <div className="clipboard-smart-row" data-meta="final-url">
+          <span className="clipboard-smart-key" title={t('clipboardUrlTarget')}>{t('clipboardUrlTarget')}</span>
+          <code className="clipboard-smart-value" title={displayFinalUrl}>{displayFinalUrl}</code>
+          <SmartCopyButton active={copied === 'final-url'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlTarget')}`}
+            onClick={() => { void copyValue('final-url', displayFinalUrl, onCopy); }} />
         </div>}
         {cleanUrl !== null && <div className="clipboard-smart-row">
           <span className="clipboard-smart-key" title={t('clipboardUrlClean')}>{t('clipboardUrlClean')}</span>

@@ -4,7 +4,7 @@ import { initialSnapshot, type AppSnapshot, type TranslationOutput, type Transla
 import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, sameClipboardBinding, sharedRecordActions, type ClipboardRecordAction } from '../../src/shared/clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
 import { resetWindowMoveGuard } from '../../src/shared/windowMoveGuard';
-import { clearDetailLinkPreviewCache, resetFaviconSessionCache, type FaviconProvider } from '../../src/clipboard/linkPreview';
+import { clearDetailLinkPreviewCache, resetFaviconSessionCache } from '../../src/clipboard/linkPreview';
 import { resetRuntimeProviderLanguages } from '../../src/shared/languages';
 
 const bridge = vi.hoisted(() => ({
@@ -357,14 +357,13 @@ beforeEach(() => {
       return;
     }
     if (name === 'clipboard_link_preview_set') {
-      const { enabled, faviconProvider } = args as { enabled?: boolean; faviconProvider?: FaviconProvider };
-      if (enabled !== undefined) bridge.snapshot.clipboardControls.linkPreviewEnabled = enabled;
-      if (faviconProvider !== undefined) bridge.snapshot.clipboardControls.faviconProvider = faviconProvider;
+      const { enabled } = args as { enabled: boolean };
+      bridge.snapshot.clipboardControls.linkPreviewEnabled = enabled;
       deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
       return;
     }
     if (name === 'clipboard_link_favicons_prefetch') return { ready: [], missing: [] };
-    if (name === 'clipboard_link_preview_get') return { title: null, imageUrl: null };
+    if (name === 'clipboard_link_preview_get') return { title: null, imageUrl: null, finalUrl: null, imagePending: false };
     if (name === 'clipboard_link_preview_cancel') return;
     if (name === 'clipboard_shortcut_set') {
       const { binding, enabled, restore } = args as { binding: KeyBinding | null; enabled?: boolean; restore?: boolean };

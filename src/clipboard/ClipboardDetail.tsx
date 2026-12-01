@@ -38,8 +38,10 @@ import {
   clearDetailLinkPreviewCache,
   getCachedDetailLinkPreview,
   LINK_PREVIEW_DWELL_MS,
+  normalizeLinkPreviewData,
   putCachedDetailLinkPreview,
   type LinkPreviewData,
+  type LinkPreviewUpdatedPayload,
 } from './linkPreview';
 import { recognizeClipboardText } from './contentRecognition';
 import { extractImagePalette } from './imagePalette';
@@ -707,50 +709,90 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const linkPreviewKey = active && native && linkPreviewEnabled && isHttpLinkRecord && current && !translateActive
     ? `${current.id}:${current.text}`
     : null;
+  const activeLinkPreviewTargetRef = useRef<{
+    key: string;
+    recordId: string;
+    inFlight: boolean;
+    completedByEvent: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!active || !native) return;
+    let disposed = false;
+    const subscription = listen<LinkPreviewUpdatedPayload>('clipboard_link_preview_updated', ({ payload }) => {
+      if (disposed || !payload) return;
+      const target = activeLinkPreviewTargetRef.current;
+      if (!target || payload.recordId !== target.recordId) return;
+      target.inFlight = false;
+      target.completedByEvent = true;
+      const normalized = normalizeLinkPreviewData(payload, false);
+      putCachedDetailLinkPreview(target.key, normalized);
+      setLinkPreview({ key: target.key, data: normalized });
+      setLinkPreviewLoading(false);
+    });
+    return () => {
+      disposed = true;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [active, native]);
   useEffect(() => {
     setLinkPreviewImageFailed(false);
     if (!linkPreviewKey || !current) {
+      activeLinkPreviewTargetRef.current = null;
       setLinkPreview(null);
       setLinkPreviewLoading(false);
       return;
     }
     const cached = getCachedDetailLinkPreview(linkPreviewKey);
     if (cached) {
+      activeLinkPreviewTargetRef.current = null;
       setLinkPreview({ key: linkPreviewKey, data: cached });
       setLinkPreviewLoading(false);
       return;
     }
+    const target = {
+      key: linkPreviewKey,
+      recordId: current.id,
+      inFlight: false,
+      completedByEvent: false,
+    };
+    activeLinkPreviewTargetRef.current = target;
     setLinkPreview(null);
     setLinkPreviewLoading(false);
     let disposed = false;
-    let started = false;
     const recordId = current.id;
     const keyAtStart = linkPreviewKey;
     const timer = window.setTimeout(() => {
       if (disposed) return;
-      started = true;
+      target.inFlight = true;
       setLinkPreviewLoading(true);
       void invoke<LinkPreviewData>('clipboard_link_preview_get', { recordId })
         .then((result) => {
-          if (disposed) return;
-          const normalized: LinkPreviewData = {
-            title: typeof result?.title === 'string' && result.title.trim() ? result.title.trim() : null,
-            imageUrl: typeof result?.imageUrl === 'string' && result.imageUrl ? result.imageUrl : null,
-          };
-          putCachedDetailLinkPreview(keyAtStart, normalized);
+          if (disposed || target.completedByEvent) return;
+          const imagePending = Boolean(result?.imagePending);
+          const normalized = normalizeLinkPreviewData(result, imagePending);
           setLinkPreview({ key: keyAtStart, data: normalized });
+          if (!imagePending) {
+            target.inFlight = false;
+            putCachedDetailLinkPreview(keyAtStart, normalized);
+            setLinkPreviewLoading(false);
+          }
         })
         .catch(() => {
-          if (!disposed) setLinkPreview(null);
-        })
-        .finally(() => {
-          if (!disposed) setLinkPreviewLoading(false);
+          if (!disposed && !target.completedByEvent) {
+            target.inFlight = false;
+            setLinkPreview(null);
+            setLinkPreviewLoading(false);
+          }
         });
     }, LINK_PREVIEW_DWELL_MS);
     return () => {
       disposed = true;
       window.clearTimeout(timer);
-      if (started) {
+      if (activeLinkPreviewTargetRef.current === target) {
+        activeLinkPreviewTargetRef.current = null;
+      }
+      if (target.inFlight) {
+        target.inFlight = false;
         void invoke('clipboard_link_preview_cancel').catch(() => {});
       }
     };
@@ -758,6 +800,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const activeLinkPreview = linkPreviewKey && linkPreview?.key === linkPreviewKey ? linkPreview.data : null;
   const activeLinkPreviewImage = activeLinkPreview?.imageUrl && !linkPreviewImageFailed ? activeLinkPreview.imageUrl : null;
   const activeLinkPreviewTitle = activeLinkPreview?.title ?? null;
+  const activeLinkPreviewFinalUrl = activeLinkPreview?.finalUrl ?? null;
   const detailTypeLabel = !current
     ? null
     : current.kind === 'image'
@@ -917,7 +960,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                   {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
                   {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
                   {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
-                  {(smart?.kind === 'url' || Boolean(activeLinkPreviewTitle)) && <ClipboardUrlCard url={smart?.kind === 'url' ? smart : null} title={activeLinkPreviewTitle} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+                  {(smart?.kind === 'url' || Boolean(activeLinkPreviewTitle) || Boolean(activeLinkPreviewFinalUrl)) && <ClipboardUrlCard url={smart?.kind === 'url' ? smart : null} title={activeLinkPreviewTitle} finalUrl={activeLinkPreviewFinalUrl} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
                   {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
                   {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
                   {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}

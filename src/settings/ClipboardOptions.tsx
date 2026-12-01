@@ -10,7 +10,6 @@ import {
   MAX_IMAGE_CAPTURE_MB,
   MAX_TEXT_CAPTURE_MB,
 } from '../shared/clipboardShortcuts';
-import type { FaviconProvider } from '../clipboard/linkPreview';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SETTINGS_AUTO_SAVE_DELAY_MS, registerSettingsFlush } from './autoSave';
 import { SettingHintTip } from './SettingHintTip';
@@ -26,7 +25,6 @@ type Options = {
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
   linkPreviewEnabled?: boolean;
-  faviconProvider?: FaviconProvider;
   maxTextSizeMb?: number;
   maxImageSizeMb?: number;
 };
@@ -772,8 +770,8 @@ export function ClipboardCaptureSizeLimits({ t, state, available, locale }: {
 export function ClipboardReuseSettings({ t, state, available, platformAvailable, storageUnavailable = false, locale }: {
   t: Translate; state: OptionsState; available?: boolean; platformAvailable: boolean; storageUnavailable?: boolean; locale: string;
 }) {
-  const [openDropdown, setOpenDropdown] = useState<'pasteFormat' | 'faviconProvider' | null>(null);
-  const [savingField, setSavingField] = useState<'pasteFormat' | 'autoPreview' | 'linkPreview' | 'faviconProvider' | null>(null);
+  const [pasteFormatOpen, setPasteFormatOpen] = useState(false);
+  const [savingField, setSavingField] = useState<'pasteFormat' | 'autoPreview' | 'linkPreview' | null>(null);
   const [behaviorError, setBehaviorError] = useState(false);
   const [delayDraft, setDelayDraft] = useState<string | null>(null);
   const behaviorPending = useRef(false);
@@ -787,7 +785,6 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
   const canConfigurePreview = available ?? platformAvailable;
   const hoverPreviewEnabled = Boolean(options?.hoverPreviewEnabled);
   const linkPreviewEnabled = options?.linkPreviewEnabled !== false;
-  const faviconProvider: FaviconProvider = options?.faviconProvider ?? 'direct';
   const savedDelay = options?.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
   const savedDelayRef = useRef(savedDelay);
   savedDelayRef.current = savedDelay;
@@ -804,7 +801,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
   }
 
   useEffect(() => () => clearDelayAutoSave(), []);
-  useEffect(() => { setOpenDropdown(null); }, [locale]);
+  useEffect(() => { setPasteFormatOpen(false); }, [locale]);
 
   const delayFlushRef = useRef<() => 'ok' | Promise<'ok'>>(() => {
     if (delayDraft !== null && delayValid && parsedDelay !== savedDelayRef.current) {
@@ -902,34 +899,20 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
     finally { behaviorPending.current = false; setSavingField(null); }
   }
 
-  async function changeLinkPreview(
-    field: 'linkPreview' | 'faviconProvider',
-    next: { enabled: boolean } | { faviconProvider: FaviconProvider },
-  ) {
+  async function changeLinkPreview(enabled: boolean) {
     if (!options || behaviorPending.current) return;
-    if ('enabled' in next && next.enabled === (options.linkPreviewEnabled !== false)) return;
-    if ('faviconProvider' in next && next.faviconProvider === (options.faviconProvider ?? 'direct')) return;
+    if (enabled === (options.linkPreviewEnabled !== false)) return;
     behaviorPending.current = true;
-    setSavingField(field);
+    setSavingField('linkPreview');
     setBehaviorError(false);
     try {
-      await invoke('clipboard_link_preview_set', next);
-      state.setOptions((previous) => previous && {
-        ...previous,
-        ...('enabled' in next ? { linkPreviewEnabled: next.enabled } : { faviconProvider: next.faviconProvider }),
-      });
-      if ('enabled' in next && !next.enabled) setOpenDropdown(null);
+      await invoke('clipboard_link_preview_set', { enabled });
+      state.setOptions((previous) => previous && { ...previous, linkPreviewEnabled: enabled });
     } catch { setBehaviorError(true); }
     finally { behaviorPending.current = false; setSavingField(null); }
   }
 
   const pasteFormats = [{ code: 'original', name: t('clipboardPasteOriginal') }, { code: 'plain', name: t('clipboardPastePlain') }];
-  const faviconProviders: Array<{ code: FaviconProvider; name: string }> = [
-    { code: 'direct', name: t('clipboardFaviconDirect') },
-    { code: 'duckduckgo', name: t('clipboardFaviconDuckduckgo') },
-    { code: 'google', name: t('clipboardFaviconGoogle') },
-    { code: 'none', name: t('clipboardFaviconNone') },
-  ];
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
   const unavailable = <span className="settings-badge">{platformAvailable ? '—' : unavailableLabel}</span>;
 
@@ -939,7 +922,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
         <Setting label={t('clipboardPasteFormat')} hint={t('clipboardPasteFormatHelp')} t={t}>
           {platformAvailable && options ? <div className="clipboard-picker" data-pending={savingField === 'pasteFormat' || undefined}>
             <SearchableDropdown value={options.pasteAsPlainText ? 'plain' : 'original'} label={t('clipboardPasteFormat')} items={pasteFormats} t={t} settings searchable={false} description={t('clipboardPasteFormatHelp')} side="top" menuWidth={218}
-              open={openDropdown === 'pasteFormat'} onOpenChange={(next) => { if (!next || !behaviorPending.current) setOpenDropdown(next ? 'pasteFormat' : null); }}
+              open={pasteFormatOpen} onOpenChange={(next) => { if (!next || !behaviorPending.current) setPasteFormatOpen(next); }}
               onChange={(value) => void changeBehavior('pasteFormat', { pasteAsPlainText: value === 'plain' })} />
           </div> : unavailable}
         </Setting>
@@ -951,21 +934,8 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
           {canConfigurePreview && options
             ? <input id={`${id}-link-preview`} type="checkbox" className="settings-checkbox clipboard-behavior-checkbox" aria-labelledby={`${id}-link-preview-label`}
               aria-description={t('clipboardLinkPreviewsHelp')} checked={linkPreviewEnabled} aria-disabled={savingField === 'linkPreview' || undefined}
-              onChange={(event) => { if (!behaviorPending.current) void changeLinkPreview('linkPreview', { enabled: event.target.checked }); }} />
+              onChange={(event) => { if (!behaviorPending.current) void changeLinkPreview(event.target.checked); }} />
             : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
-        </div>
-        <div className="settings-field clipboard-option-row" data-disabled={canConfigurePreview && options && !linkPreviewEnabled || undefined}>
-          <div className="settings-shortcut-name">
-            <span className="settings-field-content">{t('clipboardFaviconProvider')}</span>
-            <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('clipboardFaviconProvider'))} text={t('clipboardFaviconProviderHelp')} />
-          </div>
-          {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'faviconProvider' || undefined}>
-            <SearchableDropdown value={faviconProvider} label={t('clipboardFaviconProvider')} items={faviconProviders} t={t} settings searchable={false} description={t('clipboardFaviconProviderHelp')} side="top" menuWidth={218}
-              disabled={!linkPreviewEnabled}
-              open={linkPreviewEnabled && openDropdown === 'faviconProvider'}
-              onOpenChange={(next) => { if (!next || (!behaviorPending.current && linkPreviewEnabled)) setOpenDropdown(next ? 'faviconProvider' : null); }}
-              onChange={(value) => void changeLinkPreview('faviconProvider', { faviconProvider: value as FaviconProvider })} />
-          </div> : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
         </div>
         <div className="settings-field">
           <span id={`${id}-auto-preview-label`} className="settings-field-content">{t('clipboardAutoPreview')}</span>
