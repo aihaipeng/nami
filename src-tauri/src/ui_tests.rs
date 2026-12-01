@@ -9259,6 +9259,49 @@ return {ready:true,labels,emailFilterIcon,width:rect.width,side:popover.dataset.
             select_filter(option_id)?;
             samples.push(wait_records(app,&format!(r#"const p=document.querySelector('.clipboard-panel'),rows=[...p.querySelectorAll('.history-row:not([hidden])')];return {{ready:rows.length===1&&rows[0].dataset.recordId==='{id}'&&p.querySelector('.history-record-count').textContent==='1 record'&&p.querySelector('.history-filter-trigger')?.dataset.filter==={option_id:?},id:rows[0]?.dataset.recordId,total:p.querySelector('.history-record-count').textContent,filter:p.querySelector('.history-filter-trigger')?.dataset.filter,query:p.querySelector('.history-search input').value}};"#))?);
         }
+        // Hide and reopen while filtered + searching: retain selected type/favorites and clear query.
+        let hide_and_reopen = |label: &str| -> Result<(), String> {
+            let before = app
+                .state::<AppState>()
+                .windows
+                .lock()
+                .unwrap()
+                .records_session;
+            on_main(app, hide_after_clipboard_use)?;
+            if app
+                .state::<AppState>()
+                .windows
+                .lock()
+                .unwrap()
+                .records_session
+                == before
+            {
+                return Err(format!(
+                    "hiding clipboard during {label} check did not advance records_session"
+                ));
+            }
+            on_main(app, |app| resume_navigation(app, "clipboard"))
+        };
+        select_filter("image")?;
+        wait_records(
+            app,
+            r#"const p=document.querySelector('.clipboard-panel'),rows=[...p.querySelectorAll('.history-row:not([hidden])')];return {ready:rows.length===1&&rows[0].dataset.recordId==='kind-image-text'&&p.querySelector('.history-filter-trigger')?.dataset.filter==='image'&&p.querySelector('.history-search input')?.value==='Needle',phase:'before-hide-image-search',rows:rows.map(r=>r.dataset.recordId),filter:p.querySelector('.history-filter-trigger')?.dataset.filter,query:p.querySelector('.history-search input')?.value};"#,
+        )?;
+        hide_and_reopen("image filter")?;
+        samples.push(wait_records(
+            app,
+            r#"const p=document.querySelector('.clipboard-panel'),ids=[...p.querySelectorAll('.history-row:not([hidden])')].map(r=>r.dataset.recordId).sort(),total=p.querySelector('.history-record-count')?.textContent,filter=p.querySelector('.history-filter-trigger')?.dataset.filter,query=p.querySelector('.history-search input')?.value;return {ready:!!p.dataset.focusReady&&JSON.stringify(ids)==='["kind-image-blank","kind-image-text"]'&&total==='2 records'&&filter==='image'&&query==='',phase:'reopen-retains-image-filter-and-clears-query',ids,total,filter,query};"#,
+        )?);
+        select_filter("favorites")?;
+        wait_records(
+            app,
+            r#"const p=document.querySelector('.clipboard-panel'),ids=[...p.querySelectorAll('.history-row:not([hidden])')].map(r=>r.dataset.recordId).sort();return {ready:JSON.stringify(ids)==='["kind-files","kind-image-blank","kind-image-text","kind-text-favorite"]'&&p.querySelector('.history-filter-trigger')?.dataset.filter==='favorites',phase:'before-hide-favorites',ids,filter:p.querySelector('.history-filter-trigger')?.dataset.filter};"#,
+        )?;
+        hide_and_reopen("favorites filter")?;
+        samples.push(wait_records(
+            app,
+            r#"const p=document.querySelector('.clipboard-panel'),ids=[...p.querySelectorAll('.history-row:not([hidden])')].map(r=>r.dataset.recordId).sort(),total=p.querySelector('.history-record-count')?.textContent,filter=p.querySelector('.history-filter-trigger')?.dataset.filter,query=p.querySelector('.history-search input')?.value;return {ready:!!p.dataset.focusReady&&JSON.stringify(ids)==='["kind-files","kind-image-blank","kind-image-text","kind-text-favorite"]'&&total==='4 records'&&filter==='favorites'&&query==='',phase:'reopen-retains-favorites-filter',ids,total,filter,query};"#,
+        )?);
         select_filter("all")?;
         evaluate_view_dom(
             app,
