@@ -8,78 +8,276 @@ const MAX_ENCODED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PIXELS: u64 = 20_000_000;
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 const MAX_DECODED_BYTES: u64 = 80 * 1024 * 1024;
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+const RELEASE_ALLOCATOR_THRESHOLD_BYTES: usize = 1024 * 1024;
+
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+fn prefers_traditional_chinese(preferred: &[String]) -> bool {
+    for raw in preferred {
+        let tag = raw.trim().to_ascii_lowercase();
+        if tag.starts_with("zh-hant")
+            || tag.starts_with("zh-tw")
+            || tag.starts_with("zh-hk")
+            || tag.starts_with("zh-mo")
+        {
+            return true;
+        }
+        if tag.starts_with("zh-hans")
+            || tag.starts_with("zh-cn")
+            || tag.starts_with("zh-sg")
+            || tag == "zh"
+        {
+            return false;
+        }
+    }
+    false
+}
+
+/// Builds a compact priority list for `VNRecognizeTextRequest` with `automaticallyDetectsLanguage(true)`.
+///
+/// Vision's automatic script detector still falls back to `recognitionLanguages[0]` on narrow or
+/// ASCII-heavy mixed lines. Keeping a Han+Latin bilingual model (`zh-Hans`/`zh-Hant`) ahead of
+/// Latin-only `en-US` avoids dropping or garbling mixed CJK/ASCII text regardless of macOS UI locale,
+/// while Vision continues to load non-CJK models lazily for Latin/European/Cyrillic/etc. images.
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+fn select_recognition_languages(supported: &[String], preferred: &[String]) -> Vec<String> {
+    let desired: [&str; 3] = if prefers_traditional_chinese(preferred) {
+        ["zh-Hant", "zh-Hans", "en-US"]
+    } else {
+        ["zh-Hans", "zh-Hant", "en-US"]
+    };
+    let mut selected = Vec::with_capacity(desired.len());
+    for want in desired {
+        if let Some(exact) = supported
+            .iter()
+            .find(|candidate| candidate.eq_ignore_ascii_case(want))
+        {
+            if !selected.iter().any(|existing: &String| existing == exact) {
+                selected.push(exact.clone());
+            }
+        }
+    }
+    selected
+}
+
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x3FFFF
+            | 0x3040..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0x3100..=0x312F
+            | 0x31A0..=0x31BF
+            | 0x1100..=0x11FF
+            | 0x3130..=0x318F
+            | 0xAC00..=0xD7AF
+    )
+}
+
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+fn fold_fullwidth_ascii_punctuation(ch: char) -> Option<char> {
+    match ch {
+        '（' => Some('('),
+        '）' => Some(')'),
+        '｛' => Some('{'),
+        '｝' => Some('}'),
+        '［' => Some('['),
+        '］' => Some(']'),
+        '：' => Some(':'),
+        '，' => Some(','),
+        '；' => Some(';'),
+        '！' => Some('!'),
+        '？' => Some('?'),
+        _ => None,
+    }
+}
+
+/// Folds CJK fullwidth ASCII punctuation back to ASCII only when the entire recognized output
+/// contains no CJK characters at all (e.g., symbol-dense Latin code lines where Vision fell back
+/// to its bilingual tie-breaker). Leaves any CJK document completely untouched.
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+fn normalize_non_cjk_fullwidth_punctuation(text: String) -> String {
+    if text.is_ascii() {
+        return text;
+    }
+    let mut has_ascii_alnum = false;
+    let mut has_foldable = false;
+    for ch in text.chars() {
+        if is_cjk_char(ch) {
+            return text;
+        }
+        if ch.is_ascii_alphanumeric() {
+            has_ascii_alnum = true;
+        } else if fold_fullwidth_ascii_punctuation(ch).is_some() {
+            has_foldable = true;
+        }
+    }
+    if !has_ascii_alnum || !has_foldable {
+        return text;
+    }
+    let mut normalized = String::with_capacity(text.len());
+    for ch in text.chars() {
+        normalized.push(fold_fullwidth_ascii_punctuation(ch).unwrap_or(ch));
+    }
+    normalized
+}
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-fn prepare_vision_handler(
+fn cached_recognition_languages(
+    request: &objc2_vision::VNRecognizeTextRequest,
+) -> &'static [String] {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::NSString;
+    use std::sync::OnceLock;
+
+    static LANGUAGES: OnceLock<Vec<String>> = OnceLock::new();
+    LANGUAGES.get_or_init(|| {
+        let supported: Vec<String> =
+            unsafe { request.supportedRecognitionLanguagesAndReturnError() }
+                .map(|langs| langs.iter().map(|lang| lang.to_string()).collect())
+                .unwrap_or_default();
+        if supported.is_empty() {
+            return Vec::new();
+        }
+        let preferred: Vec<String> = unsafe {
+            let langs: Option<Retained<AnyObject>> =
+                msg_send![class!(NSLocale), preferredLanguages];
+            match langs {
+                Some(langs) => {
+                    let count: usize = msg_send![&*langs, count];
+                    (0..count)
+                        .map(|index| {
+                            let item: Retained<NSString> = msg_send![&*langs, objectAtIndex: index];
+                            item.to_string()
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
+            }
+        };
+        select_recognition_languages(&supported, &preferred)
+    })
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+fn with_vision_handler<T>(
     bytes: &[u8],
-) -> Result<objc2::rc::Retained<objc2_vision::VNImageRequestHandler>, String> {
-    use objc2::AnyThread;
+    run: impl FnOnce(&objc2_vision::VNImageRequestHandler) -> Result<T, String>,
+) -> Result<T, String> {
+    use objc2::{
+        class, msg_send,
+        rc::{autoreleasepool, Retained},
+        runtime::AnyObject,
+        AnyThread,
+    };
     use objc2_core_foundation::{CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType};
-    use objc2_foundation::NSDictionary;
+    use objc2_foundation::{NSData, NSDictionary};
     use objc2_image_io::{
         kCGImagePropertyDepth, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
-        kCGImagePropertyPixelWidth, CGImagePropertyOrientation, CGImageSource, CGImageSourceStatus,
+        kCGImagePropertyPixelWidth, kCGImageSourceShouldCache, CGImagePropertyOrientation,
+        CGImageSource, CGImageSourceStatus,
     };
     use objc2_vision::VNImageRequestHandler;
 
+    if bytes.is_empty() {
+        return Err("ocr_invalid_image".into());
+    }
     if bytes.len() > MAX_ENCODED_BYTES {
         return Err("ocr_image_limit".into());
     }
-    let data = CFData::from_bytes(bytes);
-    // ImageIO metadata inspection does not decode the pixel buffer.
-    let source = unsafe { CGImageSource::with_data(&data, None) }.ok_or("ocr_invalid_image")?;
-    if unsafe { source.status() } != CGImageSourceStatus::StatusComplete
-        || unsafe { source.count() } == 0
-    {
-        return Err("ocr_invalid_image".into());
-    }
-    let properties = unsafe { source.properties_at_index(0, None) }.ok_or("ocr_invalid_image")?;
-    // ImageIO property dictionaries have CFString keys and CFType values.
-    let properties: CFRetained<CFDictionary<CFString, CFType>> =
-        unsafe { CFRetained::cast_unchecked(properties) };
-    let number = |key: &CFString| {
-        properties
-            .get(key)
-            .and_then(|value| value.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
-    };
-    let width = number(unsafe { kCGImagePropertyPixelWidth }).ok_or("ocr_invalid_image")?;
-    let height = number(unsafe { kCGImagePropertyPixelHeight }).ok_or("ocr_invalid_image")?;
-    let depth = number(unsafe { kCGImagePropertyDepth }).unwrap_or(8);
-    validate_dimensions(width, height, depth)?;
-    let orientation = number(unsafe { kCGImagePropertyOrientation }).unwrap_or(1);
-    let orientation = match orientation {
-        1 => CGImagePropertyOrientation::Up,
-        2 => CGImagePropertyOrientation::UpMirrored,
-        3 => CGImagePropertyOrientation::Down,
-        4 => CGImagePropertyOrientation::DownMirrored,
-        5 => CGImagePropertyOrientation::LeftMirrored,
-        6 => CGImagePropertyOrientation::Right,
-        7 => CGImagePropertyOrientation::RightMirrored,
-        8 => CGImagePropertyOrientation::Left,
-        _ => return Err("ocr_invalid_image".into()),
-    };
-    Ok(unsafe {
-        VNImageRequestHandler::initWithData_orientation_options(
-            VNImageRequestHandler::alloc(),
-            data.as_ref(),
-            orientation,
-            &NSDictionary::new(),
-        )
+
+    autoreleasepool(|_| {
+        // Zero-copy view into `bytes`; `source`, `handler`, and `data` all drop strictly inside
+        // this autoreleasepool before `bytes` can be mutated or freed.
+        let data: Retained<NSData> = unsafe {
+            msg_send![
+                class!(NSData),
+                dataWithBytesNoCopy: bytes.as_ptr() as *mut std::ffi::c_void,
+                length: bytes.len(),
+                freeWhenDone: false
+            ]
+        };
+        let cf_data: &CFData = unsafe { &*(&*data as *const NSData).cast::<CFData>() };
+        // Disable ImageIO caching while probing metadata so no decoded pixel buffer is retained.
+        let source_options: Retained<AnyObject> =
+            unsafe { msg_send![class!(NSMutableDictionary), dictionary] };
+        let no: Retained<AnyObject> = unsafe { msg_send![class!(NSNumber), numberWithBool: false] };
+        unsafe {
+            let key: &AnyObject = &*(kCGImageSourceShouldCache as *const CFString).cast();
+            let _: () = msg_send![&*source_options, setObject: &*no, forKey: key];
+        }
+        let options_cf: &CFDictionary =
+            unsafe { &*(&*source_options as *const AnyObject).cast::<CFDictionary>() };
+        let source = unsafe { CGImageSource::with_data(cf_data, Some(options_cf)) }
+            .ok_or("ocr_invalid_image")?;
+        if unsafe { source.status() } != CGImageSourceStatus::StatusComplete
+            || unsafe { source.count() } == 0
+        {
+            return Err("ocr_invalid_image".into());
+        }
+        let properties =
+            unsafe { source.properties_at_index(0, None) }.ok_or("ocr_invalid_image")?;
+        // ImageIO property dictionaries have CFString keys and CFType values.
+        let properties: CFRetained<CFDictionary<CFString, CFType>> =
+            unsafe { CFRetained::cast_unchecked(properties) };
+        let number = |key: &CFString| {
+            properties
+                .get(key)
+                .and_then(|value| value.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
+        };
+        let width = number(unsafe { kCGImagePropertyPixelWidth }).ok_or("ocr_invalid_image")?;
+        let height = number(unsafe { kCGImagePropertyPixelHeight }).ok_or("ocr_invalid_image")?;
+        let depth = number(unsafe { kCGImagePropertyDepth }).unwrap_or(8);
+        validate_dimensions(width, height, depth)?;
+        let orientation = number(unsafe { kCGImagePropertyOrientation }).unwrap_or(1);
+        let orientation = match orientation {
+            1 => CGImagePropertyOrientation::Up,
+            2 => CGImagePropertyOrientation::UpMirrored,
+            3 => CGImagePropertyOrientation::Down,
+            4 => CGImagePropertyOrientation::DownMirrored,
+            5 => CGImagePropertyOrientation::LeftMirrored,
+            6 => CGImagePropertyOrientation::Right,
+            7 => CGImagePropertyOrientation::RightMirrored,
+            8 => CGImagePropertyOrientation::Left,
+            _ => return Err("ocr_invalid_image".into()),
+        };
+        drop(properties);
+        drop(source);
+        drop(source_options);
+        let handler = unsafe {
+            VNImageRequestHandler::initWithData_orientation_options(
+                VNImageRequestHandler::alloc(),
+                &data,
+                orientation,
+                &NSDictionary::new(),
+            )
+        };
+        run(&handler)
     })
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 // Vision performs synchronously; callers must use their bounded background worker.
 fn recognize_image_text_in_process(bytes: &[u8]) -> Result<String, String> {
-    use objc2::rc::autoreleasepool;
-    use objc2_foundation::NSArray;
+    use objc2_foundation::{NSArray, NSString};
     use objc2_vision::{VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
 
-    autoreleasepool(|_| {
-        let handler = prepare_vision_handler(bytes)?;
+    let recognized = with_vision_handler(bytes, |handler| {
         let request = VNRecognizeTextRequest::new();
         request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
         request.setAutomaticallyDetectsLanguage(true);
+        let preferred = cached_recognition_languages(&request);
+        if !preferred.is_empty() {
+            let languages: Vec<_> = preferred
+                .iter()
+                .map(|tag| NSString::from_str(tag))
+                .collect();
+            request.setRecognitionLanguages(&NSArray::from_retained_slice(&languages));
+        }
         request.setMinimumTextHeight(0.0);
         let requests = NSArray::from_slice(&[request.as_ref() as &VNRequest]);
         handler
@@ -93,17 +291,16 @@ fn recognize_image_text_in_process(bytes: &[u8]) -> Result<String, String> {
             .filter(|line| !line.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n"))
-    })
+    })?;
+    Ok(normalize_non_cjk_fullwidth_punctuation(recognized))
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 fn detect_image_qr_codes_in_process(bytes: &[u8]) -> Result<Vec<String>, String> {
-    use objc2::rc::autoreleasepool;
     use objc2_foundation::NSArray;
     use objc2_vision::{VNBarcodeSymbologyQR, VNDetectBarcodesRequest, VNRequest};
 
-    autoreleasepool(|_| {
-        let handler = prepare_vision_handler(bytes)?;
+    with_vision_handler(bytes, |handler| {
         let request = unsafe { VNDetectBarcodesRequest::new() };
         if let Some(qr) = unsafe { VNBarcodeSymbologyQR } {
             let symbologies = NSArray::from_slice(&[qr]);
@@ -389,6 +586,7 @@ mod worker {
         writer: &mut impl Write,
     ) -> io::Result<()> {
         while let Some((op, bytes)) = read_frame(reader, MAX_ENCODED_BYTES)? {
+            let byte_len = bytes.len();
             let outcome: Result<Vec<u8>, String> = match op {
                 OP_OCR => recognize_image_text_in_process(&bytes).and_then(|text| {
                     serde_json::to_vec(&text).map_err(|_| "ocr_recognition_failed".into())
@@ -398,6 +596,10 @@ mod worker {
                 }),
                 _ => Err("ocr_recognition_failed".into()),
             };
+            drop(bytes);
+            if byte_len >= super::RELEASE_ALLOCATOR_THRESHOLD_BYTES {
+                super::super::release_allocator_memory();
+            }
             match outcome {
                 Ok(body) => write_frame(writer, STATUS_OK, &body)?,
                 Err(code) => write_frame(writer, STATUS_ERR, code.as_bytes())?,
@@ -586,6 +788,122 @@ mod tests {
         assert!(validate_dimensions(4000, 4000, 8).is_ok());
     }
 
+    #[test]
+    fn recognition_languages_prioritize_cjk_bilingual_fallback_with_traditional_preference() {
+        let supported: Vec<String> = ["en-US", "fr-FR", "zh-Hans", "zh-Hant", "ja-JP", "ko-KR"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let prefs = |items: &[&str]| -> Vec<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        };
+
+        assert_eq!(
+            select_recognition_languages(&supported, &prefs(&["en-US"])),
+            vec!["zh-Hans", "zh-Hant", "en-US"]
+        );
+        assert_eq!(
+            select_recognition_languages(&supported, &prefs(&["en-US", "zh-Hans-CN"])),
+            vec!["zh-Hans", "zh-Hant", "en-US"]
+        );
+        assert_eq!(
+            select_recognition_languages(&supported, &prefs(&["zh-Hans-CN", "zh-Hant-TW"])),
+            vec!["zh-Hans", "zh-Hant", "en-US"]
+        );
+        assert_eq!(
+            select_recognition_languages(&supported, &prefs(&["zh-Hant-TW", "en-US"])),
+            vec!["zh-Hant", "zh-Hans", "en-US"]
+        );
+        assert_eq!(
+            select_recognition_languages(&supported, &prefs(&["zh-HK", "zh-Hans-CN"])),
+            vec!["zh-Hant", "zh-Hans", "en-US"]
+        );
+        assert_eq!(
+            select_recognition_languages(&prefs(&["en-US", "zh-Hans"]), &prefs(&["zh-Hant-TW"])),
+            vec!["zh-Hans", "en-US"]
+        );
+        assert!(select_recognition_languages(&[], &prefs(&["zh-Hans-CN"])).is_empty());
+    }
+
+    #[test]
+    fn non_cjk_fullwidth_punctuation_guard_fixes_latin_code_without_touching_cjk() {
+        assert_eq!(
+            normalize_non_cjk_fullwidth_punctuation("HELLO NAMI".into()),
+            "HELLO NAMI"
+        );
+        assert_eq!(
+            normalize_non_cjk_fullwidth_punctuation("def fib（n：int）-> int：".into()),
+            "def fib(n:int)-> int:"
+        );
+        assert_eq!(
+            normalize_non_cjk_fullwidth_punctuation(
+                "fn main（）-> Result<（），String> ｛ Ok（0））｝".into()
+            ),
+            "fn main()-> Result<(),String> { Ok(0))}"
+        );
+        assert_eq!(
+            normalize_non_cjk_fullwidth_punctuation("Error E247：海浪（剪贴板）测试！".into()),
+            "Error E247：海浪（剪贴板）测试！"
+        );
+        assert_eq!(
+            normalize_non_cjk_fullwidth_punctuation("第一章\n（1）2026".into()),
+            "第一章\n（1）2026"
+        );
+        assert_eq!(
+            normalize_non_cjk_fullwidth_punctuation("こんにちは（世界）".into()),
+            "こんにちは（世界）"
+        );
+        assert_eq!(
+            normalize_non_cjk_fullwidth_punctuation("Café résumé naïve".into()),
+            "Café résumé naïve"
+        );
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[test]
+    fn vision_recognizes_narrow_dark_mixed_cjk_ascii_paths_and_short_commands() {
+        let narrow_zh = recognize_image_text(&dark_narrow_bitmap_with_text(
+            "/Users/apple/Desktop/Raycast 链接预览抓取机制.md",
+            640,
+            62,
+            22.0,
+        ))
+        .expect("narrow dark simplified Chinese mixed path OCR succeeds");
+        assert!(
+            narrow_zh.contains("Raycast")
+                && narrow_zh.contains("链接预览抓取机制")
+                && narrow_zh.contains(".md"),
+            "{narrow_zh:?}"
+        );
+
+        let narrow_hant = recognize_image_text(&dark_narrow_bitmap_with_text(
+            "/Users/apple/Desktop/Raycast 連結預覽抓取機制.md",
+            640,
+            62,
+            22.0,
+        ))
+        .expect("narrow dark traditional Chinese mixed path OCR succeeds");
+        assert!(
+            narrow_hant.contains("Raycast") && narrow_hant.contains("連結預覽抓取機制"),
+            "{narrow_hant:?}"
+        );
+
+        let short_cmd = recognize_image_text(&dark_narrow_bitmap_with_text(
+            "npm run build 构建成功",
+            560,
+            64,
+            24.0,
+        ))
+        .expect("narrow dark mixed command OCR succeeds");
+        assert!(
+            short_cmd.contains("build") && short_cmd.contains("构建成功"),
+            "{short_cmd:?}"
+        );
+
+        let blank_dark = solid_bitmap(640, 160, 36);
+        assert_eq!(recognize_image_text(&blank_dark), Ok(String::new()));
+    }
+
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     #[test]
     fn vision_recognizes_synthetic_text_and_distinguishes_blank_corrupt_and_oversized_images() {
@@ -707,8 +1025,13 @@ mod tests {
 
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     fn blank_bitmap(width: usize, height: usize) -> Vec<u8> {
+        solid_bitmap(width, height, 255)
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    fn solid_bitmap(width: usize, height: usize, shade: u8) -> Vec<u8> {
         let pixel_bytes = width * height * 3;
-        let mut bytes = vec![255; 54 + pixel_bytes];
+        let mut bytes = vec![shade; 54 + pixel_bytes];
         bytes[..54].fill(0);
         bytes[..2].copy_from_slice(b"BM");
         bytes[2..6].copy_from_slice(&((54 + pixel_bytes) as u32).to_le_bytes());
@@ -723,10 +1046,16 @@ mod tests {
     }
 
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-    fn bitmap_with_text(text: &str) -> Vec<u8> {
+    fn render_text_png(
+        text: &str,
+        (width, height): (usize, usize),
+        (x, y): (f64, f64),
+        font_size: f64,
+        dark: bool,
+    ) -> Vec<u8> {
         use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
         use objc2_foundation::{ns_string, NSData, NSPoint, NSString};
-        let bytes = blank_bitmap(1200, 300);
+        let bytes = solid_bitmap(width, height, if dark { 36 } else { 255 });
         unsafe {
             let data = NSData::with_bytes(&bytes);
             let bitmap: Retained<AnyObject> =
@@ -737,17 +1066,42 @@ mod tests {
             let _: () = msg_send![class!(NSGraphicsContext), setCurrentContext: &*context];
             let attributes: Retained<AnyObject> =
                 msg_send![class!(NSMutableDictionary), dictionary];
-            let font: Retained<AnyObject> = msg_send![class!(NSFont), boldSystemFontOfSize: 48f64];
-            let color: Retained<AnyObject> = msg_send![class!(NSColor), blackColor];
+            let font: Retained<AnyObject> = if dark {
+                msg_send![class!(NSFont), systemFontOfSize: font_size]
+            } else {
+                msg_send![class!(NSFont), boldSystemFontOfSize: font_size]
+            };
+            let color: Retained<AnyObject> = if dark {
+                msg_send![class!(NSColor), whiteColor]
+            } else {
+                msg_send![class!(NSColor), blackColor]
+            };
             let _: () = msg_send![&*attributes, setObject: &*font, forKey: ns_string!("NSFont")];
             let _: () = msg_send![&*attributes, setObject: &*color, forKey: ns_string!("NSColor")];
             let label = NSString::from_str(text);
-            let _: () = msg_send![&*label, drawAtPoint: NSPoint::new(48.0, 120.0), withAttributes: &*attributes];
+            let _: () =
+                msg_send![&*label, drawAtPoint: NSPoint::new(x, y), withAttributes: &*attributes];
             let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
             let properties: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
             let png: Retained<NSData> =
                 msg_send![&*bitmap, representationUsingType: 4usize, properties: &*properties];
             png.to_vec()
         }
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    fn dark_narrow_bitmap_with_text(
+        text: &str,
+        width: usize,
+        height: usize,
+        font_size: f64,
+    ) -> Vec<u8> {
+        let y = ((height as f64) - font_size) * 0.42;
+        render_text_png(text, (width, height), (28.0, y), font_size, true)
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    fn bitmap_with_text(text: &str) -> Vec<u8> {
+        render_text_png(text, (1200, 300), (48.0, 120.0), 48.0, false)
     }
 }

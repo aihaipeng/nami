@@ -6,6 +6,32 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
+const RELEASE_ALLOCATOR_THRESHOLD_BYTES: usize = 1024 * 1024;
+
+/// Owns an encoded image buffer and triggers allocator page relief on drop for large payloads.
+#[derive(Debug, PartialEq, Eq)]
+#[repr(transparent)]
+struct ManagedImageBytes(Vec<u8>);
+
+impl std::ops::Deref for ManagedImageBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for ManagedImageBytes {
+    fn drop(&mut self) {
+        let large = self.0.len() >= RELEASE_ALLOCATOR_THRESHOLD_BYTES;
+        // Free the Vec allocation before asking libmalloc to purge empty pages.
+        self.0 = Vec::new();
+        if large {
+            platform::release_allocator_memory();
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ImageTextCache {
     ocr: VecDeque<(String, String)>,
@@ -102,11 +128,15 @@ fn revalidate(record: &ClipboardRecord, kind: &str, fingerprint: &str) -> Result
     Ok(())
 }
 
-fn image_bytes(record: &ClipboardRecord, root: &std::path::Path) -> Result<Vec<u8>, String> {
+fn image_bytes(
+    record: &ClipboardRecord,
+    root: &std::path::Path,
+) -> Result<ManagedImageBytes, String> {
     if record.kind != "image" {
         return Err("invalid_argument".into());
     }
     nami::clipboard::read_image(root, record.image_path.as_deref().ok_or("storage_corrupt")?)
+        .map(ManagedImageBytes)
 }
 
 struct PreviewQr {
@@ -175,7 +205,9 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
         if let Some(cached) = turn.get_qr(&fingerprint) {
             return Ok(cached);
         }
-        match platform::detect_image_qr_codes(&bytes) {
+        let detected = platform::detect_image_qr_codes(&bytes);
+        drop(bytes);
+        match detected {
             Ok(codes) => {
                 turn.insert_qr(fingerprint, codes.clone());
                 Ok(codes)
@@ -279,6 +311,7 @@ async fn text(
     .await
     .map_err(|_| "storage_worker")??;
     let result = if let Some(text) = cache.get(&fingerprint) {
+        drop(bytes);
         text
     } else {
         let result = tauri::async_runtime::spawn_blocking(move || {
@@ -439,6 +472,7 @@ pub(crate) async fn extract_for_paste(
             recognized
         };
         if !ocr_text.trim().is_empty() {
+            bytes.take();
             drop(cache);
             persist_ocr_index(
                 app,
@@ -457,6 +491,7 @@ pub(crate) async fn extract_for_paste(
         return Err("cancelled".into());
     }
     let qr_codes = if let Some(cached) = cache.get_qr(&fingerprint) {
+        bytes.take();
         cached
     } else {
         let image_data = bytes.take().unwrap();
