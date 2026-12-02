@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { CircleCheck, Copy, ExternalLink, FolderOpen, ScanQrCode } from 'lucide-react';
+import { CircleCheck, ExternalLink, FolderOpen, ScanQrCode } from 'lucide-react';
 import type { Translate } from '../shared/i18n';
 import { useActionDone } from '../shared/useActionDone';
 import { HistoryIcon } from '../translation/HistoryIcon';

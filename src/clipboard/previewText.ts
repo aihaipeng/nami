@@ -56,7 +56,10 @@ function codePointDisplayUnits(cp: number): number {
  * boundary for pure-CSS middle truncation (mirroring Maccy `.truncationMode(.middle)`),
  * preserving `head + tail === text` with zero DOM measurement overhead.
  */
-export function splitMiddleTruncate(text: string): [string, string] | null {
+export function splitMiddleTruncate(
+  text: string,
+  maxTailUnits = LIST_MIDDLE_TRUNCATE_MAX_TAIL_UNITS,
+): [string, string] | null {
   // Each code point adds at most 2 display units, so short strings can never reach the threshold.
   if (text.length * 2 < LIST_MIDDLE_TRUNCATE_MIN_UNITS) return null;
   const scalars = Array.from(text);
@@ -70,7 +73,7 @@ export function splitMiddleTruncate(text: string): [string, string] | null {
   if (totalUnits < LIST_MIDDLE_TRUNCATE_MIN_UNITS) {
     return null;
   }
-  const targetTailUnits = Math.min(Math.floor(totalUnits * 0.42), LIST_MIDDLE_TRUNCATE_MAX_TAIL_UNITS);
+  const targetTailUnits = Math.min(Math.floor(totalUnits * 0.42), maxTailUnits);
   let tailUnits = 0;
   let splitIdx = scalars.length;
   while (splitIdx > 1 && tailUnits < targetTailUnits) {
