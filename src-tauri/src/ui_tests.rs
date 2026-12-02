@@ -2039,45 +2039,6 @@ return {centeredWhileEditing:true};
             "settings",
             r#"return {ready:!document.querySelector('#translation-proxy-enabled').checked&&!document.querySelector('#translation-proxy-url').readOnly};"#,
         )?;
-        // Verify Speech section renders with default rate, persists changes, and exposes system voice settings.
-        samples.push(wait_view_dom(
-            app,
-            "settings",
-            r#"const heading=document.querySelector('#translation-speech-heading');const section=heading?.closest('section');const rate=section?.querySelector('button[aria-label^="Speech Speed"]');const voices=section?.querySelector('button.settings-action');return {ready:!!heading&&!!rate&&!!voices&&rate.textContent.includes('1.0×'),rateLabel:rate?.textContent??''};"#,
-        )?);
-        evaluate_view_dom(
-            app,
-            "settings",
-            r#"document.querySelector('#translation-speech-heading').closest('section').querySelector('button[aria-label^="Speech Speed"]').click();return true;"#,
-        )?;
-        wait_view_dom(
-            app,
-            "settings",
-            r#"const opt=[...document.querySelectorAll('[role=option]')].find(el=>el.textContent.trim()==='1.3×');if(!opt)return {ready:false};opt.click();return {ready:true};"#,
-        )?;
-        samples.push(wait_view_dom(
-            app,
-            "settings",
-            r#"const rate=document.querySelector('#translation-speech-heading')?.closest('section')?.querySelector('button[aria-label^="Speech Speed"]');return {ready:!!rate&&rate.textContent.includes('1.3×'),updatedRate:rate?.textContent??''};"#,
-        )?);
-        if state.translation_preferences.lock().unwrap().speech_rate != "1.3" {
-            return Err("speech rate preference did not persist to AppState".into());
-        }
-        evaluate_view_dom(
-            app,
-            "settings",
-            r#"document.querySelector('#translation-speech-heading').closest('section').querySelector('button[aria-label^="Speech Speed"]').click();return true;"#,
-        )?;
-        wait_view_dom(
-            app,
-            "settings",
-            r#"const opt=[...document.querySelectorAll('[role=option]')].find(el=>el.textContent.includes('1.0×'));if(!opt)return {ready:false};opt.click();return {ready:true};"#,
-        )?;
-        wait_view_dom(
-            app,
-            "settings",
-            r#"const rate=document.querySelector('#translation-speech-heading')?.closest('section')?.querySelector('button[aria-label^="Speech Speed"]');return {ready:!!rate&&rate.textContent.includes('1.0×')};"#,
-        )?;
         let styles = evaluate_view_dom(
             app,
             "settings",
@@ -2100,7 +2061,7 @@ if(row!==proxy.closest('.settings-field')||toggle.checked||proxy.readOnly||getCo
 if(checkbox.width!==16||checkbox.height!==16||Math.abs(checkbox.right-box(row).right)>.1||box(label).right>=address.left||address.right>=checkbox.left||Math.abs(checkbox.top+checkbox.height/2-address.top-address.height/2)>.1)throw Error('proxy label, address and checkbox do not align in one row');
 if(address.width>240||address.width<200||Math.abs(address.left+address.width/2-box(row).left-box(row).width/2)>.5||getComputedStyle(proxy).textAlign!=='center')throw Error('proxy input and its text must be centered in the row');
 const sectionHeadings=[...document.querySelectorAll('.settings-section-heading')];
-if(sectionHeadings.length!==3||sectionHeadings.some(heading=>box(heading).height!==28))throw Error('translation must use the shared settings section heading');
+if(sectionHeadings.length!==2||sectionHeadings.some(heading=>box(heading).height!==28))throw Error('translation must use the shared settings section heading');
 proxy.blur();
 const idleProxyBackground=getComputedStyle(proxy).backgroundColor;
 proxy.focus({preventScroll:true});
@@ -8584,7 +8545,7 @@ const app=p?.querySelector('.clipboard-detail-metadata .history-languages')?.tex
 const scroller=p?.querySelector('.history-list'),scrollbar=p?.querySelector('[role=scrollbar]');
 const footerBounds=metadata?.getBoundingClientRect(),viewportBounds=p?.querySelector('.history-viewport')?.getBoundingClientRect();
 window.__detailInput??=document.querySelector('.source-input');window.__detailPane??=p;
-return {{ready:text==={expected}&&!!scrollbar&&actions.includes('speak')&&actions.includes('note'),length:text?.length,application:app,characters:Number(chars?.replaceAll(',','')),formattedCharacters:chars,type,copied,copiedFormatValid:/^\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}:\d{{2}}$/.test(copied),copiedVisible,headingTimeHidden,actions,translationHidden:document.querySelector('.translation-panel')?.hidden,scrollbarHidden:!!scrollbar&&!scrollbar.classList.contains('visible'),overflow:scroller?.scrollHeight>scroller?.clientHeight,metadata:[...metadata?.children??[]].map(e=>e.firstElementChild?.textContent),icons:[...p?.querySelectorAll('.history-row-actions .history-symbol')??[]].map(e=>{{const r=e.getBoundingClientRect();return {{width:r.width,height:r.height}};}}),completeApplication:app==={application_json},footerBounds:footerBounds&&{{top:footerBounds.top,bottom:footerBounds.bottom}},viewportBottom:viewportBounds?.bottom,footerAligned:footerBounds?.bottom>innerHeight-80&&footerBounds.bottom<=innerHeight&&viewportBounds?.bottom<=footerBounds.top}};
+return {{ready:text==={expected}&&!!scrollbar&&actions.includes('note'),length:text?.length,application:app,characters:Number(chars?.replaceAll(',','')),formattedCharacters:chars,type,copied,copiedFormatValid:/^\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}:\d{{2}}$/.test(copied),copiedVisible,headingTimeHidden,actions,translationHidden:document.querySelector('.translation-panel')?.hidden,scrollbarHidden:!!scrollbar&&!scrollbar.classList.contains('visible'),overflow:scroller?.scrollHeight>scroller?.clientHeight,metadata:[...metadata?.children??[]].map(e=>e.firstElementChild?.textContent),icons:[...p?.querySelectorAll('.history-row-actions .history-symbol')??[]].map(e=>{{const r=e.getBoundingClientRect();return {{width:r.width,height:r.height}};}}),completeApplication:app==={application_json},footerBounds:footerBounds&&{{top:footerBounds.top,bottom:footerBounds.bottom}},viewportBottom:viewportBounds?.bottom,footerAligned:footerBounds?.bottom>innerHeight-80&&footerBounds.bottom<=innerHeight&&viewportBounds?.bottom<=footerBounds.top}};
 "#
             ),
         )?;
@@ -8601,7 +8562,7 @@ return {{ready:text==={expected}&&!!scrollbar&&actions.includes('speak')&&action
             || first["metadata"]
                 != serde_json::json!(["Application", "Type", "Characters", "Copied"])
             || first["actions"]
-                != serde_json::json!(["speak", "translate", "note", "favorite", "pin", "delete"])
+                != serde_json::json!(["translate", "note", "favorite", "pin", "delete"])
             || first["icons"].as_array().is_none_or(|icons| {
                 icons.len() != 5
                     || icons
@@ -9528,7 +9489,7 @@ return true;
             samples.push(wait_dom(
                 app,
                 &format!(
-                    r#"const pane=document.querySelector('.clipboard-detail'),type=pane?.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent,hasTranslate=!!pane?.querySelector('[data-action="translate"]'),hasSpeak=!!pane?.querySelector('[aria-label="Speak text"], [aria-label="Stop speaking"]');return {{ready:type==={expected_format:?}&&!hasTranslate&&!hasSpeak,id:{id:?},type,hasTranslate,hasSpeak}};"#
+                    r#"const pane=document.querySelector('.clipboard-detail'),type=pane?.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent,hasTranslate=!!pane?.querySelector('[data-action="translate"]');return {{ready:type==={expected_format:?}&&!hasTranslate,id:{id:?},type,hasTranslate}};"#
                 ),
             )?);
         }
@@ -9956,7 +9917,7 @@ const copy=pane?.querySelector('[data-action=copy] button');
 const paste=pane?.querySelector('[data-action=paste] button');
 const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action);
 const meta=pane?.querySelector('.clipboard-detail-metadata')?.textContent??'';
-const leadOk=actions.slice(0,4).join(',')==='copy,paste,speak,translate'||actions.slice(0,3).join(',')==='copy,paste,translate';
+const leadOk=actions.slice(0,3).join(',')==='copy,paste,translate';
 return {ready:text==='HELLO NAMI'&&!preview&&!!copy&&!!paste&&leadOk&&meta.includes('Characters')&&!meta.includes('Dimensions'),text,actions};
 "#,
         )?;
@@ -11469,32 +11430,6 @@ return true;
             return Err(format!("detail translate tooltip audit failed: {error}"));
         }
         samples.push(tooltip_audit);
-        // Verify offline incomplete translation hides the Speak button, while macOS AVSpeechSynthesisVoice
-        // resolves native system voices and rejects mul/und/unsupported codes.
-        samples.push(evaluate_dom(
-            app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');if(pane.querySelector('[data-action="speak"]'))throw Error('speak button must stay hidden before translation completes');return {speakHiddenBeforeCompletion:true};"#,
-        )?);
-        let speech_supported = crate::platform::speech_supported_languages(
-            &[
-                "en".into(),
-                "zh-CN".into(),
-                "mul".into(),
-                "und".into(),
-                "la".into(),
-            ],
-            false,
-        );
-        if !speech_supported.iter().any(|code| code == "en")
-            || speech_supported
-                .iter()
-                .any(|code| matches!(code.as_str(), "mul" | "und" | "la"))
-        {
-            return Err(format!(
-                "unexpected macOS speech supported languages: {speech_supported:?}"
-            ));
-        }
-        samples.push(serde_json::json!({ "speechSupported": speech_supported }));
         evaluate_dom(
             app,
             r#"document.querySelector('.clipboard-detail[data-translate-view="true"] [data-action="paste"] button').click();return true;"#,
@@ -11745,23 +11680,8 @@ return true;
         )?;
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail'),actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action),meta=pane?.querySelector('.clipboard-detail-metadata')?.textContent??'';return {ready:pane?.querySelector('.clipboard-detail-text')?.textContent==='HELLO NAMI'&&actions.slice(0,4).join(',')==='copy,paste,speak,translate'&&meta.includes('Characters')&&!meta.includes('Dimensions'),imageTextTabActions:actions};"#,
+            r#"const pane=document.querySelector('.clipboard-detail'),actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action),meta=pane?.querySelector('.clipboard-detail-metadata')?.textContent??'';return {ready:pane?.querySelector('.clipboard-detail-text')?.textContent==='HELLO NAMI'&&actions.slice(0,3).join(',')==='copy,paste,translate'&&meta.includes('Characters')&&!meta.includes('Dimensions'),imageTextTabActions:actions};"#,
         )?);
-        // Verify offline native language resolution for English, mixed zh+en, and symbols-only text.
-        let resolved_en = crate::platform::speech_resolve_language("Hello Nami world", false);
-        let resolved_mixed = crate::platform::speech_resolve_language(
-            "在 Rust 中使用 AVSpeechSynthesizer 朗读",
-            false,
-        );
-        let resolved_symbols = crate::platform::speech_resolve_language("123456 --- !!!", false);
-        if resolved_en.as_deref() != Some("en") || resolved_symbols.is_some() {
-            return Err(format!(
-                "unexpected macOS speech_resolve_language results: en={resolved_en:?} mixed={resolved_mixed:?} symbols={resolved_symbols:?}"
-            ));
-        }
-        samples.push(serde_json::json!({
-            "resolvedSpeech": { "en": resolved_en, "mixed": resolved_mixed, "symbols": resolved_symbols }
-        }));
         evaluate_dom(
             app,
             r#"document.querySelector('.clipboard-detail [data-action="translate"] button').click();return true;"#,

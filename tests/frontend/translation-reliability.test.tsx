@@ -466,12 +466,11 @@ describe('translation reliability', () => {
     const retryBtn = await screen.findByRole('button', { name: 'Retry' });
     fireEvent.click(retryBtn);
 
-    // While retry is in flight on secondary, succeeded primary column keeps Copy / Paste / Speak ready.
+    // While retry is in flight on secondary, succeeded primary column keeps Copy / Paste ready.
     fireEvent.click(resultRow('primary'));
     expect(detailRegion('primary').textContent).toBe('Partial first');
     expect(document.querySelector('.translation-footer [data-action="copy"] button')).toBeTruthy();
     expect(document.querySelector('.translation-footer [data-action="paste"] button')).toBeTruthy();
-    expect(document.querySelector('.translation-footer [data-action="speak"] button')).toBeTruthy();
 
     // Retry fails again with the same Apple language pack error.
     await act(async () => { rejectRetry(missingPack); });

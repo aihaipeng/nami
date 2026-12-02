@@ -151,9 +151,6 @@
 .clipboard-detail-mode button:active:not(:disabled) { background: hsl(var(--foreground) / .22); }
 .clipboard-detail-mode button:focus-visible { outline: none; background: hsl(var(--foreground) / .13); color: var(--history-label); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .22); }
 .clipboard-detail-toolbar .history-row-actions { position: relative; inset: auto; opacity: 1; visibility: visible; transform: none; }
-.clipboard-detail-toolbar .history-row-actions .icon-button.speech-active,
-.clipboard-detail-toolbar .history-row-actions .icon-button.speech-active[aria-pressed=true] { background: hsl(var(--foreground) / .12); color: var(--history-label); }
-.clipboard-detail-toolbar .history-row-actions .speech-stop-icon { width: 11px; height: 11px; fill: currentColor; stroke-width: 1.5; }
 .clipboard-detail[data-switching=true] .clipboard-detail-toolbar .history-row-actions .icon-button:disabled { opacity: 1; }
 .clipboard-detail .history-viewport { position: relative; inset: auto; flex: 1; margin-top: 4px; }
 .clipboard-detail .history-list { padding: 8px 14px; }

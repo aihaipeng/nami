@@ -143,10 +143,6 @@ pub use macos::*;
 mod selection_copy;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 pub use selection_copy::*;
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-mod speech;
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-pub use speech::*;
 mod image_metadata;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 pub use image_metadata::image_dimensions_from_path;
@@ -178,7 +174,6 @@ pub struct Capabilities {
     pub selection: bool,
     pub image_ocr: bool,
     pub apple_translation: bool,
-    pub speech: bool,
     pub clipboard_write: bool,
     pub auto_paste: bool,
     pub clipboard_open_target: bool,
@@ -209,7 +204,6 @@ pub fn capabilities() -> Capabilities {
         selection: native,
         image_ocr: native,
         apple_translation: crate::translation::apple_available(),
-        speech: native,
         clipboard_write: native,
         auto_paste: native,
         clipboard_open_target: native,

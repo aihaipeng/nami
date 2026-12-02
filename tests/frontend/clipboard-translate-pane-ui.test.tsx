@@ -373,9 +373,9 @@ describe('clipboard detail translate view', () => {
     expect(secondaryTab().dataset.tooltip).toBeUndefined();
     expect(secondaryTab().getAttribute('aria-description')).toBe('Chinese (Simplified)');
 
-    // Single-row replacement toolbar has 6 icons once translation finishes: Copy, Paste, Speak, Back, Language, Engine (no Note/Favorite/Pin/Delete)
+    // Single-row replacement toolbar has 5 icons once translation finishes: Copy, Paste, Back, Language, Engine (no Note/Favorite/Pin/Delete)
     const actionItems = Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])'));
-    expect(actionItems.map((el) => el.dataset.action)).toEqual(['copy', 'paste', 'speak', 'translate', 'language', 'engine']);
+    expect(actionItems.map((el) => el.dataset.action)).toEqual(['copy', 'paste', 'translate', 'language', 'engine']);
     expect(within(translateView()).queryByRole('button', { name: 'Note' })).toBeNull();
     expect(within(translateView()).queryByRole('button', { name: 'Favorite' })).toBeNull();
 
@@ -463,16 +463,15 @@ describe('clipboard detail translate view', () => {
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(translateView()).toBeTruthy());
 
-    // While translating, Copy, Paste, and Speak stay hidden while Back, Language, and Engine remain anchored and interactive
+    // While translating, Copy and Paste stay hidden while Back, Language, and Engine remain anchored and interactive
     const copyBtn = () => translateView().querySelector<HTMLButtonElement>('[data-action="copy"] button')!;
     const pasteBtn = () => translateView().querySelector<HTMLButtonElement>('[data-action="paste"] button')!;
     expect(translateView().querySelector('[data-action="copy"]')).toBeNull();
     expect(translateView().querySelector('[data-action="paste"]')).toBeNull();
-    expect(translateView().querySelector('[data-action="speak"]')).toBeNull();
     expect(within(translateView()).getByRole('button', { name: 'Back' })).toBeTruthy();
     expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['translate', 'language', 'engine']);
 
-    // Resolve translation -> Copy, Paste, and Speak pop out together before Back
+    // Resolve translation -> Copy and Paste pop out together before Back
     await act(async () => {
       resolveTranslation({
         id: 't-1',
@@ -484,8 +483,7 @@ describe('clipboard detail translate view', () => {
       });
     });
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
-    await waitFor(() => expect(within(translateView()).getByRole('button', { name: 'Speak primary translation' })).toBeTruthy());
-    expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['copy', 'paste', 'speak', 'translate', 'language', 'engine']);
+    expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['copy', 'paste', 'translate', 'language', 'engine']);
     expect(copyBtn().getAttribute('aria-label')).toBe('Copy primary translation');
     expect(pasteBtn().getAttribute('aria-label')).toBe('Paste primary translation');
     expect(copyBtn().disabled).toBe(false);
@@ -781,7 +779,6 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
-    await waitFor(() => expect(within(translateView()).getByRole('button', { name: 'Speak primary translation' })).toBeTruthy());
 
     const pane = translateView();
     const tabButtons = Array.from(pane.querySelectorAll<HTMLButtonElement>('.clipboard-translate-tabs button'));
@@ -793,7 +790,7 @@ describe('clipboard detail translate view', () => {
       expect(screen.queryByRole('tooltip')).toBeNull();
     }
     const actionButtons = Array.from(pane.querySelectorAll<HTMLButtonElement>('.history-row-actions button:not(:disabled)'));
-    expect(actionButtons).toHaveLength(6);
+    expect(actionButtons).toHaveLength(5);
     for (const button of actionButtons) {
       expect(button.hasAttribute('data-tooltip')).toBe(false);
       expect(button.getAttribute('title')).toBeNull();
@@ -812,10 +809,8 @@ describe('clipboard detail translate view', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
     const primaryCopyBtn = within(pane).getByRole('button', { name: 'Copy primary translation' });
     const primaryPasteBtn = within(pane).getByRole('button', { name: 'Paste primary translation' });
-    const primarySpeakBtn = within(pane).getByRole('button', { name: 'Speak primary translation' });
     expect(primaryCopyBtn.hasAttribute('data-tooltip')).toBe(false);
     expect(primaryPasteBtn.hasAttribute('data-tooltip')).toBe(false);
-    expect(primarySpeakBtn.hasAttribute('data-tooltip')).toBe(false);
 
     const primaryLangButton = within(pane).getByRole('button', { name: /Primary language:/ });
     expect(primaryLangButton.hasAttribute('data-tooltip')).toBe(false);
@@ -825,17 +820,14 @@ describe('clipboard detail translate view', () => {
     fireEvent.click(sourceTab);
     expect(within(pane).getByRole('button', { name: 'Copy original' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: 'Paste original' }).hasAttribute('data-tooltip')).toBe(false);
-    expect(within(pane).getByRole('button', { name: 'Speak original' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: /Source language:/ }).hasAttribute('data-tooltip')).toBe(false);
     fireEvent.click(secondaryTab);
     expect(within(pane).getByRole('button', { name: 'Copy secondary translation' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: 'Paste secondary translation' }).hasAttribute('data-tooltip')).toBe(false);
-    expect(within(pane).getByRole('button', { name: 'Speak secondary translation' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: /Secondary language:/ }).hasAttribute('data-tooltip')).toBe(false);
 
     await emit('locale_changed', 'zh-CN');
     expect(within(pane).getByRole('button', { name: '返回' }).hasAttribute('data-tooltip')).toBe(false);
-    expect(within(pane).getByRole('button', { name: '朗读次选译文' }).hasAttribute('data-tooltip')).toBe(false);
     expect(Array.from(pane.querySelectorAll<HTMLButtonElement>('.clipboard-translate-tabs button'), (button) => button.textContent)).toEqual(['首选译文', '次选译文', '原文']);
     expect(sourceTab.textContent).toBe('原文');
     expect(sourceTab.dataset.tooltip).toBeUndefined();
@@ -1054,124 +1046,6 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' }));
   });
 
-  it('shows speech button only after translation finishes, toggles play/stop, stops on tab/exit, and hides unsupported or mul/und languages', async () => {
-    const baseInvoke = bridge.invoke.getMockImplementation()!;
-    let resolveRun!: (value: unknown) => void;
-    let sourceLangResponse = 'en';
-    let deferNextRun = true;
-    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'translation_run' && deferNextRun) {
-        deferNextRun = false;
-        const request = args as { text: string; source: string; targets: string[] };
-        return new Promise((resolve) => {
-          resolveRun = (override?: unknown) => resolve(override ?? {
-            id: 'speech-t1',
-            text: request.text,
-            sourceLanguage: sourceLangResponse,
-            translation: { requestedSource: request.source, engine: 'edge', strategyVersion: 1, detections: [] },
-            targetLanguages: request.targets,
-            translations: request.targets.map((_, idx) => `Spoken result ${idx + 1}`),
-          });
-        });
-      }
-      if (name === 'translation_run') {
-        const request = args as { text: string; source: string; targets: string[] };
-        return {
-          id: 'speech-t2',
-          text: request.text,
-          sourceLanguage: sourceLangResponse,
-          translation: { requestedSource: request.source, engine: 'edge', strategyVersion: 1, detections: [] },
-          targetLanguages: request.targets,
-          translations: request.targets.map((_, idx) => `Spoken result ${idx + 1}`),
-        };
-      }
-      return baseInvoke(name, args);
-    });
-
-    await mount('translation');
-    await waitFor(() => expect(listRow('first')).toBeTruthy());
-    clickRowMenu('first', 'Translate');
-    await waitFor(() => expect(translateView()).toBeTruthy());
-
-    // While translating, speak button must not appear on Primary or Original tabs.
-    expect(translateView().querySelector('[data-action="speak"]')).toBeNull();
-    fireEvent.click(translateView().querySelector('[data-tab="source"]')!);
-    expect(translateView().querySelector('[data-action="speak"]')).toBeNull();
-
-    // Once translation completes, speak button appears for supported languages.
-    fireEvent.click(translateView().querySelector('[data-tab="primary"]')!);
-    await act(async () => { resolveRun(undefined); });
-    const speakPrimary = await waitFor(() => within(translateView()).getByRole('button', { name: 'Speak primary translation' }));
-    expect(speakPrimary.getAttribute('aria-pressed')).toBe('false');
-
-    // Click Speak -> invokes speech_speak, switches to Stop speaking pressed state.
-    fireEvent.click(speakPrimary);
-    await waitFor(() => expect(within(translateView()).getByRole('button', { name: 'Stop speaking' }).getAttribute('aria-pressed')).toBe('true'));
-    expect(calls('speech_speak').at(-1)?.[1]).toEqual({
-      text: 'Spoken result 1',
-      language: 'en',
-      scope: 'clipboard',
-      recordId: 'first',
-      tab: 'primary',
-    });
-    expect(document.querySelector('.record-feedback')).toBeNull();
-
-    // Switching tabs immediately stops active speech.
-    const stopBeforeTab = calls('speech_stop').length;
-    fireEvent.click(translateView().querySelector('[data-tab="source"]')!);
-    await waitFor(() => expect(calls('speech_stop').length).toBeGreaterThan(stopBeforeTab));
-    const speakSource = await waitFor(() => within(translateView()).getByRole('button', { name: 'Speak original' }));
-    fireEvent.click(speakSource);
-    await waitFor(() => expect(within(translateView()).getByRole('button', { name: 'Stop speaking' })).toBeTruthy());
-    expect(calls('speech_speak').at(-1)?.[1]).toEqual({
-      text: 'Hello world',
-      language: 'en',
-      scope: 'clipboard',
-      recordId: 'first',
-      tab: 'source',
-    });
-
-    // Clicking Stop speaking stops playback cleanly.
-    const stopBeforeToggle = calls('speech_stop').length;
-    fireEvent.click(within(translateView()).getByRole('button', { name: 'Stop speaking' }));
-    await waitFor(() => expect(calls('speech_stop').length).toBeGreaterThan(stopBeforeToggle));
-    await waitFor(() => expect(within(translateView()).getByRole('button', { name: 'Speak original' }).getAttribute('aria-pressed')).toBe('false'));
-
-    // Speak again, then backend finishes naturally via speech_state_changed -> resets icon.
-    fireEvent.click(within(translateView()).getByRole('button', { name: 'Speak original' }));
-    await waitFor(() => expect(within(translateView()).getByRole('button', { name: 'Stop speaking' })).toBeTruthy());
-    await emit('speech_state_changed', { speaking: false, scope: null, recordId: null, tab: null });
-    await waitFor(() => expect(within(translateView()).getByRole('button', { name: 'Speak original' }).getAttribute('aria-pressed')).toBe('false'));
-
-    // Multi-language detection (mul) hides Original speak button while Primary remains speakable.
-    sourceLangResponse = 'mul';
-    clickRowMenu('second', 'Translate');
-    await waitFor(() => expect(within(translateView()).getByText('Spoken result 1')).toBeTruthy());
-    expect(await waitFor(() => within(translateView()).getByRole('button', { name: 'Speak primary translation' }))).toBeTruthy();
-    fireEvent.click(translateView().querySelector('[data-tab="source"]')!);
-    expect(within(translateView()).queryByRole('button', { name: /Speak/ })).toBeNull();
-    await waitFor(() => expect(translateView().querySelector('[data-action="speak"]')).toBeNull());
-
-    // Unsupported local voice language (e.g. 'la' via Google) hides speak button cleanly.
-    bridge.snapshot.translationEngine = 'google';
-    bridge.snapshot.translationPreferences = { ...bridge.snapshot.translationPreferences, engine: 'google', primaryLanguage: 'la' };
-    await emit('translation_preferences_changed', structuredClone(bridge.snapshot.translationPreferences));
-    fireEvent.click(translateView().querySelector('[data-tab="primary"]')!);
-    await waitFor(() => expect(within(translateView()).getByText('Spoken result 1')).toBeTruthy());
-    expect(within(translateView()).queryByRole('button', { name: /Speak/ })).toBeNull();
-    await waitFor(() => expect(translateView().querySelector('[data-action="speak"]')).toBeNull());
-  });
-
-  it('hides speech controls when capabilities.speech is false', async () => {
-    bridge.snapshot.capabilities.speech = false;
-    await mount('translation');
-    await waitFor(() => expect(listRow('first')).toBeTruthy());
-    clickRowMenu('first', 'Translate');
-    await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
-    expect(translateView().querySelector('[data-action="speak"]')).toBeNull();
-    expect(calls('speech_supported_languages')).toHaveLength(0);
-  });
-
   it('suppresses translate toolbar action tooltips during window drag/move until real pointer motion', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -1377,13 +1251,12 @@ describe('clipboard detail translate view', () => {
     expect(within(translateView()).queryByText('Second secondary failure')).toBeNull();
   });
 
-  it('keeps Copy/Paste/Speak usable on the succeeded tab during partial retry and isolates single-column refresh errors', async () => {
+  it('keeps Copy/Paste usable on the succeeded tab during partial retry and isolates single-column refresh errors', async () => {
     const user = userEvent.setup();
     let callNum = 0;
     let resolveRetry!: (value: unknown) => void;
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
-      if (name === 'speech_supported_languages') return Promise.resolve(['en', 'zh-CN', 'ja']);
       if (name === 'translation_run') {
         callNum += 1;
         if (callNum === 1) {
@@ -1410,14 +1283,13 @@ describe('clipboard detail translate view', () => {
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Primary ready')).toBeTruthy());
 
-    // Start retrying failed Secondary tab; while retry is in flight, switching to succeeded Primary keeps Copy/Paste/Speak!
+    // Start retrying failed Secondary tab; while retry is in flight, switching to succeeded Primary keeps Copy/Paste!
     await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
     await waitFor(() => expect(within(translateView()).getByText('Secondary timed out')).toBeTruthy());
     await user.click(within(translateView()).getByRole('button', { name: 'Retry' }));
     await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="primary"]')!);
     expect(within(translateView()).getByRole('button', { name: 'Copy primary translation' })).toBeTruthy();
     expect(within(translateView()).getByRole('button', { name: 'Paste primary translation' })).toBeTruthy();
-    await waitFor(() => expect(within(translateView()).getByRole('button', { name: 'Speak primary translation' })).toBeTruthy());
 
     // Finish retry so both columns succeed, then change Secondary language -> single-column refresh fails.
     await act(async () => {

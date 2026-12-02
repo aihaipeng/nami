@@ -8,17 +8,6 @@ export type WindowPositionMode = 'lastPosition' | 'center' | 'mouse' | 'cursor';
 export type Region = 'translation' | 'clipboard' | 'settings';
 export type WindowTarget = Region;
 export type TranslationScope = 'standalone' | 'clipboard';
-export const SPEECH_RATES = ['0.75', '0.9', '1.0', '1.15', '1.3', '1.5'] as const;
-export type SpeechRate = (typeof SPEECH_RATES)[number];
-export const MAX_SPEECH_UTF16_LEN = 100_000;
-export type SpeechTab = 'source' | 'primary' | 'secondary' | 'detail';
-
-export interface SpeechState {
-  speaking: boolean;
-  scope: TranslationScope | null;
-  recordId: string | null;
-  tab: SpeechTab | null;
-}
 
 export interface LanguageDetection {
   rawLanguage: string;
@@ -71,7 +60,6 @@ export interface PlatformCapabilities {
   selection: boolean;
   imageOcr: boolean;
   appleTranslation: boolean;
-  speech: boolean;
   clipboardWrite: boolean;
   autoPaste: boolean;
   clipboardOpenTarget: boolean;
@@ -91,7 +79,6 @@ export interface TranslationPreferences {
   proxyUrl: string;
   proxyEnabled: boolean;
   selectionEnabled: boolean;
-  speechRate: SpeechRate;
   disabledShortcuts: ShortcutAction[];
   shortcuts: TranslationShortcuts;
 }
@@ -128,7 +115,7 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, appleTranslation: false, speech: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, accessibilityPermission: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, accessibilityPermission: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   windowPositionMode: 'lastPosition',
@@ -142,7 +129,6 @@ export const initialSnapshot: AppSnapshot = {
     proxyUrl: '',
     proxyEnabled: false,
     selectionEnabled: true,
-    speechRate: '1.0',
     disabledShortcuts: [],
     shortcuts: defaultTranslationShortcuts('control'),
   },

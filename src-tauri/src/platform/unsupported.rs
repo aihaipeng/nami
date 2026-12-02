@@ -304,49 +304,6 @@ pub fn open_translation_language_settings() -> Result<(), String> {
     Err("platform_unavailable".into())
 }
 
-pub struct PreparedSpeech;
-
-pub fn speech_set_state_callback(
-    _: std::sync::Arc<dyn Fn(nami::speech::SpeechState) + Send + Sync>,
-) {
-}
-
-pub fn speech_bump_generation() -> u64 {
-    0
-}
-
-pub fn speech_warm_voices() {}
-
-pub fn speech_supported_languages(_: &[String], _: bool) -> Vec<String> {
-    Vec::new()
-}
-
-pub fn speech_resolve_language(_: &str, _: bool) -> Option<String> {
-    None
-}
-
-pub fn speech_prepare(
-    _: &str,
-    _: &str,
-    _: String,
-    _: nami::speech::SpeechTarget,
-) -> Result<PreparedSpeech, String> {
-    Err(UNAVAILABLE.into())
-}
-
-pub fn speech_start_on_main(
-    _: PreparedSpeech,
-    _: u64,
-) -> Result<nami::speech::SpeechState, String> {
-    Err(UNAVAILABLE.into())
-}
-
-pub fn speech_stop() {}
-
-pub fn open_speech_settings() -> Result<(), String> {
-    Err(UNAVAILABLE.into())
-}
-
 pub fn open_clipboard_target(_: nami::clipboard::open_target::OpenTarget) -> Result<(), String> {
     Err("platform_unavailable".into())
 }

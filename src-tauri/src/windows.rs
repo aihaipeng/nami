@@ -1013,7 +1013,6 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             {
                 if let Some(window) = handle.get_window("clipboard") {
                     // Losing focus also follows an automatic paste; keep its operation token valid.
-                    platform::speech_stop();
                     let _ = crate::clipboard_runtime::visibility(&handle, false);
                     let _ = window.hide();
                 }
@@ -1056,7 +1055,6 @@ fn emit_state_with_visibility(app: &AppHandle, sync_webviews: bool) -> Result<()
     };
     if ended {
         let app_state = app.state::<AppState>();
-        platform::speech_stop();
         app_state
             .enlarged_preview_operation
             .fetch_add(1, Ordering::SeqCst);
@@ -1066,9 +1064,6 @@ fn emit_state_with_visibility(app: &AppHandle, sync_webviews: bool) -> Result<()
         app_state.records_dirty.store(false, Ordering::SeqCst);
         app_state.records_navigation.lock().unwrap().take();
         crate::clipboard_runtime::visibility(app, false)?;
-    }
-    if !state.any_visible() || !state.right_visible() {
-        platform::speech_stop();
     }
     if sync_webviews {
         sync_webview_visibility(app, &state)?;
@@ -1826,7 +1821,6 @@ pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Resu
             || before_id != regions.clipboard_detail_id
     };
     if invalidate_preview {
-        platform::speech_stop();
         app.state::<AppState>()
             .enlarged_preview_operation
             .fetch_add(1, Ordering::SeqCst);
@@ -2049,7 +2043,6 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn hide_after_clipboard_use(app: &AppHandle) -> Result<(), String> {
-    platform::speech_stop();
     let state = app.state::<AppState>();
     state.standalone_translation.bump_revision();
     state.windows.lock().unwrap().dismiss();
@@ -2077,7 +2070,6 @@ pub fn reveal_without_focus(window: &Window) -> Result<(), String> {
 pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
     match region {
         "translation" | "clipboard" => {
-            platform::speech_stop();
             let state = app.state::<AppState>();
             state.standalone_translation.bump_revision();
             if region == "clipboard" {

@@ -27,9 +27,6 @@ pub(crate) async fn database<T: Send + 'static>(
 }
 
 pub(crate) fn visibility(app: &AppHandle, visible: bool) -> Result<(), String> {
-    if visible && crate::platform::capabilities().speech {
-        crate::platform::speech_warm_voices();
-    }
     if let Some(view) = app
         .get_webview("clipboard")
         .or_else(|| app.get_webview("translation"))
