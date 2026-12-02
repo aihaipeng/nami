@@ -5577,6 +5577,23 @@ mod tests {
             "youtube.com",
             "en.wikipedia.org",
             "team.atlassian.net",
+            "lucide.dev",
+            "www.lucide.dev",
+            "studio.lucide.dev",
+            "lab.lucide.dev",
+            "openrouter.ai",
+            "www.openrouter.ai",
+            "status.openrouter.ai",
+            "mcp.openrouter.ai",
+            "openrouter.com",
+            "www.openrouter.com",
+            "openrouter.dev",
+            "wallhaven.cc",
+            "www.wallhaven.cc",
+            "whvn.cc",
+            "w.wallhaven.cc",
+            "th.wallhaven.cc",
+            "alpha.wallhaven.cc",
         ] {
             assert!(
                 is_builtin_site_host(host),
@@ -5591,7 +5608,11 @@ mod tests {
             "docs.pages.dev",
             "api.workers.dev",
             "team.notion.site",
-            "wallhaven.cc",
+            "lucide.so",
+            "notlucide.dev",
+            "notopenrouter.ai",
+            "notwallhaven.cc",
+            "docs.rs",
             "notgithub.com",
             "example.com",
         ] {
@@ -5609,26 +5630,28 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let fav_dir = root.join("favicons");
-        let gh_hash = favicon_hash("github.com").unwrap();
-        let bili_hash = favicon_hash("www.bilibili.com").unwrap();
-        let other_hash = favicon_hash("wallhaven.cc").unwrap();
-
-        let gh_name = favicon_cache_filename(&gh_hash);
-        let bili_name = favicon_cache_filename(&bili_hash);
-        let other_name = favicon_cache_filename(&other_hash);
-
-        write_atomic_file(&fav_dir, &gh_name, b"gh-cached-favicon").unwrap();
-        write_atomic_file(&fav_dir, &bili_name, b"bili-cached-favicon").unwrap();
+        let stale_entries = [
+            ("github.com", b"gh-cached-favicon".as_slice()),
+            ("www.bilibili.com", b"bili-cached-favicon".as_slice()),
+            ("wallhaven.cc", b"wh-cached-favicon".as_slice()),
+        ];
+        let mut stale_names = Vec::with_capacity(stale_entries.len());
+        let mut expected_reclaimed = 0u64;
+        for (host, bytes) in stale_entries {
+            let name = favicon_cache_filename(&favicon_hash(host).unwrap());
+            write_atomic_file(&fav_dir, &name, bytes).unwrap();
+            expected_reclaimed += bytes.len() as u64;
+            stale_names.push(name);
+        }
+        let other_name = favicon_cache_filename(&favicon_hash("docs.rs").unwrap());
         write_atomic_file(&fav_dir, &other_name, b"other-cached-favicon").unwrap();
 
         let (removed, reclaimed) = prune_caches_in(&root);
-        assert_eq!(removed, 2);
-        assert_eq!(
-            reclaimed,
-            (b"gh-cached-favicon".len() + b"bili-cached-favicon".len()) as u64
-        );
-        assert!(!fav_dir.join(&gh_name).exists());
-        assert!(!fav_dir.join(&bili_name).exists());
+        assert_eq!(removed, stale_names.len());
+        assert_eq!(reclaimed, expected_reclaimed);
+        for name in &stale_names {
+            assert!(!fav_dir.join(name).exists());
+        }
         assert!(fav_dir.join(&other_name).exists());
 
         let _ = std::fs::remove_dir_all(root);
@@ -5644,7 +5667,7 @@ mod tests {
             "alice.github.io",
             "wallhaven.cc",
             "docs.rs",
-            "mp.weixin.qq.com",
+            "lucide.so",
         ];
         let mut samples_ns = Vec::with_capacity(400);
         for _ in 0..400 {
