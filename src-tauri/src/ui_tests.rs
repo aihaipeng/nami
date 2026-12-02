@@ -10267,12 +10267,13 @@ const bodyMode=document.querySelector('.clipboard-detail-content .clipboard-deta
 const textCard=document.querySelector('.clipboard-detail .clipboard-smart-text-card');
 const eagerImg=document.querySelector('.clipboard-detail .clipboard-smart-image-trigger');
 const sourceText=document.querySelector('.clipboard-detail .clipboard-detail-text')?.textContent??'';
-const meta=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent??'';
+const sizeRow=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="size"]');
+const labels=[...document.querySelectorAll('.clipboard-detail .clipboard-detail-metadata > div > span:first-child')].map(el=>el.textContent??'');
 const type=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent??'';
-return {ready:!!previewBtn&&!previewBtn.disabled&&!toolbarMode&&!bodyMode&&!textCard&&!eagerImg&&sourceText.startsWith('<svg')&&meta.includes('24 × 24')&&type==='Text',meta,type};
+return {ready:!!previewBtn&&!previewBtn.disabled&&!toolbarMode&&!bodyMode&&!textCard&&!eagerImg&&sourceText.startsWith('<svg')&&!sizeRow&&labels.join('|')==='Application|Type|Characters|Copied'&&type==='Text',labels,type};
 "#,
         )?;
-        samples.push(serde_json::json!({"svgDetailMeta": svg_meta["meta"]}));
+        samples.push(serde_json::json!({"svgDetailLabels": svg_meta["labels"]}));
         evaluate_view_dom(
             app,
             "translation",
@@ -10283,7 +10284,8 @@ return {ready:!!previewBtn&&!previewBtn.disabled&&!toolbarMode&&!bodyMode&&!text
             r#"
 const trigger=document.querySelector('.clipboard-detail .clipboard-smart-image-trigger');
 const img=trigger?.querySelector('img');
-return {ready:!!trigger&&!!img&&img.complete&&img.naturalWidth>0};
+const sizeRow=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="size"]');
+return {ready:!!trigger&&!!img&&img.complete&&img.naturalWidth>0&&!sizeRow};
 "#,
         )?;
         if let Some(win) = app.get_window("translation") {

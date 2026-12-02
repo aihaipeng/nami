@@ -183,7 +183,7 @@ export async function prepareSmartImageForEnlarge(
   }
 
   const rawSvg = extractSvgMarkupFromImageData(imageData, src);
-  const parsedDims = imageData.intrinsicDimensions ?? (rawSvg ? parseSvgIntrinsicDimensions(rawSvg) : null);
+  const parsedDims = rawSvg ? parseSvgIntrinsicDimensions(rawSvg) : null;
   const nw = parsedDims?.width
     ?? (renderedImg && renderedImg.naturalWidth > 0 ? renderedImg.naturalWidth : 300);
   const nh = parsedDims?.height
