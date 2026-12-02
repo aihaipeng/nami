@@ -596,7 +596,12 @@ pub fn unlink_orphan_clipboard_images(
 pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result<(), String> {
     connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_kind_order ON clipboard_records(kind,is_pinned DESC,created_at DESC,sequence DESC);
         CREATE INDEX IF NOT EXISTS clipboard_kind_favorites ON clipboard_records(kind,is_favorite,is_pinned DESC,created_at DESC,sequence DESC);
-        CREATE INDEX IF NOT EXISTS clipboard_retention_date ON clipboard_records(is_favorite,is_pinned,date,sequence);").map_err(storage_error)
+        CREATE INDEX IF NOT EXISTS clipboard_retention_date ON clipboard_records(is_favorite,is_pinned,date,sequence);").map_err(storage_error)?;
+    if has_column(connection, "clipboard_records", "text_subtype")? {
+        connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_order ON clipboard_records(kind,text_subtype,is_pinned DESC,created_at DESC,sequence DESC);
+            CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_favorites ON clipboard_records(kind,text_subtype,is_favorite,is_pinned DESC,created_at DESC,sequence DESC);").map_err(storage_error)?;
+    }
+    Ok(())
 }
 
 // Non-indexed modes use a bounded query-local matcher without retaining user input in the DB.
@@ -739,7 +744,9 @@ impl HistoryDatabase {
         if query.chars().count() > 4096 || !(1..=200).contains(&limit) || !options.has_scope() {
             return Err("invalid_argument".into());
         }
-        if kind.is_some_and(|kind| !["text", "image", "files"].contains(&kind)) {
+        if kind.is_some_and(|kind| {
+            !["text", "image", "files", "link", "email", "color"].contains(&kind)
+        }) {
             return Err("invalid_argument".into());
         }
         let query = query.trim();
@@ -892,10 +899,17 @@ impl HistoryDatabase {
             pinned,
         } = scope;
         let needle = search.needle;
-        let kind_filter = if kind.is_some() {
-            " AND kind=:kind"
-        } else {
-            ""
+        let schema = self.schema_flags()?;
+        let is_text_subtype_filter = matches!(kind, Some("link" | "email" | "color"));
+        let is_pure_text_filter = kind == Some("text") && schema.has_text_subtype;
+        let kind_filter = match kind {
+            None => "",
+            Some("text") if schema.has_text_subtype => " AND kind='text' AND text_subtype=''",
+            Some("link" | "email" | "color") if schema.has_text_subtype => {
+                " AND kind='text' AND text_subtype=:subtype"
+            }
+            Some("link" | "email" | "color") => " AND 0",
+            Some(_) => " AND kind=:kind",
         };
         let indexed = !search.advanced && needle.chars().count() >= 3 && !needle.contains('\0');
         let favorite = if favorites_only {
@@ -952,7 +966,13 @@ impl HistoryDatabase {
             "0".into()
         };
         let hint = if broad {
-            if kind.is_some() && favorites_only {
+            if is_pure_text_filter || (is_text_subtype_filter && schema.has_text_subtype) {
+                if favorites_only {
+                    " INDEXED BY clipboard_kind_subtype_favorites"
+                } else {
+                    " INDEXED BY clipboard_kind_subtype_order"
+                }
+            } else if kind.is_some() && favorites_only {
                 " INDEXED BY clipboard_kind_favorites"
             } else if kind.is_some() {
                 " INDEXED BY clipboard_kind_order"
@@ -964,7 +984,6 @@ impl HistoryDatabase {
         } else {
             ""
         };
-        let schema = self.schema_flags()?;
         let has_file_paths = if schema.has_file_representations {
             "r.kind='image' AND EXISTS (SELECT 1 FROM clipboard_file_representations f WHERE f.sequence=r.sequence)"
         } else {
@@ -980,7 +999,12 @@ impl HistoryDatabase {
         } else {
             "0"
         };
-        let sql = format!("SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},r.pin_paste_key FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE (is_pinned,created_at,sequence)<(:pinned,:created,:sequence){favorite}{kind_filter}{pin}{filter} ORDER BY is_pinned DESC,created_at DESC,sequence DESC LIMIT :limit) ORDER BY r.is_pinned DESC,r.created_at DESC,r.sequence DESC");
+        let text_subtype_col = if schema.has_text_subtype {
+            "r.text_subtype"
+        } else {
+            "NULL"
+        };
+        let sql = format!("SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},r.pin_paste_key,{text_subtype_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE (is_pinned,created_at,sequence)<(:pinned,:created,:sequence){favorite}{kind_filter}{pin}{filter} ORDER BY is_pinned DESC,created_at DESC,sequence DESC LIMIT :limit) ORDER BY r.is_pinned DESC,r.created_at DESC,r.sequence DESC");
         let mut statement = self
             .connection
             .prepare_cached(&sql)
@@ -991,7 +1015,13 @@ impl HistoryDatabase {
         let take = limit as i64 + 1;
         let mut filters: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
         if let Some(kind) = &kind {
-            filters.push((":kind", kind));
+            if is_text_subtype_filter {
+                if schema.has_text_subtype {
+                    filters.push((":subtype", kind));
+                }
+            } else if !is_pure_text_filter {
+                filters.push((":kind", kind));
+            }
         }
         if !needle.is_empty() {
             if !search.advanced {
@@ -1046,10 +1076,19 @@ impl HistoryDatabase {
                 has_more = true;
                 break;
             }
+            let kind: String = row.get(2).map_err(storage_error)?;
+            let text_subtype = if kind == "text" {
+                row.get::<_, Option<String>>(15)
+                    .map_err(storage_error)?
+                    .filter(|value| !value.is_empty())
+            } else {
+                None
+            };
             let record = crate::clipboard::ClipboardSummary {
                 title: row.get(9).map_err(storage_error)?,
                 id: row.get(1).map_err(storage_error)?,
-                kind: row.get(2).map_err(storage_error)?,
+                kind,
+                text_subtype,
                 text: row.get(3).map_err(storage_error)?,
                 date: row.get(4).map_err(storage_error)?,
                 is_favorite: row.get(5).map_err(storage_error)?,
@@ -1495,6 +1534,11 @@ impl HistoryDatabase {
             None
         };
         let has_dir_paths = has_column(&transaction, "clipboard_contents", "directory_paths")?;
+        let has_text_subtype = has_column(&transaction, "clipboard_records", "text_subtype")?;
+        let text_subtype = (record.kind == "text")
+            .then(|| crate::clipboard::classify::classify_text_subtype(&record.text))
+            .flatten()
+            .unwrap_or("");
         let inserted = duplicate.is_none();
         let id = if let Some(id) = duplicate {
             let update_sql = if preserve_duplicate_source {
@@ -1519,7 +1563,11 @@ impl HistoryDatabase {
             }
             id
         } else {
-            transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record.id,record.kind,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+            if has_text_subtype {
+                transaction.execute("INSERT INTO clipboard_records(id,kind,text_subtype,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![record.id,record.kind,text_subtype,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+            } else {
+                transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record.id,record.kind,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+            }
             let sequence = transaction.last_insert_rowid();
             if has_dir_paths {
                 let dirs_json = directory_paths_json
@@ -1713,7 +1761,11 @@ impl HistoryDatabase {
                 |row| row.get(0),
             )
             .map_err(storage_error)?;
-        let formatting = if record.kind == "text" {
+        let text_subtype = (record.kind == "text")
+            .then(|| crate::clipboard::classify::classify_text_subtype(&record.text))
+            .flatten()
+            .map(str::to_string);
+        let formatting = if record.kind == "text" && text_subtype.is_none() {
             self.clipboard_text_formatting(id)?
         } else {
             None
@@ -1736,6 +1788,7 @@ impl HistoryDatabase {
                 image_path: record.image_path,
                 text: record.text,
                 kind: record.kind,
+                text_subtype,
                 width: None,
                 height: None,
                 size: None,
@@ -1811,15 +1864,22 @@ impl HistoryDatabase {
             )
             .map_err(storage_error)?;
             let summary: String = text.chars().take(256).collect();
-            tx.execute(
-                "UPDATE clipboard_records SET summary=?2,fingerprint=?3 WHERE id=?1",
-                params![
-                    id,
-                    summary,
-                    crate::clipboard::fingerprint("text", text.as_bytes())
-                ],
-            )
-            .map_err(storage_error)?;
+            let fingerprint = crate::clipboard::fingerprint("text", text.as_bytes());
+            if has_column(&tx, "clipboard_records", "text_subtype")? {
+                let text_subtype =
+                    crate::clipboard::classify::classify_text_subtype(text).unwrap_or("");
+                tx.execute(
+                    "UPDATE clipboard_records SET summary=?2,fingerprint=?3,text_subtype=?4 WHERE id=?1",
+                    params![id, summary, fingerprint, text_subtype],
+                )
+                .map_err(storage_error)?;
+            } else {
+                tx.execute(
+                    "UPDATE clipboard_records SET summary=?2,fingerprint=?3 WHERE id=?1",
+                    params![id, summary, fingerprint],
+                )
+                .map_err(storage_error)?;
+            }
         }
         tx.execute("DELETE FROM clipboard_titles WHERE sequence=?1", [sequence])
             .map_err(storage_error)?;
@@ -2262,6 +2322,8 @@ impl HistoryDatabase {
             "clipboard_paste_as_plain_text",
             "clipboard_hover_preview_enabled",
             "clipboard_hover_preview_delay_ms",
+            "clipboard_link_preview_enabled",
+            "clipboard_favicon_provider",
             "clipboard_search_options",
             "records_open_focus",
             "clipboard_preview_lines",
@@ -2311,6 +2373,8 @@ impl HistoryDatabase {
                 "clipboard_paste_as_plain_text",
                 "clipboard_hover_preview_enabled",
                 "clipboard_hover_preview_delay_ms",
+                "clipboard_link_preview_enabled",
+                "clipboard_favicon_provider",
                 "clipboard_search_options",
                 "records_open_focus",
                 "clipboard_preview_lines",
@@ -5896,6 +5960,196 @@ mod tests {
                 .total_records,
             0
         );
+    }
+
+    #[test]
+    fn mutually_exclusive_subtypes_filter_paginate_search_and_update_on_edit() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let long_url = format!("https://example.test/{}", "segment/".repeat(45));
+        assert!(long_url.chars().count() > 256);
+        let mut items = [
+            record("plain", "Regular body text"),
+            record("link-short", "https://nami.test/docs"),
+            record("link-long", &long_url),
+            record("email-1", "hello@nami.test"),
+            record("color-hex", "#3b82f6"),
+            record("color-rgb", "rgb(12 34 56 / 80%)"),
+        ];
+        items[1].is_favorite = true;
+        items[4].is_pinned = true;
+        for (index, item) in items.iter_mut().enumerate() {
+            item.date = format!("2026-12-01T00:00:{index:02}Z");
+            db.clipboard_insert(item).unwrap();
+        }
+        let mut img = record("img-1", "shot.png");
+        img.kind = "image".into();
+        img.image_path = Some("origin/ab/abcdef.png".into());
+        img.fingerprint = fingerprint("image", b"img-1");
+        img.date = "2026-12-01T00:01:00Z".into();
+        db.clipboard_insert(&img).unwrap();
+
+        let mut files = record(
+            "files-1",
+            &serde_json::to_string(&[file_path("doc.md")]).unwrap(),
+        );
+        files.kind = "files".into();
+        files.fingerprint = fingerprint("files", files.text.as_bytes());
+        files.date = "2026-12-01T00:01:01Z".into();
+        db.clipboard_insert(&files).unwrap();
+
+        let ids = |db: &HistoryDatabase, kind: Option<&str>, favorites: bool, query: &str| {
+            let page = db
+                .clipboard_page_filtered(query, favorites, kind, None, 20)
+                .unwrap();
+            let list: Vec<String> = page.records.iter().map(|r| r.id.clone()).collect();
+            (page.total_records, list)
+        };
+        assert_eq!(ids(&db, None, false, "").0, 8);
+        assert_eq!(ids(&db, Some("text"), false, ""), (1, vec!["plain".into()]));
+        assert_eq!(
+            ids(&db, Some("link"), false, ""),
+            (2, vec!["link-long".into(), "link-short".into()])
+        );
+        assert_eq!(
+            ids(&db, Some("link"), true, ""),
+            (1, vec!["link-short".into()])
+        );
+        assert_eq!(
+            ids(&db, Some("email"), false, ""),
+            (1, vec!["email-1".into()])
+        );
+        assert_eq!(
+            ids(&db, Some("color"), false, ""),
+            (2, vec!["color-hex".into(), "color-rgb".into()])
+        );
+        assert_eq!(
+            ids(&db, Some("image"), false, ""),
+            (1, vec!["img-1".into()])
+        );
+        assert_eq!(
+            ids(&db, Some("files"), false, ""),
+            (1, vec!["files-1".into()])
+        );
+        assert_eq!(
+            ids(&db, Some("link"), false, "segment"),
+            (1, vec!["link-long".into()])
+        );
+
+        // Long URL carries text_subtype on summary & detail despite 256-char summary truncation.
+        let link_page = db
+            .clipboard_page_filtered("", false, Some("link"), None, 1)
+            .unwrap();
+        assert!(link_page.has_more);
+        assert_eq!(link_page.records[0].id, "link-long");
+        assert_eq!(link_page.records[0].text_subtype.as_deref(), Some("link"));
+        let page2 = db
+            .clipboard_page_filtered("", false, Some("link"), link_page.cursor.as_ref(), 1)
+            .unwrap();
+        assert!(!page2.has_more);
+        assert_eq!(page2.records[0].id, "link-short");
+        assert_eq!(
+            db.clipboard_detail("link-long")
+                .unwrap()
+                .text_subtype
+                .as_deref(),
+            Some("link")
+        );
+
+        // Editing text dynamically updates text_subtype.
+        db.clipboard_edit("plain", "", Some("https://edited.test"))
+            .unwrap();
+        assert_eq!(ids(&db, Some("text"), false, "").0, 0);
+        assert_eq!(ids(&db, Some("link"), false, "").0, 3);
+        db.clipboard_edit("plain", "", Some("edited@nami.test"))
+            .unwrap();
+        assert_eq!(ids(&db, Some("link"), false, "").0, 2);
+        assert_eq!(ids(&db, Some("email"), false, "").0, 2);
+        db.clipboard_edit("plain", "", Some("#abcdef")).unwrap();
+        assert_eq!(ids(&db, Some("color"), false, "").0, 3);
+        db.clipboard_edit("plain", "", Some("Back to plain"))
+            .unwrap();
+        assert_eq!(ids(&db, Some("text"), false, ""), (1, vec!["plain".into()]));
+    }
+
+    #[test]
+    fn subtype_filter_indexes_cover_pure_text_and_subtypes_without_temp_btree() {
+        let database = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        ensure_filter_indexes(&database.connection).unwrap();
+        for (predicate, favorite, index) in [
+            (
+                "kind='text' AND text_subtype=''",
+                "",
+                "clipboard_kind_subtype_order",
+            ),
+            (
+                "kind='text' AND text_subtype=''",
+                " AND is_favorite=1",
+                "clipboard_kind_subtype_favorites",
+            ),
+            (
+                "kind='text' AND text_subtype='link'",
+                "",
+                "clipboard_kind_subtype_order",
+            ),
+            (
+                "kind='text' AND text_subtype='color'",
+                " AND is_favorite=1",
+                "clipboard_kind_subtype_favorites",
+            ),
+        ] {
+            let sql = format!("EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records WHERE {predicate}{favorite} AND (is_pinned,created_at,sequence)<(2,9223372036854775807,9223372036854775807) ORDER BY is_pinned DESC,created_at DESC,sequence DESC LIMIT 101");
+            let mut statement = database.connection.prepare(&sql).unwrap();
+            let plan = statement
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(plan.contains(index), "{predicate}{favorite}: {plan}");
+            assert!(
+                !plan.contains("TEMP B-TREE"),
+                "{predicate}{favorite}: {plan}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_structured_subtype_details_ignore_stored_rich_text_formatting() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        for (id, subtype, text, html) in [
+            (
+                "legacy-link",
+                "link",
+                "https://github.com/anomalyco/opencode",
+                r#"<a href="https://github.com/anomalyco/opencode">https://github.com/anomalyco/opencode</a>"#,
+            ),
+            (
+                "legacy-email",
+                "email",
+                "team@example.com",
+                r#"<a href="mailto:team@example.com">team@example.com</a>"#,
+            ),
+            (
+                "legacy-color",
+                "color",
+                "#0ea5e9",
+                r#"<span style="color:#0ea5e9">#0ea5e9</span>"#,
+            ),
+        ] {
+            let formatting = ClipboardTextFormatting {
+                html: Some(html.as_bytes().to_vec()),
+                rtf: None,
+            };
+            let mut item = record(id, text);
+            item.fingerprint = formatting.fingerprint(&item.text);
+            db.clipboard_insert_capture(&item, None, Some(&formatting))
+                .unwrap();
+
+            let detail = db.clipboard_detail(id).unwrap();
+            assert_eq!(detail.text_subtype.as_deref(), Some(subtype));
+            assert_eq!(detail.rich_text_format, None);
+            assert_eq!(detail.rich_text_html, None);
+        }
     }
 
     use std::path::Path;

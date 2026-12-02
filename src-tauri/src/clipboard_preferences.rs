@@ -71,6 +71,8 @@ pub(crate) struct ClipboardOptions {
     pub paste_as_plain_text: bool,
     pub hover_preview_enabled: bool,
     pub hover_preview_delay_ms: u32,
+    pub link_preview_enabled: bool,
+    pub favicon_provider: crate::link_preview::FaviconProvider,
     pub max_text_size_mb: u32,
     pub max_image_size_mb: u32,
     pub search: ClipboardSearchOptions,
@@ -105,6 +107,8 @@ impl Default for ClipboardOptions {
             paste_as_plain_text: false,
             hover_preview_enabled: false,
             hover_preview_delay_ms: DEFAULT_HOVER_PREVIEW_DELAY_MS,
+            link_preview_enabled: true,
+            favicon_provider: crate::link_preview::FaviconProvider::default(),
             max_text_size_mb: nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB,
             max_image_size_mb: nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB,
             search: ClipboardSearchOptions::default(),
@@ -169,6 +173,11 @@ impl ClipboardOptions {
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|delay| *delay <= MAX_HOVER_PREVIEW_DELAY_MS)
             .unwrap_or(DEFAULT_HOVER_PREVIEW_DELAY_MS);
+        options.link_preview_enabled =
+            db.preference("clipboard_link_preview_enabled")?.as_deref() != Some("false");
+        options.favicon_provider = crate::link_preview::FaviconProvider::parse(
+            db.preference("clipboard_favicon_provider")?.as_deref(),
+        );
         options.max_text_size_mb = db
             .preference("clipboard_max_text_size_mb")?
             .and_then(|value| value.parse::<u32>().ok())
@@ -668,6 +677,8 @@ pub(crate) struct ClipboardControls {
     image_height: u16,
     hover_preview_enabled: bool,
     hover_preview_delay_ms: u32,
+    link_preview_enabled: bool,
+    favicon_provider: crate::link_preview::FaviconProvider,
     shortcuts: nami::shortcuts::ClipboardRecordShortcuts,
 }
 
@@ -680,6 +691,8 @@ impl ClipboardOptions {
             image_height: self.image_height,
             hover_preview_enabled: self.hover_preview_enabled,
             hover_preview_delay_ms: self.hover_preview_delay_ms,
+            link_preview_enabled: self.link_preview_enabled,
+            favicon_provider: self.favicon_provider,
             shortcuts: self.record_shortcuts.clone(),
         }
     }
@@ -783,6 +796,47 @@ pub async fn clipboard_behavior_set(
     if broadcast {
         publish_controls(&app, &state);
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn clipboard_link_preview_set(
+    window: Webview,
+    app: AppHandle,
+    enabled: Option<bool>,
+    favicon_provider: Option<crate::link_preview::FaviconProvider>,
+) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    let (key, value) = match (enabled, favicon_provider) {
+        (Some(enabled), None) => ("clipboard_link_preview_enabled", enabled.to_string()),
+        (None, Some(provider)) => ("clipboard_favicon_provider", provider.as_str().to_string()),
+        _ => return Err("invalid_argument".into()),
+    };
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    database(&app, move |db| db.preference_set(key, &value)).await?;
+    let mut clear_favicon_disk = false;
+    {
+        let mut options = state.clipboard_options.lock().unwrap();
+        if let Some(enabled) = enabled {
+            options.link_preview_enabled = enabled;
+        }
+        if let Some(provider) = favicon_provider {
+            if options.favicon_provider != provider {
+                options.favicon_provider = provider;
+                clear_favicon_disk = true;
+            }
+        }
+    }
+    if enabled == Some(false) {
+        state.link_preview.on_clipboard_hidden();
+    } else if clear_favicon_disk || enabled == Some(true) {
+        let root = clear_favicon_disk
+            .then(|| crate::link_preview::cache_root(&app))
+            .flatten();
+        state.link_preview.reset_favicon_state(root.as_deref());
+    }
+    publish_controls(&app, &state);
     Ok(())
 }
 
@@ -1081,6 +1135,12 @@ async fn cleanup_locked(
     }
     if removed_files {
         crate::media::remove_file_thumbs(app);
+    }
+    if notify && removed > 0 {
+        let root = crate::link_preview::cache_root(app);
+        app.state::<AppState>()
+            .link_preview
+            .clear_all_caches(root.as_deref());
     }
     if notify && removed > 0 {
         let _ = changed_immediate(app);
@@ -1398,6 +1458,44 @@ mod tests {
         db.preference_set("clipboard_hover_preview_enabled", "yes")
             .unwrap();
         assert!(!ClipboardOptions::load(&db).unwrap().hover_preview_enabled);
+    }
+
+    #[test]
+    fn loads_link_preview_preferences_with_safe_defaults() {
+        let mut db =
+            crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        let fresh = ClipboardOptions::load(&db).unwrap();
+        assert!(fresh.link_preview_enabled);
+        assert_eq!(
+            fresh.favicon_provider,
+            crate::link_preview::FaviconProvider::Direct
+        );
+
+        db.preference_set("clipboard_link_preview_enabled", "false")
+            .unwrap();
+        assert!(!ClipboardOptions::load(&db).unwrap().link_preview_enabled);
+        db.preference_set("clipboard_link_preview_enabled", "true")
+            .unwrap();
+        assert!(ClipboardOptions::load(&db).unwrap().link_preview_enabled);
+        db.preference_set("clipboard_link_preview_enabled", "invalid")
+            .unwrap();
+        assert!(ClipboardOptions::load(&db).unwrap().link_preview_enabled);
+
+        for (stored, expected) in [
+            ("direct", crate::link_preview::FaviconProvider::Direct),
+            (
+                "duckduckgo",
+                crate::link_preview::FaviconProvider::Duckduckgo,
+            ),
+            ("google", crate::link_preview::FaviconProvider::Google),
+            ("none", crate::link_preview::FaviconProvider::None),
+            ("invalid", crate::link_preview::FaviconProvider::Direct),
+        ] {
+            db.preference_set("clipboard_favicon_provider", stored)
+                .unwrap();
+            let loaded = ClipboardOptions::load(&db).unwrap();
+            assert_eq!(loaded.favicon_provider, expected, "stored {stored}");
+        }
     }
 
     #[test]

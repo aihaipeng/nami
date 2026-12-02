@@ -165,7 +165,10 @@ pub(crate) fn enrich_with_options(
     resolve_open_target: bool,
 ) -> Result<ClipboardDetail, String> {
     if let Some(formatting) = formatting {
-        if detail.kind == "text" {
+        if detail.kind == "text"
+            && detail.text_subtype.is_none()
+            && clipboard::classify::classify_text_subtype(&detail.text).is_none()
+        {
             let (format, html) = rich_text::preview(formatting);
             detail.rich_text_format = format;
             detail.rich_text_html = html;

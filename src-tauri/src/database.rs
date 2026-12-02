@@ -17,7 +17,7 @@ use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::{cell::Cell, path::Path, time::Duration};
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 13;
+const VERSION: i64 = 14;
 pub const PAGE_SIZE: usize = 100;
 
 #[derive(Clone, Copy)]
@@ -27,6 +27,7 @@ pub(crate) struct SchemaFlags {
     pub(crate) has_text_formatting: bool,
     pub(crate) has_ocr_original: bool,
     pub(crate) has_directory_paths: bool,
+    pub(crate) has_text_subtype: bool,
 }
 
 pub struct HistoryDatabase {
@@ -100,6 +101,47 @@ fn migrate_v13(connection: &mut Connection) -> Result<(), String> {
         .map_err(storage_error)?;
     }
     tx.pragma_update(None, "user_version", 13)
+        .map_err(storage_error)?;
+    tx.commit().map_err(storage_error)
+}
+
+fn migrate_v14(connection: &mut Connection) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    if !clipboard::has_column(&tx, "clipboard_records", "text_subtype")? {
+        tx.execute(
+            "ALTER TABLE clipboard_records ADD COLUMN text_subtype TEXT NOT NULL DEFAULT '' CHECK(text_subtype IN ('','link','email','color'))",
+            [],
+        )
+        .map_err(storage_error)?;
+    }
+    {
+        let mut select = tx
+            .prepare(
+                "SELECT r.sequence, c.text, r.text_subtype FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.kind='text'",
+            )
+            .map_err(storage_error)?;
+        let mut update = tx
+            .prepare("UPDATE clipboard_records SET text_subtype=?1 WHERE sequence=?2")
+            .map_err(storage_error)?;
+        let mut rows = select.query([]).map_err(storage_error)?;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let sequence: i64 = row.get(0).map_err(storage_error)?;
+            let text: String = row.get(1).map_err(storage_error)?;
+            let existing: String = row
+                .get::<_, Option<String>>(2)
+                .map_err(storage_error)?
+                .unwrap_or_default();
+            let subtype = crate::clipboard::classify::classify_text_subtype(&text).unwrap_or("");
+            if existing != subtype {
+                update
+                    .execute(rusqlite::params![subtype, sequence])
+                    .map_err(storage_error)?;
+            }
+        }
+    }
+    tx.pragma_update(None, "user_version", 14)
         .map_err(storage_error)?;
     tx.commit().map_err(storage_error)
 }
@@ -200,6 +242,9 @@ impl HistoryDatabase {
         if version < 13 {
             migrate_v13(&mut connection)?;
         }
+        if version < 14 {
+            migrate_v14(&mut connection)?;
+        }
         clipboard::ensure_filter_indexes(&connection)?;
         clipboard::ensure_translation_preferences(&connection)?;
         clipboard::sync_pin_paste_keys(&connection)?;
@@ -260,6 +305,11 @@ impl HistoryDatabase {
                 &self.connection,
                 "clipboard_contents",
                 "directory_paths",
+            )?,
+            has_text_subtype: clipboard::has_column(
+                &self.connection,
+                "clipboard_records",
+                "text_subtype",
             )?,
         };
         self.schema_flags.set(Some(flags));
@@ -339,7 +389,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, VERSION);
         for dropped in ["translation_records", "translation_search"] {
             let exists: bool = db
                 .connection
@@ -407,7 +457,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, VERSION);
         assert!(db
             .clipboard_directory_paths("legacy-dir")
             .unwrap()
@@ -418,5 +468,83 @@ mod tests {
             db.clipboard_directory_paths("legacy-dir").unwrap(),
             vec!["/synthetic/folder"]
         );
+    }
+
+    #[test]
+    fn migration_v13_to_v14_backfills_text_subtypes_and_preserves_records() {
+        let fixture = Fixture::new();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            for (id, text) in [
+                ("legacy-plain", "Plain note"),
+                ("legacy-link", "https://example.test/docs?a=1"),
+                ("legacy-email", "team@example.test"),
+                ("legacy-color", "#ff6b00"),
+                ("legacy-num", "#2026"),
+            ] {
+                db.clipboard_insert(&crate::clipboard::ClipboardRecord {
+                    id: id.into(),
+                    kind: "text".into(),
+                    fingerprint: crate::clipboard::fingerprint("text", text.as_bytes()),
+                    text: text.into(),
+                    date: "2026-12-01T00:00:00Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                })
+                .unwrap();
+            }
+            db.connection
+                .execute_batch(
+                    "DROP INDEX IF EXISTS clipboard_kind_subtype_order;
+                     DROP INDEX IF EXISTS clipboard_kind_subtype_favorites;
+                     ALTER TABLE clipboard_records DROP COLUMN text_subtype;
+                     PRAGMA user_version = 13;",
+                )
+                .unwrap();
+        }
+        let db = HistoryDatabase::open(&fixture.0).unwrap();
+        let version: i64 = db
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 14);
+        assert_eq!(
+            db.clipboard_page_filtered("", false, Some("link"), None, 20)
+                .unwrap()
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["legacy-link"]
+        );
+        assert_eq!(
+            db.clipboard_page_filtered("", false, Some("email"), None, 20)
+                .unwrap()
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["legacy-email"]
+        );
+        assert_eq!(
+            db.clipboard_page_filtered("", false, Some("color"), None, 20)
+                .unwrap()
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["legacy-color"]
+        );
+        let mut text_ids: Vec<_> = db
+            .clipboard_page_filtered("", false, Some("text"), None, 20)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        text_ids.sort();
+        assert_eq!(text_ids, vec!["legacy-num", "legacy-plain"]);
     }
 }
