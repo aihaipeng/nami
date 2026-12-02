@@ -800,6 +800,7 @@ describe('clipboard detail translate view', () => {
       fireEvent.mouseOver(button);
       expect(screen.queryByRole('tooltip')).toBeNull();
     }
+    expect(pane.querySelectorAll('[title]')).toHaveLength(0);
     const sourceTab = pane.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     const primaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;

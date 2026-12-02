@@ -3587,7 +3587,7 @@ return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:
                     || sample["image"]["thumbBg"] != "rgba(0, 0, 0, 0)"
                     || sample["image"]["thumbAfter"] != "none"
                     || sample["image"]["gap"] != "8px"
-                    || sample["image"]["path"]
+                    || !sample["image"]["path"]
                         .as_str()
                         .unwrap_or_default()
                         .is_empty()
@@ -3614,18 +3614,17 @@ return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:
                     return Err(format!("image ratio: {sample}"));
                 }
                 let summaries = &sample["summaries"];
-                for (id, expected_icon, expected_stack, expected_text, expect_title) in [
+                for (id, expected_icon, expected_stack, expected_text) in [
                     (
                         "media-files",
                         "mixed",
                         3,
                         "Preview.JPG, Folder, Missing.txt, Hidden.txt",
-                        false,
                     ),
-                    ("media-folders", "folders", 2, "Folder, FolderTwo", false),
-                    ("media-docs", "files", 2, "Notes.txt, Preview.JPG", false),
-                    ("media-single-folder", "folder", 1, "Folder", true),
-                    ("media-single-file", "file", 1, "Notes.txt", true),
+                    ("media-folders", "folders", 2, "Folder, FolderTwo"),
+                    ("media-docs", "files", 2, "Notes.txt, Preview.JPG"),
+                    ("media-single-folder", "folder", 1, "Folder"),
+                    ("media-single-file", "file", 1, "Notes.txt"),
                 ] {
                     let row = &summaries[id];
                     let layers = row["layers"].as_array().ok_or("icon stack layers")?;
@@ -3642,7 +3641,7 @@ return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:
                         || row["gap"] != "8px"
                         || row["whiteSpace"] != "nowrap"
                         || row["textOverflow"] != "ellipsis"
-                        || row["path"].as_str().unwrap_or_default().is_empty() == expect_title
+                        || !row["path"].as_str().unwrap_or_default().is_empty()
                     {
                         return Err(format!("media file summary ({id}): {sample}"));
                     }
@@ -3699,7 +3698,7 @@ return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:
         for (record_id, expected_labels, expected_count) in [
             (
                 "media-docs",
-                serde_json::json!(["Application", "Type", "Count", "Size", "Copied"]),
+                serde_json::json!(["Application", "Type", "Count", "Copied"]),
                 Some("2"),
             ),
             (
@@ -3731,13 +3730,14 @@ if(!meta)return {{ready:false}};
 const labels=[...meta.children].map(e=>e.firstElementChild?.textContent);
 const count=meta.querySelector('[data-meta="count"] > span:last-child')?.textContent??null;
 const items=document.querySelectorAll('.clipboard-detail .clipboard-smart-file-item').length;
+const titles=document.querySelectorAll('.clipboard-detail [title]').length;
 const targetCount={expected_count_json};
 const ready=targetCount===null?(count===null&&items===1):(count===targetCount&&items===Number(targetCount));
-return {{ready,labels,count,items}};
+return {{ready,labels,count,items,titles}};
 "#
                 ),
             )?;
-            if detail_sample["labels"] != expected_labels {
+            if detail_sample["labels"] != expected_labels || detail_sample["titles"] != 0 {
                 return Err(format!(
                     "media detail metadata ({record_id}): {detail_sample}"
                 ));
@@ -9132,10 +9132,12 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
                 &format!(
                     r#"
 const img=document.querySelector('.clipboard-detail .clipboard-image-preview img');
+const textCard=document.querySelector('.clipboard-detail .clipboard-smart-text-card');
 const text=document.querySelector('.clipboard-detail .clipboard-detail-text')?.textContent??'';
-const size=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent??'';
-const ready=Boolean(img&&img.complete&&img.naturalWidth>0&&text==={text_jpg_str:?}&&size.includes('2048 × 256'));
-return {{ready,textLocalJpgSrc:img?.getAttribute('src')??null,naturalWidth:img?.naturalWidth??0,size}};
+const size=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="size"]');
+const reveal=document.querySelector('.clipboard-detail-toolbar [data-action="openTarget"] button');
+const ready=Boolean(!img&&!textCard&&!size&&reveal&&!reveal.disabled&&text==={text_jpg_str:?});
+return {{ready,hasImg:Boolean(img),hasReveal:Boolean(reveal),text}};
 "#
                 ),
             )?);
@@ -10259,16 +10261,31 @@ return {ready:!!preview&&!!trigger&&!copy&&!paste&&imgTab?.getAttribute('aria-pr
         let svg_meta = wait_dom(
             app,
             r#"
-const trigger=document.querySelector('.clipboard-detail .clipboard-smart-image-trigger');
-const img=trigger?.querySelector('img');
+const previewBtn=document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button');
 const toolbarMode=document.querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode');
 const bodyMode=document.querySelector('.clipboard-detail-content .clipboard-detail-mode');
+const textCard=document.querySelector('.clipboard-detail .clipboard-smart-text-card');
+const eagerImg=document.querySelector('.clipboard-detail .clipboard-smart-image-trigger');
+const sourceText=document.querySelector('.clipboard-detail .clipboard-detail-text')?.textContent??'';
 const meta=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent??'';
 const type=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent??'';
-return {ready:!!trigger&&!!img&&img.complete&&img.naturalWidth>0&&!!toolbarMode&&!bodyMode&&meta.includes('24 × 24')&&type==='Text',meta,type};
+return {ready:!!previewBtn&&!previewBtn.disabled&&!toolbarMode&&!bodyMode&&!textCard&&!eagerImg&&sourceText.startsWith('<svg')&&meta.includes('24 × 24')&&type==='Text',meta,type};
 "#,
         )?;
         samples.push(serde_json::json!({"svgDetailMeta": svg_meta["meta"]}));
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button')?.click();return true;"#,
+        )?;
+        wait_dom(
+            app,
+            r#"
+const trigger=document.querySelector('.clipboard-detail .clipboard-smart-image-trigger');
+const img=trigger?.querySelector('img');
+return {ready:!!trigger&&!!img&&img.complete&&img.naturalWidth>0};
+"#,
+        )?;
         if let Some(win) = app.get_window("translation") {
             if let Some(png) = crate::platform::test_snapshot_window_png(&win) {
                 save_shot("04_main_window_detail_svg.png", &png);

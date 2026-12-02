@@ -483,21 +483,13 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
     );
   }
 
-  const { leading, trimmed, trailing, match } = detailRecognized!;
+  const { leading, trailing, match } = detailRecognized!;
   const kind = match.kind === 'plain' ? undefined : match.kind;
 
   if (match.kind === 'color') {
     return (
       <Tag className={className} data-content-kind={kind} data-tauri-drag-region={dragRegion}>
-        {leading}
-        <span
-          className="clipboard-color-swatch"
-          data-alpha={match.hasAlpha || undefined}
-          style={{ '--swatch-color': match.cssColor } as CSSProperties}
-          aria-hidden="true"
-        />
-        {trimmed}
-        {trailing}
+        {text}
       </Tag>
     );
   }
