@@ -188,11 +188,9 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
 
 export function Settings({ t, snapshot, command, native, activity }: ViewProps) {
   const [page, setPage] = useState<SettingsPage>(() => resolveSettingsPage(snapshot.initialSettingsPage));
-  const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | 'windowPosition' | 'recordsFocus' | 'clipboardPreviewLines' | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | 'windowPosition' | 'recordsFocus' | null>(null);
   const [savingLaunch, setSavingLaunch] = useState(false);
   const [launchError, setLaunchError] = useState(false);
-  const [previewSaveFailed, setPreviewSaveFailed] = useState(false);
-  const savingPreview = useRef(false);
   const switchingPage = useRef(false);
   const storageTasksRef = useRef<StorageTaskStore | null>(null);
   if (!storageTasksRef.current) storageTasksRef.current = new StorageTaskStore();
@@ -220,7 +218,7 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
   }
   const switchPageRef = useRef(switchPage);
   switchPageRef.current = switchPage;
-  useEffect(() => { setOpenDropdown(null); setLaunchError(false); setPreviewSaveFailed(false); }, [page, snapshot.locale]);
+  useEffect(() => { setOpenDropdown(null); setLaunchError(false); }, [page, snapshot.locale]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -245,16 +243,6 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
     try { await invoke('launch_at_login_set', { enabled }); }
     catch { setLaunchError(true); }
     finally { setSavingLaunch(false); }
-  }
-
-  async function savePreviewLines(code: string) {
-    const current = snapshot.clipboardControls.previewLines?.clipboard ?? 3;
-    if (!canManageRecords || savingPreview.current || Number(code) === current) return;
-    savingPreview.current = true;
-    setPreviewSaveFailed(false);
-    try { await invoke('records_preview_lines_set', { lines: Number(code) }); }
-    catch { setPreviewSaveFailed(true); }
-    finally { savingPreview.current = false; }
   }
 
   return <StorageTaskContext.Provider value={storageTasks}><div className="settings-shell">
@@ -308,13 +296,6 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
                   label={t('recordsOpenFocus')} items={[{ code: 'search', name: t('recordsFocusSearch') }, { code: 'list', name: t('recordsFocusList') }]}
                   open={openDropdown === 'recordsFocus'} onOpenChange={(open) => setOpenDropdown(open ? 'recordsFocus' : null)} t={t} side="bottom" searchable={false} settings />}
             </div>
-            <div className="settings-field">
-              <label className="settings-field-content" htmlFor="clipboard-preview-lines">{t('clipboardPreviewLines')}</label>
-              {canManageRecords ? <SearchableDropdown id="clipboard-preview-lines" label={t('clipboardPreviewLines')} value={String(snapshot.clipboardControls.previewLines?.clipboard ?? 3)}
-                items={['1', '2', '3'].map((code) => ({ code, name: code }))} open={openDropdown === 'clipboardPreviewLines'} onOpenChange={(open) => setOpenDropdown(open ? 'clipboardPreviewLines' : null)}
-                onChange={(code) => void savePreviewLines(code)} t={t} searchable={false} side="bottom" settings menuWidth={90} /> : <span className="settings-badge">—</span>}
-            </div>
-            {previewSaveFailed && <p className="settings-field-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
             <ImageHeightField t={t} savedHeight={normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight)} available={canManageRecords} locale={snapshot.locale} />
             <div className="settings-field">
               <label className="settings-field-content" htmlFor="interface-appearance">{t('appearance')}</label>
