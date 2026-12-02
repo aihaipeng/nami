@@ -105,6 +105,10 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     return hit !== undefined ? { key: stateKey, text: hit } : null;
   });
   const [failedKey, setFailedKey] = useState<string | null>(null);
+  const [revealedImageRecordId, setRevealedImageRecordId] = useState<string | null>(() => (revealed ? record.id : null));
+  useEffect(() => {
+    if (revealed && record.kind === 'image') setRevealedImageRecordId(record.id);
+  }, [revealed, record.id, record.kind]);
   const resolvedText = !native && record.kind === 'text'
     ? truncateNotePreview(record.text)
     : (cached?.key === stateKey ? cached.text : notePreviewCache.get(cacheKey));
@@ -147,8 +151,9 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     return () => { active = false; };
   }, [record.id, record.kind, cacheKey, stateKey, revealed, native]);
   const text = resolvedText ?? '';
+  const shouldMountMedia = record.kind === 'files' || revealed || revealedImageRecordId === record.id;
   const resolvedMedia = record.kind !== 'text'
-    ? (media ?? <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} t={t} />)
+    ? (media ?? (shouldMountMedia ? <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} t={t} /> : null))
     : null;
   return <motion.span className="clipboard-record-body" data-expanded={expanded} initial={false} animate={{ height }} transition={transition}>
     <motion.span ref={title} className="clipboard-record-title" aria-hidden={expanded} initial={false} animate={{ opacity: expanded ? 0 : 1 }} transition={transition}>

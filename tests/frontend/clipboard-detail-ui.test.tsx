@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount, windowState } from './harness';
 import { ClipboardDetail, type ClipboardDetailData } from '../../src/clipboard/ClipboardDetail';
+import { ImagePreview } from '../../src/clipboard/ClipboardMedia';
 import { useRecordPointer } from '../../src/shared/recordFocus';
 import { computeVectorRasterSize, decodeUtf8Base64, prepareSmartImageForEnlarge, sizeSvgMarkup } from '../../src/clipboard/imageDataExport';
 import { formatLocalTimestamp } from '../../src/clipboard/smartDetail';
@@ -3574,5 +3575,154 @@ it('reserves the intrinsic aspect-ratio box for detail image previews before dec
     expect(fallback.style.aspectRatio).toBe('');
   } finally {
     vi.stubGlobal('IntersectionObserver', previousObserver);
+  }
+});
+
+it('keeps loaded detail images visible during maxPixels resize, shows ActivityBeam without intrinsic dimensions, and handles cached complete images', async () => {
+  const previousWidth = window.innerWidth;
+  const previousScale = window.devicePixelRatio;
+  Object.defineProperties(window, {
+    innerWidth: { configurable: true, value: 420 },
+    devicePixelRatio: { configurable: true, value: 1 },
+  });
+  try {
+    // 1. Without intrinsic dimensions, pending enlargeable image still mounts ActivityBeam until decoded,
+    //    and subsequent window resize upgrades src without flashing data-loading back to true.
+    const onImageLoad = vi.fn();
+    const view = render(
+      <ImagePreview
+        recordId="resize-no-dims"
+        native
+        onEnlarge={() => Promise.resolve(true)}
+        enlargeLabel="Enlarge"
+        onImageLoad={onImageLoad}
+      />,
+    );
+    const img = await waitFor(() => {
+      const node = view.container.querySelector<HTMLImageElement>('.clipboard-image-trigger img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    const trigger = img.closest<HTMLButtonElement>('.clipboard-image-trigger')!;
+    expect(trigger.dataset.intrinsic).toBeUndefined();
+    expect(trigger.dataset.loading).toBe('true');
+    expect(trigger.querySelector('.activity-beam')).toBeTruthy();
+
+    fireEvent.load(img);
+    expect(trigger.dataset.loading).toBeUndefined();
+    expect(trigger.querySelector('.activity-beam')).toBeNull();
+    expect(onImageLoad).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1100 });
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(img.getAttribute('src')).toBe('nami-media://localhost/image/resize-no-dims?w=1280'));
+    // Already-decoded preview must NOT flash back to loading state on resize.
+    expect(trigger.dataset.loading).toBeUndefined();
+    expect(trigger.querySelector('.activity-beam')).toBeNull();
+    view.unmount();
+
+    // 2. Cache-hit fallback: an already-complete <img> with naturalWidth > 0 clears pending state without firing onLoad.
+    const naturalWidthDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'naturalWidth');
+    const completeDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'complete');
+    Object.defineProperty(HTMLImageElement.prototype, 'complete', { configurable: true, get: () => true });
+    Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', { configurable: true, get: () => 320 });
+    try {
+      const onCachedLoad = vi.fn();
+      const cachedView = render(
+        <ImagePreview
+          recordId="cached-complete-img"
+          native
+          onEnlarge={() => Promise.resolve(true)}
+          enlargeLabel="Enlarge"
+          onImageLoad={onCachedLoad}
+        />,
+      );
+      const cachedTrigger = await waitFor(() => {
+        const node = cachedView.container.querySelector<HTMLButtonElement>('.clipboard-image-trigger');
+        expect(node).toBeTruthy();
+        return node!;
+      });
+      expect(cachedTrigger.dataset.loading).toBeUndefined();
+      expect(cachedTrigger.querySelector('.activity-beam')).toBeNull();
+      expect(onCachedLoad).toHaveBeenCalledTimes(1);
+      cachedView.unmount();
+    } finally {
+      if (naturalWidthDesc) Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', naturalWidthDesc);
+      else delete (HTMLImageElement.prototype as unknown as Record<string, unknown>).naturalWidth;
+      if (completeDesc) Object.defineProperty(HTMLImageElement.prototype, 'complete', completeDesc);
+      else delete (HTMLImageElement.prototype as unknown as Record<string, unknown>).complete;
+    }
+  } finally {
+    Object.defineProperties(window, {
+      innerWidth: { configurable: true, value: previousWidth },
+      devicePixelRatio: { configurable: true, value: previousScale },
+    });
+  }
+});
+
+it('gates link preview cover fade-in on image decode, labels the detail scrollbar for details, and swallows scoped delete scrim click-through', async () => {
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'link',
+    text: 'https://github.com/aihaipeng/nami',
+    isFavorite: true,
+    isPinned: false,
+    characterCount: 33,
+  };
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_link_preview_get') {
+      return Promise.resolve({
+        title: 'Nami',
+        imageUrl: 'nami-media://localhost/link-preview/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd?v=5',
+      });
+    }
+    return baseInvoke(name, args);
+  });
+
+  const clientHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
+  const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(600);
+  try {
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+    await mount('translation');
+
+    const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+    const coverImg = await waitFor(() => {
+      const el = detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    // Cover image stays unloaded until decode completes.
+    expect(coverImg.dataset.loaded).toBeUndefined();
+    fireEvent.load(coverImg);
+    expect(coverImg.dataset.loaded).toBe('true');
+
+    // Detail scrollbar uses clipboard details aria-label in both English and Simplified Chinese.
+    const scrollbar = within(detail).getByRole('scrollbar');
+    expect(scrollbar.getAttribute('aria-label')).toBe('Scroll clipboard details');
+    await emit('locale_changed', 'zh-CN');
+    await waitFor(() => expect(scrollbar.getAttribute('aria-label')).toBe('滚动剪贴板详情'));
+    await emit('locale_changed', 'en');
+    await waitFor(() => expect(scrollbar.getAttribute('aria-label')).toBe('Scroll clipboard details'));
+
+    // Scoped delete confirm scrim dismisses on pointerdown AND swallows trailing mouseup/click on underlying detail buttons.
+    const favoriteBtn = within(detail).getByRole('button', { name: 'Remove favorite' });
+    fireEvent.click(within(detail).getByRole('button', { name: 'Delete clipboard record' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    const layer = dialog.parentElement as HTMLElement;
+    const beforeUpdates = calls('clipboard_record_update').length;
+    fireEvent.pointerDown(layer, { button: 0 });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    fireEvent.mouseUp(favoriteBtn, { button: 0 });
+    fireEvent.click(favoriteBtn, { button: 0 });
+    expect(calls('clipboard_record_update')).toHaveLength(beforeUpdates);
+  } finally {
+    clientHeight.mockRestore();
+    scrollHeight.mockRestore();
   }
 });
