@@ -52,12 +52,47 @@ unsafe fn view_is_dark(view: *const AnyObject) -> bool {
     name.is_some_and(|name| name.to_string().contains("Dark"))
 }
 
-unsafe fn palette_ink_color(dark: bool, alpha: f64) -> *mut AnyObject {
-    let (r, g, b) = if dark {
-        (1.0_f64, 1.0_f64, 1.0_f64)
+const TRANSLATION_SURFACE_TINT_ALPHA: f64 = 0.72;
+
+fn palette_ink_rgb(dark: bool) -> (f64, f64, f64) {
+    if dark {
+        (250.0 / 255.0, 240.0 / 255.0, 1.0)
     } else {
-        (0.0_f64, 0.0_f64, 0.0_f64)
+        (18.0 / 255.0, 0.0, 50.0 / 255.0)
+    }
+}
+
+fn translation_surface_gradient_rgba(dark: bool, reduced: bool) -> ([f64; 4], [f64; 4]) {
+    let alpha = if reduced {
+        1.0_f64
+    } else {
+        TRANSLATION_SURFACE_TINT_ALPHA
     };
+    if dark {
+        (
+            [7.0 / 255.0, 0.0, 52.0 / 255.0, alpha],
+            [17.0 / 255.0, 0.0, 91.0 / 255.0, alpha],
+        )
+    } else {
+        (
+            [1.0, 241.0 / 255.0, 247.0 / 255.0, alpha],
+            [208.0 / 255.0, 193.0 / 255.0, 1.0, alpha],
+        )
+    }
+}
+
+unsafe fn srgb_ns_color(rgba: [f64; 4]) -> Retained<AnyObject> {
+    objc2::msg_send![
+        objc2::class!(NSColor),
+        colorWithSRGBRed: rgba[0],
+        green: rgba[1],
+        blue: rgba[2],
+        alpha: rgba[3]
+    ]
+}
+
+unsafe fn palette_ink_color(dark: bool, alpha: f64) -> *mut AnyObject {
+    let (r, g, b) = palette_ink_rgb(dark);
     objc2::msg_send![objc2::class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: alpha]
 }
 
@@ -67,37 +102,35 @@ objc2::define_class!(
     struct TranslationSurface;
 
     impl TranslationSurface {
+        #[unsafe(method(makeBackingLayer))]
+        fn make_backing_layer(&self) -> *mut AnyObject {
+            unsafe {
+                if let Some(cls) = objc2::runtime::AnyClass::get(c"CAGradientLayer") {
+                    objc2::msg_send![cls, layer]
+                } else {
+                    objc2::msg_send![super(self), makeBackingLayer]
+                }
+            }
+        }
+
         #[unsafe(method(wantsUpdateLayer))]
         fn wants_update_layer(&self) -> bool { true }
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            unsafe {
-                let dark = view_is_dark((self as *const Self).cast());
-                let workspace: *mut objc2::runtime::AnyObject = objc2::msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
-                let reduced: bool = objc2::msg_send![workspace, accessibilityDisplayShouldReduceTransparency];
-                let (r, g, b) = if dark {
-                    (22.0 / 255.0, 21.0 / 255.0, 19.0 / 255.0)
-                } else {
-                    (243.0 / 255.0, 241.0 / 255.0, 236.0 / 255.0)
-                };
-                // Pure macOS native glass (matches Maccy); fall back to opaque Paper/Graphite when Reduce Transparency is enabled.
-                let alpha = if reduced { 1.0_f64 } else { 0.0_f64 };
-                let color: *mut objc2::runtime::AnyObject = objc2::msg_send![objc2::class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: alpha];
-                let cg_color: *mut std::ffi::c_void = objc2::msg_send![color, CGColor];
-                let layer: *mut objc2::runtime::AnyObject = objc2::msg_send![self, layer];
-                let _: () = objc2::msg_send![layer, setBackgroundColor: cg_color];
-            }
+            self.refresh_layer();
         }
 
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn appearance_changed(&self) {
             unsafe { let _: () = objc2::msg_send![super(self), viewDidChangeEffectiveAppearance]; }
+            self.refresh_layer();
             self.setNeedsDisplay(true);
         }
 
         #[unsafe(method(accessibilityChanged:))]
         fn accessibility_changed(&self, _: *mut objc2::runtime::AnyObject) {
+            self.refresh_layer();
             self.setNeedsDisplay(true);
         }
 
@@ -107,6 +140,68 @@ objc2::define_class!(
         }
     }
 );
+
+impl TranslationSurface {
+    fn refresh_layer(&self) {
+        unsafe {
+            let dark = view_is_dark((self as *const Self).cast());
+            let workspace: *mut objc2::runtime::AnyObject =
+                objc2::msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
+            let reduced: bool =
+                objc2::msg_send![workspace, accessibilityDisplayShouldReduceTransparency];
+            let (top, bottom) = translation_surface_gradient_rgba(dark, reduced);
+            let top_color = srgb_ns_color(top);
+            let bottom_color = srgb_ns_color(bottom);
+            let layer: *mut objc2::runtime::AnyObject = objc2::msg_send![self, layer];
+            if layer.is_null() {
+                return;
+            }
+            let tx_cls = objc2::runtime::AnyClass::get(c"CATransaction");
+            if let Some(tx) = tx_cls {
+                let _: () = objc2::msg_send![tx, begin];
+                let _: () = objc2::msg_send![tx, setDisableActions: true];
+            }
+            let is_gradient = objc2::runtime::AnyClass::get(c"CAGradientLayer")
+                .is_some_and(|cls| objc2::msg_send![layer, isKindOfClass: cls]);
+            if is_gradient {
+                let top_cg_raw: *mut std::ffi::c_void = objc2::msg_send![&*top_color, CGColor];
+                let bottom_cg_raw: *mut std::ffi::c_void =
+                    objc2::msg_send![&*bottom_color, CGColor];
+                let colors: Retained<AnyObject> =
+                    objc2::msg_send![objc2::class!(NSMutableArray), arrayWithCapacity: 2usize];
+                let _: () = objc2::msg_send![&*colors, addObject: top_cg_raw.cast::<AnyObject>()];
+                let _: () =
+                    objc2::msg_send![&*colors, addObject: bottom_cg_raw.cast::<AnyObject>()];
+                let loc_start: Retained<AnyObject> =
+                    objc2::msg_send![objc2::class!(NSNumber), numberWithDouble: 0.0_f64];
+                let loc_end: Retained<AnyObject> =
+                    objc2::msg_send![objc2::class!(NSNumber), numberWithDouble: 1.0_f64];
+                let locations: Retained<AnyObject> =
+                    objc2::msg_send![objc2::class!(NSMutableArray), arrayWithCapacity: 2usize];
+                let _: () = objc2::msg_send![&*locations, addObject: &*loc_start];
+                let _: () = objc2::msg_send![&*locations, addObject: &*loc_end];
+                let flipped: bool = objc2::msg_send![layer, isGeometryFlipped];
+                let (start_pt, end_pt) = if flipped {
+                    (NSPoint::new(0.5, 0.0), NSPoint::new(0.5, 1.0))
+                } else {
+                    (NSPoint::new(0.5, 1.0), NSPoint::new(0.5, 0.0))
+                };
+                // 72% theme gradient over macOS native glass; 100% opaque gradient when Reduce Transparency is enabled.
+                let _: () = objc2::msg_send![layer, setBackgroundColor: std::ptr::null::<std::ffi::c_void>()];
+                let _: () = objc2::msg_send![layer, setColors: &*colors];
+                let _: () = objc2::msg_send![layer, setLocations: &*locations];
+                let _: () = objc2::msg_send![layer, setStartPoint: start_pt];
+                let _: () = objc2::msg_send![layer, setEndPoint: end_pt];
+            } else {
+                let cg_color: *mut std::ffi::c_void = objc2::msg_send![&*top_color, CGColor];
+                let _: () = objc2::msg_send![layer, setBackgroundColor: cg_color];
+            }
+            if let Some(tx) = tx_cls {
+                let _: () = objc2::msg_send![tx, commit];
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StageMode {
@@ -311,6 +406,26 @@ fn divider_accessibility_label(app: &AppHandle) -> &'static str {
     divider_accessibility_label_for_locale(&locale)
 }
 
+fn divider_alpha(dark: bool) -> f64 {
+    if dark {
+        0.14
+    } else {
+        0.10
+    }
+}
+
+fn normalized_backing_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale >= 1.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+fn divider_hairline_width(scale: f64) -> f64 {
+    1.0 / normalized_backing_scale(scale)
+}
+
 objc2::define_class!(
     #[unsafe(super = objc2_app_kit::NSView)]
     #[thread_kind = objc2::MainThreadOnly]
@@ -324,17 +439,27 @@ objc2::define_class!(
             unsafe {
                 let bounds: NSRect = objc2::msg_send![self, bounds];
                 let dark = view_is_dark((self as *const Self).cast());
+                let window: *mut AnyObject = objc2::msg_send![self, window];
+                let raw_scale: f64 = if window.is_null() {
+                    1.0
+                } else {
+                    objc2::msg_send![window, backingScaleFactor]
+                };
+                let scale = normalized_backing_scale(raw_scale);
+                let hairline = divider_hairline_width(scale);
+                let peak = divider_alpha(dark);
                 let colors: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSMutableArray), new];
-                for alpha in [0.0_f64, 0.28, 0.28, 0.28, 0.0] {
+                for alpha in [0.0_f64, peak, peak, peak, 0.0] {
                     let color = palette_ink_color(dark, alpha);
                     let _: () = objc2::msg_send![&*colors, addObject: color];
                 }
-                let positions = [0.0_f64, 0.25, 0.5, 0.75, 1.0];
+                let positions = [0.0_f64, 0.18, 0.5, 0.82, 1.0];
                 let space: *mut AnyObject = objc2::msg_send![objc2::class!(NSColorSpace), sRGBColorSpace];
                 let gradient: *mut AnyObject = objc2::msg_send![objc2::class!(NSGradient), alloc];
                 let gradient: *mut AnyObject = objc2::msg_send![gradient, initWithColors: &*colors, atLocations: positions.as_ptr(), colorSpace: space];
                 if let Some(gradient) = Retained::from_raw(gradient) {
-                    let _: () = objc2::msg_send![&*gradient, drawInRect: NSRect::new(NSPoint::new(bounds.size.width - 1.0, 0.0), NSSize::new(1.0, bounds.size.height)), angle: 90.0_f64];
+                    let x = ((bounds.size.width - hairline) * scale).floor() / scale;
+                    let _: () = objc2::msg_send![&*gradient, drawInRect: NSRect::new(NSPoint::new(x, 0.0), NSSize::new(hairline, bounds.size.height)), angle: 90.0_f64];
                 }
             }
         }
@@ -736,7 +861,6 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
             objc2::msg_send![super(surface), initWithFrame: bounds];
         let _: () = objc2::msg_send![&*surface, setWantsLayer: true];
         let _: () = objc2::msg_send![&*surface, setAutoresizingMask: 18usize];
-        let _: () = objc2::msg_send![&*surface, updateLayer];
         let workspace: *mut AnyObject =
             objc2::msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
         let center: *mut AnyObject = objc2::msg_send![workspace, notificationCenter];
@@ -744,6 +868,7 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
         // The single tint surface covers newly exposed pixels before either
         // WebView repaints. History and translation share this stage above it.
         let _: () = objc2::msg_send![content, addSubview: &*surface];
+        surface.refresh_layer();
 
         let stage = TranslationStage::alloc(marker).set_ivars(StageState::default());
         let stage: Retained<TranslationStage> =
@@ -2934,5 +3059,31 @@ mod stage_layout_tests {
             divider_accessibility_label_for_locale("en"),
             "Resize clipboard panel"
         );
+    }
+
+    #[test]
+    fn theme_surface_gradient_and_ink_colors_match_palette() {
+        assert_eq!(palette_ink_rgb(false), (18.0 / 255.0, 0.0, 50.0 / 255.0));
+        assert_eq!(palette_ink_rgb(true), (250.0 / 255.0, 240.0 / 255.0, 1.0));
+        let (light_top, light_bottom) = translation_surface_gradient_rgba(false, false);
+        assert_eq!(light_top, [1.0, 241.0 / 255.0, 247.0 / 255.0, 0.72]);
+        assert_eq!(light_bottom, [208.0 / 255.0, 193.0 / 255.0, 1.0, 0.72]);
+        let (light_top_opaque, light_bottom_opaque) =
+            translation_surface_gradient_rgba(false, true);
+        assert_eq!(light_top_opaque[3], 1.0);
+        assert_eq!(light_bottom_opaque[3], 1.0);
+
+        let (dark_top, dark_bottom) = translation_surface_gradient_rgba(true, false);
+        assert_eq!(dark_top, [7.0 / 255.0, 0.0, 52.0 / 255.0, 0.72]);
+        assert_eq!(dark_bottom, [17.0 / 255.0, 0.0, 91.0 / 255.0, 0.72]);
+        let (dark_top_opaque, dark_bottom_opaque) = translation_surface_gradient_rgba(true, true);
+        assert_eq!(dark_top_opaque[3], 1.0);
+        assert_eq!(dark_bottom_opaque[3], 1.0);
+
+        assert_eq!(divider_alpha(false), 0.10);
+        assert_eq!(divider_alpha(true), 0.14);
+        assert_eq!(divider_hairline_width(1.0), 1.0);
+        assert_eq!(divider_hairline_width(2.0), 0.5);
+        assert_eq!(divider_hairline_width(0.0), 1.0);
     }
 }

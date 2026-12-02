@@ -2,7 +2,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-HORIZONTAL = 'linear-gradient(to right, transparent, hsl(var(--foreground) / .28) 25%, hsl(var(--foreground) / .28) 75%, transparent)'
+HORIZONTAL = 'linear-gradient(to right, transparent, var(--divider-color) 18%, var(--divider-color) 82%, transparent)'
 VERTICAL = HORIZONTAL.replace('to right', 'to bottom')
 
 
@@ -10,14 +10,21 @@ def test_detail_metadata_and_pane_seams_match_the_pinned_divider():
     styles = (ROOT / 'src/styles.css').read_text()
     clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
     native = (ROOT / 'src-tauri/src/windows.rs').read_text()
+    assert '--hairline: 1px;' in styles
+    assert '--hairline: .5px;' in styles
+    assert '--divider-color: hsl(var(--foreground) / .1);' in styles
+    assert '--divider-color: hsl(var(--foreground) / .14);' in styles
     assert HORIZONTAL in styles
     assert VERTICAL in styles
     assert 'top: 3%; width: 8px; height: 94%' in styles
-    assert 'top: 3%; height: 94%; width: 1px' in styles
-    assert 'hsl(var(--foreground) / .12) 50%' not in styles
+    assert 'top: 3%; height: 94%; width: var(--hairline)' in styles
+    assert 'hsl(var(--foreground) / .28) 25%' not in styles
+    assert 'hsl(var(--foreground) / .28) 25%' not in clipboard
     assert HORIZONTAL in clipboard
     assert 'left: 3%; width: 94%' in clipboard
-    assert '[0.0_f64, 0.28, 0.28, 0.28, 0.0]' in native
+    assert '[0.0_f64, peak, peak, peak, 0.0]' in native
+    assert '[0.0_f64, 0.18, 0.5, 0.82, 1.0]' in native
+    assert 'divider_hairline_width' in native
     assert 'bounds.size.height * 0.03' in native
     assert 'bounds.size.height * 0.94' in native
 
@@ -95,44 +102,63 @@ def test_loading_glow_pulses_in_place_and_reduced_motion_stops_it():
     assert '.activity-beam > span { animation: none; opacity: .7; }' in reduced
 
 
-def test_paper_and_graphite_palette_is_unified_across_css_and_native():
+def test_theme_palette_is_unified_across_css_and_native():
     styles = (ROOT / 'src/styles.css').read_text()
     clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
     settings = (ROOT / 'src/settings/settings.css').read_text()
     windows = (ROOT / 'src-tauri/src/windows.rs').read_text()
     macos = (ROOT / 'src-tauri/src/platform/macos.rs').read_text()
+    copy_hud = (ROOT / 'src-tauri/src/platform/copy_hud.rs').read_text()
     assert '@supports (color: -apple-system-label)' not in styles
-    assert '--background: 42.9 22.6% 93.9%;' in styles
-    assert '--background: 40 7.3% 8%;' in styles
-    assert '--foreground: 0 0% 0%;' in styles
-    assert '--foreground: 0 0% 100%;' in styles
+    assert '--background: 334.3 100% 97.3%;' in styles
+    assert '--background-secondary: 254.5 100% 87.8%;' in styles
+    assert '--background: 248.1 100% 10.2%;' in styles
+    assert '--background-secondary: 251.2 100% 17.8%;' in styles
+    assert '--foreground: 261.6 100% 9.8%;' in styles
+    assert '--foreground: 280 100% 97.1%;' in styles
+    assert '--selection: 255.2 100% 58.2%;' in styles
+    assert '--selection: 246.8 100% 82.7%;' in styles
+    assert '--loader: 261.2 100% 50%;' in styles
+    assert '--loader: 288.8 100% 88.4%;' in styles
     assert ':root[data-appearance="dark"]' in styles
     assert ':root:not([data-appearance="light"])' in styles
-    assert '--record-favorite-color: #906102;' in styles
-    assert '--record-favorite-color: #E0A23A;' in styles
-    assert '--record-success-color: #248A3D;' in styles
-    assert '--record-success-color: #30D158;' in styles
+    assert '--record-favorite-color: #C8551B;' in styles
+    assert '--record-favorite-color: #FFC100;' in styles
+    assert '--record-success-color: #008B4B;' in styles
+    assert '--record-success-color: #63BA89;' in styles
     assert '.clipboard-link-muted, .clipboard-link-rest, .clipboard-link-host { color: var(--history-label); }' in clipboard
-    assert '--settings-sidebar: 237 235 230;' in settings
-    assert '--settings-page: 243 241 236;' in settings
-    assert '--settings-card: 248 247 244;' in settings
+    assert 'rgb(22 21 19' not in clipboard
+    assert 'rgb(22 21 19' not in settings
+    assert '--settings-sidebar: 236 230 255;' in settings
+    assert '--settings-page-gradient: linear-gradient(to bottom, rgb(255 241 247 / .92), rgb(224 213 255 / .92));' in settings
+    assert '--settings-card: 255 249 252;' in settings
+    assert '--settings-sidebar: 30 23 59;' in settings
+    assert '--settings-page-gradient: linear-gradient(to bottom, rgb(26 23 44 / .94), rgb(30 23 59 / .94));' in settings
+    assert '--settings-card: 37 34 54;' in settings
     assert ':root[data-appearance="dark"] .settings-shell' in settings
-    assert '(22.0 / 255.0, 21.0 / 255.0, 19.0 / 255.0)' in windows
-    assert '(243.0 / 255.0, 241.0 / 255.0, 236.0 / 255.0)' in windows
-    assert 'let alpha = if reduced { 1.0_f64 } else { 0.0_f64 };' in windows
-    assert '--glass-surface: hsl(var(--background) / .72);' in styles
-    assert '--glass-surface: hsl(var(--background) / .62);' in styles
-    assert '--popover: 0 0% 98%;' in styles
-    assert '--popover-glass: hsl(var(--popover) / .78);' in styles
-    assert '--muted-foreground: 0 0% 0% / .75;' in styles
-    assert '--placeholder-foreground: hsl(var(--foreground) / .55);' in styles
-    assert '--row-target-bg: hsl(var(--foreground) / .09);' in styles
-    assert '--popover: 0 0% 15%;' in styles
-    assert '--popover-glass: hsl(var(--popover) / .74);' in styles
-    assert '--muted-foreground: 0 0% 100% / .78;' in styles
-    assert '--placeholder-foreground: hsl(var(--foreground) / .58);' in styles
-    assert '--row-target-bg: hsl(var(--foreground) / .11);' in styles
+    assert 'const TRANSLATION_SURFACE_TINT_ALPHA: f64 = 0.72;' in windows
+    assert 'CAGradientLayer' in windows
+    assert 'self.refresh_layer();' in windows
+    assert '(18.0 / 255.0, 0.0, 50.0 / 255.0)' in windows
+    assert '(250.0 / 255.0, 240.0 / 255.0, 1.0)' in windows
+    assert '[7.0 / 255.0, 0.0, 52.0 / 255.0, alpha]' in windows
+    assert '[17.0 / 255.0, 0.0, 91.0 / 255.0, alpha]' in windows
+    assert '[1.0, 241.0 / 255.0, 247.0 / 255.0, alpha]' in windows
+    assert '[208.0 / 255.0, 193.0 / 255.0, 1.0, alpha]' in windows
+    assert '--glass-surface: var(--window-tint-gradient);' in styles
+    assert '--popover: 285 57.1% 97.3%;' in styles
+    assert '--popover-glass: hsl(var(--popover) / .84);' in styles
+    assert '--muted-foreground: 261.6 100% 9.8% / .68;' in styles
+    assert '--placeholder-foreground: hsl(var(--foreground) / .5);' in styles
+    assert '--row-target-bg: hsl(var(--selection) / .1);' in styles
+    assert '--popover: 250.6 43.6% 15.3%;' in styles
+    assert '--popover-glass: hsl(var(--popover) / .82);' in styles
+    assert '--muted-foreground: 280 100% 97.1% / .72;' in styles
+    assert '--placeholder-foreground: hsl(var(--foreground) / .52);' in styles
+    assert '--row-target-bg: hsl(var(--selection) / .14);' in styles
     assert 'pub fn apply_app_appearance(mode: nami::model::AppearanceMode)' in macos
+    assert '37.0 / 255.0' in macos and '243.0 / 255.0' in macos
+    assert 'hud_ink_color' in copy_hud
 
 
 def test_detail_image_preview_clips_zoom_and_focus_ring_inside_layout_bounds():
