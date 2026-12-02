@@ -1,8 +1,93 @@
 import { describe, expect, it } from 'vitest';
+import goldenMatrix from '../../tests/fixtures/clipboard-text-classification.json';
 import { recognizeClipboardText } from './contentRecognition';
 import { mayHaveTextOpenTarget, normalizeTextOpenTargetKind } from './openTarget';
+import {
+  BARE_DOMAIN_TLDS,
+  classifyClipboardTextSubtype,
+  extractTruncatedLinkDisplay,
+} from './textClassify';
 
 describe('clipboard L1 text content recognition', () => {
+  it('matches the shared cross-language golden classification matrix verbatim', () => {
+    expect(goldenMatrix.cases.length).toBeGreaterThan(50);
+    for (const entry of goldenMatrix.cases) {
+      const subtype = classifyClipboardTextSubtype(entry.input);
+      expect(subtype ?? null, `subtype for ${JSON.stringify(entry.input)}`).toBe(entry.subtype);
+
+      const recognized = recognizeClipboardText(entry.input);
+      if (entry.subtype === 'link') {
+        expect(recognized.match.kind, entry.input).toBe('link');
+        if (recognized.match.kind === 'link') {
+          expect(recognized.match.httpPreviewable, entry.input).toBe(entry.httpPreviewable);
+          if (entry.canonicalHost) {
+            expect(recognized.match.canonicalHost, entry.input).toBe(entry.canonicalHost);
+          }
+          expect(
+            recognized.leading + recognized.match.prefix + recognized.match.host + recognized.match.rest + recognized.trailing,
+            entry.input,
+          ).toBe(entry.input);
+        }
+      } else if (entry.subtype === 'email') {
+        expect(recognized.match.kind, entry.input).toBe('email');
+        if (recognized.match.kind === 'email') {
+          expect(
+            `${recognized.leading}${recognized.match.prefix}${recognized.match.local}@${recognized.match.domain}${recognized.trailing}`,
+            entry.input,
+          ).toBe(entry.input);
+        }
+      } else if (entry.subtype === 'color') {
+        expect(recognized.match.kind, entry.input).toBe('color');
+      } else {
+        expect(
+          recognized.match.kind === 'plain' || recognized.match.kind === 'code',
+          `expected plain/code for ${JSON.stringify(entry.input)}, got ${recognized.match.kind}`,
+        ).toBe(true);
+      }
+
+      expect(
+        mayHaveTextOpenTarget(entry.input),
+        `mayHaveTextOpenTarget for ${JSON.stringify(entry.input)}`,
+      ).toBe(entry.openTarget !== null);
+    }
+
+    for (const blocked of [
+      'app', 'at', 'be', 'by', 'cc', 'do', 'email', 'host', 'id', 'in', 'info', 'is', 'it',
+      'link', 'md', 'ml', 'mov', 'my', 'name', 'no', 'page', 'pl', 'pub', 'py', 'rs', 'run',
+      'sh', 'so', 'store', 'to', 'top', 'zip',
+    ]) {
+      expect(BARE_DOMAIN_TLDS.has(blocked), `${blocked} must stay excluded`).toBe(false);
+    }
+  });
+
+  it('extracts host and preview eligibility from backend-verified links truncated at 256 chars', () => {
+    const truncatedWiki = `https://en.wikipedia.org/wiki/Rust_(${'a'.repeat(220)}`;
+    const wikiParts = extractTruncatedLinkDisplay(truncatedWiki);
+    expect(wikiParts).toMatchObject({
+      prefix: 'https://',
+      host: 'en.wikipedia.org',
+      canonicalHost: 'en.wikipedia.org',
+      httpPreviewable: true,
+    });
+    expect(wikiParts!.leading + wikiParts!.prefix + wikiParts!.host + wikiParts!.rest + wikiParts!.trailing).toBe(truncatedWiki);
+
+    const truncatedFtp = `ftp://ftp.example.com/archive/${'b'.repeat(230)}`;
+    expect(extractTruncatedLinkDisplay(truncatedFtp)).toMatchObject({
+      prefix: 'ftp://',
+      host: 'ftp.example.com',
+      canonicalHost: 'ftp.example.com',
+      httpPreviewable: false,
+    });
+
+    const truncatedBare = `github.com/aihaipeng/nami/blob/${'c'.repeat(230)}(`;
+    expect(extractTruncatedLinkDisplay(truncatedBare)).toMatchObject({
+      prefix: '',
+      host: 'github.com',
+      canonicalHost: 'github.com',
+      httpPreviewable: true,
+    });
+  });
+
   it('recognizes valid CSS colors and marks translucent colors for checkerboard preview', () => {
     expect(recognizeClipboardText('#09f').match).toEqual({ kind: 'color', cssColor: '#09f', hasAlpha: false });
     expect(recognizeClipboardText('  #1A2b3C  ')).toEqual({
@@ -45,12 +130,37 @@ describe('clipboard L1 text content recognition', () => {
   });
 
   it('recognizes single links and emails matching backend open_target rules while preserving exact text slices', () => {
-    const cases: Array<[string, { kind: 'link'; prefix: string; host: string; rest: string } | { kind: 'email'; local: string; domain: string }]> = [
-      ['https://github.com/aihaipeng/nami?tab=code#readme', { kind: 'link', prefix: 'https://', host: 'github.com', rest: '/aihaipeng/nami?tab=code#readme' }],
-      ['http://localhost:5173/settings', { kind: 'link', prefix: 'http://', host: 'localhost:5173', rest: '/settings' }],
-      ['www.example.test/abc', { kind: 'link', prefix: '', host: 'www.example.test', rest: '/abc' }],
-      ['HTTPS://Docs.Example.Test', { kind: 'link', prefix: 'HTTPS://', host: 'Docs.Example.Test', rest: '' }],
-      ['a+b@example.test', { kind: 'email', local: 'a+b', domain: 'example.test' }],
+    const cases: Array<[
+      string,
+      | { kind: 'link'; prefix: string; host: string; rest: string; canonicalHost: string; httpPreviewable: boolean }
+      | { kind: 'email'; prefix: string; local: string; domain: string },
+    ]> = [
+      [
+        'https://github.com/aihaipeng/nami?tab=code#readme',
+        { kind: 'link', prefix: 'https://', host: 'github.com', rest: '/aihaipeng/nami?tab=code#readme', canonicalHost: 'github.com', httpPreviewable: true },
+      ],
+      [
+        'http://localhost:5173/settings',
+        { kind: 'link', prefix: 'http://', host: 'localhost:5173', rest: '/settings', canonicalHost: 'localhost', httpPreviewable: true },
+      ],
+      [
+        'www.example.test/abc',
+        { kind: 'link', prefix: '', host: 'www.example.test', rest: '/abc', canonicalHost: 'www.example.test', httpPreviewable: true },
+      ],
+      [
+        'github.com/aihaipeng/nami',
+        { kind: 'link', prefix: '', host: 'github.com', rest: '/aihaipeng/nami', canonicalHost: 'github.com', httpPreviewable: true },
+      ],
+      [
+        'ftp://ftp.example.com/pub',
+        { kind: 'link', prefix: 'ftp://', host: 'ftp.example.com', rest: '/pub', canonicalHost: 'ftp.example.com', httpPreviewable: false },
+      ],
+      [
+        'HTTPS://Docs.Example.Test',
+        { kind: 'link', prefix: 'HTTPS://', host: 'Docs.Example.Test', rest: '', canonicalHost: 'docs.example.test', httpPreviewable: true },
+      ],
+      ['a+b@example.test', { kind: 'email', prefix: '', local: 'a+b', domain: 'example.test' }],
+      ['mailto:team@example.com', { kind: 'email', prefix: 'mailto:', local: 'team', domain: 'example.com' }],
     ];
     for (const [input, expected] of cases) {
       const result = recognizeClipboardText(input);
@@ -58,12 +168,19 @@ describe('clipboard L1 text content recognition', () => {
       if (result.match.kind === 'link') {
         expect(result.leading + result.match.prefix + result.match.host + result.match.rest + result.trailing).toBe(input);
       } else if (result.match.kind === 'email') {
-        expect(`${result.leading}${result.match.local}@${result.match.domain}${result.trailing}`).toBe(input);
+        expect(`${result.leading}${result.match.prefix}${result.match.local}@${result.match.domain}${result.trailing}`).toBe(input);
       }
     }
 
     for (const rejected of [
       'example.test',
+      'README.md',
+      'main.rs',
+      'dev.py',
+      'user.id',
+      'react@19.3.1',
+      'http://12345',
+      'https://example.com)',
       'see https://example.test',
       'https://example.test\nappendix',
       'https:///example.test',
@@ -118,6 +235,9 @@ describe('clipboard L1 text content recognition', () => {
       'https://example.test/path',
       '  http://localhost:8080  ',
       'www.example.test/abc',
+      'github.com/aihaipeng/nami',
+      'ftp://ftp.example.com/pub',
+      'mailto:team@example.com',
       'a+b@example.test',
       '/Users/demo/My File.png',
       'C:\\Users\\demo\\file.txt',
@@ -135,6 +255,9 @@ describe('clipboard L1 text content recognition', () => {
       '   ',
       'Hello world',
       'example.test',
+      'README.md',
+      'react@19.3.1',
+      '//example.com/path',
       'see https://example.test',
       'https://example.test\nsecond line',
       '{"app":"Nami"}',
