@@ -1271,4 +1271,104 @@ describe('clipboard detail translate view', () => {
       calls('clipboard_detail_mode_forget').some(([, a]) => ((a as { recordIds?: string[] })?.recordIds ?? []).includes('second')),
     ).toBe(true));
   });
+
+  it('swallows outside clicks on translate dropdowns and aligns them to the trigger right edge', async () => {
+    const user = userEvent.setup();
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+
+    const langTrigger = within(translateView()).getByRole('button', { name: /primary language/i });
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === langTrigger) {
+        return { x: 416, y: 10, left: 416, top: 10, right: 440, bottom: 34, width: 24, height: 24, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.classList.contains('language-popover')) {
+        return { x: 0, y: 0, left: 0, top: 0, right: 200, bottom: 260, width: 200, height: 260, toJSON: () => ({}) } as DOMRect;
+      }
+      return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
+    });
+    const origWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 480 });
+    try {
+      await user.click(langTrigger);
+      const popover = screen.getByRole('dialog', { name: 'Primary language' });
+      // Right edge aligns with trigger.right (440): left = 440 - 200 = 240px.
+      expect(popover.style.left).toBe('240px');
+
+      // Clicking outside onto the Back button closes only the dropdown and does not exit translate view.
+      const backBtn = within(translateView()).getByRole('button', { name: 'Back' });
+      await user.click(backBtn);
+      expect(screen.queryByRole('dialog', { name: 'Primary language' })).toBeNull();
+      expect(calls('clipboard_detail_mode_exit')).toHaveLength(0);
+      expect(translateView()).toBeTruthy();
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origWidth });
+    }
+  });
+
+  it('isolates service errors from unsupported target tabs and updates failed partial slots in-place without polluting succeeded tabs', async () => {
+    const user = userEvent.setup();
+    bridge.snapshot.capabilities.appleTranslation = true;
+    bridge.snapshot.appleLanguages = [
+      { code: 'en', name: 'English', source: true, target: true },
+      { code: 'zh-CN', name: 'Chinese (Simplified)', source: true, target: true },
+    ];
+    bridge.snapshot.translationEngine = 'apple';
+    bridge.snapshot.translationPreferences.engine = 'apple';
+    bridge.snapshot.translationPreferences.primaryLanguage = 'zh-CN';
+    bridge.snapshot.translationPreferences.secondaryLanguage = 'th';
+
+    let attempt = 0;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        attempt += 1;
+        if (attempt === 1) return Promise.reject('Apple engine failed');
+        if (attempt === 2) {
+          return Promise.resolve({
+            partial: {
+              id: 'partial-1',
+              sourceLanguage: 'en',
+              translations: ['Primary succeeded', ''],
+              errors: [null, 'First secondary failure'],
+            },
+          });
+        }
+        return Promise.reject('Second secondary failure');
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(within(translateView()).getByText('Apple engine failed')).toBeTruthy());
+    expect(translateView().querySelector('.translation-error-actions button')).toBeTruthy();
+
+    // Switching to unsupported Secondary (Thai) shows unsupported status without leaking Primary's error or Retry button.
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
+    expect(within(translateView()).queryByText('Apple engine failed')).toBeNull();
+    expect(within(translateView()).queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(within(translateView()).getByText(/not supported/i)).toBeTruthy();
+
+    // Switch to Edge (both supported), trigger partial failure, then fail retry again.
+    await user.click(within(translateView()).getByRole('button', { name: /translation service/i }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Translation Service' })).getByRole('option', { name: 'Microsoft Edge Translate' }));
+    await waitFor(() => expect(within(translateView()).getByText('First secondary failure')).toBeTruthy());
+    expect(translateView().querySelector('.result-error .translation-error-actions')).toBeTruthy();
+
+    // Retry fails again -> updates the failed Secondary tab in place and keeps Primary clean.
+    await user.click(within(translateView()).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(within(translateView()).getByText('Second secondary failure')).toBeTruthy());
+    expect(within(translateView()).queryByText('First secondary failure')).toBeNull();
+
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="primary"]')!);
+    expect(within(translateView()).getByText('Primary succeeded')).toBeTruthy();
+    expect(within(translateView()).queryByText('Second secondary failure')).toBeNull();
+  });
 });

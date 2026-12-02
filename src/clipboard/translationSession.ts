@@ -23,7 +23,7 @@ export interface CachedClipboardTranslation {
   completedOutput: TranslationOutput | null;
   partial: PartialTranslation | null;
   partialEngine: Engine | null;
-  partialTicket: { id: string; request: TranslationRequest; pending: boolean } | null;
+  partialTicket: { id: string; request: TranslationRequest; pending: boolean; mapping?: TranslationMapping } | null;
   failedRequest: { request: TranslationRequest; engine: Engine; reuseTargetIndex?: number; mapping?: TranslationMapping } | null;
   notice: 'inputLimit' | null;
   serviceError: string | null;
@@ -324,12 +324,25 @@ export function useClipboardTranslationSession({
           'partial' in result
             ? {
               completedOutput: null,
-              partialTicket: { id: result.partial.id, request, pending: false },
+              partialTicket: { id: result.partial.id, request, pending: false, mapping },
               partial: mapping ? { ...result.partial, translations, errors: expand(result.partial.errors, null) } : result.partial,
               partialEngine: engine,
             }
             : {
-              completedOutput: mapping ? { ...result, targetLanguages: mapping.targetLanguages, translations } : result,
+              completedOutput: mapping
+                ? {
+                  ...result,
+                  targetLanguages: mapping.targetLanguages,
+                  translations,
+                  translation: {
+                    ...result.translation,
+                    targetEngines: expand(
+                      result.translation.targetEngines ?? Array.from({ length: result.translations.length }, () => result.translation.engine),
+                      result.translation.engine,
+                    ),
+                  },
+                }
+                : result,
               partialTicket: null,
               partial: null,
             }
@@ -358,6 +371,18 @@ export function useClipboardTranslationSession({
             partialTicket: latest.partialTicket ? { ...latest.partialTicket, pending: false } : null,
           }, { keepTransientIfOversized: targetId === recordIdRef.current });
         }
+      } else if (options.retryId && latest.partial && latest.partial.id === options.retryId) {
+        const message = String(error);
+        writeEntry(targetId, {
+          ...latest,
+          partial: {
+            ...latest.partial,
+            errors: latest.partial.errors.map((slotError) => (slotError ? message : null)),
+          },
+          translating: false,
+          retrying: false,
+          partialTicket: latest.partialTicket ? { ...latest.partialTicket, pending: false } : null,
+        }, { keepTransientIfOversized: targetId === recordIdRef.current });
       } else {
         writeEntry(targetId, {
           ...latest,
@@ -805,7 +830,7 @@ export function useClipboardTranslationSession({
       void runTranslation(targetId, ticket.request, sessionGen, revision, {
         retryId: ticket.id,
         ...(engine ? { retryEngine: engine } : {}),
-      });
+      }, ticket.mapping);
     } else if (existing.failedRequest) {
       const failed = existing.failedRequest;
       const targetEngine = engine ?? failed.engine;

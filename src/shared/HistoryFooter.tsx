@@ -6,6 +6,9 @@ import { editsText, globalTranslationActions, keycapLabels, matchesBinding, reco
 import type { ClipboardKind } from '../clipboard/useClipboard';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { ActionTooltipHost } from './ActionTooltip';
+import { createOutsideInteractionSwallower } from './FloatingPanel';
+
+export { createOutsideInteractionSwallower };
 
 const SHORTCUTS_CLOSE_MS = 120;
 const RECORD_SHORTCUT_ORDER: readonly ClipboardRecordAction[] = ['pastePlain', 'translate', 'openTarget', 'pin', 'favorite', 'note', 'delete'];
@@ -41,47 +44,6 @@ function ShortcutKeycaps({ chords }: { chords: readonly (readonly string[])[] })
 
 function prefersReducedMotion() {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
-
-export function createOutsideInteractionSwallower() {
-  let cleanup: (() => void) | undefined;
-  const clear = () => {
-    cleanup?.();
-    cleanup = undefined;
-  };
-  const swallow = () => {
-    clear();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.type === 'click' || event.type === 'auxclick' || event.type === 'contextmenu') clear();
-    };
-    const onPointerUp = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(clear, 0);
-    };
-    const onNextPointerDown = () => { clear(); };
-    document.addEventListener('mousedown', stop, true);
-    document.addEventListener('click', stop, true);
-    document.addEventListener('auxclick', stop, true);
-    document.addEventListener('contextmenu', stop, true);
-    document.addEventListener('pointerup', onPointerUp, true);
-    document.addEventListener('pointercancel', onPointerUp, true);
-    document.addEventListener('pointerdown', onNextPointerDown, true);
-    timer = window.setTimeout(clear, 400);
-    cleanup = () => {
-      window.clearTimeout(timer);
-      document.removeEventListener('mousedown', stop, true);
-      document.removeEventListener('click', stop, true);
-      document.removeEventListener('auxclick', stop, true);
-      document.removeEventListener('contextmenu', stop, true);
-      document.removeEventListener('pointerup', onPointerUp, true);
-      document.removeEventListener('pointercancel', onPointerUp, true);
-      document.removeEventListener('pointerdown', onNextPointerDown, true);
-    };
-  };
-  return { swallow, clear };
 }
 
 export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, closing, groups }: {
@@ -246,8 +208,8 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   function clearOutsideSwallow() {
     outsideSwallower.current?.clear();
   }
-  function swallowOutsideInteraction() {
-    outsideSwallower.current?.swallow();
+  function swallowOutsideInteraction(originTarget?: EventTarget | null) {
+    outsideSwallower.current?.swallow(originTarget);
   }
   function openPopover() {
     onShortcutsOpen?.();
@@ -321,7 +283,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
       if (target && (popover.current?.contains(target) || button.current?.contains(target))) return;
       event.preventDefault();
       event.stopPropagation();
-      swallowOutsideInteraction();
+      swallowOutsideInteraction(event.target);
       previousFocus.current = null;
       closePopover();
     };
