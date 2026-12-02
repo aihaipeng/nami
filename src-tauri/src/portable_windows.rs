@@ -37,6 +37,8 @@ pub fn sync_settings_title(app: &AppHandle) {
     }
 }
 
+pub fn sync_theme(_app: &AppHandle) {}
+
 fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     if label == "clipboard" {
         return create(app, "translation");

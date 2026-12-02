@@ -5,7 +5,8 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { initialSnapshot, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type TranslationPreferences, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
+import { initialSnapshot, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type ThemeId, type TranslationPreferences, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
+import { normalizeThemeId } from './themes';
 import { setRuntimeProviderLanguages } from './shared/languages';
 import { resolveLanguage, translator } from './shared/i18n';
 import { Translation } from './translation/Translation';
@@ -46,6 +47,7 @@ export default function App() {
     let latestWindow: WindowState | undefined;
     let latestLocale: Locale | undefined;
     let latestAppearance: AppearanceMode | undefined;
+    let latestTheme: ThemeId | undefined;
     let latestWindowPositionMode: WindowPositionMode | undefined;
     let latestEngine: AppSnapshot['translationEngine'] | undefined;
     let latestPreferences: TranslationPreferences | undefined;
@@ -97,6 +99,10 @@ export default function App() {
           latestAppearance = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, appearance: payload }));
         }),
+        () => listen<ThemeId>('theme_changed', ({ payload }) => {
+          latestTheme = payload;
+          if (!disposed) setSnapshot((current) => ({ ...current, theme: payload }));
+        }),
         () => listen<WindowPositionMode>('window_position_mode_changed', ({ payload }) => {
           latestWindowPositionMode = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, windowPositionMode: payload }));
@@ -118,7 +124,7 @@ export default function App() {
         setRuntimeProviderLanguages('apple', data.appleLanguages);
         document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
         document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
-        setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, appearance: latestAppearance ?? data.appearance, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+        setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, appearance: latestAppearance ?? data.appearance, theme: latestTheme ?? data.theme, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
         setConnected(true);
       }
     }
@@ -141,6 +147,10 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.appearance = snapshot.appearance ?? 'system';
   }, [snapshot.appearance]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = normalizeThemeId(snapshot.theme);
+  }, [snapshot.theme]);
 
   const command = useCallback(async (name: string, args?: Record<string, unknown>) => {
     setError(false);
@@ -192,6 +202,7 @@ export default function App() {
       if (name === 'records_open_focus_set') setSnapshot((value) => ({ ...value, clipboardControls: { ...value.clipboardControls, recordsOpenFocus: args?.focus as 'search' | 'list' } }));
       if (name === 'locale_set') setSnapshot((value) => ({ ...value, locale: args?.locale as Locale }));
       if (name === 'appearance_set') setSnapshot((value) => ({ ...value, appearance: args?.mode as AppearanceMode }));
+      if (name === 'theme_set') setSnapshot((value) => ({ ...value, theme: normalizeThemeId(args?.theme as string | undefined) }));
       if (name === 'window_position_mode_set') setSnapshot((value) => ({ ...value, windowPositionMode: args?.mode as WindowPositionMode }));
       if (name === 'translation_preferences_set') setSnapshot((value) => {
         const current = value.translationPreferences;
@@ -237,7 +248,7 @@ export default function App() {
         ? await invoke<AppSnapshot>('app_snapshot')
         : (await invoke(name, args), refreshesSnapshot ? await invoke<AppSnapshot>('app_snapshot') : null);
       if (refreshed) {
-        setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, appearance: refreshed.appearance, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
+        setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, appearance: refreshed.appearance, theme: refreshed.theme, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
       }
     } catch {
       setError(true);

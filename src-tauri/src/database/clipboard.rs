@@ -2450,6 +2450,7 @@ impl HistoryDatabase {
         const KEYS: &[&str] = &[
             "ui_locale",
             "appearance",
+            "theme",
             "window_position_mode",
             "clipboard_recording_types",
             "clipboard_max_text_size_mb",
@@ -2499,6 +2500,7 @@ impl HistoryDatabase {
             const KEYS: &[&str] = &[
                 "ui_locale",
                 "appearance",
+                "theme",
                 "window_position_mode",
                 "clipboard_recording_types",
                 "clipboard_max_text_size_mb",

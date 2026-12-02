@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "dune",
+  "order": 5,
+  "name": {
+    "zh-CN": "沙丘",
+    "en": "Dune"
+  },
+  "swatch": ["#FFBD66", "#B55808"],
+  "light": {
+    "background": "#FFF8EE",
+    "backgroundSecondary": "#FDE0BA",
+    "foreground": "#2B1805",
+    "selection": "#B55808",
+    "primaryForeground": "#FFFFFF",
+    "loader": "#A84E04",
+    "card": "#FAF2E7",
+    "popover": "#FFFBF5",
+    "secondary": "#FBEBD6",
+    "accent": "#F5D9B5",
+    "border": "#E5CBB0",
+    "input": "#D4B392",
+    "favorite": "#B8530A",
+    "success": "#14804B",
+    "destructive": "#CC2929",
+    "destructiveForeground": "#FFFFFF",
+    "shadowBase": "#2B1805",
+    "settings": {
+      "sidebar": "#FAECD9",
+      "pageTop": "#FFF8EE",
+      "pageBottom": "#FCE8CD",
+      "card": "#FFFCF8"
+    },
+    "checkerboard": ["#FFFCF8", "#F0E1CE"]
+  },
+  "dark": {
+    "background": "#1F1308",
+    "backgroundSecondary": "#35210D",
+    "foreground": "#FFF5E8",
+    "selection": "#FFBD66",
+    "primaryForeground": "#1F1308",
+    "loader": "#FFD599",
+    "card": "#332417",
+    "popover": "#2C1E12",
+    "secondary": "#2E2014",
+    "accent": "#43301E",
+    "border": "#4D3722",
+    "input": "#664B30",
+    "favorite": "#FFC94D",
+    "success": "#63C693",
+    "destructive": "#FF5959",
+    "destructiveForeground": "#1F1308",
+    "shadowBase": "#100802",
+    "settings": {
+      "sidebar": "#2C1D11",
+      "pageTop": "#21160D",
+      "pageBottom": "#2C1D11",
+      "card": "#332417"
+    },
+    "checkerboard": ["#22170D", "#3B2919"]
+  }
+}

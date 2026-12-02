@@ -9,8 +9,9 @@ import {
   normalizeClipboardImageHeight,
   type RecordsOpenFocus,
 } from '../shared/clipboardShortcuts';
-import type { AppearanceMode, Locale, WindowPositionMode } from '../shared/contracts';
+import type { AppearanceMode, Locale, ThemeId, WindowPositionMode } from '../shared/contracts';
 import { resolveLanguage, type Translate } from '../shared/i18n';
+import { normalizeThemeId, THEME_PRESETS, themeDisplayName } from '../themes';
 import './settings.css';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { HotKeySettings } from './HotKeySettings';
@@ -192,6 +193,60 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
   </>;
 }
 
+function nextThemeSwatchIndex(key: string, index: number, count: number): number | null {
+  switch (key) {
+    case 'ArrowRight':
+    case 'ArrowDown':
+      return (index + 1) % count;
+    case 'ArrowLeft':
+    case 'ArrowUp':
+      return (index - 1 + count) % count;
+    case 'Home':
+      return 0;
+    case 'End':
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+function ThemeSwatches({ activeTheme, locale, label, onSelect }: {
+  activeTheme: ThemeId;
+  locale: Locale;
+  label: string;
+  onSelect: (next: ThemeId) => void;
+}) {
+  const swatchRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  return <div className="settings-theme-swatches" role="radiogroup" aria-label={label}>
+    {THEME_PRESETS.map((preset, index) => {
+      const selected = preset.id === activeTheme;
+      const name = themeDisplayName(preset, locale);
+      return <button
+        key={preset.id}
+        ref={(node) => { swatchRefs.current[index] = node; }}
+        type="button"
+        role="radio"
+        className="settings-theme-swatch"
+        data-theme-id={preset.id}
+        aria-checked={selected}
+        aria-label={name}
+        title={name}
+        tabIndex={selected ? 0 : -1}
+        onClick={() => onSelect(preset.id)}
+        onKeyDown={(event) => {
+          const nextIndex = nextThemeSwatchIndex(event.key, index, THEME_PRESETS.length);
+          if (nextIndex === null) return;
+          event.preventDefault();
+          swatchRefs.current[nextIndex]?.focus();
+          onSelect(THEME_PRESETS[nextIndex].id);
+        }}
+      >
+        <span className="settings-theme-swatch-dot" style={{ background: preset.swatchGradient }} aria-hidden="true" />
+      </button>;
+    })}
+  </div>;
+}
+
 export function Settings({ t, snapshot, command, native, activity, suppressActivityBeam }: ViewProps) {
   const [page, setPage] = useState<SettingsPage>(() => resolveSettingsPage(snapshot.initialSettingsPage));
   const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | 'windowPosition' | 'recordsFocus' | null>(null);
@@ -204,6 +259,11 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
   const pageRef = useRef(page);
   pageRef.current = page;
   const canManageRecords = native && !snapshot.storageError;
+  const activeTheme = normalizeThemeId(snapshot.theme);
+  function selectTheme(next: ThemeId) {
+    if (next === activeTheme) return;
+    void command('theme_set', { theme: next });
+  }
   useEffect(() => registerSettingsFlush((reason) => {
     if (reason === 'close' && storageTasks.hasBlockingCloseTask(pageRef.current === 'storage')) {
       return 'blocked';
@@ -304,16 +364,20 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
             </div>
             <ImageHeightField t={t} savedHeight={normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight)} available={canManageRecords} locale={snapshot.locale} />
             <div className="settings-field">
-              <label className="settings-field-content" htmlFor="interface-appearance">{t('appearance')}</label>
+              <label className="settings-field-content" htmlFor="interface-appearance">{t('theme')}</label>
               {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
-                  onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
-                  label={t('appearance')} items={[
-                    { code: 'system', name: t('followSystem') },
-                    { code: 'light', name: t('appearanceLight') },
-                    { code: 'dark', name: t('appearanceDark') },
-                  ]}
-                  open={openDropdown === 'appearance'} onOpenChange={(open) => setOpenDropdown(open ? 'appearance' : null)} t={t} side="bottom" searchable={false} settings />}
+                <div className="settings-theme-controls">
+                  <ThemeSwatches activeTheme={activeTheme} locale={snapshot.locale} label={t('themePalette')} onSelect={selectTheme} />
+                  <span className="settings-theme-divider" aria-hidden="true" />
+                  <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
+                    onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
+                    label={t('theme')} items={[
+                      { code: 'system', name: t('followSystem') },
+                      { code: 'light', name: t('appearanceLight') },
+                      { code: 'dark', name: t('appearanceDark') },
+                    ]}
+                    open={openDropdown === 'appearance'} onOpenChange={(open) => setOpenDropdown(open ? 'appearance' : null)} t={t} side="bottom" searchable={false} settings />
+                </div>}
             </div>
           </div>
         </section>}

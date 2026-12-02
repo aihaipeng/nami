@@ -117,62 +117,71 @@ def test_loading_glow_sweeps_with_six_blur_layers_and_reduced_motion_stops_it():
 
 
 def test_theme_palette_is_unified_across_css_and_native():
+    import json
+
     styles = (ROOT / 'src/styles.css').read_text()
     clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
     settings = (ROOT / 'src/settings/settings.css').read_text()
     windows = (ROOT / 'src-tauri/src/windows.rs').read_text()
     macos = (ROOT / 'src-tauri/src/platform/macos.rs').read_text()
     copy_hud = (ROOT / 'src-tauri/src/platform/copy_hud.rs').read_text()
+    rust_theme = (ROOT / 'src-tauri/src/theme.rs').read_text()
+    nebula = json.loads((ROOT / 'src/themes/nebula.json').read_text())
+    theme_files = sorted((ROOT / 'src/themes').glob('*.json'))
+
+    assert len(theme_files) >= 6
+    assert nebula['id'] == 'nebula'
+    assert nebula['light']['background'] == '#FFF1F7'
+    assert nebula['light']['backgroundSecondary'] == '#D0C1FF'
+    assert nebula['light']['foreground'] == '#120032'
+    assert nebula['light']['selection'] == '#602AFF'
+    assert nebula['light']['loader'] == '#5A00FF'
+    assert nebula['light']['favorite'] == '#C8551B'
+    assert nebula['light']['success'] == '#008B4B'
+    assert nebula['light']['settings']['sidebar'] == '#ECE6FF'
+    assert nebula['light']['settings']['card'] == '#FFF9FC'
+    assert nebula['dark']['background'] == '#070034'
+    assert nebula['dark']['backgroundSecondary'] == '#11005B'
+    assert nebula['dark']['foreground'] == '#FAF0FF'
+    assert nebula['dark']['selection'] == '#B1A7FF'
+    assert nebula['dark']['loader'] == '#F4C4FF'
+    assert nebula['dark']['favorite'] == '#FFC100'
+    assert nebula['dark']['success'] == '#63BA89'
+    assert nebula['dark']['settings']['sidebar'] == '#1E173B'
+    assert nebula['dark']['settings']['card'] == '#252236'
+
     assert '@supports (color: -apple-system-label)' not in styles
-    assert '--background: 334.3 100% 97.3%;' in styles
-    assert '--background-secondary: 254.5 100% 87.8%;' in styles
-    assert '--background: 248.1 100% 10.2%;' in styles
-    assert '--background-secondary: 251.2 100% 17.8%;' in styles
-    assert '--foreground: 261.6 100% 9.8%;' in styles
-    assert '--foreground: 280 100% 97.1%;' in styles
-    assert '--selection: 255.2 100% 58.2%;' in styles
-    assert '--selection: 246.8 100% 82.7%;' in styles
-    assert '--loader: 261.2 100% 50%;' in styles
-    assert '--loader: 288.8 100% 88.4%;' in styles
     assert ':root[data-appearance="dark"]' in styles
     assert ':root:not([data-appearance="light"])' in styles
-    assert '--record-favorite-color: #C8551B;' in styles
-    assert '--record-favorite-color: #FFC100;' in styles
-    assert '--record-success-color: #008B4B;' in styles
-    assert '--record-success-color: #63BA89;' in styles
+    assert '--glass-surface: var(--window-tint-gradient);' in styles
+    assert '--popover-glass: hsl(var(--popover) / .84);' in styles
+    assert '--muted-foreground: var(--foreground) / .68;' in styles
+    assert '--placeholder-foreground: hsl(var(--foreground) / .5);' in styles
+    assert '--row-target-bg: hsl(var(--selection) / .1);' in styles
+    assert '--popover-glass: hsl(var(--popover) / .82);' in styles
+    assert '--muted-foreground: var(--foreground) / .72;' in styles
+    assert '--placeholder-foreground: hsl(var(--foreground) / .52);' in styles
+    assert '--row-target-bg: hsl(var(--selection) / .14);' in styles
     assert '.clipboard-link-muted, .clipboard-link-rest, .clipboard-link-host { color: var(--history-label); }' in clipboard
     assert 'rgb(22 21 19' not in clipboard
     assert 'rgb(22 21 19' not in settings
-    assert '--settings-sidebar: 236 230 255;' in settings
-    assert '--settings-page-gradient: linear-gradient(to bottom, rgb(255 241 247 / .92), rgb(224 213 255 / .92));' in settings
-    assert '--settings-card: 255 249 252;' in settings
-    assert '--settings-sidebar: 30 23 59;' in settings
-    assert '--settings-page-gradient: linear-gradient(to bottom, rgb(26 23 44 / .94), rgb(30 23 59 / .94));' in settings
-    assert '--settings-card: 37 34 54;' in settings
+    assert '--settings-page-gradient: linear-gradient(to bottom, rgb(var(--settings-page-top) / .92), rgb(var(--settings-page-bottom) / .92));' in settings
+    assert '--settings-page-gradient: linear-gradient(to bottom, rgb(var(--settings-page-top) / .94), rgb(var(--settings-page-bottom) / .94));' in settings
     assert ':root[data-appearance="dark"] .settings-shell' in settings
+    assert '.settings-theme-swatch' in settings
+    assert '.settings-theme-divider' in settings
+
     assert 'const TRANSLATION_SURFACE_TINT_ALPHA: f64 = 0.72;' in windows
     assert 'CAGradientLayer' in windows
     assert 'self.refresh_layer();' in windows
-    assert '(18.0 / 255.0, 0.0, 50.0 / 255.0)' in windows
-    assert '(250.0 / 255.0, 240.0 / 255.0, 1.0)' in windows
-    assert '[7.0 / 255.0, 0.0, 52.0 / 255.0, alpha]' in windows
-    assert '[17.0 / 255.0, 0.0, 91.0 / 255.0, alpha]' in windows
-    assert '[1.0, 241.0 / 255.0, 247.0 / 255.0, alpha]' in windows
-    assert '[208.0 / 255.0, 193.0 / 255.0, 1.0, alpha]' in windows
-    assert '--glass-surface: var(--window-tint-gradient);' in styles
-    assert '--popover: 285 57.1% 97.3%;' in styles
-    assert '--popover-glass: hsl(var(--popover) / .84);' in styles
-    assert '--muted-foreground: 261.6 100% 9.8% / .68;' in styles
-    assert '--placeholder-foreground: hsl(var(--foreground) / .5);' in styles
-    assert '--row-target-bg: hsl(var(--selection) / .1);' in styles
-    assert '--popover: 250.6 43.6% 15.3%;' in styles
-    assert '--popover-glass: hsl(var(--popover) / .82);' in styles
-    assert '--muted-foreground: 280 100% 97.1% / .72;' in styles
-    assert '--placeholder-foreground: hsl(var(--foreground) / .52);' in styles
-    assert '--row-target-bg: hsl(var(--selection) / .14);' in styles
+    assert 'nami::theme::active_theme().palette(dark)' in windows
+    assert 'pub fn sync_theme(app: &AppHandle)' in windows
     assert 'pub fn apply_app_appearance(mode: nami::model::AppearanceMode)' in macos
-    assert '37.0 / 255.0' in macos and '243.0 / 255.0' in macos
-    assert 'hud_ink_color' in copy_hud
+    assert 'pub fn apply_app_theme(theme: nami::theme::ThemeId)' in macos
+    assert 'nami::theme::active_theme().palette(dark)' in macos
+    assert 'nami::theme::active_theme().palette(dark)' in copy_hud
+    assert 'pub struct ThemeSurfacePalette' in rust_theme
+    assert 'pub fn set_active_theme(theme: ThemeId)' in rust_theme
 
 
 def test_detail_image_preview_clips_zoom_and_focus_ring_inside_layout_bounds():
