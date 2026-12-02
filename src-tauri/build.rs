@@ -235,7 +235,18 @@ fn generate_builtin_site_hosts() {
         cleanup.insert(base.to_string());
         cleanup.insert(format!("www.{base}"));
     }
-    for common_sub in ["en.wikipedia.org", "zh.wikipedia.org", "gist.github.com"] {
+    for common_sub in [
+        "en.wikipedia.org",
+        "zh.wikipedia.org",
+        "gist.github.com",
+        "studio.lucide.dev",
+        "w.wallhaven.cc",
+        "th.wallhaven.cc",
+    ] {
+        assert!(
+            suffix.iter().any(|sfx| common_sub.ends_with(sfx.as_str())),
+            "cleanup subdomain must match a declared builtin suffix: {common_sub}"
+        );
         cleanup.insert(common_sub.to_string());
     }
 
