@@ -3421,52 +3421,99 @@ fn verify_record_beam_motion(
         app,
         "clipboard",
         r#"
+const idleGlowCount = document.querySelectorAll('.clipboard-panel .activity-beam[data-visible=false] .activity-beam-glow').length;
 const values=[];
 for(const width of [300,900]) {
- const track=document.createElement('div');track.className='activity-beam';track.dataset.visible='true';track.style.width=width+'px';track.append(document.createElement('span'));document.body.append(track);
- const beam=track.firstElementChild,style=getComputedStyle(beam),animations=beam.getAnimations();
- if(matchMedia('(prefers-reduced-motion: reduce)').matches){values.push({reduced:true,stopped:animations.length===0});track.remove();continue;}
+ const track=document.createElement('div');
+ track.className='activity-beam';
+ track.dataset.visible='true';
+ track.style.left='0px';
+ track.style.right='auto';
+ track.style.width=width+'px';
+ const sweep=document.createElement('span');
+ sweep.className='activity-beam-sweep';
+ for(let i=0;i<6;i++){const glow=document.createElement('span');glow.className='activity-beam-glow';sweep.append(glow);}
+ track.append(sweep);
+ document.body.append(track);
+ const glows=[...track.querySelectorAll('.activity-beam-glow')];
+ const trackStyle=getComputedStyle(track),style=getComputedStyle(sweep),animations=sweep.getAnimations();
+ const filters=glows.map(node=>getComputedStyle(node).filter),heights=glows.map(node=>getComputedStyle(node).height);
+ const hasEdgeMask=(trackStyle.maskImage||trackStyle.webkitMaskImage||'none').includes('linear-gradient');
+ const trackHeight=trackStyle.height;
+ if(matchMedia('(prefers-reduced-motion: reduce)').matches){values.push({width,reduced:true,stopped:animations.length===0,opacity:Number(trackStyle.opacity),layerCount:glows.length,filters,heights,overflowX:trackStyle.overflowX,overflowY:trackStyle.overflowY,hasEdgeMask,trackHeight});track.remove();continue;}
  const animation=animations[0];if(!animation){track.remove();return {error:'missing animation'};}animation.pause();
- const frames=[0,300,600].map(time=>{animation.currentTime=time;const box=beam.getBoundingClientRect();return {left:box.left,width:box.width,opacity:Number(getComputedStyle(beam).opacity)};});
+ const enterDuration=trackStyle.transitionDuration,enterTiming=trackStyle.transitionTimingFunction;
+ const frames=[0,375,750].map(time=>{animation.currentTime=time;const box=sweep.getBoundingClientRect();return {left:box.left,width:box.width};});
  getComputedStyle(track).opacity;track.dataset.visible='false';getComputedStyle(track).opacity;
+ const exitPlayState=getComputedStyle(sweep).animationPlayState;
  const transition=track.getAnimations().find(value=>value.transitionProperty==='opacity');if(!transition){track.remove();return {error:'missing exit transition'};}transition.pause();
- const fade=[0,80,160].map(time=>{transition.currentTime=time;return Number(getComputedStyle(track).opacity);});
- values.push({width,count:animations.length,name:style.animationName,timing:style.animationTimingFunction,frames,fade,duration:style.animationDuration,opacityOnly:animation.effect.getKeyframes().every(frame=>!('transform' in frame)&&!('left' in frame)&&!('width' in frame)&&'opacity' in frame),height:style.height,exitTransition:getComputedStyle(track).transitionDuration});track.remove();
+ const fade=[0,350,700].map(time=>{transition.currentTime=time;return Number(getComputedStyle(track).opacity);});
+ values.push({width,count:animations.length,name:style.animationName,timing:style.animationTimingFunction,duration:style.animationDuration,transformOnly:animation.effect.getKeyframes().every(frame=>!('left' in frame)&&!('width' in frame)&&!('backgroundPosition' in frame)&&!('filter' in frame)&&'transform' in frame),layerCount:glows.length,heights,filters,overflowX:trackStyle.overflowX,overflowY:trackStyle.overflowY,hasEdgeMask,trackHeight,enterDuration,enterTiming,exitTransition:getComputedStyle(track).transitionDuration,exitTiming:getComputedStyle(track).transitionTimingFunction,exitPlayState,frames,fade});
+ track.remove();
 }
-return {values};
+return {idleGlowCount,values};
 "#,
     )?;
+    if sample["idleGlowCount"].as_u64() != Some(0) {
+        return Err(format!("idle activity beam leaked glow nodes: {sample}"));
+    }
+    let expected_filters = serde_json::json!([
+        "blur(10px)",
+        "blur(8px)",
+        "blur(6px)",
+        "blur(4px)",
+        "blur(2px)",
+        "none"
+    ]);
     for value in sample["values"].as_array().ok_or("beam samples")? {
+        if value["layerCount"] != 6
+            || value["filters"] != expected_filters
+            || value["overflowX"] != "clip"
+            || value["overflowY"] != "clip"
+            || value["hasEdgeMask"] != true
+            || value["trackHeight"] != "56px"
+            || value["heights"]
+                .as_array()
+                .is_none_or(|heights| heights.iter().any(|h| h != "1px"))
+        {
+            return Err(format!("top-edge glow layers or clip: {sample}"));
+        }
         if value["reduced"] == true {
-            if value["stopped"] != true {
+            if value["stopped"] != true
+                || (value["opacity"].as_f64().unwrap_or(0.0) - 0.6).abs() > 0.02
+            {
                 return Err(format!("reduced motion beam: {sample}"));
             }
         } else {
+            let width = value["width"].as_f64().unwrap_or(0.0);
             let frames = value["frames"].as_array().ok_or("glow frames")?;
             let fade = value["fade"].as_array().ok_or("glow fade")?;
+            let left0 = frames[0]["left"].as_f64().unwrap_or(f64::NAN);
+            let left1 = frames[1]["left"].as_f64().unwrap_or(f64::NAN);
+            let left2 = frames[2]["left"].as_f64().unwrap_or(f64::NAN);
             if value["count"] != 1
-                || value["name"] != "beam-breathe"
-                || value["timing"] != "ease-in-out"
-                || value["duration"] != "1.2s"
-                || value["opacityOnly"] != true
-                || value["height"] != "1.5px"
-                || value["exitTransition"] != "0.16s"
-                || frames.iter().any(|frame| {
-                    frame["left"] != frames[0]["left"]
-                        || (frame["width"].as_f64().unwrap_or(0.0)
-                            - value["width"].as_f64().unwrap_or(0.0))
-                        .abs()
-                            > 0.5
-                })
-                || frames[0]["opacity"].as_f64() >= frames[1]["opacity"].as_f64()
-                || frames[1]["opacity"].as_f64() >= frames[2]["opacity"].as_f64()
+                || value["name"] != "activity-beam-sweep"
+                || value["timing"] != "cubic-bezier(0.45, 0, 0.55, 1)"
+                || value["duration"] != "1.5s"
+                || value["transformOnly"] != true
+                || value["enterDuration"] != "0.3s"
+                || value["enterTiming"] != "ease-in"
+                || value["exitTransition"] != "0.7s"
+                || value["exitTiming"] != "ease-out"
+                || value["exitPlayState"] != "paused"
+                || frames
+                    .iter()
+                    .any(|frame| (frame["width"].as_f64().unwrap_or(0.0) - width).abs() > 0.5)
+                || (left0 + width * 0.35).abs() > 1.0
+                || left1.abs() > 1.0
+                || (left2 - width * 0.35).abs() > 1.0
                 || fade[0].as_f64() != Some(1.0)
                 || fade[1]
                     .as_f64()
                     .is_none_or(|opacity| opacity <= 0.0 || opacity >= 1.0)
                 || fade[2].as_f64() != Some(0.0)
             {
-                return Err(format!("glow continuity or fade: {sample}"));
+                return Err(format!("glow sweep continuity or fade: {sample}"));
             }
         }
     }
