@@ -24,7 +24,7 @@ pub(crate) enum ImagePreviewFit {
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 const MAX_THUMB_CACHE_FILES: usize = 256;
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-const MAX_THUMB_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_THUMB_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 const PORTABLE_THUMB_PASSTHROUGH_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -1298,6 +1298,8 @@ pub(crate) fn handle_uri_scheme_request(
                 Ok(payload) => {
                     let cache_control = if detail_only {
                         "no-store"
+                    } else if matches!(fit, ImagePreviewFit::Cover { .. }) {
+                        "private, max-age=300"
                     } else {
                         "private, max-age=15"
                     };

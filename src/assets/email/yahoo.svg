@@ -1,12 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-  <defs>
-    <linearGradient id="nami-yahoo-bg" x1="3" y1="1" x2="21" y2="23" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#8338FF"/>
-      <stop offset="100%" stop-color="#5B01CE"/>
-    </linearGradient>
-  </defs>
-  <rect width="24" height="24" rx="6" fill="url(#nami-yahoo-bg)"/>
-  <g transform="translate(4.2 4.2) scale(0.030469)">
-    <path fill="#FFFFFF" d="m0 140.9l106 249.5l-38.6 90h94.3l141.1-339.5h-93.7l-56.8 143.4l-56-143.4zM407.4 31.6l-93.2 223.8h105L512 31.6zm-65.6 245.3c-32.2 0-58.3 26.1-58.3 58.3s26.1 58.3 58.3 58.3s58.3-26.1 58.3-58.3s-26.1-58.3-58.3-58.3"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><g transform="translate(1.500 1.496) scale(0.04102)" fill="#7E1FFF"><path fill="#7E1FFF" d="m0 141l106 250l-39 90h94l141-340h-94l-57 143l-56-143zM407 32l-93 224h105L512 32zm-66 245c-32 0-58 26-58 58s26 58 58 58s58-26 58-58s-26-58-58-58"/></g></svg>

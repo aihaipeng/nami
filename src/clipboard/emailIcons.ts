@@ -13,16 +13,16 @@ import zohoIcon from '../assets/email/zoho.svg?url';
 
 const EMAIL_PROVIDER_DEFINITIONS = [
   { provider: 'gmail', label: { en: 'Gmail', zh: 'Gmail' }, src: gmailIcon, badge: false, domains: ['gmail.com', 'googlemail.com'] },
-  { provider: 'icloud', label: { en: 'iCloud Mail', zh: 'iCloud 邮箱' }, src: icloudIcon, badge: true, domains: ['icloud.com', 'me.com', 'mac.com'] },
+  { provider: 'icloud', label: { en: 'iCloud Mail', zh: 'iCloud 邮箱' }, src: icloudIcon, badge: false, domains: ['icloud.com', 'me.com', 'mac.com'] },
   { provider: 'outlook', label: { en: 'Outlook', zh: 'Outlook' }, src: outlookIcon, badge: false, domains: ['outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'outlook.cn', 'hotmail.co.uk', 'live.cn', 'live.co.uk'] },
-  { provider: 'qq', label: { en: 'QQ Mail', zh: 'QQ 邮箱' }, src: qqIcon, badge: true, domains: ['qq.com', 'vip.qq.com', 'foxmail.com'] },
-  { provider: 'netease', label: { en: 'NetEase Mail', zh: '网易邮箱' }, src: neteaseIcon, badge: true, domains: ['163.com', '126.com', 'yeah.net', 'vip.163.com', 'vip.126.com', '188.com'] },
-  { provider: 'yahoo', label: { en: 'Yahoo Mail', zh: 'Yahoo 邮箱' }, src: yahooIcon, badge: true, domains: ['yahoo.com', 'ymail.com', 'rocketmail.com', 'yahoo.co.jp', 'yahoo.co.uk', 'yahoo.com.cn', 'yahoo.com.tw', 'yahoo.com.hk'] },
+  { provider: 'qq', label: { en: 'QQ Mail', zh: 'QQ 邮箱' }, src: qqIcon, badge: false, domains: ['qq.com', 'vip.qq.com', 'foxmail.com'] },
+  { provider: 'netease', label: { en: 'NetEase Mail', zh: '网易邮箱' }, src: neteaseIcon, badge: false, domains: ['163.com', '126.com', 'yeah.net', 'vip.163.com', 'vip.126.com', '188.com'] },
+  { provider: 'yahoo', label: { en: 'Yahoo Mail', zh: 'Yahoo 邮箱' }, src: yahooIcon, badge: false, domains: ['yahoo.com', 'ymail.com', 'rocketmail.com', 'yahoo.co.jp', 'yahoo.co.uk', 'yahoo.com.cn', 'yahoo.com.tw', 'yahoo.com.hk'] },
   { provider: 'proton', label: { en: 'Proton Mail', zh: 'Proton 邮箱' }, src: protonIcon, badge: false, domains: ['proton.me', 'protonmail.com', 'protonmail.ch', 'pm.me'] },
-  { provider: 'mailru', label: { en: 'Mail.ru', zh: 'Mail.ru' }, src: mailruIcon, badge: true, domains: ['mail.ru', 'bk.ru', 'inbox.ru', 'list.ru', 'internet.ru'] },
-  { provider: 'yandex', label: { en: 'Yandex Mail', zh: 'Yandex 邮箱' }, src: yandexIcon, badge: true, domains: ['yandex.ru', 'yandex.com', 'ya.ru', 'yandex.by', 'yandex.kz', 'yandex.ua'] },
-  { provider: 'zoho', label: { en: 'Zoho Mail', zh: 'Zoho 邮箱' }, src: zohoIcon, badge: true, domains: ['zoho.com', 'zohomail.com', 'zohomail.in', 'zohomail.eu', 'zohomail.com.cn'] },
-  { provider: 'gmx', label: { en: 'GMX Mail', zh: 'GMX 邮箱' }, src: gmxIcon, badge: true, domains: ['gmx.com', 'gmx.de', 'gmx.net', 'gmx.at', 'gmx.ch', 'gmx.us', 'gmx.co.uk'] },
+  { provider: 'mailru', label: { en: 'Mail.ru', zh: 'Mail.ru' }, src: mailruIcon, badge: false, domains: ['mail.ru', 'bk.ru', 'inbox.ru', 'list.ru', 'internet.ru'] },
+  { provider: 'yandex', label: { en: 'Yandex Mail', zh: 'Yandex 邮箱' }, src: yandexIcon, badge: false, domains: ['yandex.ru', 'yandex.com', 'ya.ru', 'yandex.by', 'yandex.kz', 'yandex.ua'] },
+  { provider: 'zoho', label: { en: 'Zoho Mail', zh: 'Zoho 邮箱' }, src: zohoIcon, badge: false, domains: ['zoho.com', 'zohomail.com', 'zohomail.in', 'zohomail.eu', 'zohomail.com.cn'] },
+  { provider: 'gmx', label: { en: 'GMX Mail', zh: 'GMX 邮箱' }, src: gmxIcon, badge: false, domains: ['gmx.com', 'gmx.de', 'gmx.net', 'gmx.at', 'gmx.ch', 'gmx.us', 'gmx.co.uk'] },
 ] as const;
 
 export type EmailProviderId = (typeof EMAIL_PROVIDER_DEFINITIONS)[number]['provider'];

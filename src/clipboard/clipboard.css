@@ -36,7 +36,8 @@
 .clipboard-file-icon-single { overflow: visible; }
 .clipboard-file-icon-img { width: 22px; height: 22px; display: block; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .clipboard-file-count-slot { overflow: visible; }
-.clipboard-file-count-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 16px; padding: 0 4px; border-radius: 999px; background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); font-size: 10.5px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.clipboard-file-count-badge { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); font-size: 10.5px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.03em; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.clipboard-file-count-badge[data-compact=true] { font-size: 9px; letter-spacing: -0.05em; }
 .clipboard-file-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; line-height: 20px; }
 .clipboard-file-thumb { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex: 0 0 22px; border-radius: 6px; overflow: hidden; pointer-events: none; }
 .clipboard-file-thumb::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 0.5px hsl(var(--foreground) / .08); }
@@ -209,16 +210,13 @@
 
 .clipboard-row-entry { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
 .clipboard-row-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex: 0 0 22px; border-radius: 6px; overflow: hidden; color: var(--history-secondary); pointer-events: none; }
-.clipboard-row-icon-tinted { background: hsl(var(--foreground) / .10); }
-.clipboard-row-icon-brand { color: var(--history-label); }
-.clipboard-row-icon-email-badge::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .10); }
-.clipboard-email-img { width: 16px; height: 16px; display: block; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-select: none; }
-.clipboard-email-badge { width: 22px; height: 22px; border-radius: 6px; }
+.clipboard-row-icon-brand { color: var(--history-label); border-radius: 0; overflow: visible; }
+.clipboard-row-icon-email { border-radius: 0; overflow: visible; }
+.clipboard-email-img { width: 22px; height: 22px; display: block; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .clipboard-row-icon-loading { background: hsl(var(--foreground) / .08); }
-.clipboard-row-icon-svg { width: 16px; height: 16px; stroke-width: 1.55; }
-.clipboard-brand-svg { width: 16px; height: 16px; display: block; }
-.clipboard-brand-badge { width: 22px; height: 22px; border-radius: 6px; box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .10); }
-.clipboard-favicon-img { width: 22px; height: 22px; display: block; object-fit: cover; border-radius: 6px; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.clipboard-row-icon-svg { width: 18px; height: 18px; stroke-width: 1.7; }
+.clipboard-brand-svg { width: 22px; height: 22px; display: block; }
+.clipboard-favicon-img { width: 22px; height: 22px; display: block; object-fit: contain; border-radius: 6px; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .clipboard-row-color-swatch { position: relative; display: block; width: 22px; height: 22px; border-radius: 6px; overflow: hidden; }
 .clipboard-row-color-swatch[data-alpha=true] { background: repeating-conic-gradient(hsl(var(--foreground) / .18) 0% 25%, hsl(var(--background) / .75) 0% 50%) 50% / 8px 8px; }
 .clipboard-row-color-swatch::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--swatch-color); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .14); }
