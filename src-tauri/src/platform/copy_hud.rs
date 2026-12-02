@@ -210,54 +210,53 @@ unsafe fn hud_nami_image() -> Option<Retained<AnyObject>> {
     Some(image)
 }
 
-unsafe fn apply_fallback_surface_appearance(backdrop: *mut AnyObject, uses_glass: bool) {
+unsafe fn srgb_color(r: f64, g: f64, b: f64, alpha: f64) -> Retained<AnyObject> {
+    msg_send![
+        class!(NSColor),
+        colorWithSRGBRed: r,
+        green: g,
+        blue: b,
+        alpha: alpha
+    ]
+}
+
+unsafe fn hud_ink_color(dark: bool, alpha: f64) -> Retained<AnyObject> {
+    if dark {
+        srgb_color(250.0 / 255.0, 240.0 / 255.0, 1.0, alpha)
+    } else {
+        srgb_color(18.0 / 255.0, 0.0, 50.0 / 255.0, alpha)
+    }
+}
+
+unsafe fn apply_fallback_surface_appearance(
+    backdrop: *mut AnyObject,
+    uses_glass: bool,
+    dark: bool,
+) {
     if uses_glass || backdrop.is_null() {
         return;
     }
-    let dark = is_dark_appearance(backdrop);
     let reduced = reduce_transparency_enabled();
     let layer: *mut AnyObject = msg_send![backdrop, layer];
     if layer.is_null() {
         return;
     }
-    let border_color: Retained<AnyObject> = if dark {
-        msg_send![
-            class!(NSColor),
-            colorWithSRGBRed: 248.0 / 255.0,
-            green: 247.0 / 255.0,
-            blue: 244.0 / 255.0,
-            alpha: if reduced { 0.16_f64 } else { 0.14_f64 }
-        ]
-    } else {
-        msg_send![
-            class!(NSColor),
-            colorWithSRGBRed: 31.0 / 255.0,
-            green: 30.0 / 255.0,
-            blue: 28.0 / 255.0,
-            alpha: if reduced { 0.12_f64 } else { 0.10_f64 }
-        ]
+    let border_alpha = match (dark, reduced) {
+        (true, true) => 0.16,
+        (true, false) => 0.14,
+        (false, true) => 0.12,
+        (false, false) => 0.10,
     };
+    let border_color = hud_ink_color(dark, border_alpha);
     let cg_border: *const c_void = msg_send![&*border_color, CGColor];
     let _: () = msg_send![layer, setBorderColor: cg_border];
     let _: () = msg_send![layer, setBorderWidth: 0.5_f64];
     if reduced {
         let _: () = msg_send![backdrop, setState: 2isize]; // NSVisualEffectStateInactive
-        let bg: Retained<AnyObject> = if dark {
-            msg_send![
-                class!(NSColor),
-                colorWithSRGBRed: 37.0 / 255.0,
-                green: 36.0 / 255.0,
-                blue: 34.0 / 255.0,
-                alpha: 0.98_f64
-            ]
+        let bg = if dark {
+            srgb_color(37.0 / 255.0, 34.0 / 255.0, 54.0 / 255.0, 0.98)
         } else {
-            msg_send![
-                class!(NSColor),
-                colorWithSRGBRed: 243.0 / 255.0,
-                green: 241.0 / 255.0,
-                blue: 236.0 / 255.0,
-                alpha: 0.98_f64
-            ]
+            srgb_color(243.0 / 255.0, 237.0 / 255.0, 242.0 / 255.0, 0.98)
         };
         let cg_bg: *const c_void = msg_send![&*bg, CGColor];
         let _: () = msg_send![layer, setBackgroundColor: cg_bg];
@@ -453,13 +452,15 @@ fn present_copy_hud_on_main(
             )
         ];
 
+        let dark = is_dark_appearance(backdrop);
+        let ink = hud_ink_color(dark, 1.0);
+        let _: () = msg_send![label_view, setTextColor: &*ink];
         if let Some(image) = hud_nami_image() {
             let _: () = msg_send![icon_view, setImage: &*image];
-            let tint: *mut AnyObject = msg_send![class!(NSColor), labelColor];
-            let _: () = msg_send![icon_view, setContentTintColor: tint];
+            let _: () = msg_send![icon_view, setContentTintColor: &*ink];
         }
 
-        apply_fallback_surface_appearance(backdrop, uses_glass);
+        apply_fallback_surface_appearance(backdrop, uses_glass, dark);
 
         let (target_x, target_y) = compute_copy_hud_origin(visible, hud_width, HUD_HEIGHT);
         let target_frame = NSRect::new(
