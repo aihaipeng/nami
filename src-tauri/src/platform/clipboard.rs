@@ -1158,19 +1158,19 @@ unsafe fn encode_cg_image_preview(
     image: *const std::ffi::c_void,
     has_transparency: bool,
 ) -> Result<super::EncodedPreviewImage, &'static str> {
-    if has_transparency {
-        let bytes = encode_cg_image_png(image)?;
-        Ok(super::EncodedPreviewImage {
-            bytes,
-            mime: "image/png",
-        })
-    } else {
-        let bytes = encode_cg_image_jpeg(image, PREVIEW_THUMB_JPEG_QUALITY)?;
-        Ok(super::EncodedPreviewImage {
-            bytes,
-            mime: "image/jpeg",
-        })
+    if !has_transparency {
+        if let Ok(bytes) = encode_cg_image_jpeg(image, PREVIEW_THUMB_JPEG_QUALITY) {
+            return Ok(super::EncodedPreviewImage {
+                bytes,
+                mime: "image/jpeg",
+            });
+        }
     }
+    let bytes = encode_cg_image_png(image)?;
+    Ok(super::EncodedPreviewImage {
+        bytes,
+        mime: "image/png",
+    })
 }
 
 unsafe fn render_thumbnail_encoded_from_source(
@@ -1291,6 +1291,155 @@ fn centered_square_crop(x: usize, y: usize, w: usize, h: usize) -> (usize, usize
     let crop_x = x + (w.saturating_sub(side)) / 2;
     let crop_y = y + (h.saturating_sub(side)) / 2;
     (crop_x, crop_y, side)
+}
+
+fn trimmed_corners_opaque(
+    pixels: &[u8],
+    width: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+) -> bool {
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let x1 = x + w - 1;
+    let y1 = y + h - 1;
+    [(x, y), (x1, y), (x, y1), (x1, y1)]
+        .into_iter()
+        .all(|(cx, cy)| pixels[(cy * width + cx) * 4 + 3] >= 250)
+}
+
+fn contain_centered_rect(
+    src_w: usize,
+    src_h: usize,
+    out_size: usize,
+) -> (usize, usize, usize, usize) {
+    let scale = (out_size as f64 / src_w.max(1) as f64).min(out_size as f64 / src_h.max(1) as f64);
+    let draw_w = ((src_w as f64 * scale).round() as usize).clamp(1, out_size);
+    let draw_h = ((src_h as f64 * scale).round() as usize).clamp(1, out_size);
+    let draw_x = (out_size - draw_w) / 2;
+    let draw_y = (out_size - draw_h) / 2;
+    (draw_x, draw_y, draw_w, draw_h)
+}
+
+unsafe fn render_normalized_favicon_from_frame(
+    source: *const std::ffi::c_void,
+    frame_index: usize,
+    orig_w: u32,
+    orig_h: u32,
+    size: u32,
+) -> Result<super::NormalizedPreviewImage, &'static str> {
+    let declared_alpha = image_source_frame_dimensions_and_alpha(source, frame_index)
+        .is_none_or(|(_, _, alpha)| alpha);
+    let probe_max = if declared_alpha {
+        let desired_short = size.saturating_mul(2).clamp(64, 96);
+        square_icon_probe_max_pixels(orig_w, orig_h, desired_short, SQUARE_ICON_ALPHA_PROBE_CAP)
+    } else {
+        square_icon_probe_max_pixels(orig_w, orig_h, size, SQUARE_ICON_OPAQUE_PROBE_CAP)
+    };
+    let thumb = create_thumbnail_cg_image_at_index(source, frame_index, probe_max)?;
+    let w = CGImageGetWidth(thumb.0);
+    let h = CGImageGetHeight(thumb.0);
+    if w == 0 || h == 0 {
+        return Err("clipboard_image_invalid");
+    }
+
+    let alpha_info = CGImageGetAlphaInfo(thumb.0);
+    let may_have_alpha = !matches!(alpha_info, 0 | 5 | 6);
+    let out_size = size as usize;
+    // Fast path: already exact target square with no alpha channel — encode directly without
+    // allocating a bitmap context or re-rasterizing.
+    if !may_have_alpha && w == out_size && h == out_size {
+        let encoded = encode_cg_image_preview(thumb.0, false)?;
+        return Ok(super::NormalizedPreviewImage {
+            bytes: encoded.bytes,
+            source_max_dim: orig_w.max(orig_h),
+            width: size,
+            height: size,
+        });
+    }
+
+    let color_space = CGColorSpaceCreateDeviceRGB();
+    if color_space.is_null() {
+        return Err("clipboard_image_invalid");
+    }
+    let color_space = ImageHandle(color_space);
+
+    let ((trim_x, trim_y, trim_w, trim_h), corners_opaque) = if may_have_alpha {
+        let mut probe_pixels = vec![0u8; w * h * 4];
+        match create_rgba_bitmap_context(&mut probe_pixels, w, h, color_space.0) {
+            Some(probe_ctx) => {
+                let rect = objc2_foundation::NSRect::new(
+                    objc2_foundation::NSPoint::new(0.0, 0.0),
+                    objc2_foundation::NSSize::new(w as f64, h as f64),
+                );
+                CGContextDrawImage(probe_ctx.0.cast_mut(), rect, thumb.0);
+                let bounds =
+                    find_non_transparent_bounds(&probe_pixels, w, h).unwrap_or((0, 0, w, h));
+                let opaque = trimmed_corners_opaque(
+                    &probe_pixels,
+                    w,
+                    bounds.0,
+                    bounds.1,
+                    bounds.2,
+                    bounds.3,
+                );
+                (bounds, opaque)
+            }
+            None => ((0, 0, w, h), false),
+        }
+    } else {
+        ((0, 0, w, h), true)
+    };
+
+    let near_square = trim_w.max(trim_h) * 10 <= trim_w.min(trim_h).max(1) * 11;
+    let (crop_x, crop_y, crop_w, crop_h, draw_x, draw_y, draw_w, draw_h) =
+        if corners_opaque && near_square {
+            let (cx, cy, side) = centered_square_crop(trim_x, trim_y, trim_w, trim_h);
+            (cx, cy, side, side, 0, 0, out_size, out_size)
+        } else {
+            let (dx, dy, dw, dh) = contain_centered_rect(trim_w, trim_h, out_size);
+            (trim_x, trim_y, trim_w, trim_h, dx, dy, dw, dh)
+        };
+
+    let cropped_holder = if crop_x == 0 && crop_y == 0 && crop_w == w && crop_h == h {
+        None
+    } else {
+        let crop_rect = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(crop_x as f64, crop_y as f64),
+            objc2_foundation::NSSize::new(crop_w as f64, crop_h as f64),
+        );
+        let cropped = CGImageCreateWithImageInRect(thumb.0, crop_rect);
+        (!cropped.is_null()).then(|| ImageHandle(cropped))
+    };
+    let draw_source = cropped_holder.as_ref().map_or(thumb.0, |h| h.0);
+
+    let mut out_pixels = vec![0u8; out_size * out_size * 4];
+    let out_ctx = create_rgba_bitmap_context(&mut out_pixels, out_size, out_size, color_space.0)
+        .ok_or("clipboard_image_invalid")?;
+    // kCGInterpolationHigh = 3
+    CGContextSetInterpolationQuality(out_ctx.0.cast_mut(), 3);
+    let out_rect = objc2_foundation::NSRect::new(
+        objc2_foundation::NSPoint::new(draw_x as f64, draw_y as f64),
+        objc2_foundation::NSSize::new(draw_w as f64, draw_h as f64),
+    );
+    CGContextDrawImage(out_ctx.0.cast_mut(), out_rect, draw_source);
+
+    let out_has_transparency = out_pixels.as_chunks::<4>().0.iter().any(|px| px[3] < 250);
+    let out_image = CGBitmapContextCreateImage(out_ctx.0.cast_mut());
+    if out_image.is_null() {
+        return Err("clipboard_image_invalid");
+    }
+    let out_image = ImageHandle(out_image);
+    let encoded = encode_cg_image_preview(out_image.0, out_has_transparency)?;
+    Ok(super::NormalizedPreviewImage {
+        bytes: encoded.bytes,
+        source_max_dim: orig_w.max(orig_h),
+        width: size,
+        height: size,
+    })
 }
 
 fn square_icon_probe_max_pixels(orig_w: u32, orig_h: u32, target_short: u32, cap: u32) -> u32 {
@@ -1535,6 +1684,15 @@ pub fn normalize_link_preview_image(
 
         let (frame_index, orig_w, orig_h) =
             select_link_preview_frame(source.0, count, max_w, kind)?;
+        if matches!(kind, super::LinkPreviewImageKind::Favicon) {
+            return render_normalized_favicon_from_frame(
+                source.0,
+                frame_index,
+                orig_w,
+                orig_h,
+                max_w,
+            );
+        }
         let thumb_max = fit_preview_box_max_pixels(orig_w, orig_h, max_w, max_h);
         let image = create_thumbnail_cg_image_at_index(source.0, frame_index, thumb_max)?;
         let out_w = u32::try_from(CGImageGetWidth(image.0)).unwrap_or(0);
@@ -1542,16 +1700,11 @@ pub fn normalize_link_preview_image(
         if out_w == 0 || out_h == 0 {
             return Err("clipboard_image_invalid");
         }
-        let encoded = match kind {
-            super::LinkPreviewImageKind::Favicon => encode_cg_image_png(image.0)?,
-            super::LinkPreviewImageKind::Cover => {
-                if cg_image_has_transparency(image.0) {
-                    encode_cg_image_png(image.0)?
-                } else {
-                    encode_cg_image_jpeg(image.0, LINK_COVER_JPEG_QUALITY)
-                        .or_else(|_| encode_cg_image_png(image.0))?
-                }
-            }
+        let encoded = if cg_image_has_transparency(image.0) {
+            encode_cg_image_png(image.0)?
+        } else {
+            encode_cg_image_jpeg(image.0, LINK_COVER_JPEG_QUALITY)
+                .or_else(|_| encode_cg_image_png(image.0))?
         };
         Ok(super::NormalizedPreviewImage {
             bytes: encoded,
@@ -2744,5 +2897,122 @@ mod tests {
         assert_eq!(centered_square_crop(5, 10, 30, 70), (5, 30, 30));
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn normalize_favicon_trims_transparent_padding_and_preserves_aspect_without_clipping() {
+        let make_png = |w: usize, h: usize, pixels: &mut [u8]| -> Vec<u8> {
+            unsafe {
+                let cs = ImageHandle(CGColorSpaceCreateDeviceRGB());
+                let ctx = create_rgba_bitmap_context(pixels, w, h, cs.0).unwrap();
+                let img = ImageHandle(CGBitmapContextCreateImage(ctx.0.cast_mut()));
+                encode_cg_image_png(img.0).unwrap()
+            }
+        };
+        let decode_44 = |bytes: &[u8]| -> Vec<u8> {
+            unsafe {
+                let data: Retained<AnyObject> = msg_send![
+                    class!(NSData),
+                    dataWithBytes: bytes.as_ptr(),
+                    length: bytes.len()
+                ];
+                let source = ImageHandle(CGImageSourceCreateWithData(
+                    (&*data as *const AnyObject).cast(),
+                    std::ptr::null(),
+                ));
+                let decoded = create_thumbnail_cg_image_at_index(source.0, 0, 44).unwrap();
+                let cs = ImageHandle(CGColorSpaceCreateDeviceRGB());
+                let mut out = vec![0u8; 44 * 44 * 4];
+                let ctx = create_rgba_bitmap_context(&mut out, 44, 44, cs.0).unwrap();
+                let rect = objc2_foundation::NSRect::new(
+                    objc2_foundation::NSPoint::new(0.0, 0.0),
+                    objc2_foundation::NSSize::new(44.0, 44.0),
+                );
+                CGContextDrawImage(ctx.0.cast_mut(), rect, decoded.0);
+                out
+            }
+        };
+
+        // 1. Off-center top-heavy transparent-padded circle (radius 18 at center (48, 32) in 96x96):
+        // trimming removes outer padding so the circle fills the full 44x44 diameter as PNG.
+        let mut circle_px = vec![0u8; 96 * 96 * 4];
+        for y in 0..96usize {
+            for x in 0..96usize {
+                let dx = x as isize - 48;
+                let dy = y as isize - 32;
+                if dx * dx + dy * dy <= 18 * 18 {
+                    let off = (y * 96 + x) * 4;
+                    circle_px[off..off + 4].copy_from_slice(&[240, 60, 40, 255]);
+                }
+            }
+        }
+        let circle_png = make_png(96, 96, &mut circle_px);
+        let circle_norm = normalize_link_preview_image(
+            &circle_png,
+            44,
+            Some(44),
+            crate::platform::LinkPreviewImageKind::Favicon,
+        )
+        .unwrap();
+        assert_eq!((circle_norm.width, circle_norm.height), (44, 44));
+        assert!(circle_norm.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoded_circle = decode_44(&circle_norm.bytes);
+        // Center and near-cardinal edges should be filled red, while corner (0,0) stays transparent.
+        for (x, y) in [(22usize, 22usize), (22, 4), (22, 39), (4, 22), (39, 22)] {
+            let off = (y * 44 + x) * 4;
+            assert!(
+                decoded_circle[off] > 180 && decoded_circle[off + 3] > 220,
+                "trimmed circle should fill ({x},{y}), got {:?}",
+                &decoded_circle[off..off + 4]
+            );
+        }
+        assert!(
+            decoded_circle[3] < 20,
+            "circle corner (0,0) must remain transparent"
+        );
+
+        // 2. Wide 2:1 transparent logo (64x32 inside 96x96) stays contain-centered (44x22) without clipping edges.
+        let mut wide_px = vec![0u8; 96 * 96 * 4];
+        for y in 32..64 {
+            for x in 16..80 {
+                let off = (y * 96 + x) * 4;
+                wide_px[off..off + 4].copy_from_slice(&[30, 140, 250, 255]);
+            }
+        }
+        let wide_png = make_png(96, 96, &mut wide_px);
+        let wide_norm = normalize_link_preview_image(
+            &wide_png,
+            44,
+            Some(44),
+            crate::platform::LinkPreviewImageKind::Favicon,
+        )
+        .unwrap();
+        assert_eq!((wide_norm.width, wide_norm.height), (44, 44));
+        assert!(wide_norm.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoded_wide = decode_44(&wide_norm.bytes);
+        // Left & right midpoints filled; top & bottom margins transparent.
+        assert!(decoded_wide[(22 * 44 + 2) * 4 + 3] > 220);
+        assert!(decoded_wide[(22 * 44 + 41) * 4 + 3] > 220);
+        assert!(decoded_wide[(2 * 44 + 22) * 4 + 3] < 20);
+        assert!(decoded_wide[(41 * 44 + 22) * 4 + 3] < 20);
+
+        // 3. Opaque 64x64 square favicon encodes as compact JPEG at exact 44x44.
+        let mut opaque_px = vec![0u8; 64 * 64 * 4];
+        for px in opaque_px.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[32, 96, 220, 255]);
+        }
+        let opaque_png = make_png(64, 64, &mut opaque_px);
+        let opaque_norm = normalize_link_preview_image(
+            &opaque_png,
+            44,
+            Some(44),
+            crate::platform::LinkPreviewImageKind::Favicon,
+        )
+        .unwrap();
+        assert_eq!((opaque_norm.width, opaque_norm.height), (44, 44));
+        assert!(opaque_norm.bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
+
+        assert_eq!(contain_centered_rect(80, 40, 44), (0, 11, 44, 22));
+        assert_eq!(contain_centered_rect(40, 80, 44), (11, 0, 22, 44));
     }
 }

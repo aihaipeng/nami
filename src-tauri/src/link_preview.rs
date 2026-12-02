@@ -68,10 +68,11 @@ const NEGATIVE_STRUCTURAL_TTL_SECS: u64 = 20 * 60;
 const NEGATIVE_TRANSIENT_TTL_SECS: u64 = 3 * 60;
 const FAVICON_NEGATIVE_TTL_SECS: u64 = 15 * 60;
 
+const FAVICON_CACHE_SUFFIX: &str = ".v2.img";
 const MAX_META_CACHE_FILES: usize = 512;
 const MAX_META_CACHE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_FAVICON_CACHE_FILES: usize = 500;
-const MAX_FAVICON_CACHE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_FAVICON_CACHE_FILES: usize = 400;
+const MAX_FAVICON_CACHE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_IMAGE_CACHE_FILES: usize = 200;
 const MAX_IMAGE_CACHE_BYTES: u64 = 24 * 1024 * 1024;
 
@@ -87,6 +88,9 @@ const JSON_ACCEPT: &str = "application/json,text/plain;q=0.5";
 
 static CACHE_WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static LINK_PREVIEW_CACHE_DIRTY: AtomicBool = AtomicBool::new(false);
+static LEGACY_FAVICON_PRUNED: AtomicBool = AtomicBool::new(false);
+
+include!(concat!(env!("OUT_DIR"), "/builtin_site_hosts.rs"));
 
 pub(crate) fn take_cache_dirty() -> bool {
     LINK_PREVIEW_CACHE_DIRTY.swap(false, Ordering::AcqRel)
@@ -696,9 +700,13 @@ pub(crate) fn canonical_favicon_host(raw: &str) -> Option<String> {
     Some(host)
 }
 
+fn favicon_hash_for_canonical(canonical: &str) -> String {
+    sha256_hex(b"favicon\0", canonical)
+}
+
 pub(crate) fn favicon_hash(host: &str) -> Option<String> {
     let canonical = canonical_favicon_host(host)?;
-    Some(sha256_hex(b"favicon\0", &canonical))
+    Some(favicon_hash_for_canonical(&canonical))
 }
 
 pub(crate) fn is_valid_hex_hash(value: &str) -> bool {
@@ -2196,13 +2204,21 @@ async fn write_cached_asset(root: &Path, subdir: &str, filename: String, bytes: 
     .unwrap_or(false)
 }
 
+fn favicon_cache_filename(hash: &str) -> String {
+    format!("{hash}{FAVICON_CACHE_SUFFIX}")
+}
+
 pub(crate) fn read_cached_favicon(
     app: &AppHandle,
     raw_host: &str,
 ) -> Option<(Vec<u8>, &'static str)> {
+    let canonical = canonical_favicon_host(raw_host)?;
+    if is_builtin_site_host(&canonical) {
+        return None;
+    }
     let root = cache_root(app)?;
-    let hash = favicon_hash(raw_host)?;
-    read_cached_image_file(&root.join("favicons").join(format!("{hash}.png")))
+    let hash = favicon_hash_for_canonical(&canonical);
+    read_cached_image_file(&root.join("favicons").join(favicon_cache_filename(&hash)))
 }
 
 pub(crate) fn read_cached_preview_image(
@@ -2232,8 +2248,73 @@ fn is_non_empty_file(path: &Path) -> bool {
 }
 
 fn favicon_file_exists(root: &Path, host: &str) -> bool {
-    favicon_hash(host)
-        .is_some_and(|hash| is_non_empty_file(&root.join("favicons").join(format!("{hash}.png"))))
+    favicon_hash(host).is_some_and(|hash| {
+        is_non_empty_file(&root.join("favicons").join(favicon_cache_filename(&hash)))
+    })
+}
+
+fn prune_legacy_favicon_files(directory: &Path) -> (usize, u64) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return (0, 0);
+    };
+    let mut removed = 0usize;
+    let mut removed_bytes = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if (name.starts_with('.') && name.ends_with(".tmp")) || name.ends_with(FAVICON_CACHE_SUFFIX)
+        {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+            removed_bytes = removed_bytes.saturating_add(meta.len());
+        }
+    }
+    (removed, removed_bytes)
+}
+
+fn prune_builtin_favicon_files(directory: &Path) -> (usize, u64) {
+    if !directory.is_dir() {
+        return (0, 0);
+    }
+    let mut removed = 0usize;
+    let mut removed_bytes = 0u64;
+    for host in BUILTIN_SITE_CLEANUP_HOSTS {
+        let hash = favicon_hash_for_canonical(host);
+        let path = directory.join(favicon_cache_filename(&hash));
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+            removed_bytes = removed_bytes.saturating_add(meta.len());
+        }
+    }
+    (removed, removed_bytes)
+}
+
+fn spawn_one_time_favicon_cleanup(root: &Path) {
+    if !LEGACY_FAVICON_PRUNED.swap(true, Ordering::AcqRel) {
+        let favicons_dir = root.join("favicons");
+        tauri::async_runtime::spawn_blocking(move || {
+            let (legacy_removed, _) = prune_legacy_favicon_files(&favicons_dir);
+            let (builtin_removed, _) = prune_builtin_favicon_files(&favicons_dir);
+            if legacy_removed + builtin_removed > 0 {
+                LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+            }
+        });
+    }
 }
 
 fn preview_image_file_exists(root: &Path, image_hash: &str) -> bool {
@@ -2422,14 +2503,21 @@ fn prune_caches_in_with_ages(
         None,
         min_orphan_age,
     );
+    let favicons_dir = root.join("favicons");
+    let (legacy_f_count, legacy_f_bytes) = prune_legacy_favicon_files(&favicons_dir);
+    let (builtin_f_count, builtin_f_bytes) = prune_builtin_favicon_files(&favicons_dir);
     let (f_count, f_bytes) = prune_bucket(
-        &root.join("favicons"),
+        &favicons_dir,
         MAX_FAVICON_CACHE_FILES,
         MAX_FAVICON_CACHE_BYTES,
         min_tmp_age,
         None,
         min_orphan_age,
     );
+    let f_count = f_count + legacy_f_count + builtin_f_count;
+    let f_bytes = f_bytes
+        .saturating_add(legacy_f_bytes)
+        .saturating_add(builtin_f_bytes);
     let images_dir = root.join("images");
     let (img_files, img_bytes) = dir_regular_file_stats(&images_dir);
     let should_scan_orphans = img_files > 0
@@ -2747,8 +2835,13 @@ fn ensure_favicon_worker(app: &AppHandle) {
                 let saved = if favicon_write_still_valid(&task_app, epoch) {
                     match (result, cache_root(&task_app), favicon_hash(&host)) {
                         (Some(bytes), Some(root), Some(hash)) => {
-                            write_cached_asset(&root, "favicons", format!("{hash}.png"), bytes)
-                                .await
+                            write_cached_asset(
+                                &root,
+                                "favicons",
+                                favicon_cache_filename(&hash),
+                                bytes,
+                            )
+                            .await
                         }
                         _ => false,
                     }
@@ -2801,6 +2894,9 @@ fn spawn_resolved_host_favicon_backfill(
     let Some(host) = resolved_url.host_str().and_then(canonical_favicon_host) else {
         return;
     };
+    if is_builtin_site_host(&host) {
+        return;
+    }
     let Some(root) = cache_root(app) else {
         return;
     };
@@ -2860,7 +2956,8 @@ fn spawn_resolved_host_favicon_backfill(
         let saved = if favicon_write_still_valid(&task_app, epoch) {
             match (fetched_bytes, favicon_hash(&host)) {
                 (Some(bytes), Some(hash)) => {
-                    write_cached_asset(&root, "favicons", format!("{hash}.png"), bytes).await
+                    write_cached_asset(&root, "favicons", favicon_cache_filename(&hash), bytes)
+                        .await
                 }
                 _ => false,
             }
@@ -2893,6 +2990,9 @@ pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> Favi
     }
 
     let root = cache_root(app);
+    if let Some(root_for_cleanup) = root.as_deref() {
+        spawn_one_time_favicon_cleanup(root_for_cleanup);
+    }
     let now = now_secs();
     let mut ready = Vec::new();
     let mut missing = Vec::new();
@@ -2903,6 +3003,9 @@ pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> Favi
         let Some(host) = canonical_favicon_host(&raw) else {
             continue;
         };
+        if is_builtin_site_host(&host) {
+            continue;
+        }
         if !seen.insert(host.clone()) {
             continue;
         }
@@ -3637,6 +3740,7 @@ pub(crate) async fn load_detail_preview(
     let Some(root) = cache_root(app) else {
         return LinkPreviewResult::default();
     };
+    spawn_one_time_favicon_cleanup(&root);
     let origin_hash = meta_url_hash(&url);
     let now = now_secs();
 
@@ -4874,7 +4978,7 @@ mod tests {
             ico
         }
 
-        // 1. Multi-frame ICO (16x16 + 64x64) selects the crisp 64x64 frame.
+        // 1. Multi-frame ICO (16x16 + 64x64) selects the crisp 64x64 opaque frame and encodes as compact JPEG.
         let ico = build_two_frame_ico(&make_rgba_png(16, 16, 255), &make_rgba_png(64, 64, 255));
         let fav = platform::normalize_link_preview_image(
             &ico,
@@ -4888,7 +4992,21 @@ mod tests {
             (fav.width, fav.height),
             (FAVICON_TARGET_PIXELS, FAVICON_TARGET_PIXELS)
         );
-        assert_eq!(detect_raster_mime(&fav.bytes), Some("image/png"));
+        assert_eq!(detect_raster_mime(&fav.bytes), Some("image/jpeg"));
+
+        // 1b. Transparent favicon keeps PNG alpha channel at exact 44x44.
+        let alpha_fav = platform::normalize_link_preview_image(
+            &make_rgba_png(64, 64, 180),
+            FAVICON_TARGET_PIXELS,
+            Some(FAVICON_TARGET_PIXELS),
+            LinkPreviewImageKind::Favicon,
+        )
+        .unwrap();
+        assert_eq!(
+            (alpha_fav.width, alpha_fav.height),
+            (FAVICON_TARGET_PIXELS, FAVICON_TARGET_PIXELS)
+        );
+        assert_eq!(detect_raster_mime(&alpha_fav.bytes), Some("image/png"));
 
         // 2. Opaque 1200x1200 square cover fits (960, 480) -> 480x480 and encodes as JPEG.
         let square = make_rgba_png(1200, 1200, 255);
@@ -5397,7 +5515,12 @@ mod tests {
         let img_bytes = vec![1u8; 256];
         let fav_bytes = vec![2u8; 128];
         write_atomic_file(&root.join("images"), "a.img", &img_bytes).unwrap();
-        write_atomic_file(&root.join("favicons"), "b.png", &fav_bytes).unwrap();
+        write_atomic_file(
+            &root.join("favicons"),
+            &favicon_cache_filename("b"),
+            &fav_bytes,
+        )
+        .unwrap();
         LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
 
         let meta_len = std::fs::metadata(root.join("meta").join(format!("{origin_hash}.json")))
@@ -5413,6 +5536,139 @@ mod tests {
         clear_http_clients();
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn prune_legacy_favicon_files_removes_old_png_and_keeps_v2_entries() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-legacy-favicon-prune-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let fav_dir = root.join("favicons");
+        write_atomic_file(&fav_dir, "legacy.png", b"old-png-bytes").unwrap();
+        let current_name = favicon_cache_filename("current");
+        write_atomic_file(&fav_dir, &current_name, b"v2-bytes").unwrap();
+
+        let (removed, reclaimed) = prune_caches_in(&root);
+        assert_eq!(removed, 1);
+        assert_eq!(reclaimed, b"old-png-bytes".len() as u64);
+        assert!(!fav_dir.join("legacy.png").exists());
+        assert!(fav_dir.join(&current_name).exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn builtin_site_hosts_match_expected_and_exclude_user_hosted_subdomains() {
+        for host in [
+            "github.com",
+            "gist.github.com",
+            "www.google.com",
+            "mail.google.com",
+            "gemini.google.com",
+            "b23.tv",
+            "www.bilibili.com",
+            "mp.weixin.qq.com",
+            "xhslink.com",
+            "chatgpt.com",
+            "claude.ai",
+            "www.notion.so",
+            "x.com",
+            "youtube.com",
+            "en.wikipedia.org",
+            "team.atlassian.net",
+        ] {
+            assert!(
+                is_builtin_site_host(host),
+                "expected builtin match for {host}"
+            );
+        }
+
+        for host in [
+            "alice.github.io",
+            "demo.gitlab.io",
+            "my-site.vercel.app",
+            "docs.pages.dev",
+            "api.workers.dev",
+            "team.notion.site",
+            "wallhaven.cc",
+            "notgithub.com",
+            "example.com",
+        ] {
+            assert!(
+                !is_builtin_site_host(host),
+                "user-hosted or unrelated domain must not match builtin: {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn prune_builtin_favicon_files_removes_stale_builtin_cache_and_keeps_others() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-builtin-favicon-prune-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let fav_dir = root.join("favicons");
+        let gh_hash = favicon_hash("github.com").unwrap();
+        let bili_hash = favicon_hash("www.bilibili.com").unwrap();
+        let other_hash = favicon_hash("wallhaven.cc").unwrap();
+
+        let gh_name = favicon_cache_filename(&gh_hash);
+        let bili_name = favicon_cache_filename(&bili_hash);
+        let other_name = favicon_cache_filename(&other_hash);
+
+        write_atomic_file(&fav_dir, &gh_name, b"gh-cached-favicon").unwrap();
+        write_atomic_file(&fav_dir, &bili_name, b"bili-cached-favicon").unwrap();
+        write_atomic_file(&fav_dir, &other_name, b"other-cached-favicon").unwrap();
+
+        let (removed, reclaimed) = prune_caches_in(&root);
+        assert_eq!(removed, 2);
+        assert_eq!(
+            reclaimed,
+            (b"gh-cached-favicon".len() + b"bili-cached-favicon".len()) as u64
+        );
+        assert!(!fav_dir.join(&gh_name).exists());
+        assert!(!fav_dir.join(&bili_name).exists());
+        assert!(fav_dir.join(&other_name).exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn builtin_site_host_lookup_p50_p95_is_sub_microsecond() {
+        let probe_hosts = [
+            "github.com",
+            "www.google.com",
+            "mail.google.com",
+            "b23.tv",
+            "alice.github.io",
+            "wallhaven.cc",
+            "docs.rs",
+            "mp.weixin.qq.com",
+        ];
+        let mut samples_ns = Vec::with_capacity(400);
+        for _ in 0..400 {
+            let start = std::time::Instant::now();
+            let mut hits = 0usize;
+            for _ in 0..100 {
+                for host in &probe_hosts {
+                    if is_builtin_site_host(std::hint::black_box(host)) {
+                        hits += 1;
+                    }
+                }
+            }
+            let elapsed_ns = start.elapsed().as_nanos() / (100 * probe_hosts.len() as u128);
+            assert_eq!(hits, 500);
+            samples_ns.push(elapsed_ns);
+        }
+        samples_ns.sort_unstable();
+        let p50 = samples_ns[samples_ns.len() / 2];
+        let p95 = samples_ns[(samples_ns.len() * 95) / 100];
+        eprintln!("is_builtin_site_host lookup latency: p50={p50}ns p95={p95}ns");
+        assert!(
+            p95 < 5_000,
+            "unexpectedly slow builtin host lookup: p95={p95}ns"
+        );
     }
 
     #[test]

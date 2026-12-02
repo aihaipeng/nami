@@ -433,7 +433,7 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
 
   const fallbackNode = fallback !== undefined
     ? fallback
-    : <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><span className="clipboard-row-icon clipboard-row-icon-tinted"><Image className="clipboard-row-icon-svg" /></span></span>;
+    : <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><span className="clipboard-row-icon"><Image className="clipboard-row-icon-svg" /></span></span>;
 
   return <span ref={element} className="clipboard-image-preview" data-overview-stage={overviewStage ? 'true' : undefined} data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={boxDimensions ? 'true' : undefined} data-vector={vector ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={boxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallbackNode : <span className="clipboard-media-placeholder" data-intrinsic={placeholderHasIntrinsic ? 'true' : undefined} style={placeholderStyle}>{mediaActive && visible && loadDelayMs <= 0 ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
 }
@@ -445,13 +445,13 @@ export function FileIcon({ entry }: { entry: FileEntry }) {
 }
 
 function ImageFallbackBadge() {
-  return <span className="clipboard-row-icon clipboard-row-icon-tinted" data-file-icon="image-fallback" data-icon-kind="image" aria-hidden="true">
+  return <span className="clipboard-row-icon" data-file-icon="image-fallback" data-icon-kind="image" aria-hidden="true">
     <Image className="clipboard-row-icon-svg" />
   </span>;
 }
 
 function MissingFileBadge() {
-  return <span className="clipboard-row-icon clipboard-row-icon-tinted clipboard-row-icon-missing" data-file-icon="missing" data-icon-kind="missing" aria-hidden="true">
+  return <span className="clipboard-row-icon clipboard-row-icon-missing" data-file-icon="missing" data-icon-kind="missing" aria-hidden="true">
     <Trash2 className="clipboard-row-icon-svg" />
   </span>;
 }
@@ -459,7 +459,7 @@ function MissingFileBadge() {
 function MultiFileCountBadge({ kind, count }: { kind: FilesIconKind; count: number }) {
   const label = count > 99 ? '99+' : String(count);
   return <span className="clipboard-row-icon clipboard-file-count-slot" data-file-icon={kind} data-file-count={count} aria-hidden="true">
-    <span className="clipboard-file-count-badge">{label}</span>
+    <span className="clipboard-file-count-badge" data-compact={label.length >= 3 || undefined}>{label}</span>
   </span>;
 }
 
@@ -480,7 +480,7 @@ function SingleFileRowIcon({ icon, isDir }: { icon: FilesPreviewIcon | null; isD
       />
     </span>;
   }
-  return <span className="clipboard-row-icon clipboard-row-icon-tinted" data-file-icon={isDir ? 'folder' : 'file'} aria-hidden="true">
+  return <span className="clipboard-row-icon" data-file-icon={isDir ? 'folder' : 'file'} aria-hidden="true">
     {isDir ? <Folder className="clipboard-row-icon-svg" /> : <File className="clipboard-row-icon-svg" />}
   </span>;
 }
@@ -798,7 +798,7 @@ export function FilesPreviewContent({
   t?: Translate;
 }) {
   if (failed) {
-    return <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><span className="clipboard-row-icon clipboard-row-icon-tinted"><File className="clipboard-row-icon-svg" /></span></span>;
+    return <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><span className="clipboard-row-icon"><File className="clipboard-row-icon-svg" /></span></span>;
   }
   if (!preview) {
     return <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span>;

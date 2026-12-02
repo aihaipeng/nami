@@ -1,12 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-  <defs>
-    <linearGradient id="nami-qqmail-bg" x1="2.5" y1="22.5" x2="21.5" y2="1.5" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FF5E00"/>
-      <stop offset="52%" stop-color="#FFC800"/>
-      <stop offset="100%" stop-color="#C8EB17"/>
-    </linearGradient>
-  </defs>
-  <rect width="24" height="24" rx="6" fill="url(#nami-qqmail-bg)"/>
-  <rect x="4.65" y="7.15" width="14.7" height="9.7" rx="1.65" fill="none" stroke="#FFFFFF" stroke-width="1.85" stroke-linejoin="round"/>
-  <path fill="none" d="M5.2 7.8L12 12.45L18.8 7.8" stroke="#FFFFFF" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><defs><linearGradient id="email_qq_g" x1="2" y1="20" x2="22" y2="4" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FF6A00"/><stop offset="55%" stop-color="#FFB800"/><stop offset="100%" stop-color="#9BE119"/></linearGradient></defs><rect x="2.2" y="5.1" width="19.6" height="13.8" rx="2.4" stroke="url(#email_qq_g)" stroke-width="2.2" stroke-linejoin="round"/><path d="M3.1 6.3 12 12.7 20.9 6.3" stroke="url(#email_qq_g)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
