@@ -42,7 +42,7 @@ import {
 import { recognizeClipboardText } from './contentRecognition';
 import { countUnicodeScalars } from './previewText';
 import { resolveEmailProviderLabel } from './emailIcons';
-import { extractImagePalette } from './imagePalette';
+import { extractImagePalette, releaseImagePaletteCanvas } from './imagePalette';
 import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './imageDataExport';
 import { analyzeDetailText, buildSmartImageDataSrc, formatLocalTimestamp, type SmartImageData } from './smartDetail';
 import { resolveLanguage, type Translate } from '../shared/i18n';
@@ -62,6 +62,10 @@ export interface ClipboardDetailData extends ClipboardRecord {
 }
 
 const QR_PREVIEW_DWELL_MS = 150;
+const FILE_IMAGE_OVERVIEW_HEIGHT = 240;
+const RAPID_SWITCH_THRESHOLD_MS = 120;
+const RAPID_IMAGE_LOAD_DELAY_MS = 70;
+const MAX_PALETTE_CACHE_ENTRIES = 64;
 const MAX_DETAIL_CACHE_ENTRIES = 32;
 const MAX_DETAIL_CACHE_BYTES = 8 * 1024 * 1024;
 const MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES = 8;
@@ -235,6 +239,20 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     showTranslate: boolean;
   } | null>(null);
   const paletteTimerRef = useRef<number | null>(null);
+  const prevDetailIdRef = useRef<string | null>(null);
+  const lastDetailSwitchAtRef = useRef(0);
+  const detailImageLoadDelayRef = useRef(0);
+  if (!active || !id) {
+    prevDetailIdRef.current = null;
+    lastDetailSwitchAtRef.current = 0;
+    detailImageLoadDelayRef.current = 0;
+  } else if (prevDetailIdRef.current !== id) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = prevDetailIdRef.current !== null ? now - lastDetailSwitchAtRef.current : Infinity;
+    detailImageLoadDelayRef.current = elapsed < RAPID_SWITCH_THRESHOLD_MS ? RAPID_IMAGE_LOAD_DELAY_MS : 0;
+    prevDetailIdRef.current = id;
+    lastDetailSwitchAtRef.current = now;
+  }
   const clearFileTextPreviewCache = () => {
     fileTextPreviewCacheRef.current.clear();
     fileTextPreviewCacheBytesRef.current = 0;
@@ -293,6 +311,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       clearDetailCache();
       clearFileTextPreviewCache();
       paletteCacheRef.current.clear();
+      releaseImagePaletteCanvas();
       clearDetailLinkPreviewCache();
       fileTextPreviewRequestRef.current += 1;
       fileTextPreviewLoadingRef.current = false;
@@ -314,6 +333,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       clearDetailCache();
       clearFileTextPreviewCache();
       paletteCacheRef.current.clear();
+      releaseImagePaletteCanvas();
       clearDetailLinkPreviewCache();
       setLinkPreview(null);
       setLinkPreviewLoading(false);
@@ -981,7 +1001,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       paletteTimerRef.current = null;
       if (paletteRecord.current !== targetRecordId) return;
       const colors = extractImagePalette(img);
-      if (paletteCacheRef.current.size >= 32) {
+      if (paletteCacheRef.current.size >= MAX_PALETTE_CACHE_ENTRIES) {
         const oldest = paletteCacheRef.current.keys().next().value;
         if (oldest !== undefined) paletteCacheRef.current.delete(oldest);
       }
@@ -994,12 +1014,17 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (isCurrentLocalSvg) return enlargeLocalSvgImage(previewImgRef.current, current.width, current.height);
     return enlargeRecordImage(current.id);
   };
+  const isSingleImageFile = Boolean(current?.kind === 'files' && isSingleImage(current.files) && !localImageFailed);
   const renderImagePreviewContent = () => current ? <>
     <ImagePreview
       key={current.id}
       recordId={current.id}
       native={native}
       active={active}
+      maxDisplayHeight={isSingleImageFile ? FILE_IMAGE_OVERVIEW_HEIGHT : undefined}
+      overviewStage={isSingleImageFile}
+      detailScope={isSingleImageFile}
+      loadDelayMs={isSingleImageFile ? detailImageLoadDelayRef.current : 0}
       cacheBust={current.kind === 'files' ? current.files[0]?.mtimeMs : undefined}
       intrinsicWidth={current.width}
       intrinsicHeight={current.height}
@@ -1010,7 +1035,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       onImageLoad={(img) => handlePreviewImageLoad(current.id, img)}
       onImageError={current.kind === 'files' ? () => setLocalImageFailed(true) : undefined}
     />
-    <ClipboardImagePalette colors={imagePalette} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
+    <ClipboardImagePalette colors={imagePalette} reserveSlot={isSingleImageFile} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
     {current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} t={t} />}
     {current.files.length > 0 && <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
       onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}

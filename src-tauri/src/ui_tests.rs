@@ -9222,7 +9222,48 @@ return {{ready:true,textMenuId:{record_id:?},textMenu:items}};
             let local_html_content =
                 "<!doctype html>\n<html lang=\"zh-CN\">\n<title>Nami File Preview</title>\n</html>";
             std::fs::write(&local_html, local_html_content).map_err(|e| e.to_string())?;
+            let local_tall_bmp = fixture.join("tall_poster.bmp");
+            {
+                let (w, h) = (320u32, 1600u32);
+                let row_bytes = (w * 3) as usize;
+                let pixel_bytes = row_bytes * h as usize;
+                let file_size = 54 + pixel_bytes;
+                let mut bmp = Vec::with_capacity(file_size);
+                bmp.extend_from_slice(b"BM");
+                bmp.extend_from_slice(&(file_size as u32).to_le_bytes());
+                bmp.extend_from_slice(&0u32.to_le_bytes());
+                bmp.extend_from_slice(&54u32.to_le_bytes());
+                bmp.extend_from_slice(&40u32.to_le_bytes());
+                bmp.extend_from_slice(&w.to_le_bytes());
+                bmp.extend_from_slice(&h.to_le_bytes());
+                bmp.extend_from_slice(&1u16.to_le_bytes());
+                bmp.extend_from_slice(&24u16.to_le_bytes());
+                bmp.extend_from_slice(&0u32.to_le_bytes());
+                bmp.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+                bmp.extend_from_slice(&2835u32.to_le_bytes());
+                bmp.extend_from_slice(&2835u32.to_le_bytes());
+                bmp.extend_from_slice(&0u32.to_le_bytes());
+                bmp.extend_from_slice(&0u32.to_le_bytes());
+                let stripes: [[u8; 3]; 4] = [
+                    [248, 189, 56],  // BGR sky
+                    [182, 114, 244], // BGR pink
+                    [21, 204, 250],  // BGR amber
+                    [59, 41, 30],    // BGR slate
+                ];
+                for y in 0..h {
+                    let bgr = stripes[((y / 400) as usize).min(3)];
+                    for _ in 0..w {
+                        bmp.extend_from_slice(&bgr);
+                    }
+                }
+                std::fs::write(&local_tall_bmp, bmp).map_err(|e| e.to_string())?;
+            }
             let text_jpg_str = text_jpg.to_string_lossy().into_owned();
+            let local_wide_json =
+                serde_json::to_string(&[text_jpg_str.clone()]).map_err(|e| e.to_string())?;
+            let local_tall_json =
+                serde_json::to_string(&[local_tall_bmp.to_string_lossy().into_owned()])
+                    .map_err(|e| e.to_string())?;
             let local_svg_json = serde_json::to_string(&[local_svg.to_string_lossy().into_owned()])
                 .map_err(|e| e.to_string())?;
             let local_html_json =
@@ -9265,6 +9306,28 @@ return {{ready:true,textMenuId:{record_id:?},textMenu:items}};
                     image_path: None,
                     fingerprint: "file-local-html".into(),
                 })?;
+                database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                    id: "file-local-wide".into(),
+                    kind: "files".into(),
+                    text: local_wide_json,
+                    date: "2099-01-02T00:00:03Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                    fingerprint: "file-local-wide".into(),
+                })?;
+                database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                    id: "file-local-tall".into(),
+                    kind: "files".into(),
+                    text: local_tall_json,
+                    date: "2099-01-02T00:00:04Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                    fingerprint: "file-local-tall".into(),
+                })?;
             }
             let _ = crate::clipboard_runtime::changed(app);
             // Clear the previous text-menu search filter so the newly inserted records are visible in the list.
@@ -9277,7 +9340,7 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
             )?;
             wait_records(
                 app,
-                r#"return {ready:Boolean(document.querySelector('[data-record-id="text-local-jpg"]')&&document.querySelector('[data-record-id="file-local-svg"]')&&document.querySelector('[data-record-id="file-local-html"]'))};"#,
+                r#"return {ready:Boolean(document.querySelector('[data-record-id="text-local-jpg"]')&&document.querySelector('[data-record-id="file-local-svg"]')&&document.querySelector('[data-record-id="file-local-html"]')&&document.querySelector('[data-record-id="file-local-wide"]')&&document.querySelector('[data-record-id="file-local-tall"]'))};"#,
             )?;
             evaluate_view_dom(
                 app,
@@ -9326,6 +9389,95 @@ const ready=Boolean(
 return {ready,localSvgSrc:img?.getAttribute('src')??null,displayWidth:imgRect?.width??0,displayHeight:imgRect?.height??0,triggerAfter,cardName,size};
 "#,
             )?);
+            // Wide vs tall image files: fixed overview stage height, proportional scale-down, and identical Y positions for palette and file card.
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"const row=document.querySelector('[data-record-id="file-local-wide"] .history-row-select');row.focus();return true;"#,
+            )?;
+            let wide_geo = wait_dom(
+                app,
+                r#"
+const stage=document.querySelector('.clipboard-detail .clipboard-image-preview[data-overview-stage="true"]');
+const img=stage?.querySelector('img');
+const palette=document.querySelector('.clipboard-detail .clipboard-smart-palette[role="group"]');
+const card=document.querySelector('.clipboard-detail .clipboard-smart-file-item');
+const cardName=card?.querySelector('.clipboard-smart-file-head .clipboard-file-name')?.textContent??'';
+const stageRect=stage?.getBoundingClientRect();
+const imgRect=img?.getBoundingClientRect();
+const palRect=palette?.getBoundingClientRect();
+const cardRect=card?.getBoundingClientRect();
+const ready=Boolean(
+  stageRect && Math.abs(stageRect.height-240)<2
+  && img && img.complete && img.naturalWidth>0 && imgRect && imgRect.height<=240.5
+  && palRect && palRect.height>40
+  && cardRect && cardName==='synthetic_local_photo.jpg'
+);
+return {
+  ready,
+  stageHeight:stageRect?.height??0,
+  imgWidth:imgRect?.width??0,
+  imgHeight:imgRect?.height??0,
+  paletteTop:palRect?.top??0,
+  paletteHeight:palRect?.height??0,
+  cardTop:cardRect?.top??0,
+  src:img?.getAttribute('src')??null
+};
+"#,
+            )?;
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"const row=document.querySelector('[data-record-id="file-local-tall"] .history-row-select');row.focus();return true;"#,
+            )?;
+            let tall_geo = wait_dom(
+                app,
+                r#"
+const stage=document.querySelector('.clipboard-detail .clipboard-image-preview[data-overview-stage="true"]');
+const img=stage?.querySelector('img');
+const palette=document.querySelector('.clipboard-detail .clipboard-smart-palette[role="group"]');
+const card=document.querySelector('.clipboard-detail .clipboard-smart-file-item');
+const cardName=card?.querySelector('.clipboard-smart-file-head .clipboard-file-name')?.textContent??'';
+const stageRect=stage?.getBoundingClientRect();
+const imgRect=img?.getBoundingClientRect();
+const palRect=palette?.getBoundingClientRect();
+const cardRect=card?.getBoundingClientRect();
+const ready=Boolean(
+  stageRect && Math.abs(stageRect.height-240)<2
+  && img && img.complete && img.naturalWidth>0
+  && imgRect && imgRect.height<=240.5 && imgRect.height>=238 && imgRect.width<=52
+  && palRect && palRect.height>40
+  && cardRect && cardName==='tall_poster.bmp'
+);
+return {
+  ready,
+  stageHeight:stageRect?.height??0,
+  imgWidth:imgRect?.width??0,
+  imgHeight:imgRect?.height??0,
+  paletteTop:palRect?.top??0,
+  paletteHeight:palRect?.height??0,
+  cardTop:cardRect?.top??0,
+  src:img?.getAttribute('src')??null
+};
+"#,
+            )?;
+            let delta = |key: &str| -> f64 {
+                (wide_geo[key].as_f64().unwrap_or(-999.0) - tall_geo[key].as_f64().unwrap_or(999.0))
+                    .abs()
+            };
+            if delta("stageHeight") > 1.0
+                || delta("paletteTop") > 1.0
+                || delta("paletteHeight") > 1.0
+                || delta("cardTop") > 1.0
+            {
+                return Err(format!(
+                    "single image file overview layout drifted between wide and tall images: wide={wide_geo} tall={tall_geo}"
+                ));
+            }
+            samples.push(serde_json::json!({
+                "wideOverview": wide_geo,
+                "tallOverview": tall_geo,
+            }));
             // Single text/code file: default file card + on-demand Eye preview + cross-WebView Escape exit.
             evaluate_view_dom(
                 app,

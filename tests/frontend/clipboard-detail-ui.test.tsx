@@ -3962,3 +3962,159 @@ it('previews single text/code files on demand via Eye/Undo2 and exits both file 
   fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
   await waitFor(() => expect(calls('window_hide')).toHaveLength(hideCountBeforeSvgEsc + 1));
 });
+
+it('locks single image file overview stage and palette slot height while keeping clipboard images unchanged and debouncing rapid scrubbing', async () => {
+  const prevDpr = window.devicePixelRatio;
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 });
+  const nowSpy = vi.spyOn(performance, 'now');
+  let nowMs = 1000;
+  nowSpy.mockImplementation(() => nowMs);
+
+  const makeImageFileRecord = (id: string, name: string, width: number, height: number, mtimeMs: number) => ({
+    ...first(),
+    id,
+    kind: 'files' as const,
+    text: JSON.stringify([`/Users/apple/Pictures/${name}`]),
+    width,
+    height,
+    size: 512_000,
+    characterCount: null,
+    files: [{
+      path: `/Users/apple/Pictures/${name}`,
+      name,
+      exists: true,
+      isDir: false,
+      isImage: true,
+      previewable: true,
+      mtimeMs,
+      iconDataUrl: null,
+    }],
+  });
+
+  records = [
+    makeImageFileRecord('first', 'wide-banner.jpg', 4000, 1200, 1001),
+    makeImageFileRecord('file-tall', 'tall-phone.jpg', 1000, 3600, 1002),
+    makeImageFileRecord('file-mid', 'photo-3.jpg', 3200, 2400, 1003),
+    makeImageFileRecord('file-final', 'photo-4.jpg', 2400, 1800, 1004),
+    {
+      ...first(),
+      id: 'pure-image',
+      kind: 'image',
+      text: '',
+      width: 1200,
+      height: 1800,
+      size: 204_800,
+      characterCount: null,
+      files: [],
+    },
+  ];
+
+  const data = new Uint8ClampedArray(48 * 48 * 4);
+  for (let i = 0; i < 48 * 48; i += 1) {
+    data[i * 4] = 56;
+    data[i * 4 + 1] = 189;
+    data[i * 4 + 2] = 248;
+    data[i * 4 + 3] = 255;
+  }
+  const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ({
+    drawImage: vi.fn(),
+    getImageData: vi.fn(() => ({ data })),
+  }) as unknown as CanvasRenderingContext2D);
+
+  try {
+    bridge.snapshot.capabilities.nativeChrome = true;
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    const rendered = direct();
+
+    // 1. First image file loads immediately (0ms), uses overview stage + h=480 + scope=detail,
+    //    and reserves a static 5-slot palette card before image load completes.
+    const stage = await waitFor(() => {
+      const node = pane().querySelector<HTMLElement>('.clipboard-image-preview[data-overview-stage="true"]');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    const firstImg = await waitFor(() => {
+      const node = stage.querySelector<HTMLImageElement>('img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    expect(firstImg.getAttribute('src')).toMatch(/^nami-media:\/\/localhost\/image\/first\?w=\d+&h=480&v=1001&scope=detail$/);
+    const placeholderPalette = pane().querySelector<HTMLElement>('.clipboard-smart-palette[data-placeholder="true"]');
+    expect(placeholderPalette).toBeTruthy();
+    expect(placeholderPalette?.getAttribute('aria-hidden')).toBe('true');
+    expect(placeholderPalette?.querySelectorAll('.clipboard-palette-swatch-placeholder')).toHaveLength(5);
+    expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy();
+
+    // Once loaded, placeholder transitions in-place to real palette group and warms the URL cache.
+    Object.defineProperties(firstImg, {
+      naturalWidth: { value: 640, configurable: true },
+      naturalHeight: { value: 192, configurable: true },
+    });
+    fireEvent.load(firstImg);
+    await waitFor(() => expect(pane().querySelector('.clipboard-smart-palette[role="group"]')).toBeTruthy());
+    expect(pane().querySelector('.clipboard-smart-palette[data-placeholder="true"]')).toBeNull();
+
+    // 2. Rapid scrubbing (<120ms between switches) defers cold image fetches by 70ms so passed-over
+    //    records never mount an <img>, while keeping the fixed overview stage + palette placeholder + file card.
+    const rerenderId = (recordId: string) => {
+      rendered.rerender(
+        <ClipboardDetail
+          snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: recordId } }}
+          native
+          t={translator('en')}
+          command={async (name, args) => { await bridge.invoke(name, args); }}
+          activity={() => {}}
+        />,
+      );
+    };
+
+    nowMs += 30;
+    rerenderId('file-tall');
+    await waitFor(() => expect(within(pane()).getByText('tall-phone.jpg')).toBeTruthy());
+    expect(pane().querySelector('.clipboard-image-preview[data-overview-stage="true"]')).toBeTruthy();
+    expect(pane().querySelector('.clipboard-smart-palette[data-placeholder="true"]')).toBeTruthy();
+    expect(pane().querySelector('.clipboard-image-preview img')).toBeNull();
+
+    nowMs += 30;
+    rerenderId('file-mid');
+    await waitFor(() => expect(within(pane()).getByText('photo-3.jpg')).toBeTruthy());
+    expect(pane().querySelector('.clipboard-image-preview img')).toBeNull();
+
+    nowMs += 30;
+    rerenderId('file-final');
+    await waitFor(() => expect(within(pane()).getByText('photo-4.jpg')).toBeTruthy());
+    expect(pane().querySelector('.clipboard-image-preview img')).toBeNull();
+
+    // After pausing >=70ms on the final record, only the resting record fetches its bounded preview.
+    const finalImg = await waitFor(() => {
+      const node = pane().querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    }, { timeout: 1000 });
+    expect(finalImg.getAttribute('src')).toMatch(/^nami-media:\/\/localhost\/image\/file-final\?w=\d+&h=480&v=1004&scope=detail$/);
+
+    // 3. Returning rapidly to a warm cached record renders <img> immediately (0ms) with cached palette.
+    nowMs += 30;
+    rerenderId('first');
+    await waitFor(() => expect(within(pane()).getByText('wide-banner.jpg')).toBeTruthy());
+    expect(pane().querySelector<HTMLImageElement>('.clipboard-image-preview img')?.getAttribute('src')).toContain('/image/first?');
+    expect(pane().querySelector('.clipboard-smart-palette[role="group"]')).toBeTruthy();
+
+    // 4. Pure clipboard images (kind === 'image') keep existing un-clamped layout and omit overview stage / placeholder palette.
+    nowMs += 200;
+    rerenderId('pure-image');
+    const pureImg = await waitFor(() => {
+      const node = pane().querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    expect(pane().querySelector('.clipboard-image-preview[data-overview-stage="true"]')).toBeNull();
+    expect(pane().querySelector('.clipboard-smart-palette[data-placeholder="true"]')).toBeNull();
+    expect(pureImg.getAttribute('src')).toMatch(/^nami-media:\/\/localhost\/image\/pure-image\?w=\d+$/);
+  } finally {
+    ctxSpy.mockRestore();
+    nowSpy.mockRestore();
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: prevDpr });
+  }
+});

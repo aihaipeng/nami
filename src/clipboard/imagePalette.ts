@@ -231,9 +231,33 @@ export function extractPaletteFromRgba(
   return selected.map((cluster) => cluster.hex);
 }
 
+let sharedSampleCanvas: HTMLCanvasElement | null = null;
+
+function getSharedSampleCanvas(width: number, height: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (!sharedSampleCanvas) {
+    sharedSampleCanvas = document.createElement('canvas');
+  }
+  sharedSampleCanvas.width = width;
+  sharedSampleCanvas.height = height;
+  return sharedSampleCanvas;
+}
+
 /**
- * Downsamples an already-decoded HTMLImageElement onto an offscreen canvas (max 48x48)
- * and extracts its dominant color palette locally with zero external dependencies.
+ * Releases the backing store of the reusable offscreen palette sampling canvas
+ * (called on window hide, hibernation, or cache clear).
+ */
+export function releaseImagePaletteCanvas(): void {
+  if (!sharedSampleCanvas) return;
+  sharedSampleCanvas.width = 0;
+  sharedSampleCanvas.height = 0;
+  sharedSampleCanvas = null;
+}
+
+/**
+ * Downsamples an already-decoded HTMLImageElement onto a single reusable offscreen
+ * canvas (max 48x48) and extracts its dominant color palette locally with zero
+ * external dependencies.
  */
 export function extractImagePalette(img: HTMLImageElement, maxColors = DEFAULT_MAX_COLORS): string[] {
   const width = img.naturalWidth || img.width;
@@ -245,9 +269,8 @@ export function extractImagePalette(img: HTMLImageElement, maxColors = DEFAULT_M
   const targetHeight = Math.max(1, Math.round(height * scale));
 
   try {
-    const canvas = document.createElement('canvas');
-    canvas.width = targetWidth;
-    canvas.height = targetHeight;
+    const canvas = getSharedSampleCanvas(targetWidth, targetHeight);
+    if (!canvas) return [];
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) return [];
     context.drawImage(img, 0, 0, targetWidth, targetHeight);

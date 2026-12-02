@@ -77,6 +77,16 @@ pub enum LinkPreviewImageKind {
     Cover,
 }
 
+#[cfg_attr(
+    any(not(target_os = "macos"), feature = "portable-ui"),
+    allow(dead_code)
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncodedPreviewImage {
+    pub bytes: Vec<u8>,
+    pub mime: &'static str,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NormalizedPreviewImage {
     pub bytes: Vec<u8>,

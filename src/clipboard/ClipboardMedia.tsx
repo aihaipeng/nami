@@ -4,6 +4,7 @@ import { File, Folder, Image } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { DEFAULT_CLIPBOARD_IMAGE_HEIGHT } from '../shared/clipboardShortcuts';
 import { translator, type Translate } from '../shared/i18n';
+import { releaseImagePaletteCanvas } from './imagePalette';
 import { splitMiddleTruncate, stripUnsafeTitleScalars } from './previewText';
 import type { ClipboardRecord } from './useClipboard';
 
@@ -104,9 +105,16 @@ function putBounded<V>(map: Map<string, V>, key: string, value: V) {
 export function clearMediaSessionCache() {
   filesPreviewCache.clear();
   warmImageUrls.clear();
+  releaseImagePaletteCanvas();
 }
 
-export function mediaImageUrl(recordId: string, maxPixels: number, maxHeight?: number, version?: string | number | null) {
+export function mediaImageUrl(
+  recordId: string,
+  maxPixels: number,
+  maxHeight?: number,
+  version?: string | number | null,
+  detailScope = false,
+) {
   const base = typeof window !== 'undefined'
     && window.location.protocol === 'http:'
     && window.location.hostname.endsWith('.localhost')
@@ -114,7 +122,8 @@ export function mediaImageUrl(recordId: string, maxPixels: number, maxHeight?: n
     : 'nami-media://localhost';
   const height = maxHeight ? `&h=${maxHeight}` : '';
   const rev = version !== undefined && version !== null && /^\d+$/.test(String(version)) ? `&v=${version}` : '';
-  return `${base}/image/${encodeURIComponent(recordId)}?w=${maxPixels}${height}${rev}`;
+  const scope = detailScope ? '&scope=detail' : '';
+  return `${base}/image/${encodeURIComponent(recordId)}?w=${maxPixels}${height}${rev}${scope}`;
 }
 
 let sharedMediaObserver: IntersectionObserver | null = null;
@@ -224,9 +233,10 @@ function subscribeViewportResize(listener: () => void): () => void {
   };
 }
 
-function previewPixelLimit() {
+function previewPixelLimit(overviewStage = false) {
   const scale = Math.max(1, window.devicePixelRatio || 1);
-  return Math.min(2048, Math.max(320, Math.ceil(window.innerWidth * scale / 256) * 256));
+  const cap = overviewStage ? 1536 : 2048;
+  return Math.min(cap, Math.max(320, Math.ceil(window.innerWidth * scale / 256) * 256));
 }
 
 function previewHeightLimit(maxDisplayHeight?: number) {
@@ -266,11 +276,14 @@ export function resolveDetailDisplayDimensions(
   };
 }
 
-export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, intrinsicWidth, intrinsicHeight, vector = false, cacheBust, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onImageError, onEnlarge, enlargeLabel, t = fallbackTranslate }: {
+export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, overviewStage = false, detailScope = false, loadDelayMs = 0, intrinsicWidth, intrinsicHeight, vector = false, cacheBust, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onImageError, onEnlarge, enlargeLabel, t = fallbackTranslate }: {
   recordId: string;
   native: boolean;
   active?: boolean;
   maxDisplayHeight?: number;
+  overviewStage?: boolean;
+  detailScope?: boolean;
+  loadDelayMs?: number;
   intrinsicWidth?: number | null;
   intrinsicHeight?: number | null;
   vector?: boolean;
@@ -295,10 +308,11 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   }, [active, mediaActive, hibernateMs]);
 
   const { element, visible } = useVisible(native && mediaActive, true);
-  const [maxPixels, setMaxPixels] = useState(previewPixelLimit);
+  const [maxPixels, setMaxPixels] = useState(() => previewPixelLimit(overviewStage));
   const [maxHeight, setMaxHeight] = useState(() => previewHeightLimit(maxDisplayHeight));
   const versionKey = cacheBust !== undefined && cacheBust !== null ? String(cacheBust) : '';
-  const cacheKey = versionKey ? `${recordId}:${maxHeight ?? 0}:${versionKey}` : `${recordId}:${maxHeight ?? 0}`;
+  const scopeKey = detailScope ? ':d' : '';
+  const cacheKey = versionKey ? `${recordId}:${maxHeight ?? 0}${scopeKey}:${versionKey}` : `${recordId}:${maxHeight ?? 0}${scopeKey}`;
   const warmUrl = native && mediaActive ? warmImageUrls.get(cacheKey) ?? null : null;
   const [imageState, setImageState] = useState<{ key: string; src: string; loaded: boolean } | null>(() => (
     warmUrl ? { key: cacheKey, src: warmUrl, loaded: true } : null
@@ -356,24 +370,34 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   useEffect(() => {
     if (!visible || !mediaActive) return;
     const apply = () => {
-      setMaxPixels(previewPixelLimit());
+      setMaxPixels(previewPixelLimit(overviewStage));
       setMaxHeight(previewHeightLimit(maxDisplayHeight));
     };
     apply();
     return subscribeViewportResize(apply);
-  }, [visible, mediaActive, maxDisplayHeight]);
+  }, [visible, mediaActive, maxDisplayHeight, overviewStage]);
 
   useEffect(() => {
     if (!native || !mediaActive || !visible) return;
-    const next = mediaImageUrl(recordId, maxPixels, maxHeight, cacheBust);
-    setFailedKey((current) => (current === cacheKey ? null : current));
-    const current = activeStateRef.current;
-    if (current?.key === cacheKey && current.src === next) return;
-    const nextLoaded = (current?.key === cacheKey && current.loaded) || warmImageUrls.get(cacheKey) === next;
-    const nextState = { key: cacheKey, src: next, loaded: nextLoaded };
-    activeStateRef.current = nextState;
-    setImageState(nextState);
-  }, [native, mediaActive, visible, recordId, cacheKey, maxPixels, maxHeight, cacheBust]);
+    const next = mediaImageUrl(recordId, maxPixels, maxHeight, cacheBust, detailScope);
+    const commit = () => {
+      setFailedKey((current) => (current === cacheKey ? null : current));
+      const current = activeStateRef.current;
+      if (current?.key === cacheKey && current.src === next) return;
+      const nextLoaded = (current?.key === cacheKey && current.loaded) || warmImageUrls.get(cacheKey) === next;
+      const nextState = { key: cacheKey, src: next, loaded: nextLoaded };
+      activeStateRef.current = nextState;
+      setImageState(nextState);
+    };
+    const isWarm = warmImageUrls.get(cacheKey) === next
+      || (activeStateRef.current?.key === cacheKey && activeStateRef.current.src === next);
+    if (isWarm || loadDelayMs <= 0) {
+      commit();
+      return;
+    }
+    const timer = window.setTimeout(commit, loadDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [native, mediaActive, visible, recordId, cacheKey, maxPixels, maxHeight, cacheBust, detailScope, loadDelayMs]);
 
   useLayoutEffect(() => {
     if (prevCacheKeyRef.current !== cacheKey) {
@@ -385,25 +409,33 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     markLoaded(img, cacheKey, src);
   }, [src, cacheKey]);
 
-  const displayDimensions = !maxDisplayHeight
+  const displayDimensions = !maxDisplayHeight || overviewStage
     ? resolveDetailDisplayDimensions(intrinsicWidth, intrinsicHeight, vector)
     : null;
-  const hasIntrinsicDimensions = displayDimensions !== null;
-  const intrinsicBoxStyle: CSSProperties | undefined = hasIntrinsicDimensions
-    ? { width: `min(100%, ${displayDimensions.width}px)`, aspectRatio: `${intrinsicWidth} / ${intrinsicHeight}` }
+  const overviewSmallVector = overviewStage
+    && vector
+    && displayDimensions !== null
+    && typeof intrinsicWidth === 'number'
+    && typeof intrinsicHeight === 'number'
+    && Math.max(intrinsicWidth, intrinsicHeight) < MIN_VECTOR_DETAIL_EDGE;
+  const boxDimensions = !overviewStage || overviewSmallVector ? displayDimensions : null;
+  const boxStyle: CSSProperties | undefined = boxDimensions
+    ? { width: `min(100%, ${boxDimensions.width}px)`, aspectRatio: `${intrinsicWidth} / ${intrinsicHeight}` }
     : undefined;
+  const placeholderHasIntrinsic = !overviewStage && boxDimensions !== null;
+  const placeholderStyle = placeholderHasIntrinsic ? boxStyle : undefined;
   const imagePending = Boolean(src && !loaded);
 
   const image = src
     ? <img
       ref={imgRef}
       src={src}
-      width={hasIntrinsicDimensions ? displayDimensions.width : undefined}
-      height={hasIntrinsicDimensions ? displayDimensions.height : undefined}
-      data-intrinsic={hasIntrinsicDimensions && !onEnlarge ? 'true' : undefined}
+      width={boxDimensions?.width}
+      height={boxDimensions?.height}
+      data-intrinsic={boxDimensions && !onEnlarge ? 'true' : undefined}
       data-vector={vector ? 'true' : undefined}
       data-loading={imagePending && !onEnlarge ? 'true' : undefined}
-      style={!onEnlarge ? intrinsicBoxStyle : undefined}
+      style={!onEnlarge ? boxStyle : undefined}
       crossOrigin={onImageLoad ? 'anonymous' : undefined}
       decoding="async"
       alt={t('clipboardImage')}
@@ -424,7 +456,7 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     ? fallback
     : <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span>;
 
-  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} data-vector={vector ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={intrinsicBoxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallbackNode : <span className="clipboard-media-placeholder" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} style={intrinsicBoxStyle}>{mediaActive && visible ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
+  return <span ref={element} className="clipboard-image-preview" data-overview-stage={overviewStage ? 'true' : undefined} data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={boxDimensions ? 'true' : undefined} data-vector={vector ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={boxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallbackNode : <span className="clipboard-media-placeholder" data-intrinsic={placeholderHasIntrinsic ? 'true' : undefined} style={placeholderStyle}>{mediaActive && visible && loadDelayMs <= 0 ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
 }
 
 export function FileIcon({ entry }: { entry: FileEntry }) {

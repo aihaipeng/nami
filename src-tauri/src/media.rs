@@ -21,6 +21,8 @@ const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 const PORTABLE_THUMB_PASSTHROUGH_MAX_BYTES: usize = 16 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+const JPEG_SIGNATURE: &[u8; 3] = &[0xFF, 0xD8, 0xFF];
 const SVG_PREVIEW_CSP: &str =
     "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'";
 
@@ -160,14 +162,36 @@ fn file_image_cache_key(
 }
 
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-fn read_cached_png(directory: &Path, key: &str) -> Option<Vec<u8>> {
-    let path = directory.join(key);
+fn cache_key_stem(key: &str) -> &str {
+    key.strip_suffix(".png")
+        .or_else(|| key.strip_suffix(".jpg"))
+        .unwrap_or(key)
+}
+
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+fn read_cached_image_file(directory: &Path, filename: &str, signature: &[u8]) -> Option<Vec<u8>> {
+    let path = directory.join(filename);
     let metadata = std::fs::symlink_metadata(&path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_IMAGE_BYTES as u64 {
         return None;
     }
     let bytes = std::fs::read(&path).ok()?;
-    bytes.starts_with(PNG_SIGNATURE).then_some(bytes)
+    bytes.starts_with(signature).then_some(bytes)
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+fn read_cached_preview(directory: &Path, key: &str) -> Option<(Vec<u8>, &'static str)> {
+    let stem = cache_key_stem(key);
+    if let Some(bytes) = read_cached_image_file(directory, &format!("{stem}.jpg"), JPEG_SIGNATURE) {
+        return Some((bytes, "image/jpeg"));
+    }
+    read_cached_image_file(directory, &format!("{stem}.png"), PNG_SIGNATURE)
+        .map(|bytes| (bytes, "image/png"))
+}
+
+#[cfg(test)]
+fn read_cached_png(directory: &Path, key: &str) -> Option<Vec<u8>> {
+    read_cached_image_file(directory, key, PNG_SIGNATURE)
 }
 
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
@@ -178,15 +202,21 @@ const THUMB_PRUNE_LARGE_WRITE_BYTES: usize = 1024 * 1024;
 static THUMB_CACHE_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-fn write_cached_png(directory: &Path, key: &str, bytes: &[u8]) {
-    if !bytes.starts_with(PNG_SIGNATURE) || bytes.len() > MAX_IMAGE_BYTES {
+fn write_cached_preview(directory: &Path, key: &str, bytes: &[u8], mime: &str) {
+    let (ext, valid) = match mime {
+        "image/jpeg" => ("jpg", bytes.starts_with(JPEG_SIGNATURE)),
+        "image/png" => ("png", bytes.starts_with(PNG_SIGNATURE)),
+        _ => return,
+    };
+    if !valid || bytes.len() > MAX_IMAGE_BYTES {
         return;
     }
     if ensure_thumb_dir(directory).is_err() {
         return;
     }
-    let target = directory.join(key);
-    let temp = directory.join(format!(".{key}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let filename = format!("{}.{ext}", cache_key_stem(key));
+    let target = directory.join(&filename);
+    let temp = directory.join(format!(".{filename}.{}.tmp", uuid::Uuid::new_v4().simple()));
     if std::fs::write(&temp, bytes).is_ok() {
         if std::fs::rename(&temp, &target).is_err() {
             let _ = std::fs::remove_file(&temp);
@@ -201,6 +231,11 @@ fn write_cached_png(directory: &Path, key: &str, bytes: &[u8]) {
     } else {
         let _ = std::fs::remove_file(&temp);
     }
+}
+
+#[cfg(test)]
+fn write_cached_png(directory: &Path, key: &str, bytes: &[u8]) {
+    write_cached_preview(directory, key, bytes, "image/png");
 }
 
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
@@ -597,25 +632,48 @@ pub(crate) async fn load_enlarged_image(
     .map_err(|_| "storage_worker")?
 }
 
+fn is_detail_image_request_stale_for_state(
+    windows: &nami::model::WindowState,
+    record_id: &str,
+) -> bool {
+    let Some(active_id) = windows.clipboard_detail_id.as_deref() else {
+        return false;
+    };
+    !windows.clipboard_visible || !windows.clipboard_detail_visible || active_id != record_id
+}
+
+fn is_detail_image_request_stale(app: &AppHandle, record_id: &str) -> bool {
+    let state = app.state::<AppState>();
+    let windows = state.windows.lock().unwrap();
+    is_detail_image_request_stale_for_state(&windows, record_id)
+}
+
 pub(crate) async fn load_image_preview_payload(
     app: &AppHandle,
     record_id: String,
     max_pixels: u32,
     max_height: Option<u32>,
+    detail_only: bool,
 ) -> Result<PreviewPayload, String> {
     if !(MIN_PREVIEW_PIXELS..=MAX_PREVIEW_PIXELS).contains(&max_pixels)
         || max_height.is_some_and(|h| !(MIN_PREVIEW_HEIGHT..=MAX_PREVIEW_PIXELS).contains(&h))
     {
         return Err("invalid_argument".into());
     }
+    if detail_only && is_detail_image_request_stale(app, &record_id) {
+        return Err("preview_stale".into());
+    }
     let root = clipboard_runtime::image_root(app)?;
     let cache_dir = thumb_cache_dir(app);
     let verified_cache = app.state::<AppState>().verified_image_cache.clone();
-    let source = resolve_preview_source(app, record_id).await?;
+    let source = resolve_preview_source(app, record_id.clone()).await?;
     let _permit = image_preview_semaphore()
         .acquire()
         .await
         .map_err(|_| "storage_worker")?;
+    if detail_only && is_detail_image_request_stale(app, &record_id) {
+        return Err("preview_stale".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         load_preview_payload_with_cache(
             &root,
@@ -636,7 +694,7 @@ pub(crate) async fn load_image_preview(
     max_pixels: u32,
     max_height: Option<u32>,
 ) -> Result<Vec<u8>, String> {
-    load_image_preview_payload(app, record_id, max_pixels, max_height)
+    load_image_preview_payload(app, record_id, max_pixels, max_height, false)
         .await
         .map(|payload| payload.bytes)
 }
@@ -676,10 +734,10 @@ fn load_preview_payload_with_cache(
             PreviewSource::StoredImage { relative } => {
                 let cache_key = stored_image_cache_key(&relative, max_pixels, max_height);
                 if let (Some(dir), Some(key)) = (cache_dir, cache_key.as_deref()) {
-                    if let Some(cached) = read_cached_png(dir, key) {
+                    if let Some((bytes, mime)) = read_cached_preview(dir, key) {
                         return Ok(PreviewPayload {
-                            bytes: cached,
-                            mime: "image/png",
+                            bytes,
+                            mime,
                             is_svg: false,
                         });
                     }
@@ -691,14 +749,14 @@ fn load_preview_payload_with_cache(
                     None => nami::clipboard::verified_image_path(root, &relative)?,
                 };
                 let effective = target_pixels_for_path(&path);
-                let preview = platform::clipboard_image_preview_from_path(&path, effective)
+                let preview = platform::clipboard_image_preview_encoded_from_path(&path, effective)
                     .map_err(str::to_owned)?;
                 if let (Some(dir), Some(key)) = (cache_dir, cache_key.as_deref()) {
-                    write_cached_png(dir, key, &preview);
+                    write_cached_preview(dir, key, &preview.bytes, preview.mime);
                 }
                 Ok(PreviewPayload {
-                    bytes: preview,
-                    mime: "image/png",
+                    bytes: preview.bytes,
+                    mime: preview.mime,
                     is_svg: false,
                 })
             }
@@ -719,10 +777,10 @@ fn load_preview_payload_with_cache(
                 }
                 let cache_key = file_image_cache_key(&path, &metadata, max_pixels, max_height);
                 if let Some(dir) = cache_dir {
-                    if let Some(cached) = read_cached_png(dir, &cache_key) {
+                    if let Some((bytes, mime)) = read_cached_preview(dir, &cache_key) {
                         return Ok(PreviewPayload {
-                            bytes: cached,
-                            mime: "image/png",
+                            bytes,
+                            mime,
                             is_svg: false,
                         });
                     }
@@ -735,14 +793,14 @@ fn load_preview_payload_with_cache(
                     Some(max_h) => fit_box_max_pixels(w, h, max_pixels, Some(max_h)),
                     None => max_pixels,
                 };
-                let preview = platform::clipboard_image_preview_from_path(&path, effective)
+                let preview = platform::clipboard_image_preview_encoded_from_path(&path, effective)
                     .map_err(str::to_owned)?;
                 if let Some(dir) = cache_dir {
-                    write_cached_png(dir, &cache_key, &preview);
+                    write_cached_preview(dir, &cache_key, &preview.bytes, preview.mime);
                 }
                 Ok(PreviewPayload {
-                    bytes: preview,
-                    mime: "image/png",
+                    bytes: preview.bytes,
+                    mime: preview.mime,
                     is_svg: false,
                 })
             }
@@ -945,6 +1003,7 @@ enum MediaRoute {
         record_id: String,
         max_pixels: u32,
         max_height: Option<u32>,
+        detail_only: bool,
     },
     Icon {
         source_app_id: i64,
@@ -997,19 +1056,23 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
         }
         let mut max_pixels = DEFAULT_PREVIEW_PIXELS;
         let mut max_height = None;
+        let mut detail_only = false;
         if let Some(query) = uri.query() {
             for pair in query.split('&') {
                 if pair.is_empty() {
                     continue;
                 }
                 if let Some((key, value)) = pair.split_once('=') {
-                    if key == "w" {
-                        max_pixels = value.parse::<u32>().map_err(|_| 400u16)?;
-                    } else if key == "h" {
-                        max_height = Some(value.parse::<u32>().map_err(|_| 400u16)?);
-                    } else if key == "v" {
+                    match key {
+                        "w" => max_pixels = value.parse::<u32>().map_err(|_| 400u16)?,
+                        "h" => max_height = Some(value.parse::<u32>().map_err(|_| 400u16)?),
                         // Cache-busting file revision stamp (`mtimeMs`); validate numeric format.
-                        let _ = value.parse::<u64>().map_err(|_| 400u16)?;
+                        "v" => {
+                            let _ = value.parse::<u64>().map_err(|_| 400u16)?;
+                        }
+                        "scope" if value == "detail" => detail_only = true,
+                        "scope" => return Err(400),
+                        _ => {}
                     }
                 }
             }
@@ -1023,6 +1086,7 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
             record_id,
             max_pixels,
             max_height,
+            detail_only,
         });
     }
     if let Some(raw_id) = path.strip_prefix("/icon/") {
@@ -1141,9 +1205,26 @@ pub(crate) fn handle_uri_scheme_request(
                 record_id,
                 max_pixels,
                 max_height,
-            } => match load_image_preview_payload(&app, record_id, max_pixels, max_height).await {
-                Ok(payload) => preview_payload_response(payload, "private, max-age=15"),
+                detail_only,
+            } => match load_image_preview_payload(
+                &app,
+                record_id,
+                max_pixels,
+                max_height,
+                detail_only,
+            )
+            .await
+            {
+                Ok(payload) => {
+                    let cache_control = if detail_only {
+                        "no-store"
+                    } else {
+                        "private, max-age=15"
+                    };
+                    preview_payload_response(payload, cache_control)
+                }
                 Err(code) => empty_response(match code.as_str() {
+                    "preview_stale" => 204,
                     "invalid_argument" => 400,
                     "clipboard_file_denied" => 403,
                     "not_found" | "clipboard_image_missing" | "clipboard_file_missing" => 404,
@@ -1208,6 +1289,20 @@ mod tests {
                 record_id: "rec-123".into(),
                 max_pixels: 768,
                 max_height: Some(128),
+                detail_only: false,
+            })
+        );
+        let detail_uri: tauri::http::Uri =
+            "nami-media://localhost/image/rec-123?w=1024&h=480&scope=detail"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            parse_media_route(&detail_uri),
+            Ok(MediaRoute::Image {
+                record_id: "rec-123".into(),
+                max_pixels: 1024,
+                max_height: Some(480),
+                detail_only: true,
             })
         );
         let default_uri: tauri::http::Uri = "nami-media://localhost/image/rec%201".parse().unwrap();
@@ -1217,6 +1312,7 @@ mod tests {
                 record_id: "rec 1".into(),
                 max_pixels: DEFAULT_PREVIEW_PIXELS,
                 max_height: None,
+                detail_only: false,
             })
         );
         let icon_uri: tauri::http::Uri = "nami-media://localhost/icon/42".parse().unwrap();
@@ -1250,6 +1346,7 @@ mod tests {
             "nami-media://localhost/image/rec-1?w=2049",
             "nami-media://localhost/image/rec-1?w=768&h=31",
             "nami-media://localhost/image/rec-1?w=768&h=2049",
+            "nami-media://localhost/image/rec-1?w=768&scope=invalid",
             "nami-media://localhost/image/..%2Fsecret?w=512",
             "nami-media://localhost/image/..",
             "nami-media://localhost/icon/0",
@@ -1293,6 +1390,7 @@ mod tests {
                 record_id: "a".into(),
                 max_pixels: 512,
                 max_height: Some(128),
+                detail_only: false,
             }
         ));
         assert!(!authorize_media_request(
@@ -1301,6 +1399,7 @@ mod tests {
                 record_id: "a".into(),
                 max_pixels: 512,
                 max_height: None,
+                detail_only: true,
             }
         ));
         assert!(authorize_media_request(
@@ -1593,7 +1692,7 @@ mod tests {
             Some(128),
         )
         .unwrap();
-        assert!(first.starts_with(PNG_SIGNATURE));
+        assert!(first.starts_with(JPEG_SIGNATURE));
         let second = load_preview_with_cache(
             &base,
             Some(&cache),
@@ -1700,6 +1799,7 @@ mod tests {
                 record_id: "rec-42".into(),
                 max_pixels: 512,
                 max_height: Some(64),
+                detail_only: false,
             })
         );
         let bad_version: tauri::http::Uri =
@@ -1753,7 +1853,7 @@ mod tests {
             "clipboard_image_invalid"
         );
 
-        // Local JPEG works on both macOS (ImageIO PNG thumbnail) and portable-ui/Windows (verified JPEG passthrough).
+        // Local opaque JPEG emits compact JPEG thumbnail on macOS and verified JPEG passthrough on portable-ui.
         let jpg_path = base.join("sample.jpg");
         std::fs::write(
             &jpg_path,
@@ -1770,10 +1870,60 @@ mod tests {
         )
         .unwrap();
         assert!(!jpg_payload.is_svg);
-        #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-        assert_eq!(jpg_payload.mime, "image/png");
-        #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
         assert_eq!(jpg_payload.mime, "image/jpeg");
+        assert!(jpg_payload.bytes.starts_with(JPEG_SIGNATURE));
+
+        // Transparent PNG preserves alpha by encoding as image/png and caches as .png.
+        let alpha_png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x72, 0xB6, 0x0D, 0x24, 0x00, 0x00, 0x00, 0x13, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x80, 0x07, 0x18, 0x05, 0xA3, 0x60, 0x14, 0x00, 0x00,
+            0x36, 0x0A, 0x02, 0x01, 0x4B, 0xA8, 0x48, 0xA6, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+            0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let alpha_path = base.join("alpha.png");
+        std::fs::write(&alpha_path, alpha_png_bytes).unwrap();
+        let cache = base.join("thumbs");
+        let alpha_payload = load_preview_payload_with_cache(
+            &base,
+            Some(&cache),
+            None,
+            PreviewSource::LocalFile {
+                path: alpha_path.clone(),
+            },
+            512,
+            Some(480),
+        )
+        .unwrap();
+        assert!(!alpha_payload.is_svg);
+        assert_eq!(alpha_payload.mime, "image/png");
+        assert!(alpha_payload.bytes.starts_with(PNG_SIGNATURE));
+        let alpha_cached = load_preview_payload_with_cache(
+            &base,
+            Some(&cache),
+            None,
+            PreviewSource::LocalFile { path: alpha_path },
+            512,
+            Some(480),
+        )
+        .unwrap();
+        assert_eq!(alpha_cached.mime, "image/png");
+        assert_eq!(alpha_cached.bytes, alpha_payload.bytes);
+
+        // Detail stale-request shedding checks active detail visibility and current record ID.
+        let mut windows = nami::model::WindowState::default();
+        assert!(!is_detail_image_request_stale_for_state(&windows, "rec-1"));
+        windows.clipboard_visible = true;
+        windows.clipboard_detail_visible = true;
+        windows.clipboard_detail_id = Some("rec-1".into());
+        assert!(!is_detail_image_request_stale_for_state(&windows, "rec-1"));
+        assert!(is_detail_image_request_stale_for_state(&windows, "rec-old"));
+        windows.clipboard_detail_visible = false;
+        assert!(is_detail_image_request_stale_for_state(&windows, "rec-1"));
+        windows.clipboard_detail_visible = true;
+        windows.clipboard_visible = false;
+        assert!(is_detail_image_request_stale_for_state(&windows, "rec-1"));
 
         // PermissionDenied maps cleanly to clipboard_file_denied (HTTP 403) instead of missing (404).
         let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "tcc denied");
@@ -1786,6 +1936,114 @@ mod tests {
             nami::clipboard::map_local_file_io_error(&missing),
             "clipboard_file_missing"
         );
+
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[test]
+    #[ignore = "explicit synthetic overview box jpeg vs unclamped png benchmark"]
+    fn benchmark_file_overview_jpeg_vs_unclamped_png() {
+        let base = std::env::temp_dir().join(format!(
+            "nami-overview-bench-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let write_textured_bmp = |path: &Path, w: u32, h: u32| {
+            let row_bytes = (w * 3) as usize;
+            let pixel_bytes = row_bytes * h as usize;
+            let file_size = 54 + pixel_bytes;
+            let mut bmp = Vec::with_capacity(file_size);
+            bmp.extend_from_slice(b"BM");
+            bmp.extend_from_slice(&(file_size as u32).to_le_bytes());
+            bmp.extend_from_slice(&0u32.to_le_bytes());
+            bmp.extend_from_slice(&54u32.to_le_bytes());
+            bmp.extend_from_slice(&40u32.to_le_bytes());
+            bmp.extend_from_slice(&w.to_le_bytes());
+            bmp.extend_from_slice(&h.to_le_bytes());
+            bmp.extend_from_slice(&1u16.to_le_bytes());
+            bmp.extend_from_slice(&24u16.to_le_bytes());
+            bmp.extend_from_slice(&0u32.to_le_bytes());
+            bmp.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+            bmp.extend_from_slice(&2835u32.to_le_bytes());
+            bmp.extend_from_slice(&2835u32.to_le_bytes());
+            bmp.extend_from_slice(&0u32.to_le_bytes());
+            bmp.extend_from_slice(&0u32.to_le_bytes());
+            let mut state = 0x9E37_79B9u32;
+            for y in 0..h {
+                for x in 0..w {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let noise = (state >> 24) as u8 & 0x1F;
+                    let r = ((x * 255 / w) as u8).saturating_add(noise);
+                    let g = ((y * 255 / h) as u8).saturating_add(noise >> 1);
+                    let b = (((x ^ y) & 0xFF) as u8).saturating_add(noise >> 2);
+                    bmp.extend_from_slice(&[b, g, r]);
+                }
+            }
+            std::fs::write(path, bmp).unwrap();
+        };
+
+        let cases = [
+            ("landscape_2560x1440", 2560u32, 1440u32),
+            ("portrait_1200x3600", 1200u32, 3600u32),
+        ];
+        for (name, w, h) in cases {
+            let path = base.join(format!("{name}.bmp"));
+            write_textured_bmp(&path, w, h);
+
+            let legacy_max = 1536u32;
+            let new_max = fit_box_max_pixels(w, h, 1024, Some(480));
+
+            // Warmup once
+            let _ = platform::clipboard_image_preview_from_path(&path, legacy_max).unwrap();
+            let _ = platform::clipboard_image_preview_encoded_from_path(&path, new_max).unwrap();
+
+            let mut legacy_ms = Vec::new();
+            let mut legacy_bytes = 0usize;
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                let bytes = platform::clipboard_image_preview_from_path(&path, legacy_max).unwrap();
+                legacy_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+                legacy_bytes = bytes.len();
+            }
+            let mut new_ms = Vec::new();
+            let mut new_bytes = 0usize;
+            let mut new_mime = "";
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                let encoded =
+                    platform::clipboard_image_preview_encoded_from_path(&path, new_max).unwrap();
+                new_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+                new_bytes = encoded.bytes.len();
+                new_mime = encoded.mime;
+            }
+            legacy_ms.sort_by(|a, b| a.total_cmp(b));
+            new_ms.sort_by(|a, b| a.total_cmp(b));
+            let legacy_dims = platform::image_dimensions(
+                &platform::clipboard_image_preview_from_path(&path, legacy_max).unwrap(),
+            )
+            .unwrap();
+            let new_dims = platform::image_dimensions(
+                &platform::clipboard_image_preview_encoded_from_path(&path, new_max)
+                    .unwrap()
+                    .bytes,
+            )
+            .unwrap();
+            println!(
+                "BENCH {name}: legacy=({}x{}, {} B, p50 {:.2} ms) -> new=({}x{}, {} B, {}, p50 {:.2} ms)",
+                legacy_dims.0,
+                legacy_dims.1,
+                legacy_bytes,
+                legacy_ms[3],
+                new_dims.0,
+                new_dims.1,
+                new_bytes,
+                new_mime,
+                new_ms[3]
+            );
+            assert!(new_bytes < legacy_bytes / 4);
+        }
 
         std::fs::remove_dir_all(base).unwrap();
     }
