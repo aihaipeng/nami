@@ -169,9 +169,12 @@ impl AppState {
 impl Default for AppState {
     fn default() -> Self {
         let mut windows = WindowState::default();
-        if let Some(width) = platform::history_width() {
-            windows.clipboard_width = width;
-            windows.clipboard_width_initialized = true;
+        #[cfg(feature = "ui-tests")]
+        let load_saved_sizes = std::env::var_os("NAMI_UI_TEST_REPORT").is_none();
+        #[cfg(not(feature = "ui-tests"))]
+        let load_saved_sizes = true;
+        if load_saved_sizes {
+            windows.apply_saved_window_sizes(platform::saved_window_sizes());
         }
         Self {
             records_dirty: AtomicBool::new(false),

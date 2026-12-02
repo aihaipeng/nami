@@ -109,10 +109,17 @@ pub fn target_app_info(_: Target) -> Option<serde_json::Value> {
 pub fn current_apple_event() -> Option<serde_json::Value> {
     None
 }
-pub fn history_width() -> Option<f64> {
-    None
+pub fn saved_window_sizes() -> nami::model::SavedWindowSizes {
+    nami::model::SavedWindowSizes::default()
 }
 pub fn save_history_width(_: f64) {}
+pub fn save_clipboard_detail_width(_: f64) {}
+#[allow(dead_code)]
+pub fn save_clipboard_height(_: f64) {}
+#[allow(dead_code)]
+pub fn save_translation_width(_: f64) {}
+#[allow(dead_code)]
+pub fn save_translation_height(_: f64) {}
 pub fn accessibility() -> bool {
     false
 }

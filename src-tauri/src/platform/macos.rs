@@ -729,20 +729,103 @@ pub fn reduce_motion() -> bool {
     }
 }
 
-pub fn history_width() -> Option<f64> {
+fn read_saved_dimension(key: &NSString, min: f64, max: f64) -> Option<f64> {
     unsafe {
         let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
-        let width: f64 =
-            msg_send![defaults, doubleForKey: ns_string!("translation.window.historyWidth")];
-        (width.is_finite() && (280.0..=720.0).contains(&width)).then_some(width)
+        let value: f64 = msg_send![defaults, doubleForKey: key];
+        (value.is_finite() && (min..=max).contains(&value)).then_some(value)
+    }
+}
+
+fn write_saved_dimension(key: &NSString, value: f64, min: f64, max: f64) {
+    if !value.is_finite() {
+        return;
+    }
+    let clamped = value.clamp(min, max).round();
+    unsafe {
+        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let _: () = msg_send![defaults, setDouble: clamped, forKey: key];
+    }
+}
+
+pub fn saved_window_sizes() -> nami::model::SavedWindowSizes {
+    use nami::model::{
+        CLIPBOARD_DETAIL_MIN_WIDTH, CLIPBOARD_MAX_WIDTH, CLIPBOARD_MIN_HEIGHT, CLIPBOARD_MIN_WIDTH,
+        STANDALONE_TRANSLATION_MIN_HEIGHT, STANDALONE_TRANSLATION_MIN_WIDTH,
+        WINDOW_SAVED_DIMENSION_MAX,
+    };
+    nami::model::SavedWindowSizes {
+        clipboard_width: read_saved_dimension(
+            ns_string!("translation.window.historyWidth"),
+            CLIPBOARD_MIN_WIDTH,
+            CLIPBOARD_MAX_WIDTH,
+        ),
+        clipboard_detail_width: read_saved_dimension(
+            ns_string!("clipboard.window.detailWidth"),
+            CLIPBOARD_DETAIL_MIN_WIDTH,
+            WINDOW_SAVED_DIMENSION_MAX,
+        ),
+        clipboard_height: read_saved_dimension(
+            ns_string!("clipboard.window.height"),
+            CLIPBOARD_MIN_HEIGHT,
+            WINDOW_SAVED_DIMENSION_MAX,
+        ),
+        translation_width: read_saved_dimension(
+            ns_string!("translation.window.width"),
+            STANDALONE_TRANSLATION_MIN_WIDTH,
+            WINDOW_SAVED_DIMENSION_MAX,
+        ),
+        translation_height: read_saved_dimension(
+            ns_string!("translation.window.height"),
+            STANDALONE_TRANSLATION_MIN_HEIGHT,
+            WINDOW_SAVED_DIMENSION_MAX,
+        ),
     }
 }
 
 pub fn save_history_width(width: f64) {
-    unsafe {
-        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
-        let _: () = msg_send![defaults, setDouble: width, forKey: ns_string!("translation.window.historyWidth")];
-    }
+    write_saved_dimension(
+        ns_string!("translation.window.historyWidth"),
+        width,
+        nami::model::CLIPBOARD_MIN_WIDTH,
+        nami::model::CLIPBOARD_MAX_WIDTH,
+    );
+}
+
+pub fn save_clipboard_detail_width(width: f64) {
+    write_saved_dimension(
+        ns_string!("clipboard.window.detailWidth"),
+        width,
+        nami::model::CLIPBOARD_DETAIL_MIN_WIDTH,
+        nami::model::WINDOW_SAVED_DIMENSION_MAX,
+    );
+}
+
+pub fn save_clipboard_height(height: f64) {
+    write_saved_dimension(
+        ns_string!("clipboard.window.height"),
+        height,
+        nami::model::CLIPBOARD_MIN_HEIGHT,
+        nami::model::WINDOW_SAVED_DIMENSION_MAX,
+    );
+}
+
+pub fn save_translation_width(width: f64) {
+    write_saved_dimension(
+        ns_string!("translation.window.width"),
+        width,
+        nami::model::STANDALONE_TRANSLATION_MIN_WIDTH,
+        nami::model::WINDOW_SAVED_DIMENSION_MAX,
+    );
+}
+
+pub fn save_translation_height(height: f64) {
+    write_saved_dimension(
+        ns_string!("translation.window.height"),
+        height,
+        nami::model::STANDALONE_TRANSLATION_MIN_HEIGHT,
+        nami::model::WINDOW_SAVED_DIMENSION_MAX,
+    );
 }
 
 unsafe fn frontmost() -> Option<Retained<AnyObject>> {

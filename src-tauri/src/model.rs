@@ -200,8 +200,66 @@ pub const STANDALONE_TRANSLATION_DEFAULT_WIDTH: f64 = 760.0;
 pub const STANDALONE_TRANSLATION_MIN_WIDTH: f64 = 560.0;
 pub const STANDALONE_TRANSLATION_DEFAULT_HEIGHT: f64 = 480.0;
 pub const STANDALONE_TRANSLATION_MIN_HEIGHT: f64 = 380.0;
+pub const WINDOW_SAVED_DIMENSION_MAX: f64 = 4096.0;
 
 pub const CLIPBOARD_DETAIL_MODE_LIMIT: usize = 32;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClipboardDetailSide {
+    #[default]
+    Right,
+    Left,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NativeResizePane {
+    #[default]
+    Detail,
+    Clipboard,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SavedWindowSizes {
+    pub clipboard_width: Option<f64>,
+    pub clipboard_detail_width: Option<f64>,
+    pub clipboard_height: Option<f64>,
+    pub translation_width: Option<f64>,
+    pub translation_height: Option<f64>,
+}
+
+/// Decides whether the clipboard detail pane opens to the right or left of the list.
+///
+/// Prefers `Right` whenever the detail pane fits within `visible_frame`. Otherwise flips to
+/// `Left` when the left side fits or offers strictly more horizontal room than the right side.
+pub fn compute_clipboard_detail_side(
+    list_left: f64,
+    list_width: f64,
+    detail_width: f64,
+    visible_frame: ScreenRect,
+) -> ClipboardDetailSide {
+    if !list_left.is_finite()
+        || !list_width.is_finite()
+        || !detail_width.is_finite()
+        || !visible_frame.x.is_finite()
+        || !visible_frame.width.is_finite()
+        || visible_frame.width <= 0.0
+    {
+        return ClipboardDetailSide::Right;
+    }
+    let list_right = list_left + list_width;
+    let screen_left = visible_frame.x;
+    let screen_right = visible_frame.x + visible_frame.width;
+    let space_right = (screen_right - list_right).max(0.0);
+    let space_left = (list_left - screen_left).max(0.0);
+    if space_right + 0.5 >= detail_width {
+        ClipboardDetailSide::Right
+    } else if space_left + 0.5 >= detail_width || space_left > space_right {
+        ClipboardDetailSide::Left
+    } else {
+        ClipboardDetailSide::Right
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardDetailMode {
@@ -230,6 +288,7 @@ pub struct WindowState {
     pub standalone_translation_visible: bool,
     pub clipboard_visible: bool,
     pub clipboard_detail_visible: bool,
+    pub clipboard_detail_side: ClipboardDetailSide,
     pub translation_pinned: bool,
     pub clipboard_pinned: bool,
     pub clipboard_width: f64,
@@ -239,6 +298,14 @@ pub struct WindowState {
     pub clipboard_height: f64,
     #[serde(skip)]
     pub translation_height: f64,
+    #[serde(skip)]
+    pub preferred_clipboard_detail_width: Option<f64>,
+    #[serde(skip)]
+    pub preferred_translation_width: Option<f64>,
+    #[serde(skip)]
+    pub preferred_clipboard_height: Option<f64>,
+    #[serde(skip)]
+    pub preferred_translation_height: Option<f64>,
     pub clipboard_extent: f64,
     pub right_extent: f64,
     #[serde(skip)]
@@ -249,6 +316,8 @@ pub struct WindowState {
     pub motion_velocity: PanelFrame,
     #[serde(skip)]
     pub native_resizing: bool,
+    #[serde(skip)]
+    pub native_resize_pane: NativeResizePane,
     #[serde(skip)]
     pub clipboard_width_initialized: bool,
 }
@@ -271,6 +340,7 @@ impl Default for WindowState {
             standalone_translation_visible: false,
             clipboard_visible: false,
             clipboard_detail_visible: false,
+            clipboard_detail_side: ClipboardDetailSide::Right,
             translation_pinned: false,
             clipboard_pinned: false,
             clipboard_width: CLIPBOARD_DEFAULT_WIDTH,
@@ -278,12 +348,17 @@ impl Default for WindowState {
             translation_width: STANDALONE_TRANSLATION_DEFAULT_WIDTH,
             clipboard_height: CLIPBOARD_DEFAULT_HEIGHT,
             translation_height: STANDALONE_TRANSLATION_DEFAULT_HEIGHT,
+            preferred_clipboard_detail_width: None,
+            preferred_translation_width: None,
+            preferred_clipboard_height: None,
+            preferred_translation_height: None,
             clipboard_extent: 0.0,
             right_extent: 0.0,
             motion_revision: 0,
             motion_anchor: None,
             motion_velocity: PanelFrame::default(),
             native_resizing: false,
+            native_resize_pane: NativeResizePane::Detail,
             clipboard_width_initialized: false,
         }
     }
@@ -313,11 +388,80 @@ impl WindowState {
         STANDALONE_TRANSLATION_MIN_WIDTH
     }
 
+    pub fn apply_saved_window_sizes(&mut self, saved: SavedWindowSizes) {
+        let apply_preferred =
+            |current: &mut f64, preferred: &mut Option<f64>, value: Option<f64>, min: f64| {
+                if let Some(value) = value.filter(|v| v.is_finite()) {
+                    let clamped = value.clamp(min, WINDOW_SAVED_DIMENSION_MAX).round();
+                    *current = clamped;
+                    *preferred = Some(clamped);
+                }
+            };
+        if let Some(width) = saved.clipboard_width.filter(|v| v.is_finite()) {
+            self.clipboard_width = width
+                .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH)
+                .round();
+            self.clipboard_width_initialized = true;
+        }
+        apply_preferred(
+            &mut self.clipboard_detail_width,
+            &mut self.preferred_clipboard_detail_width,
+            saved.clipboard_detail_width,
+            CLIPBOARD_DETAIL_MIN_WIDTH,
+        );
+        apply_preferred(
+            &mut self.clipboard_height,
+            &mut self.preferred_clipboard_height,
+            saved.clipboard_height,
+            CLIPBOARD_MIN_HEIGHT,
+        );
+        apply_preferred(
+            &mut self.translation_width,
+            &mut self.preferred_translation_width,
+            saved.translation_width,
+            STANDALONE_TRANSLATION_MIN_WIDTH,
+        );
+        apply_preferred(
+            &mut self.translation_height,
+            &mut self.preferred_translation_height,
+            saved.translation_height,
+            STANDALONE_TRANSLATION_MIN_HEIGHT,
+        );
+    }
+
+    /// Updates predicted detail placement while the clipboard list is visible and detail is closed.
+    /// Returns `true` only when the placement side actually changes.
+    pub fn update_predicted_detail_side(
+        &mut self,
+        list_left: f64,
+        visible_frame: ScreenRect,
+    ) -> bool {
+        if !self.clipboard_visible
+            || self.standalone_translation_visible
+            || self.clipboard_detail_visible
+        {
+            return false;
+        }
+        let next = compute_clipboard_detail_side(
+            list_left,
+            self.clipboard_width,
+            self.desired_clipboard_detail_width(),
+            visible_frame,
+        );
+        if self.clipboard_detail_side == next {
+            return false;
+        }
+        self.clipboard_detail_side = next;
+        true
+    }
+
     pub fn active_target_height(&self) -> f64 {
         if self.standalone_translation_visible {
-            self.translation_height
+            self.preferred_translation_height
+                .unwrap_or(self.translation_height)
         } else {
-            self.clipboard_height
+            self.preferred_clipboard_height
+                .unwrap_or(self.clipboard_height)
         }
     }
 
@@ -329,14 +473,24 @@ impl WindowState {
         }
     }
 
+    pub fn desired_clipboard_detail_width(&self) -> f64 {
+        self.preferred_clipboard_detail_width
+            .unwrap_or(self.clipboard_detail_width)
+            .max(CLIPBOARD_DETAIL_MIN_WIDTH)
+    }
+
     pub fn resize_visible_height(&mut self, visible_height: f64) {
         if !visible_height.is_finite() || visible_height <= 0.0 {
             return;
         }
         if self.standalone_translation_visible {
-            self.translation_height = visible_height.max(STANDALONE_TRANSLATION_MIN_HEIGHT);
+            let next = visible_height.max(STANDALONE_TRANSLATION_MIN_HEIGHT);
+            self.translation_height = next;
+            self.preferred_translation_height = Some(next);
         } else if self.clipboard_visible {
-            self.clipboard_height = visible_height.max(CLIPBOARD_MIN_HEIGHT);
+            let next = visible_height.max(CLIPBOARD_MIN_HEIGHT);
+            self.clipboard_height = next;
+            self.preferred_clipboard_height = Some(next);
         }
     }
 
@@ -575,25 +729,49 @@ impl WindowState {
         if !max_total_width.is_finite() || max_total_width <= 0.0 {
             return;
         }
+        let clamp_preferred =
+            |current: &mut f64, preferred: &mut Option<f64>, min_width: f64, available: f64| {
+                let desired = preferred.unwrap_or(*current).max(min_width);
+                if preferred.is_none() && desired > available {
+                    *preferred = Some(desired);
+                }
+                *current = desired.min(available).max(min_width).round();
+            };
         if self.standalone_translation_visible {
             let min_width = self.standalone_translation_min_width();
-            if self.translation_width > max_total_width {
-                self.translation_width = max_total_width.max(min_width).round();
-            }
+            clamp_preferred(
+                &mut self.translation_width,
+                &mut self.preferred_translation_width,
+                min_width,
+                max_total_width,
+            );
             return;
         }
         if !self.clipboard_visible || !self.clipboard_detail_visible {
             return;
         }
-        let available_right = (max_total_width - self.clipboard_width).max(0.0);
-        if self.clipboard_detail_width > available_right {
-            self.clipboard_detail_width = available_right.max(CLIPBOARD_DETAIL_MIN_WIDTH).round();
-        }
+        let available_detail = (max_total_width - self.clipboard_width).max(0.0);
+        clamp_preferred(
+            &mut self.clipboard_detail_width,
+            &mut self.preferred_clipboard_detail_width,
+            CLIPBOARD_DETAIL_MIN_WIDTH,
+            available_detail,
+        );
     }
 
     pub fn resize_visible_width(&mut self, visible_width: f64) {
+        let pane = self.native_resize_pane;
+        self.resize_visible_width_for_pane(visible_width, pane);
+    }
+
+    pub fn resize_visible_width_for_pane(&mut self, visible_width: f64, pane: NativeResizePane) {
+        if !visible_width.is_finite() || visible_width <= 0.0 {
+            return;
+        }
         if self.standalone_translation_visible {
-            self.translation_width = visible_width.max(self.standalone_translation_min_width());
+            let next = visible_width.max(self.standalone_translation_min_width());
+            self.translation_width = next;
+            self.preferred_translation_width = Some(next);
             self.right_extent = self.translation_width;
             return;
         }
@@ -605,9 +783,49 @@ impl WindowState {
             self.clipboard_extent = self.clipboard_width;
             return;
         }
-        let right = (visible_width - self.clipboard_width).max(CLIPBOARD_DETAIL_MIN_WIDTH);
-        self.clipboard_detail_width = right;
-        self.right_extent = self.right_target_width();
+        match pane {
+            NativeResizePane::Clipboard => {
+                let next = (visible_width - self.clipboard_detail_width)
+                    .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
+                self.clipboard_width = next;
+                self.clipboard_extent = next;
+                self.right_extent = self.clipboard_detail_width;
+            }
+            NativeResizePane::Detail => {
+                let next = (visible_width - self.clipboard_width).max(CLIPBOARD_DETAIL_MIN_WIDTH);
+                self.clipboard_detail_width = next;
+                self.preferred_clipboard_detail_width = Some(next);
+                self.right_extent = self.right_target_width();
+            }
+        }
+    }
+
+    /// Splits the current combined two-pane width between the clipboard list and detail pane
+    /// without changing the overall window width.
+    pub fn split_clipboard_width(&mut self, target_list_width: f64) {
+        if !target_list_width.is_finite() || !self.clipboard_visible {
+            return;
+        }
+        if !self.clipboard_detail_visible {
+            let next = target_list_width
+                .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH)
+                .round();
+            self.clipboard_width = next;
+            self.clipboard_extent = next;
+            return;
+        }
+        let total = self.clipboard_width + self.clipboard_detail_width;
+        let max_list =
+            (total - CLIPBOARD_DETAIL_MIN_WIDTH).clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
+        let next_list = target_list_width
+            .clamp(CLIPBOARD_MIN_WIDTH, max_list)
+            .round();
+        let next_detail = (total - next_list).max(CLIPBOARD_DETAIL_MIN_WIDTH).round();
+        self.clipboard_width = next_list;
+        self.clipboard_extent = next_list;
+        self.clipboard_detail_width = next_detail;
+        self.preferred_clipboard_detail_width = Some(next_detail);
+        self.right_extent = next_detail;
     }
 }
 
@@ -620,6 +838,16 @@ pub struct PanelFrame {
 
 impl PanelFrame {
     pub fn spring(self, target: Self, velocity: Self, elapsed: f64) -> (Self, Self) {
+        self.spring_for_side(target, velocity, elapsed, false)
+    }
+
+    pub fn spring_for_side(
+        self,
+        target: Self,
+        velocity: Self,
+        elapsed: f64,
+        left_detail: bool,
+    ) -> (Self, Self) {
         let sample = |start: f64, end: f64, speed: f64| {
             let delta = start - end;
             let decay = (-32.0 * elapsed).exp();
@@ -645,20 +873,44 @@ impl PanelFrame {
                     + velocity.right * (1.0 - 4.0 * progress + 3.0 * progress * progress),
             )
         };
-        let (anchor, anchor_speed) = sample(
-            self.left + self.clipboard,
-            target.left + target.clipboard,
-            velocity.left + velocity.clipboard,
-        );
-        let frame = Self {
-            left: anchor - clipboard,
-            clipboard,
-            right,
-        };
-        let speed = Self {
-            left: anchor_speed - clipboard_speed,
-            clipboard: clipboard_speed,
-            right: right_speed,
+        let (frame, speed) = if left_detail {
+            // Anchor the list's right edge (left + right + clipboard) so the list never jitters
+            // while the detail pane expands or collapses to the left.
+            let (anchor, anchor_speed) = sample(
+                self.left + self.right + self.clipboard,
+                target.left + target.right + target.clipboard,
+                velocity.left + velocity.right + velocity.clipboard,
+            );
+            (
+                Self {
+                    left: anchor - right - clipboard,
+                    clipboard,
+                    right,
+                },
+                Self {
+                    left: anchor_speed - right_speed - clipboard_speed,
+                    clipboard: clipboard_speed,
+                    right: right_speed,
+                },
+            )
+        } else {
+            let (anchor, anchor_speed) = sample(
+                self.left + self.clipboard,
+                target.left + target.clipboard,
+                velocity.left + velocity.clipboard,
+            );
+            (
+                Self {
+                    left: anchor - clipboard,
+                    clipboard,
+                    right,
+                },
+                Self {
+                    left: anchor_speed - clipboard_speed,
+                    clipboard: clipboard_speed,
+                    right: right_speed,
+                },
+            )
         };
         if frame.settled(target, speed) {
             (target, Self::default())
@@ -1086,5 +1338,163 @@ mod tests {
         assert_eq!(state.standalone_focus, 1);
         state.summon_standalone_translation();
         assert_eq!(state.standalone_focus, 2);
+    }
+
+    #[test]
+    fn compute_clipboard_detail_side_prefers_right_flips_left_and_picks_wider_side_on_narrow_screen(
+    ) {
+        let screen = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 900.0,
+        };
+        // Plenty of room on the right -> Right
+        assert_eq!(
+            compute_clipboard_detail_side(100.0, 360.0, 480.0, screen),
+            ClipboardDetailSide::Right
+        );
+        // Right overflows (only 40pt available), left has 1040pt -> Left
+        assert_eq!(
+            compute_clipboard_detail_side(1040.0, 360.0, 480.0, screen),
+            ClipboardDetailSide::Left
+        );
+        // Narrow screen where neither side fits 480pt: compare remaining space
+        let narrow = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        // space_left = 200, space_right = 240 -> Right
+        assert_eq!(
+            compute_clipboard_detail_side(200.0, 360.0, 480.0, narrow),
+            ClipboardDetailSide::Right
+        );
+        // space_left = 300, space_right = 140 -> Left
+        assert_eq!(
+            compute_clipboard_detail_side(300.0, 360.0, 480.0, narrow),
+            ClipboardDetailSide::Left
+        );
+        // Multi-monitor negative X origin
+        let left_monitor = ScreenRect {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        assert_eq!(
+            compute_clipboard_detail_side(-400.0, 360.0, 480.0, left_monitor),
+            ClipboardDetailSide::Left
+        );
+        assert_eq!(
+            compute_clipboard_detail_side(-1800.0, 360.0, 480.0, left_monitor),
+            ClipboardDetailSide::Right
+        );
+    }
+
+    #[test]
+    fn left_side_detail_animation_keeps_list_screen_origin_stationary() {
+        let list_left = 1040.0;
+        let list_width = 360.0;
+        let detail_width = 480.0;
+        let closed = PanelFrame {
+            left: list_left,
+            clipboard: list_width,
+            right: 0.0,
+        };
+        let open = PanelFrame {
+            left: list_left - detail_width,
+            clipboard: list_width,
+            right: detail_width,
+        };
+        for tick in 0..=28 {
+            let elapsed = tick as f64 / 100.0;
+            let opening = closed
+                .spring_for_side(open, PanelFrame::default(), elapsed, true)
+                .0;
+            let closing = open
+                .spring_for_side(closed, PanelFrame::default(), 0.28 - elapsed, true)
+                .0;
+            // List screen X is window.left + detail_extent (= frame.left + frame.right).
+            assert!(
+                ((opening.left + opening.right) - list_left).abs() < 1e-8,
+                "opening tick {tick}: list_x={}",
+                opening.left + opening.right
+            );
+            assert!(
+                ((closing.left + closing.right) - list_left).abs() < 1e-8,
+                "closing tick {tick}: list_x={}",
+                closing.left + closing.right
+            );
+            assert!(
+                (opening.right - closing.right).abs() < 1e-8,
+                "opening/closing mirror mismatch at tick {tick}"
+            );
+        }
+    }
+
+    #[test]
+    fn saved_window_sizes_restore_and_survive_temporary_narrow_screen_clamp() {
+        let mut state = WindowState::default();
+        state.apply_saved_window_sizes(SavedWindowSizes {
+            clipboard_width: Some(420.0),
+            clipboard_detail_width: Some(640.0),
+            clipboard_height: Some(740.0),
+            translation_width: Some(900.0),
+            translation_height: Some(560.0),
+        });
+        assert_eq!(state.clipboard_width, 420.0);
+        assert_eq!(state.clipboard_detail_width, 640.0);
+        assert_eq!(state.clipboard_height, 740.0);
+        assert_eq!(state.translation_width, 900.0);
+        assert_eq!(state.translation_height, 560.0);
+
+        state.show_clipboard();
+        state.toggle_clipboard_details();
+        // Narrow 900pt screen temporarily clamps detail to 480pt without overwriting preferred 640pt.
+        state.clamp_right_panes_to_available(900.0);
+        assert_eq!(state.clipboard_detail_width, 480.0);
+        assert_eq!(state.desired_clipboard_detail_width(), 640.0);
+        // Moving back to a wide 1440pt screen restores the preferred 640pt width.
+        state.clamp_right_panes_to_available(1440.0);
+        assert_eq!(state.clipboard_detail_width, 640.0);
+
+        // Standalone translation preserves preferred width across narrow-screen clamp too.
+        state.summon_standalone_translation();
+        state.clamp_right_panes_to_available(700.0);
+        assert_eq!(state.translation_width, 700.0);
+        state.clamp_right_panes_to_available(1440.0);
+        assert_eq!(state.translation_width, 900.0);
+    }
+
+    #[test]
+    fn resize_for_pane_and_split_clipboard_width_match_maccy_semantics() {
+        let mut state = WindowState::default();
+        state.show_clipboard();
+        state.toggle_clipboard_details();
+        assert_eq!(state.clipboard_width, 360.0);
+        assert_eq!(state.clipboard_detail_width, 480.0);
+
+        // Outer edge on list side changes only list width (clamped to 280..=720)
+        state.resize_visible_width_for_pane(920.0, NativeResizePane::Clipboard);
+        assert_eq!(state.clipboard_width, 440.0);
+        assert_eq!(state.clipboard_detail_width, 480.0);
+
+        // Outer edge on detail side changes only detail width (>= 360)
+        state.resize_visible_width_for_pane(1040.0, NativeResizePane::Detail);
+        assert_eq!(state.clipboard_width, 440.0);
+        assert_eq!(state.clipboard_detail_width, 600.0);
+
+        // Middle divider keeps total width (1040pt) constant and trades width between panes
+        state.split_clipboard_width(500.0);
+        assert_eq!(state.clipboard_width, 500.0);
+        assert_eq!(state.clipboard_detail_width, 540.0);
+        assert_eq!(state.clipboard_width + state.clipboard_detail_width, 1040.0);
+
+        // Divider respects CLIPBOARD_DETAIL_MIN_WIDTH (360) -> max list is 1040 - 360 = 680
+        state.split_clipboard_width(720.0);
+        assert_eq!(state.clipboard_width, 680.0);
+        assert_eq!(state.clipboard_detail_width, 360.0);
     }
 }

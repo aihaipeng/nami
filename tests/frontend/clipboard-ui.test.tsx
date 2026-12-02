@@ -5882,4 +5882,28 @@ describe('clipboard open target', () => {
       vi.useRealTimers();
     }
   });
+
+  it('mirrors the details toggle chevron direction for left and right detail placement', async () => {
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+    const button = () => document.querySelector<HTMLButtonElement>('.records-details')!;
+    const iconName = () => button().querySelector<HTMLElement>('.history-symbol')?.dataset.symbol;
+
+    // Default right placement: closed shows chevron.right, open shows chevron.left.
+    expect(button().dataset.detailSide).toBe('right');
+    expect(iconName()).toBe('chevron.right');
+
+    await windowState({ clipboardVisible: true, clipboardDetailVisible: true, clipboardDetailId: 'first', clipboardDetailSide: 'right' });
+    await waitFor(() => expect(iconName()).toBe('chevron.left'));
+
+    // Left placement: closed telegraphs chevron.left, open collapses back with chevron.right.
+    await windowState({ clipboardVisible: true, clipboardDetailVisible: false, clipboardDetailSide: 'left' });
+    await waitFor(() => {
+      expect(button().dataset.detailSide).toBe('left');
+      expect(iconName()).toBe('chevron.left');
+    });
+
+    await windowState({ clipboardVisible: true, clipboardDetailVisible: true, clipboardDetailId: 'first', clipboardDetailSide: 'left' });
+    await waitFor(() => expect(iconName()).toBe('chevron.right'));
+  });
 });

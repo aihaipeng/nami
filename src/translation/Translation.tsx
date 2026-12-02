@@ -1244,7 +1244,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     '--clipboard-detail-width': `${state.clipboardDetailWidth}px`,
   } as CSSProperties;
 
-  return <div className={cn('translation-shell', state.clipboardVisible && 'with-history', !rightVisible && 'history-only')} style={shellStyle}>
+  return <div className={cn('translation-shell', state.clipboardVisible && 'with-history', !rightVisible && 'history-only')} data-detail-side={state.clipboardDetailSide ?? 'right'} style={shellStyle}>
     {!capabilities.nativeHistory && <div className="history-clip" style={clipboardWidthChanged ? { transition: 'none' } : undefined} hidden={!state.clipboardVisible && state.clipboardExtent === 0} aria-hidden={!state.clipboardVisible} inert={!state.clipboardVisible}>
       <RecordsWorkspace t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
     </div>}
@@ -1529,7 +1529,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         <ActionTooltipHost />
       </section>
     </div>
-    {!capabilities.nativeHistory && state.clipboardVisible && clipboardRightVisible && <HistoryDivider t={t} width={state.clipboardWidth} command={command}
+    {!capabilities.nativeHistory && state.clipboardVisible && clipboardRightVisible && <HistoryDivider t={t} width={state.clipboardWidth} detailSide={state.clipboardDetailSide} command={command}
       onStart={() => closePopup(true)} />}
   </div>;
 }
