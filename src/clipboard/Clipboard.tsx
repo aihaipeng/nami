@@ -1,4 +1,4 @@
-import { clipboardOpenTarget, mayHaveTextOpenTarget, normalizeTextOpenTargetKind, type TextOpenTargetKind } from './openTarget';
+import { clipboardOpenTarget, mayHaveTextOpenTarget, normalizeTextOpenTargetKind, TEXT_SUMMARY_MAX_CHARS, type TextOpenTargetKind } from './openTarget';
 import { focusRecordList, useRecordPointer, useRecordsOpenFocus } from '../shared/recordFocus';
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { listen } from '@tauri-apps/api/event';
@@ -134,7 +134,7 @@ const ClipboardRow = memo(function ClipboardRow({
         ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} faviconProvider={faviconProvider} media={media} t={t} />
         : media
           ? media
-          : <ClipboardTextPreview layout="list" text={historyPreview(record.text)} textSubtype={record.textSubtype} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} faviconProvider={faviconProvider} className="history-preview history-text-preview" />}
+          : <ClipboardTextPreview layout="list" text={historyPreview(record.text)} textSubtype={record.textSubtype} summaryTruncated={[...record.text].length >= TEXT_SUMMARY_MAX_CHARS} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} faviconProvider={faviconProvider} className="history-preview history-text-preview" />}
     </button>
     {quickHint !== undefined && <span className="clipboard-quick-paste-hint" aria-hidden="true">{quickHint}</span>}
   </article>;
@@ -227,7 +227,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (record.kind !== 'text' || !record.text.trim()) return false;
     if (record.textSubtype === 'link' || record.textSubtype === 'email' || record.textSubtype === 'color') return false;
     // Summaries >= 256 chars may be truncated multi-line text; rely on backend textSubtype there.
-    if ([...record.text].length >= 256) return true;
+    if ([...record.text].length >= TEXT_SUMMARY_MAX_CHARS) return true;
     const matchKind = recognizeClipboardText(record.text).match.kind;
     return matchKind !== 'link' && matchKind !== 'email' && matchKind !== 'color';
   };
