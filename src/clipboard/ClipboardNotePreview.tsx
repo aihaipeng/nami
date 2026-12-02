@@ -4,7 +4,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import type { Translate } from '../shared/i18n';
-import { ClipboardMedia } from './ClipboardMedia';
+import { ClipboardMedia, IMAGE_HIBERNATE_MS } from './ClipboardMedia';
 import {
   ClipboardRowTypeIcon,
   ClipboardTextPreview,
@@ -107,8 +107,14 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const [revealedImageRecordId, setRevealedImageRecordId] = useState<string | null>(() => (revealed ? record.id : null));
   useEffect(() => {
-    if (revealed && record.kind === 'image') setRevealedImageRecordId(record.id);
-  }, [revealed, record.id, record.kind]);
+    if (revealed && record.kind === 'image') {
+      setRevealedImageRecordId(record.id);
+      return;
+    }
+    if (mediaActive || revealedImageRecordId !== record.id) return;
+    const timer = window.setTimeout(() => setRevealedImageRecordId(null), IMAGE_HIBERNATE_MS);
+    return () => window.clearTimeout(timer);
+  }, [revealed, mediaActive, record.id, record.kind, revealedImageRecordId]);
   const resolvedText = !native && record.kind === 'text'
     ? truncateNotePreview(record.text)
     : (cached?.key === stateKey ? cached.text : notePreviewCache.get(cacheKey));

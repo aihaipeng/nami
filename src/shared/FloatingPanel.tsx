@@ -6,20 +6,21 @@ let pendingOutsideFocusFrame = 0;
 const NON_TEXT_INPUT_TYPES = new Set([
   'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
 ]);
+const INTERACTIVE_CONTROL_SELECTOR = 'button, a[href], label, [role="button"], [role="menuitem"], [role="option"]';
 
 export function isEditableOutsideTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   const field = target.closest('input, textarea, [contenteditable]');
   if (!field || field.closest('[inert]')) return false;
   if (field instanceof HTMLInputElement) {
-    return !field.disabled && !field.readOnly && !NON_TEXT_INPUT_TYPES.has(field.type.toLowerCase());
+    return !field.matches(':disabled') && !field.readOnly && !NON_TEXT_INPUT_TYPES.has(field.type.toLowerCase());
   }
   if (field instanceof HTMLTextAreaElement) {
-    return !field.disabled && !field.readOnly;
+    return !field.matches(':disabled') && !field.readOnly;
   }
   if (field instanceof HTMLElement) {
-    const editable = field.getAttribute('contenteditable');
-    return editable !== null && editable.toLowerCase() !== 'false';
+    const editable = field.getAttribute('contenteditable')?.toLowerCase();
+    return editable === '' || editable === 'true' || editable === 'plaintext-only';
   }
   return false;
 }
@@ -33,10 +34,14 @@ export function createOutsideInteractionSwallower() {
   const swallow = (originTarget?: EventTarget | null, scopeNode?: Node | null) => {
     clear();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const originControl = originTarget instanceof Element
+      ? originTarget.closest(INTERACTIVE_CONTROL_SELECTOR)
+      : null;
     const matchesOrigin = (target: EventTarget | null) => {
       if (!originTarget) return true;
       if (target === originTarget) return true;
-      return target instanceof Node && originTarget instanceof Node && target.contains(originTarget);
+      if (!(target instanceof Node) || !(originTarget instanceof Node)) return false;
+      return target.contains(originTarget) || Boolean(originControl && originControl.contains(target));
     };
     const stop = (ev: Event) => {
       if ((scopeNode && !scopeNode.isConnected) || !matchesOrigin(ev.target)) {
