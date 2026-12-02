@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
+import { IMAGE_HIBERNATE_MS } from '../../src/clipboard/ClipboardMedia';
 import { classifyRecordTextSubtype, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
 import { HistoryFooter } from '../../src/shared/HistoryFooter';
@@ -5586,7 +5587,11 @@ describe('clipboard open target', () => {
       <textarea id="t-area"></textarea>
       <textarea id="t-area-ro" readonly></textarea>
       <div id="t-ce-true" contenteditable="true"></div>
+      <div id="t-ce-empty" contenteditable=""></div>
+      <div id="t-ce-plain" contenteditable="plaintext-only"></div>
       <div id="t-ce-false" contenteditable="false"></div>
+      <div id="t-ce-invalid" contenteditable="invalid"></div>
+      <fieldset disabled><input id="t-fieldset-disabled" type="text" /></fieldset>
       <div inert><input id="t-inert" type="text" /></div>
     `;
     document.body.append(host);
@@ -5595,18 +5600,59 @@ describe('clipboard open target', () => {
       expect(isEditableOutsideTarget(host.querySelector('#t-search'))).toBe(true);
       expect(isEditableOutsideTarget(host.querySelector('#t-area'))).toBe(true);
       expect(isEditableOutsideTarget(host.querySelector('#t-ce-true'))).toBe(true);
+      expect(isEditableOutsideTarget(host.querySelector('#t-ce-empty'))).toBe(true);
+      expect(isEditableOutsideTarget(host.querySelector('#t-ce-plain'))).toBe(true);
       expect(isEditableOutsideTarget(host.querySelector('#t-readonly'))).toBe(false);
       expect(isEditableOutsideTarget(host.querySelector('#t-disabled'))).toBe(false);
+      expect(isEditableOutsideTarget(host.querySelector('#t-fieldset-disabled'))).toBe(false);
       expect(isEditableOutsideTarget(host.querySelector('#t-checkbox'))).toBe(false);
       expect(isEditableOutsideTarget(host.querySelector('#t-radio'))).toBe(false);
       expect(isEditableOutsideTarget(host.querySelector('#t-range'))).toBe(false);
       expect(isEditableOutsideTarget(host.querySelector('#t-button'))).toBe(false);
       expect(isEditableOutsideTarget(host.querySelector('#t-area-ro'))).toBe(false);
       expect(isEditableOutsideTarget(host.querySelector('#t-ce-false'))).toBe(false);
+      expect(isEditableOutsideTarget(host.querySelector('#t-ce-invalid'))).toBe(false);
       expect(isEditableOutsideTarget(host.querySelector('#t-inert'))).toBe(false);
     } finally {
       host.remove();
     }
+  });
+
+  it('swallows trailing click outside popovers even when mouseup drifts to a child or sibling inside the same row button', async () => {
+    const user = userEvent.setup();
+    records = [
+      { id: 'link-row', kind: 'text', textSubtype: 'link', text: 'https://github.com/aihaipeng/nami', date: '2026-12-02T12:01:00Z', isFavorite: false, isPinned: false },
+      { id: 'other-row', kind: 'text', text: 'Second row', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+
+    // Case 1: pointerdown on sibling span (host), mouseup drifts onto sibling span (rest), click fires on common button ancestor.
+    await user.click(screen.getByRole('button', { name: 'Filter records: All Types' }));
+    expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    const rowBtn = row('link-row').querySelector<HTMLButtonElement>('.history-row-select')!;
+    const hostSpan = rowBtn.querySelector<HTMLElement>('.clipboard-link-host')!;
+    const restSpan = rowBtn.querySelector<HTMLElement>('.clipboard-link-rest')!;
+    fireEvent.pointerDown(hostSpan, { button: 0 });
+    expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
+    fireEvent.mouseUp(restSpan, { button: 0 });
+    fireEvent.click(rowBtn, { button: 0 });
+    expect(calls('clipboard_record_use')).toHaveLength(0);
+
+    // Case 2: pointerdown on button itself, mouseup drifts onto descendant span inside button, click fires on button.
+    await user.click(screen.getByRole('button', { name: 'HotKey' }));
+    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    fireEvent.pointerDown(rowBtn, { button: 0 });
+    fireEvent.mouseUp(restSpan, { button: 0 });
+    fireEvent.click(rowBtn, { button: 0 });
+    expect(calls('clipboard_record_use')).toHaveLength(0);
+
+    // Case 3: synthetic click on a totally unrelated row is NOT swallowed.
+    await user.click(screen.getByRole('button', { name: 'Filter records: All Types' }));
+    fireEvent.pointerDown(hostSpan, { button: 0 });
+    const otherBtn = row('other-row').querySelector<HTMLButtonElement>('.history-row-select')!;
+    fireEvent.click(otherBtn, { button: 0 });
+    await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(1));
   });
 
   it('traps Tab focus inside non-scoped delete confirm dialog and swallows trailing scrim click-through', async () => {
@@ -5665,6 +5711,22 @@ describe('clipboard open target', () => {
       view.rerender(<ClipboardNotePreview record={record} revealed={false} native />);
       expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
       expect(vi.getTimerCount()).toBe(0);
+
+      // Brief hide (< IMAGE_HIBERNATE_MS) preserves warm media; full hibernation releases it until hovered again.
+      view.rerender(<ClipboardNotePreview record={record} revealed={false} mediaActive={false} native />);
+      act(() => { vi.advanceTimersByTime(IMAGE_HIBERNATE_MS / 2); });
+      view.rerender(<ClipboardNotePreview record={record} revealed={false} mediaActive native />);
+      expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
+
+      view.rerender(<ClipboardNotePreview record={record} revealed={false} mediaActive={false} native />);
+      act(() => { vi.advanceTimersByTime(IMAGE_HIBERNATE_MS); });
+      view.rerender(<ClipboardNotePreview record={record} revealed={false} mediaActive native />);
+      expect(view.container.querySelector('.clipboard-image-preview')).toBeNull();
+      expect(view.container.querySelector('img')).toBeNull();
+
+      // Re-hovering after wake cleanly mounts media again.
+      view.rerender(<ClipboardNotePreview record={record} revealed mediaActive native />);
+      expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
       view.unmount();
     } finally {
       vi.useRealTimers();

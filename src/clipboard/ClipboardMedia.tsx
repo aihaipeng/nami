@@ -237,8 +237,6 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   t?: Translate;
 }) {
   const [mediaActive, setMediaActive] = useState(active);
-  const mediaActiveRef = useRef(mediaActive);
-  mediaActiveRef.current = mediaActive;
   useEffect(() => {
     if (active) {
       setMediaActive(true);
@@ -253,33 +251,38 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   const [maxPixels, setMaxPixels] = useState(previewPixelLimit);
   const [maxHeight, setMaxHeight] = useState(() => previewHeightLimit(maxDisplayHeight));
   const cacheKey = `${recordId}:${maxHeight ?? 0}`;
-  const [src, setSrc] = useState<string | null>(() => (native && active ? warmImageUrls.get(cacheKey) ?? null : null));
-  const [loaded, setLoaded] = useState(() => Boolean(native && active && warmImageUrls.has(cacheKey)));
-  const [failed, setFailed] = useState(false);
+  const warmUrl = native && mediaActive ? warmImageUrls.get(cacheKey) ?? null : null;
+  const [imageState, setImageState] = useState<{ key: string; src: string; loaded: boolean } | null>(() => (
+    warmUrl ? { key: cacheKey, src: warmUrl, loaded: true } : null
+  ));
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  let activeState: { key: string; src: string; loaded: boolean } | null = null;
+  if (native && mediaActive) {
+    if (imageState?.key === cacheKey) activeState = imageState;
+    else if (warmUrl && failedKey !== cacheKey) activeState = { key: cacheKey, src: warmUrl, loaded: true };
+  }
+  const src = activeState?.src ?? null;
+  const loaded = activeState?.loaded ?? false;
+  const failed = native && mediaActive && failedKey === cacheKey;
   const imgRef = useRef<HTMLImageElement>(null);
-  const srcRef = useRef(src);
-  srcRef.current = src;
-  const loadedRef = useRef(loaded);
-  loadedRef.current = loaded;
+  const activeStateRef = useRef(activeState);
+  activeStateRef.current = activeState;
+  const cacheKeyRef = useRef(cacheKey);
+  cacheKeyRef.current = cacheKey;
   const onImageLoadRef = useRef(onImageLoad);
   onImageLoadRef.current = onImageLoad;
+  const prevCacheKeyRef = useRef(cacheKey);
   const reportedLoadRef = useRef<string | null>(null);
 
-  function resetImageState(nextSrc: string | null, nextFailed = false) {
-    const nextLoaded = nextSrc !== null;
-    srcRef.current = nextSrc;
-    loadedRef.current = nextLoaded;
-    reportedLoadRef.current = null;
-    setSrc(nextSrc);
-    setLoaded(nextLoaded);
-    setFailed(nextFailed);
-  }
-
-  function markLoaded(img: HTMLImageElement, readySrc: string) {
-    loadedRef.current = true;
-    setLoaded(true);
-    putBounded(warmImageUrls, cacheKey, readySrc);
-    const reportKey = `${cacheKey}:${readySrc}`;
+  function markLoaded(img: HTMLImageElement, readyKey: string, readySrc: string) {
+    if (cacheKeyRef.current !== readyKey || activeStateRef.current?.src !== readySrc) return;
+    if (!activeStateRef.current.loaded) {
+      const nextState = { key: readyKey, src: readySrc, loaded: true };
+      activeStateRef.current = nextState;
+      setImageState(nextState);
+    }
+    putBounded(warmImageUrls, readyKey, readySrc);
+    const reportKey = `${readyKey}:${readySrc}`;
     if (reportedLoadRef.current !== reportKey) {
       reportedLoadRef.current = reportKey;
       onImageLoadRef.current?.(img);
@@ -287,14 +290,16 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   }
 
   useEffect(() => {
-    const warm = native && mediaActiveRef.current ? warmImageUrls.get(cacheKey) ?? null : null;
-    resetImageState(warm);
-  }, [recordId, cacheKey, native]);
+    setFailedKey((current) => (current === cacheKey ? current : null));
+  }, [cacheKey]);
 
   useEffect(() => {
     if (!mediaActive) {
       warmImageUrls.delete(cacheKey);
-      resetImageState(null);
+      reportedLoadRef.current = null;
+      activeStateRef.current = null;
+      setImageState(null);
+      setFailedKey(null);
     }
   }, [mediaActive, cacheKey]);
 
@@ -311,20 +316,23 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   useEffect(() => {
     if (!native || !mediaActive || !visible) return;
     const next = mediaImageUrl(recordId, maxPixels, maxHeight);
-    setFailed(false);
-    if (srcRef.current === next) return;
-    srcRef.current = next;
-    setSrc(next);
-    if (!loadedRef.current && warmImageUrls.get(cacheKey) === next) {
-      loadedRef.current = true;
-      setLoaded(true);
-    }
+    setFailedKey((current) => (current === cacheKey ? null : current));
+    const current = activeStateRef.current;
+    if (current?.key === cacheKey && current.src === next) return;
+    const nextLoaded = (current?.key === cacheKey && current.loaded) || warmImageUrls.get(cacheKey) === next;
+    const nextState = { key: cacheKey, src: next, loaded: nextLoaded };
+    activeStateRef.current = nextState;
+    setImageState(nextState);
   }, [native, mediaActive, visible, recordId, cacheKey, maxPixels, maxHeight]);
 
   useLayoutEffect(() => {
+    if (prevCacheKeyRef.current !== cacheKey) {
+      prevCacheKeyRef.current = cacheKey;
+      reportedLoadRef.current = null;
+    }
     const img = imgRef.current;
-    if (!src || !img || !img.complete || img.naturalWidth <= 0) return;
-    markLoaded(img, src);
+    if (!src || !img || img.getAttribute('src') !== src || !img.complete || img.naturalWidth <= 0) return;
+    markLoaded(img, cacheKey, src);
   }, [src, cacheKey]);
 
   const hasIntrinsicDimensions = !maxDisplayHeight
@@ -347,10 +355,14 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
       crossOrigin={onImageLoad ? 'anonymous' : undefined}
       decoding="async"
       alt={t('clipboardImage')}
-      onLoad={(event) => markLoaded(event.currentTarget, src)}
+      onLoad={(event) => markLoaded(event.currentTarget, cacheKey, src)}
       onError={() => {
+        if (cacheKeyRef.current !== cacheKey || activeStateRef.current?.src !== src) return;
         warmImageUrls.delete(cacheKey);
-        resetImageState(null, true);
+        reportedLoadRef.current = null;
+        activeStateRef.current = null;
+        setImageState(null);
+        setFailedKey(cacheKey);
       }}
     />
     : null;

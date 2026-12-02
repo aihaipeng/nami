@@ -129,7 +129,7 @@ function LinkPreviewCover({ src, alt, onError }: { src: string; alt: string; onE
     if (img && img.complete && img.naturalWidth > 0) setLoaded(true);
   }, [src]);
 
-  return <div className="clipboard-link-preview-stage" data-tauri-drag-region="false">
+  return <div className="clipboard-link-preview-stage" data-loaded={loaded ? 'true' : undefined} data-tauri-drag-region="false">
     <img
       ref={imgRef}
       src={src}
