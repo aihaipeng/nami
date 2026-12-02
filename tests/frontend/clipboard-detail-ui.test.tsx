@@ -3516,3 +3516,52 @@ it('dismisses the scoped detail delete confirm when clicking the scrim backdrop 
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(calls('clipboard_record_update')).toHaveLength(0);
 });
+
+it('reserves the intrinsic aspect-ratio box for detail image previews before decode and drops it on load error', async () => {
+  records = [{ ...first(), kind: 'image', text: '', width: 1200, height: 600, size: 120_000, files: [] }];
+  const previousObserver = globalThis.IntersectionObserver;
+  let observerCallback: IntersectionObserverCallback | null = null;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: IntersectionObserverCallback) { observerCallback = callback; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  try {
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+    await mount('translation');
+
+    const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+    await waitFor(() => expect(detail.querySelector('.clipboard-image-preview .clipboard-media-placeholder')).toBeTruthy());
+    const placeholder = detail.querySelector<HTMLElement>('.clipboard-image-preview .clipboard-media-placeholder')!;
+    expect(placeholder.style.aspectRatio).toBe('1200 / 600');
+    expect(placeholder.style.width).toBe('min(100%, 1200px)');
+
+    // Once intersecting, the <img> carries explicit intrinsic width/height attributes to prevent CLS.
+    const previewEl = detail.querySelector('.clipboard-image-preview')!;
+    act(() => {
+      observerCallback?.([{ target: previewEl, isIntersecting: true }] as unknown as IntersectionObserverEntry[], {} as IntersectionObserver);
+    });
+    const img = await waitFor(() => {
+      const node = detail.querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    expect(img.getAttribute('width')).toBe('1200');
+    expect(img.getAttribute('height')).toBe('600');
+
+    // On decode error, fallback placeholder drops the reserved aspect-ratio box.
+    fireEvent.error(img);
+    const fallback = await waitFor(() => {
+      const node = detail.querySelector<HTMLElement>('.clipboard-image-preview .clipboard-media-placeholder[role="img"]');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    expect(fallback.style.aspectRatio).toBe('');
+  } finally {
+    vi.stubGlobal('IntersectionObserver', previousObserver);
+  }
+});

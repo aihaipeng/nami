@@ -15,6 +15,46 @@ export interface DetailTextChunk {
 }
 
 /**
+ * Counts Unicode scalar values (code points) without allocating an intermediate
+ * array like `Array.from(text)` or `[...text]`.
+ */
+export function countUnicodeScalars(text: string): number {
+  let count = 0;
+  const len = text.length;
+  for (let i = 0; i < len; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Returns true if `text` contains at least `min` Unicode scalar values, with an
+ * O(1) fast path when UTF-16 length is already outside `[min, min * 2)` and early exit at `min`.
+ */
+export function hasAtLeastUnicodeScalars(text: string, min: number): boolean {
+  if (min <= 0) return true;
+  if (text.length < min) return false;
+  if (text.length >= min * 2) return true;
+  let count = 0;
+  const len = text.length;
+  for (let i = 0; i < len; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+    if (count >= min) return true;
+  }
+  return false;
+}
+
+/**
  * Strips U+FFFC OBJECT REPLACEMENT CHARACTER from single-line list titles to
  * prevent CoreText line-truncation hangs on macOS 26 (mirrors Maccy).
  */

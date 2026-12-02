@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { File, Folder, Image } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
@@ -104,6 +104,59 @@ export function mediaImageUrl(recordId: string, maxPixels: number, maxHeight?: n
   return `${base}/image/${encodeURIComponent(recordId)}?w=${maxPixels}${height}`;
 }
 
+let sharedMediaObserver: IntersectionObserver | null = null;
+let sharedMediaObserverCtor: typeof IntersectionObserver | null = null;
+const sharedMediaVisibilityListeners = new Map<Element, (intersecting: boolean) => void>();
+
+function ensureSharedMediaObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === 'undefined') return null;
+  if (sharedMediaObserver && sharedMediaObserverCtor !== IntersectionObserver) {
+    sharedMediaObserver.disconnect();
+    sharedMediaObserver = null;
+    sharedMediaVisibilityListeners.clear();
+  }
+  if (!sharedMediaObserver) {
+    sharedMediaObserverCtor = IntersectionObserver;
+    sharedMediaObserver = new IntersectionObserver((entries) => {
+      let broadcastIntersecting: boolean | null = null;
+      for (const entry of entries) {
+        if (entry.target) {
+          sharedMediaVisibilityListeners.get(entry.target)?.(entry.isIntersecting);
+        } else {
+          broadcastIntersecting = Boolean(broadcastIntersecting || entry.isIntersecting);
+        }
+      }
+      if (broadcastIntersecting !== null) {
+        for (const listener of [...sharedMediaVisibilityListeners.values()]) {
+          listener(broadcastIntersecting);
+        }
+      }
+    });
+  }
+  return sharedMediaObserver;
+}
+
+function observeMediaVisibility(node: Element, onChange: (intersecting: boolean) => void): () => void {
+  const observer = ensureSharedMediaObserver();
+  if (!observer) {
+    onChange(true);
+    return () => {};
+  }
+  sharedMediaVisibilityListeners.set(node, onChange);
+  observer.observe(node);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    sharedMediaVisibilityListeners.delete(node);
+    sharedMediaObserver?.unobserve?.(node);
+    if (sharedMediaVisibilityListeners.size === 0 && sharedMediaObserver) {
+      sharedMediaObserver.disconnect();
+      sharedMediaObserver = null;
+    }
+  };
+}
+
 function useVisible(enabled: boolean, trackVisibility = false) {
   const element = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
@@ -113,15 +166,48 @@ function useVisible(enabled: boolean, trackVisibility = false) {
       return;
     }
     if (typeof IntersectionObserver === 'undefined') { setVisible(true); return; }
-    const observer = new IntersectionObserver((entries) => {
-      const intersecting = entries.some((entry) => entry.isIntersecting);
-      if (trackVisibility) setVisible(intersecting);
-      else if (intersecting) { setVisible(true); observer.disconnect(); }
+    const node = element.current;
+    if (!node) return;
+    let unobserve: (() => void) | null = null;
+    unobserve = observeMediaVisibility(node, (intersecting) => {
+      if (trackVisibility) {
+        setVisible(intersecting);
+      } else if (intersecting) {
+        setVisible(true);
+        unobserve?.();
+      }
     });
-    if (element.current) observer.observe(element.current);
-    return () => observer.disconnect();
+    return () => { unobserve?.(); };
   }, [enabled, trackVisibility]);
   return { element, visible };
+}
+
+const viewportResizeListeners = new Set<() => void>();
+let viewportResizeTimer: number | null = null;
+
+function handleSharedViewportResize() {
+  if (viewportResizeTimer !== null) window.clearTimeout(viewportResizeTimer);
+  viewportResizeTimer = window.setTimeout(() => {
+    viewportResizeTimer = null;
+    for (const listener of [...viewportResizeListeners]) listener();
+  }, 120);
+}
+
+function subscribeViewportResize(listener: () => void): () => void {
+  viewportResizeListeners.add(listener);
+  if (viewportResizeListeners.size === 1) {
+    window.addEventListener('resize', handleSharedViewportResize);
+  }
+  return () => {
+    viewportResizeListeners.delete(listener);
+    if (viewportResizeListeners.size === 0) {
+      window.removeEventListener('resize', handleSharedViewportResize);
+      if (viewportResizeTimer !== null) {
+        window.clearTimeout(viewportResizeTimer);
+        viewportResizeTimer = null;
+      }
+    }
+  };
 }
 
 function previewPixelLimit() {
@@ -135,11 +221,13 @@ function previewHeightLimit(maxDisplayHeight?: number) {
   return Math.min(2048, Math.max(32, Math.ceil(maxDisplayHeight * scale)));
 }
 
-export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onEnlarge, enlargeLabel, t = fallbackTranslate }: {
+export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, intrinsicWidth, intrinsicHeight, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onEnlarge, enlargeLabel, t = fallbackTranslate }: {
   recordId: string;
   native: boolean;
   active?: boolean;
   maxDisplayHeight?: number;
+  intrinsicWidth?: number | null;
+  intrinsicHeight?: number | null;
   hibernateMs?: number;
   fallback?: ReactNode;
   onImageLoad?: (img: HTMLImageElement) => void;
@@ -182,24 +270,12 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
 
   useEffect(() => {
     if (!visible || !mediaActive) return;
-    let timer: number | null = null;
     const apply = () => {
       setMaxPixels(previewPixelLimit());
       setMaxHeight(previewHeightLimit(maxDisplayHeight));
     };
     apply();
-    const onResize = () => {
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        apply();
-      }, 120);
-    };
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      if (timer !== null) window.clearTimeout(timer);
-    };
+    return subscribeViewportResize(apply);
   }, [visible, mediaActive, maxDisplayHeight]);
 
   useEffect(() => {
@@ -209,11 +285,27 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     setSrc((current) => (current === next ? current : next));
   }, [native, mediaActive, visible, recordId, maxPixels, maxHeight]);
 
+  const hasIntrinsicDimensions = !maxDisplayHeight
+    && typeof intrinsicWidth === 'number' && intrinsicWidth > 0
+    && typeof intrinsicHeight === 'number' && intrinsicHeight > 0;
+  const placeholderStyle: CSSProperties | undefined = hasIntrinsicDimensions
+    ? { width: `min(100%, ${intrinsicWidth}px)`, aspectRatio: `${intrinsicWidth} / ${intrinsicHeight}` }
+    : undefined;
+
   const image = src
-    ? <img src={src} crossOrigin={onImageLoad ? 'anonymous' : undefined} decoding="async" alt={t('clipboardImage')} onLoad={(event) => { putBounded(warmImageUrls, cacheKey, src); onImageLoad?.(event.currentTarget); }} onError={() => { warmImageUrls.delete(cacheKey); setSrc(null); setFailed(true); }} />
+    ? <img
+      src={src}
+      width={hasIntrinsicDimensions ? intrinsicWidth : undefined}
+      height={hasIntrinsicDimensions ? intrinsicHeight : undefined}
+      crossOrigin={onImageLoad ? 'anonymous' : undefined}
+      decoding="async"
+      alt={t('clipboardImage')}
+      onLoad={(event) => { putBounded(warmImageUrls, cacheKey, src); onImageLoad?.(event.currentTarget); }}
+      onError={() => { warmImageUrls.delete(cacheKey); setSrc(null); setFailed(true); }}
+    />
     : null;
 
-  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}</button> : image) : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span> : <span className="clipboard-media-placeholder">{mediaActive && visible ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
+  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}</button> : image) : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span> : <span className="clipboard-media-placeholder" style={placeholderStyle}>{mediaActive && visible ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
 }
 
 export function FileIcon({ entry }: { entry: FileEntry }) {

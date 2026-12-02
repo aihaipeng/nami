@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeftRight, CircleCheck, ClipboardPaste, Globe, Square, Undo2, Volume2 } from 'lucide-react';
 import { AnimatePresence, useIsPresent, useReducedMotion } from 'motion/react';
@@ -13,6 +13,7 @@ import { appleLanguagePackMissing, availableTranslationServices, localizeTransla
 import { useActionDone } from '../shared/useActionDone';
 import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
 import { HistoryIcon } from '../translation/HistoryIcon';
+import { countUnicodeScalars } from './previewText';
 import type { ClipboardTranslationSession, TranslationTab } from './translationSession';
 
 export function ClipboardDetailTranslate({
@@ -193,7 +194,7 @@ export function ClipboardDetailTranslate({
   const serviceMeta = translationServices[activeEngine];
   const engineItems = availableTranslationServices(capabilities.appleTranslation);
   const displayedText = currentTab === 'source' ? draft : activeResult;
-  const characterCount = Array.from(displayedText).length;
+  const characterCount = useMemo(() => countUnicodeScalars(displayedText), [displayedText]);
   const sourceDisplayLabel = source === 'auto'
     ? (detectedSource ? `${t('autoDetect')} · ${languageName(detectedSource, t)}` : t('autoDetect'))
     : sourceLabel;
