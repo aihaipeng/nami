@@ -1,5 +1,5 @@
 import type { Translate } from '../shared/i18n';
-import { ClipboardPaste, ExternalLink, FolderOpen, Mail } from 'lucide-react';
+import { ClipboardPaste, ExternalLink, FolderOpen, Send } from 'lucide-react';
 import { RecordMenu, recordMenuItems, type RecordMenuItem } from '../shared/RecordMenu';
 import type { AppSnapshot } from '../shared/contracts';
 import { clipboardPanelShortcuts } from '../shared/clipboardShortcuts';
@@ -38,7 +38,7 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
       ? <FolderOpen aria-hidden="true" />
       : openTargetKind === 'link'
         ? <ExternalLink aria-hidden="true" />
-        : <Mail aria-hidden="true" />,
+        : <Send aria-hidden="true" />,
     disabled: !canOpenTarget,
   } : null;
   const groups: Item[][] = record.kind === 'image' ? [

@@ -15,7 +15,6 @@ pub enum OpenTarget {
     Link(Url),
     Email(Url),
     File(PathBuf),
-    ChooseFile,
 }
 
 impl OpenTarget {
@@ -24,7 +23,6 @@ impl OpenTarget {
             Self::Link(_) => "link",
             Self::Email(_) => "email",
             Self::File(_) => "file",
-            Self::ChooseFile => "files",
         }
     }
 }
@@ -212,14 +210,11 @@ pub fn resolve_paths(
     if paths.is_empty() || paths.len() > MAX_FILE_COUNT {
         return Err("storage_corrupt".into());
     }
-    if file_index.is_none() && paths.len() > 1 {
-        return Ok(Some(OpenTarget::ChooseFile));
-    }
     let path = paths
         .get(file_index.unwrap_or(0))
         .ok_or("invalid_argument")?;
     let path = PathBuf::from(path);
-    if path.is_absolute() && !path.to_string_lossy().contains('\0') {
+    if is_safe_local_file_path(&path) {
         Ok(Some(OpenTarget::File(path)))
     } else {
         Err("storage_corrupt".into())
@@ -326,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn file_groups_require_a_choice_and_never_accept_a_path_from_the_caller() {
+    fn file_groups_default_to_first_path_and_never_accept_caller_paths() {
         let root = std::env::temp_dir();
         let first = root.join("first.txt").to_string_lossy().into_owned();
         let second = root.join("second file.txt").to_string_lossy().into_owned();
@@ -335,15 +330,23 @@ mod tests {
         let files = serde_json::to_string(&[&first, &second]).unwrap();
         assert_eq!(
             resolve("files", &files, None).unwrap(),
-            Some(OpenTarget::ChooseFile)
+            Some(OpenTarget::File(first.clone().into()))
+        );
+        assert_eq!(
+            resolve("files", &files, Some(0)).unwrap(),
+            Some(OpenTarget::File(first.clone().into()))
         );
         assert_eq!(
             resolve("files", &files, Some(1)).unwrap(),
-            Some(OpenTarget::File(second.into()))
+            Some(OpenTarget::File(second.clone().into()))
         );
         assert!(resolve("files", &files, Some(2)).is_err());
         assert!(resolve("files", r#"["relative.txt"]"#, None).is_err());
         assert!(resolve("text", &first, Some(0)).is_err());
+        assert_eq!(
+            resolve_paths(&[first.clone(), second], None).unwrap(),
+            Some(OpenTarget::File(first.into()))
+        );
         assert_eq!(
             resolve_paths(std::slice::from_ref(&photo), None).unwrap(),
             Some(OpenTarget::File(photo.clone().into()))
@@ -356,6 +359,8 @@ mod tests {
         assert!(resolve_paths(&["relative.png".into()], None).is_err());
         assert!(resolve_paths(&[bad], None).is_err());
         assert!(resolve_paths(&[photo], Some(1)).is_err());
+        #[cfg(not(windows))]
+        assert!(resolve_paths(&["/dev/zero".into()], None).is_err());
     }
 
     #[test]

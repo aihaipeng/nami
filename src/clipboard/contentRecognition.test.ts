@@ -40,8 +40,10 @@ describe('clipboard L1 text content recognition', () => {
         expect(recognized.match.kind, entry.input).toBe('color');
       } else {
         expect(
-          recognized.match.kind === 'plain' || recognized.match.kind === 'code',
-          `expected plain/code for ${JSON.stringify(entry.input)}, got ${recognized.match.kind}`,
+          recognized.match.kind !== 'link'
+            && recognized.match.kind !== 'email'
+            && recognized.match.kind !== 'color',
+          `expected non-structured subtype for ${JSON.stringify(entry.input)}, got ${recognized.match.kind}`,
         ).toBe(true);
       }
 
@@ -196,23 +198,100 @@ describe('clipboard L1 text content recognition', () => {
     }
   });
 
-  it('recognizes JSON, code, SQL, markup, and CLI commands without false-positiving on prose', () => {
-    for (const code of [
+  it('distinguishes JSON, terminal commands, SQL, code, tokens, and time/cron without false-positiving on prose', () => {
+    for (const json of [
       '{"name":"nami","version":2}',
       '{\n  "name": "nami",\n  "truncated": "long value without closing brace',
+      '[{"id": 1, "title": "demo"',
       '[1, 2, 3]',
+      '["alpha"]',
+    ]) {
+      expect(recognizeClipboardText(json).match.kind, json).toBe('json');
+    }
+
+    for (const terminal of [
+      '#!/usr/bin/env bash\necho hi',
+      'git commit -m "Add L1 recognition"',
+      '$ git status -sb',
+      'sudo docker compose up -d',
+      'npm run build',
+      'pnpm install --frozen-lockfile',
+      'npx vitest run',
+      'cargo test --manifest-path src-tauri/Cargo.toml',
+      'curl -s https://api.example.test/v1/health',
+      'kubectl get pods -A',
+      'ls -la ./src',
+      'python3 -m pytest tests/python/',
+    ]) {
+      expect(recognizeClipboardText(terminal).match.kind, terminal).toBe('terminal');
+    }
+
+    for (const sql of [
+      'SELECT id, text FROM clipboard_records WHERE is_pinned = 1;',
+      'select * from users limit 10',
+      'INSERT INTO items (name) VALUES (\'nami\');',
+      'UPDATE records SET is_favorite = 1 WHERE id = 42;',
+      'DELETE FROM sessions WHERE expired = 1;',
+      'CREATE OR REPLACE VIEW active_rows AS SELECT id FROM rows;',
+      'ALTER TABLE records ADD COLUMN tag TEXT;',
+      'DROP INDEX idx_old;',
+      'WITH recent AS (SELECT id FROM logs) SELECT * FROM recent;',
+    ]) {
+      expect(recognizeClipboardText(sql).match.kind, sql).toBe('sql');
+    }
+
+    for (const code of [
       'import { useState } from "react";',
       'const total = items.reduce((sum, item) => sum + item.price, 0);',
       'pub fn compute_window_origin(mode: WindowPositionMode) -> ScreenPoint {',
-      'SELECT id, text FROM clipboard_records WHERE is_pinned = 1;',
-      'git commit -m "Add L1 recognition"',
-      'cargo test --manifest-path src-tauri/Cargo.toml',
-      'curl -s https://api.example.test/v1/health',
       '<div class="card"><span>Hello</span></div>',
+      '<svg viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>',
       '.history-row { border-radius: 10px; }',
+      '[data-state="open"] { opacity: 1; }',
+      '#include <stdio.h>',
+      '@media (prefers-color-scheme: dark) {',
       'if (ready) {\n  runTask(item);\n  done = true;\n}',
+      '{\n  const x = compute(a);\n  return x + 1;\n}',
     ]) {
       expect(recognizeClipboardText(code).match.kind, code).toBe('code');
+    }
+
+    const toBase64Url = (obj: object) => btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const synthJwtHeader = toBase64Url({ alg: 'HS256', typ: 'JWT' });
+    const synthJwtPayload = toBase64Url({ sub: '1234567890', name: 'Synthetic User', iat: 1733227200 });
+    const synthJwt = `${synthJwtHeader}.${synthJwtPayload}.synth_sig_0123456789abcdef`;
+    const truncatedLongJwt = `${synthJwtHeader}.${'A'.repeat(240)}`.slice(0, 256);
+
+    for (const token of [
+      synthJwt,
+      '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----',
+      '-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END CERTIFICATE-----',
+      `ssh-ed25519 ${'A'.repeat(48)} demo@local`,
+      'Bearer synth_token_value_0123456789abcdef',
+      `ghp_${'a'.repeat(36)}`,
+      `github_pat_${'b'.repeat(32)}`,
+      `sk-${'c'.repeat(32)}`,
+      `AIza${'D'.repeat(35)}`,
+      'AKIA0123456789ABCDEF',
+    ]) {
+      expect(recognizeClipboardText(token).match.kind, token).toBe('token');
+    }
+    expect(recognizeClipboardText(truncatedLongJwt, true).match.kind, 'truncated jwt').toBe('token');
+    expect(recognizeClipboardText(truncatedLongJwt, false).match.kind, 'incomplete non-truncated jwt').toBe('plain');
+
+    for (const time of [
+      '1733227200',
+      '1733227200123',
+      '2026-12-03',
+      '2026-12-03T20:30:00Z',
+      '2026-12-03 20:30:00+08:00',
+      '2026/12/03 20:30:15',
+      'Thu, 03 Dec 2026 12:30:00 GMT',
+      '0 9 * * 1-5',
+      '*/15 * * * *',
+      '30 8 1 jan-jun mon-fri',
+    ]) {
+      expect(recognizeClipboardText(time).match.kind, time).toBe('time');
     }
 
     for (const prose of [
@@ -223,6 +302,19 @@ describe('clipboard L1 text content recognition', () => {
       'find a good place for lunch',
       'make sure the window stays centered',
       'docker is a container tool',
+      'docker compose is a nice tool',
+      'select the best option for dinner',
+      'update your profile before Friday',
+      'Bearer of good news today',
+      'sk-1234',
+      'eyJnot_a_jwt_because_spaces here',
+      'eyJbm90X2pzb259.eyJhIjoxfQ.sig',
+      '13800138000',
+      '9999999999',
+      '2026-02-30',
+      '1 2 3 4 5',
+      '2 * 3 * 4',
+      '0 0 30 2 *',
       '[1]',
       'First line of a note.\nSecond line of a note.\nThird line of a note.',
       // Technical document / Markdown / Typora rendered plain text with an embedded code block and `::` symbol must stay plain text.
@@ -246,6 +338,33 @@ describe('clipboard L1 text content recognition', () => {
     }
   });
 
+  it('classifies a large mixed batch in milliseconds without catastrophic backtracking', () => {
+    const longProse = `这是一段用于性能验证的长中文散文记录，${'包含日常对话与标点符号。'.repeat(300)}`;
+    const longSelectLike = `SELECT ${'col_a, '.repeat(400)}no_keyword_here`;
+    const samples = [
+      '今天下午三点开会，记得带上设计稿。',
+      'Hello world from clipboard history',
+      '{"name":"nami","version":2,"nested":{"ok":true}}',
+      'git commit -m "Fast classification"',
+      'SELECT id, text FROM clipboard_records WHERE is_pinned = 1;',
+      'const total = items.reduce((sum, item) => sum + item.price, 0);',
+      '2026-12-03T20:30:00Z',
+      '0 9 * * 1-5',
+      'Bearer synth_token_value_0123456789abcdef',
+      longProse,
+      longSelectLike,
+    ];
+    const start = performance.now();
+    for (let round = 0; round < 200; round += 1) {
+      for (const sample of samples) {
+        recognizeClipboardText(sample);
+      }
+    }
+    const elapsedMs = performance.now() - start;
+    // 2,200 mixed classifications (including 10KB prose & non-matching SELECT) should stay well under 250ms even in CI.
+    expect(elapsedMs).toBeLessThan(250);
+  });
+
   it('fast-rejects non-target text summaries while never missing openable links, emails, or file paths', () => {
     for (const candidate of [
       'https://example.test/path',
@@ -256,8 +375,9 @@ describe('clipboard L1 text content recognition', () => {
       'mailto:team@example.com',
       'a+b@example.test',
       '/Users/demo/My File.png',
+      '~/demo/file.txt',
       'C:\\Users\\demo\\file.txt',
-      '\\\\server\\share\\doc.pdf',
+      '\\\\?\\C:\\Users\\demo\\file.txt',
       'https://example.test\n',
       ' '.repeat(256),
       `${' '.repeat(252)}http`,
@@ -274,6 +394,7 @@ describe('clipboard L1 text content recognition', () => {
       'README.md',
       'react@19.3.1',
       '//example.com/path',
+      '\\\\server\\share\\doc.pdf',
       'see https://example.test',
       'https://example.test\nsecond line',
       '{"app":"Nami"}',

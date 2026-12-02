@@ -242,16 +242,13 @@ export function ClipboardUrlCard({ source = null, url, title = null, finalUrl = 
   const cleanUrl = url?.cleanUrl ?? null;
   const cleanFinalUrl = finalUrl?.trim() || null;
   const displayFinalUrl = cleanFinalUrl && cleanFinalUrl !== cleanUrl ? cleanFinalUrl : null;
-  const decodedUrl = url?.decodedUrl ?? null;
-  const params = url?.params ?? [];
   const hasSource = source !== null && source !== undefined && source !== false;
-  const hasTopRows = cleanTitle !== null || displayFinalUrl !== null || cleanUrl !== null || decodedUrl !== null;
-  const hasParams = params.length > 0;
-  if (!hasSource && !hasTopRows && !hasParams) return null;
+  const hasMetaRows = cleanTitle !== null || displayFinalUrl !== null || cleanUrl !== null;
+  if (!hasSource && !hasMetaRows) return null;
   return <div className="clipboard-smart-card clipboard-smart-url" data-tauri-drag-region="false">
     {hasSource && <div className="clipboard-smart-url-source" data-meta="source">{source}</div>}
-    {(hasTopRows || hasParams) && <div className={`clipboard-smart-rows${hasSource ? ' clipboard-smart-divider' : ''}`}>
-      {hasTopRows && <div className="clipboard-smart-section">
+    {hasMetaRows && <div className={`clipboard-smart-rows${hasSource ? ' clipboard-smart-divider' : ''}`}>
+      <div className="clipboard-smart-section">
         {cleanTitle !== null && <div className="clipboard-smart-row" data-meta="title">
           <span className="clipboard-smart-key" title={t('clipboardDetailTitle')}>{t('clipboardDetailTitle')}</span>
           <span className="clipboard-smart-value clipboard-smart-value-plain" title={cleanTitle}>{cleanTitle}</span>
@@ -270,25 +267,7 @@ export function ClipboardUrlCard({ source = null, url, title = null, finalUrl = 
           <SmartCopyButton active={copied === 'clean'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlClean')}`}
             onClick={() => { void copyValue('clean', cleanUrl, onCopy); }} />
         </div>}
-        {decodedUrl !== null && <div className="clipboard-smart-row">
-          <span className="clipboard-smart-key" title={t('clipboardUrlDecoded')}>{t('clipboardUrlDecoded')}</span>
-          <code className="clipboard-smart-value" title={decodedUrl}>{decodedUrl}</code>
-          <SmartCopyButton active={copied === 'decoded'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlDecoded')}`}
-            onClick={() => { void copyValue('decoded', decodedUrl, onCopy); }} />
-        </div>}
-      </div>}
-      {hasParams && <div className={`clipboard-smart-section${hasTopRows ? ' clipboard-smart-divider' : ''} clipboard-smart-params`}>
-        {params.map((param, index) => {
-          const linkParam = isOpenableQrLink(param.value);
-          const key = `param-${index}`;
-          return <div className="clipboard-smart-row" key={`${index}:${param.key}`}>
-            <span className="clipboard-smart-key clipboard-smart-param-key" title={param.key}>{param.key}</span>
-            <code className="clipboard-smart-value" title={param.value}>{param.value}</code>
-            {linkParam && <SmartCopyButton active={copied === key} disabled={!canCopy} label={`${t('copy')} ${param.key}`}
-              onClick={() => { void copyValue(key, param.value.trim(), onCopy); }} />}
-          </div>;
-        })}
-      </div>}
+      </div>
     </div>}
   </div>;
 }

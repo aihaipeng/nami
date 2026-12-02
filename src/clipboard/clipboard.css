@@ -217,6 +217,23 @@
 .clipboard-row-icon-link { overflow: visible; }
 .clipboard-row-icon-email-badge::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .12); }
 .clipboard-link-svg { width: 21px; height: 21px; display: block; }
+.clipboard-link-dark-start { stop-color: #75757A; }
+.clipboard-link-dark-end { stop-color: #55555A; }
+.clipboard-link-light-start { stop-color: #A7A7AE; }
+.clipboard-link-light-end { stop-color: #86868D; }
+.clipboard-link-shade { stop-color: #18181B; }
+:root[data-appearance="dark"] .clipboard-link-dark-start { stop-color: #8E8E93; }
+:root[data-appearance="dark"] .clipboard-link-dark-end { stop-color: #6F6F75; }
+:root[data-appearance="dark"] .clipboard-link-light-start { stop-color: #CECED4; }
+:root[data-appearance="dark"] .clipboard-link-light-end { stop-color: #ACACB3; }
+:root[data-appearance="dark"] .clipboard-link-shade { stop-color: #000000; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-appearance="light"]) .clipboard-link-dark-start { stop-color: #8E8E93; }
+  :root:not([data-appearance="light"]) .clipboard-link-dark-end { stop-color: #6F6F75; }
+  :root:not([data-appearance="light"]) .clipboard-link-light-start { stop-color: #CECED4; }
+  :root:not([data-appearance="light"]) .clipboard-link-light-end { stop-color: #ACACB3; }
+  :root:not([data-appearance="light"]) .clipboard-link-shade { stop-color: #000000; }
+}
 .clipboard-email-img { width: 21px; height: 21px; display: block; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .clipboard-email-badge { width: 22px; height: 22px; border-radius: 6px; }
 .clipboard-row-icon-loading { background: hsl(var(--foreground) / .08); }
@@ -290,7 +307,6 @@
 .clipboard-smart-row-wrap .clipboard-smart-key { line-height: 24px; }
 .clipboard-smart-row-wrap .clipboard-smart-value-wrap { padding: 3px 0; line-height: 18px; }
 .clipboard-smart-key { flex: 0 0 auto; min-width: 52px; max-width: 104px; justify-self: stretch; line-height: 24px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--history-secondary); }
-.clipboard-smart-param-key { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
 .clipboard-smart-icon { flex: 0 0 14px; width: 14px; height: 14px; stroke-width: 1.5; color: var(--history-secondary); }
 .clipboard-smart-qr-list .clipboard-smart-icon { margin-top: 5px; }
 .clipboard-smart-value { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; color: var(--history-label); user-select: text; -webkit-user-select: text; }

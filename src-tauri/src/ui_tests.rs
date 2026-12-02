@@ -6382,7 +6382,36 @@ if(JSON.stringify(items)!==JSON.stringify(expected))throw Error('file menu order
 return {ready:true,fileMenu:items,pathPaste:true,ordinaryFilePaste:true};
 "#)?);
                 if id == "smoke-open-files" {
+                    let reveals_before_group =
+                        crate::platform::FINDER_REVEALS.load(Ordering::SeqCst);
+                    let detail_before_group = app
+                        .state::<AppState>()
+                        .windows
+                        .lock()
+                        .unwrap()
+                        .clipboard_detail_visible;
                     evaluate_view_dom(app, "clipboard", "[...document.querySelectorAll('.clipboard-context-menu .record-menu-label')].find(el=>el.textContent==='Show in Finder').closest('button').click();return true;")?;
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while crate::platform::FINDER_REVEALS.load(Ordering::SeqCst)
+                        == reveals_before_group
+                    {
+                        if std::time::Instant::now() >= deadline {
+                            return Err("multi-file context menu reveal did not dispatch directly to Finder".into());
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    let detail_after_group = app
+                        .state::<AppState>()
+                        .windows
+                        .lock()
+                        .unwrap()
+                        .clipboard_detail_visible;
+                    if detail_after_group != detail_before_group {
+                        return Err("multi-file reveal must not toggle the detail pane".into());
+                    }
+                    samples.push(
+                        serde_json::json!({"multiFileDirectReveal":true,"detailToggled":false}),
+                    );
                 } else {
                     evaluate_view_dom(app, "clipboard", "document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));return true;")?;
                 }
@@ -6407,6 +6436,17 @@ window.__openTypes=null;Promise.all(['web','mail','plain'].map(id=>invoke('clipb
 "#,
             )?;
             samples.push(wait_records(app, r#"return {ready:JSON.stringify(window.__openTypes)===JSON.stringify(['link','email',null]),openTypes:window.__openTypes};"#)?);
+            // Explicitly open details for smoke-open-files to verify per-file reveal buttons.
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"
+const button=document.querySelector('[aria-controls=clipboard-detail]');
+if(button?.getAttribute('aria-expanded')==='true')window.__TAURI_INTERNALS__.invoke('clipboard_details_select',{recordId:'smoke-open-files',browsing:true});
+else window.__TAURI_INTERNALS__.invoke('records_details_toggle',{recordId:'smoke-open-files'});
+return true;
+"#,
+            )?;
             let choose = r#"
 const detail=document.querySelector('.clipboard-detail'),buttons=[...detail?.querySelectorAll('button[data-action=reveal-file]')??[]];
 if(detail?.querySelector('.clipboard-detail-toolbar [data-action=copy]'))throw Error('file detail toolbar contains a Copy button');
@@ -6465,6 +6505,32 @@ window.__finderDispatch='pending';window.__TAURI_INTERNALS__.invoke('clipboard_o
             }
             on_main(app, |_| Ok(()))?;
             samples.push(serde_json::json!({"action":"Finder reveal finished outside the event handler callback","finderRevealCompleted":true,"mainThreadServicedTask":true}));
+            // EcoPaste-aligned first-path rule: when paths[0] is missing (even if paths[1] exists),
+            // revealing without fileIndex rejects with clipboard_file_missing and stays silent.
+            std::fs::write(&second, "restored second").map_err(|error| error.to_string())?;
+            std::fs::remove_file(&first).map_err(|error| error.to_string())?;
+            let reveals_before_first_missing =
+                crate::platform::FINDER_REVEALS.load(Ordering::SeqCst);
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"
+window.__firstMissingReveal='pending';window.__TAURI_INTERNALS__.invoke('clipboard_open_target',{recordId:'smoke-open-files',execute:true}).then(value=>window.__firstMissingReveal={ok:value},error=>window.__firstMissingReveal={error:String(error)});return true;
+"#,
+            )?;
+            samples.push(wait_records(
+                app,
+                r#"return {ready:window.__firstMissingReveal!=='pending'&&window.__firstMissingReveal?.error==='clipboard_file_missing',firstMissingReveal:window.__firstMissingReveal};"#,
+            )?);
+            std::thread::sleep(Duration::from_millis(120));
+            if crate::platform::FINDER_REVEALS.load(Ordering::SeqCst)
+                != reveals_before_first_missing
+            {
+                return Err(
+                    "missing first file unexpectedly dispatched second file to Finder".into(),
+                );
+            }
+            samples.push(serde_json::json!({"firstMissingNoFallback":true}));
             Ok::<(), String>(())
         })();
         let _ = std::fs::remove_dir_all(fixture);
@@ -8925,7 +8991,7 @@ const expected=getComputedStyle(probe).color;probe.remove();if(button.disabled||
                 (
                     "menu-open-mail",
                     "Menu open mail",
-                    Some("Open Email"),
+                    Some("Send Email"),
                     false,
                 ),
                 (
@@ -8980,6 +9046,10 @@ const menu=document.querySelector('.clipboard-context-menu');if(!menu)return {{r
 const items=[...menu.querySelectorAll('[role=menuitem],[role=separator]')].map(el=>el.getAttribute('role')==='separator'?'/':el.querySelector('.record-menu-label').textContent);
 const expected={};
 if(JSON.stringify(items)!==JSON.stringify(expected))throw Error('text menu order for '+{record_id:?}+': '+items);
+if({record_id:?}==='menu-open-mail'){{
+  const sendItem=[...menu.querySelectorAll('[role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent==='Send Email');
+  if(!sendItem?.querySelector('svg.lucide-send')||sendItem.querySelector('svg.lucide-mail'))throw Error('Send Email menu item must use lucide-send icon');
+}}
 return {{ready:true,textMenuId:{record_id:?},textMenu:items}};
 "#,
                         serde_json::to_string(&expected).unwrap()

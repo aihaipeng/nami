@@ -223,7 +223,7 @@ describe('clipboard type filters', () => {
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
       ['Paste selection', 'Paste one of first 5 items', 'Navigate Records', 'Preview', 'Switch Type'],
-      ['Paste as Plain Text', 'Translate', 'Open Link, Email or Locate File', 'Pin/Unpin', 'Favorite/Unfavorite', 'Add/Remove Note', 'Delete'],
+      ['Paste as Plain Text', 'Translate', 'Open Link, Send Email or Locate File', 'Pin/Unpin', 'Favorite/Unfavorite', 'Add/Remove Note', 'Delete'],
       ['Open Clipboard History', 'Focus Input', 'Hide Window', 'Pin / Unpin Window', 'Open Settings'],
     ]);
     const quickPaste = within(dialog).getByText('Paste one of first 5 items').nextElementSibling!;
@@ -233,7 +233,7 @@ describe('clipboard type filters', () => {
     const navKeys = within(dialog).getByText('Navigate Records').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '切换类型': '← / →', '粘贴前5项': '⌘ 1～5', '隐藏窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '切换类型': '← / →', '粘贴前5项': '⌘ 1～5', '打开链接、发送邮件或定位文件': '⌘ O', '隐藏窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['浏览与粘贴', '记录操作', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
@@ -3914,7 +3914,7 @@ describe('database clipboard history', () => {
 });
 
 describe('clipboard open target', () => {
-  it('exposes Open Link, Open Email, and Show in Finder in the text context menu for openable records', async () => {
+  it('exposes Open Link, Send Email, and Show in Finder in the text context menu for openable records', async () => {
     records = [
       { id: 'link-row', kind: 'text', text: 'https://example.test/docs', date: '2026-11-15T12:00:00Z', isFavorite: false, isPinned: false },
       { id: 'mail-row', kind: 'text', text: 'hello+tag@example.test', date: '2026-11-15T11:59:00Z', isFavorite: false, isPinned: false },
@@ -3964,13 +3964,16 @@ describe('clipboard open target', () => {
     fireEvent.click(within(linkMenu).getByRole('menuitem', { name: 'Open Link' }));
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'link-row', execute: true }));
 
-    // Email text context menu includes Open Email (⌘O), omits Translate (⌘T), and supports Command-O while menu is open.
+    // Email text context menu includes Send Email (⌘O) with the paper-plane icon, omits Translate (⌘T), and supports Command-O while menu is open.
     fireEvent.contextMenu(row('mail-row'));
     const mailMenu = await screen.findByRole('menu');
     expect(menuLayout(mailMenu)).toEqual([
-      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Open Email', '⌘O'], '/',
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], '/', ['Send Email', '⌘O'], '/',
       ['Favorite', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
+    const sendEmailItem = within(mailMenu).getByRole('menuitem', { name: 'Send Email' });
+    expect(sendEmailItem.querySelector('svg.lucide-send')).toBeTruthy();
+    expect(sendEmailItem.querySelector('svg.lucide-mail')).toBeNull();
     fireEvent.keyDown(document.activeElement!, { key: 'o', code: 'KeyO', metaKey: true });
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'mail-row', execute: true }));
 
@@ -4066,10 +4069,10 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'slow-link', execute: true }));
   });
 
-  it('groups file actions and sends only the context row ID for path paste or reveal', async () => {
+  it('groups file actions and reveals multi-file records directly without opening details', async () => {
     bridge.snapshot.window.clipboardDetailVisible = false;
     const original = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation(async (name, args) => name === 'clipboard_open_target' ? 'files' : original(name, args));
+    bridge.invoke.mockImplementation(async (name, args) => name === 'clipboard_open_target' ? 'file' : original(name, args));
     await mount('clipboard');
     await waitFor(() => expect(row('pinned')).toBeTruthy());
     fireEvent.contextMenu(row('pinned'));
@@ -4083,10 +4086,21 @@ describe('clipboard open target', () => {
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Paste as Path' }));
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pastePaths' }));
     expect(calls('clipboard_open_target')).toHaveLength(0);
+    const togglesBefore = calls('records_details_toggle').length;
+    const selectsBefore = calls('clipboard_details_select').length;
     fireEvent.contextMenu(row('pinned'));
     fireEvent.keyDown(document.activeElement!, { key: 'o', code: 'KeyO', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'pinned', execute: true, fileIndex: undefined }));
+    expect(calls('records_details_toggle')).toHaveLength(togglesBefore);
+    expect(calls('clipboard_details_select')).toHaveLength(selectsBefore);
+    // Direct Cmd+O on a focused multi-file row also dispatches Finder reveal without toggling details.
+    const pinnedButton = row('pinned').querySelector<HTMLButtonElement>('.history-row-select')!;
+    pinnedButton.focus();
+    fireEvent.keyDown(pinnedButton, { key: 'o', code: 'KeyO', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_open_target')).toHaveLength(2));
     expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'pinned', execute: true, fileIndex: undefined });
-    await waitFor(() => expect(calls('records_details_toggle').at(-1)?.[1]).toEqual({ recordId: 'pinned' }));
+    expect(calls('records_details_toggle')).toHaveLength(togglesBefore);
+    expect(calls('clipboard_details_select')).toHaveLength(selectsBefore);
   });
 
   it('keeps a disabled shortcut inactive without removing the file reveal action', async () => {
@@ -4215,16 +4229,21 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_record_drag')).toHaveLength(before);
   });
 
-  it('renders unified 22px left type icons and compact single-line text for colors, links, emails, code, and plain text', async () => {
+  it('renders unified 22px left type icons and compact single-line text for colors, links, emails, json, terminal, sql, code, token, time, and plain text', async () => {
     records = [
-      { id: 'color-alpha', kind: 'text', text: 'rgba(255, 128, 0, 0.5)', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
-      { id: 'link-row', kind: 'text', text: 'https://github.com/aihaipeng/nami', date: '2026-11-24T00:04:00Z', isFavorite: false, isPinned: false },
-      { id: 'email-row', kind: 'text', text: 'hello@example.test', date: '2026-11-24T00:03:00Z', isFavorite: false, isPinned: false },
-      { id: 'code-row', kind: 'text', text: '{"name":"nami","v":1}', date: '2026-11-24T00:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'color-alpha', kind: 'text', text: 'rgba(255, 128, 0, 0.5)', date: '2026-11-24T00:10:00Z', isFavorite: false, isPinned: false },
+      { id: 'link-row', kind: 'text', text: 'https://github.com/aihaipeng/nami', date: '2026-11-24T00:09:00Z', isFavorite: false, isPinned: false },
+      { id: 'email-row', kind: 'text', text: 'hello@example.test', date: '2026-11-24T00:08:00Z', isFavorite: false, isPinned: false },
+      { id: 'json-row', kind: 'text', text: '{"name":"nami","v":1}', date: '2026-11-24T00:07:00Z', isFavorite: false, isPinned: false },
+      { id: 'terminal-row', kind: 'text', text: 'git commit -m "Add icons"', date: '2026-11-24T00:06:00Z', isFavorite: false, isPinned: false },
+      { id: 'sql-row', kind: 'text', text: 'SELECT id, text FROM clipboard_records;', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
+      { id: 'code-row', kind: 'text', text: 'const total = items.reduce((sum, x) => sum + x, 0);', date: '2026-11-24T00:04:00Z', isFavorite: false, isPinned: false },
+      { id: 'token-row', kind: 'text', text: 'Bearer synth_token_value_0123456789abcdef', date: '2026-11-24T00:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'time-row', kind: 'text', text: '2026-12-03T20:30:00Z', date: '2026-11-24T00:02:00Z', isFavorite: false, isPinned: false },
       { id: 'plain-row', kind: 'text', text: 'First line\nSecond line', date: '2026-11-24T00:01:00Z', isFavorite: false, isPinned: false },
     ];
     await mount('clipboard');
-    await waitFor(() => expect(listRows()).toHaveLength(5));
+    await waitFor(() => expect(listRows()).toHaveLength(10));
 
     const colorEntry = row('color-alpha').querySelector<HTMLElement>('.clipboard-row-entry')!;
     const colorPreview = row('color-alpha').querySelector<HTMLElement>('.history-text-preview')!;
@@ -4259,12 +4278,35 @@ describe('clipboard open target', () => {
     expect(emailImg?.getAttribute('src')).toBeTruthy();
     expect(emailPreview.querySelector('.clipboard-link-host')?.textContent).toBe('hello');
 
+    const jsonEntry = row('json-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
+    expect(row('json-row').querySelector<HTMLElement>('.history-text-preview')?.dataset.contentKind).toBe('json');
+    expect(jsonEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('json');
+    expect(jsonEntry.querySelector('.clipboard-row-icon .lucide-braces')).toBeTruthy();
+
+    const terminalEntry = row('terminal-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
+    expect(row('terminal-row').querySelector<HTMLElement>('.history-text-preview')?.dataset.contentKind).toBe('terminal');
+    expect(terminalEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('terminal');
+    expect(terminalEntry.querySelector('.clipboard-row-icon .lucide-terminal')).toBeTruthy();
+
+    const sqlEntry = row('sql-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
+    expect(row('sql-row').querySelector<HTMLElement>('.history-text-preview')?.dataset.contentKind).toBe('sql');
+    expect(sqlEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('sql');
+    expect(sqlEntry.querySelector('.clipboard-row-icon .lucide-database')).toBeTruthy();
+
     const codeEntry = row('code-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
-    const codePreview = row('code-row').querySelector<HTMLElement>('.history-text-preview')!;
-    expect(codePreview.dataset.contentKind).toBe('code');
-    expect(codePreview.textContent).toBe('{"name":"nami","v":1}');
+    expect(row('code-row').querySelector<HTMLElement>('.history-text-preview')?.dataset.contentKind).toBe('code');
     expect(codeEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('code');
     expect(codeEntry.querySelector('.clipboard-row-icon .lucide-code-2')).toBeTruthy();
+
+    const tokenEntry = row('token-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
+    expect(row('token-row').querySelector<HTMLElement>('.history-text-preview')?.dataset.contentKind).toBe('token');
+    expect(tokenEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('token');
+    expect(tokenEntry.querySelector('.clipboard-row-icon .lucide-key-round')).toBeTruthy();
+
+    const timeEntry = row('time-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
+    expect(row('time-row').querySelector<HTMLElement>('.history-text-preview')?.dataset.contentKind).toBe('time');
+    expect(timeEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('time');
+    expect(timeEntry.querySelector('.clipboard-row-icon .lucide-clock')).toBeTruthy();
 
     const plainEntry = row('plain-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
     const plainPreview = row('plain-row').querySelector<HTMLElement>('.history-text-preview')!;
@@ -4321,6 +4363,8 @@ describe('clipboard open target', () => {
     expect(row('local-url').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
     expect(row('local-url').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
     expect(row('local-url').querySelectorAll('.clipboard-link-svg linearGradient').length).toBeGreaterThanOrEqual(4);
+    expect(row('local-url').querySelector('.clipboard-link-svg .clipboard-link-dark-start')?.getAttribute('stop-color')).toBe('#75757A');
+    expect(row('local-url').querySelector('.clipboard-link-svg .clipboard-link-light-start')?.getAttribute('stop-color')).toBe('#A7A7AE');
     expect(row('lan-url').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
     expect(row('lan-url').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
 
@@ -4328,12 +4372,12 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(row('remote-a').querySelector<HTMLImageElement>('.clipboard-favicon-img')?.getAttribute('src')).toBe('nami-media://localhost/favicon/wallhaven.cc'));
     expect(row('remote-b').querySelector<HTMLImageElement>('.clipboard-favicon-img')?.getAttribute('src')).toBe('nami-media://localhost/favicon/wallhaven.cc');
 
-    // Image error falls back cleanly to the dual-blue chain link SVG icon.
+    // Image error falls back cleanly to the gradient-gray chain link SVG icon.
     fireEvent.error(row('remote-a').querySelector<HTMLImageElement>('.clipboard-favicon-img')!);
     await waitFor(() => expect(row('remote-a').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link'));
     expect(row('remote-a').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
 
-    // Disabling link previews reverts built-in brand icons to the dual-blue chain link SVG icon too.
+    // Disabling link previews reverts built-in brand icons to the gradient-gray chain link SVG icon too.
     await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, linkPreviewEnabled: false });
     await waitFor(() => expect(row('brand-gh').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link'));
     expect(row('brand-gh').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();

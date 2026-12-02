@@ -1179,7 +1179,6 @@ pub fn open_clipboard_target(
                     Some(reveal_in_finder),
                 );
             }
-            OpenTarget::ChooseFile => return Err("invalid_argument".into()),
         }
     }
     Ok(())

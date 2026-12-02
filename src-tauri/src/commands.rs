@@ -2840,7 +2840,7 @@ pub async fn clipboard_open_target(
         return Ok(None);
     };
     let kind = target.kind();
-    if execute && target != OpenTarget::ChooseFile {
+    if execute {
         if matches!(target, OpenTarget::File(_)) {
             // Revealing runs a nested AppKit event loop, which must not run inside a
             // window event handler callback. The platform queues it to the main thread;
