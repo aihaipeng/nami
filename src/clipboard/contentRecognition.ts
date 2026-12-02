@@ -161,24 +161,52 @@ function hasAnyWhitespace(text: string): boolean {
 
 // --- JSON ---
 
-function isJsonText(value: string, sample: string): boolean {
-  const first = sample[0];
-  if (first !== '{' && first !== '[') return false;
-  if (value.length <= 4096) {
-    const last = value[value.length - 1];
-    if ((first === '{' && last === '}') || (first === '[' && last === ']')) {
-      try {
-        const parsed: unknown = JSON.parse(value);
-        if (Array.isArray(parsed)) {
-          return parsed.length >= 2 || (parsed.length === 1 && ((typeof parsed[0] === 'object' && parsed[0] !== null) || typeof parsed[0] === 'string'));
-        }
-        return typeof parsed === 'object' && parsed !== null;
-      } catch {
-        // Fall through to truncated-preview check below when backend summary truncated long JSON.
-      }
-    }
+export const MAX_STRUCTURED_JSON_CHARS = 200_000;
+
+const TRUNCATED_JSON_OBJECT_RE = /^\{\s*"[^"\r\n]+"\s*:/;
+const TRUNCATED_JSON_OBJ_ARRAY_RE = /^\[\s*\{\s*"[^"\r\n]+"\s*:/;
+const TRUNCATED_JSON_ARRAY_RE = /^\[\s*(?:"[^"\r\n]*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\s*,/;
+const TRUNCATED_JSON_NESTED_ARRAY_RE = /^\[\s*\[\s*(?:"[^"\r\n]*"|-?(?:0|[1-9]\d*)|true|false|null|\{|\[)/;
+
+function hasOwnKey(obj: object): boolean {
+  for (const _ in obj) return true;
+  return false;
+}
+
+export function isStructuredJsonValue(parsed: unknown): boolean {
+  if (Array.isArray(parsed)) {
+    return parsed.length >= 2
+      || (parsed.length === 1 && ((typeof parsed[0] === 'object' && parsed[0] !== null) || typeof parsed[0] === 'string'));
   }
-  return /^\{\s*"[^"\r\n]+"\s*:/.test(sample) || /^\[\s*\{\s*"[^"\r\n]+"\s*:/.test(sample);
+  return typeof parsed === 'object' && parsed !== null && hasOwnKey(parsed);
+}
+
+export function parseStructuredJson(trimmed: string, maxChars = MAX_STRUCTURED_JSON_CHARS): unknown | undefined {
+  const len = trimmed.length;
+  if (len < 3 || len > maxChars) return undefined;
+  const first = trimmed.charCodeAt(0);
+  const last = trimmed.charCodeAt(len - 1);
+  if (!((first === 123 && last === 125) || (first === 91 && last === 93))) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return isStructuredJsonValue(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isTruncatedJsonPrefix(sample: string): boolean {
+  if (sample.charCodeAt(0) === 123) {
+    return TRUNCATED_JSON_OBJECT_RE.test(sample);
+  }
+  return TRUNCATED_JSON_OBJ_ARRAY_RE.test(sample)
+    || TRUNCATED_JSON_ARRAY_RE.test(sample)
+    || TRUNCATED_JSON_NESTED_ARRAY_RE.test(sample);
+}
+
+function isJsonText(value: string, sample: string, summaryTruncated: boolean): boolean {
+  if (parseStructuredJson(value, MAX_STRUCTURED_JSON_CHARS) !== undefined) return true;
+  return summaryTruncated && isTruncatedJsonPrefix(sample);
 }
 
 // --- Token / Secret / JWT / Key ---
@@ -690,7 +718,11 @@ function isMultilineCode(sample: string): boolean {
 
 // --- Unified O(1)-dispatched classifier ---
 
-export function classifyPlainTextKind(value: string, summaryTruncated = false): PlainTextVisualKind {
+export function classifyPlainTextKind(
+  value: string,
+  summaryTruncated = false,
+  options?: { skipJson?: boolean },
+): PlainTextVisualKind {
   const len = value.length;
   if (len < 3) return 'plain';
 
@@ -700,7 +732,7 @@ export function classifyPlainTextKind(value: string, summaryTruncated = false): 
 
   // 1. JSON ('{' or '[') or attribute-selector CSS ('[attr] { ... }')
   if (c0 === 123 || c0 === 91) {
-    if (isJsonText(value, sample)) return 'json';
+    if (!options?.skipJson && isJsonText(value, sample, summaryTruncated)) return 'json';
     if (c0 === 91 && !multiline && SINGLE_LINE_CSS_RE.test(sample)) return 'code';
     return multiline && isMultilineCode(sample) ? 'code' : 'plain';
   }

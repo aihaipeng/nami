@@ -42,7 +42,7 @@ def test_translation_results_use_the_clipboard_detail_font():
     assert 'className="translation-detail history-panel"' in translation
     assert 'className="clipboard-detail-text"' in translation
     assert 'font-size: 13px' in detail
-    assert 'line-height: 1.5' in detail
+    assert 'line-height: 1.38' in detail
     assert f'font-family: {family}' in records
 
 

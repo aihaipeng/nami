@@ -120,7 +120,17 @@ function hasReachableCalendarDay(dom: CronField, month: CronField, dow: CronFiel
 }
 
 export function parseSmartCron(trimmed: string): SmartCron | null {
-  if (trimmed.length < 9 || trimmed.length > 120 || /[\r\n]/.test(trimmed)) return null;
+  if (
+    trimmed.length < 9
+    || trimmed.length > 120
+    || trimmed.indexOf('\n') !== -1
+    || trimmed.indexOf('\r') !== -1
+    || (trimmed.indexOf(' ') === -1 && trimmed.indexOf('\t') === -1)
+  ) {
+    return null;
+  }
+  const c0 = trimmed.charCodeAt(0);
+  if (c0 !== 42 && (c0 < 48 || c0 > 57)) return null; // '*' or '0'..'9'
   const fields = trimmed.split(/\s+/);
   if (fields.length !== 5) return null;
 

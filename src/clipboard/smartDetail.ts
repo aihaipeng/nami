@@ -1,4 +1,11 @@
 import {
+  classifyPlainTextKind,
+  parseStructuredJson,
+  type RecognizedText,
+  type TextRecognitionResult,
+} from './contentRecognition';
+import { decodeUtf8Base64, parseSvgIntrinsicDimensions } from './imageDataExport';
+import {
   computeNextCronRuns,
   describeCron,
   formatCronRunTime,
@@ -12,7 +19,13 @@ import {
   type SmartMath,
   type SmartNumber,
 } from './smartMath';
-import { parseClipboardLink, parseClipboardLinkTrimmed, trimClassifyNoiseBounds } from './textClassify';
+import {
+  parseClipboardColorTrimmed,
+  parseClipboardEmailTrimmed,
+  parseClipboardLink,
+  parseClipboardLinkTrimmed,
+  trimClassifyNoiseBounds,
+} from './textClassify';
 
 export {
   computeNextCronRuns,
@@ -36,8 +49,6 @@ export interface SmartColor {
 export interface SmartJson {
   kind: 'json';
   pretty: string;
-  minified: string;
-  alreadyPretty: boolean;
 }
 
 export interface SmartTimestamp {
@@ -89,9 +100,7 @@ export interface SmartImageData {
   sourceKind: 'svg' | 'data-uri';
   format: string;
   extension: SmartImageExtension;
-  src: string;
-  rawBase64?: string;
-  svgText?: string;
+  intrinsicDimensions: { width: number; height: number } | null;
   estimatedBytes: number;
 }
 
@@ -108,7 +117,84 @@ export type SmartDetailMatch =
   | SmartCron
   | SmartDecoded;
 
+export interface DetailTextAnalysis {
+  recognized: TextRecognitionResult;
+  smart: SmartDetailMatch | null;
+}
+
 const MAX_SMART_TEXT_CHARS = 200_000;
+const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
+const RELATIVE_TIME_FORMATTERS: Partial<Record<'zh-CN' | 'en', Intl.RelativeTimeFormat>> = {};
+
+function hasLineBreak(text: string): boolean {
+  return text.indexOf('\n') !== -1 || text.indexOf('\r') !== -1;
+}
+
+function hasAnyWhitespace(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    if (ch <= 32 || ch === 0x00a0) return true;
+  }
+  return false;
+}
+
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+const WHITESPACE_RE = /\s/;
+const STANDARD_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function utf8ByteLength(input: string): number {
+  if (!NON_ASCII_RE.test(input)) return input.length;
+  let bytes = 0;
+  const len = input.length;
+  for (let i = 0; i < len; i += 1) {
+    const code = input.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+      const next = input.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function isHexCharCode(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+function isBase64UrlSlice(input: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    const ch = input.charCodeAt(i);
+    if (
+      !(ch >= 65 && ch <= 90)
+      && !(ch >= 97 && ch <= 122)
+      && !(ch >= 48 && ch <= 57)
+      && ch !== 45
+      && ch !== 95
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getRelativeTimeFormatter(locale: 'zh-CN' | 'en'): Intl.RelativeTimeFormat {
+  let formatter = RELATIVE_TIME_FORMATTERS[locale];
+  if (!formatter) {
+    formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+    RELATIVE_TIME_FORMATTERS[locale] = formatter;
+  }
+  return formatter;
+}
 const NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 const PERCENT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)%$/;
 const ANGLE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/i;
@@ -272,8 +358,17 @@ function buildSmartColor(r: number, g: number, b: number, alpha: number, cssColo
 }
 
 export function parseSmartColor(trimmed: string): SmartColor | null {
-  if (trimmed.length < 4 || trimmed.length > 96 || /[\r\n]/.test(trimmed)) return null;
-  const hexMatch = HEX_RE.exec(trimmed);
+  if (trimmed.length < 4 || trimmed.length > 96 || hasLineBreak(trimmed)) return null;
+  const c0 = trimmed.charCodeAt(0);
+  if (
+    c0 !== 35 // '#'
+    && c0 !== 114 && c0 !== 82 // 'r' / 'R'
+    && c0 !== 104 && c0 !== 72 // 'h' / 'H'
+    && c0 !== 111 && c0 !== 79 // 'o' / 'O'
+  ) {
+    return null;
+  }
+  const hexMatch = c0 === 35 ? HEX_RE.exec(trimmed) : null;
   if (hexMatch) {
     const raw = hexMatch[1];
     if (raw.length === 4 && /^[0-9]{4}$/.test(raw)) return null;
@@ -344,42 +439,10 @@ export function parseSmartColor(trimmed: string): SmartColor | null {
 }
 
 export function parseSmartJson(trimmed: string): SmartJson | null {
-  if (trimmed.length < 2 || trimmed.length > MAX_SMART_TEXT_CHARS) return null;
-  const first = trimmed[0];
-  const last = trimmed[trimmed.length - 1];
-  if (!((first === '{' && last === '}') || (first === '[' && last === ']'))) return null;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (typeof parsed !== 'object' || parsed === null) return null;
-    let prettyCache: string | null = null;
-    let minifiedCache: string | null = null;
-    const result = { kind: 'json' } as SmartJson;
-    Object.defineProperties(result, {
-      pretty: {
-        enumerable: true,
-        get() {
-          if (prettyCache === null) prettyCache = JSON.stringify(parsed, null, 2);
-          return prettyCache;
-        },
-      },
-      minified: {
-        enumerable: true,
-        get() {
-          if (minifiedCache === null) minifiedCache = JSON.stringify(parsed);
-          return minifiedCache;
-        },
-      },
-      alreadyPretty: {
-        enumerable: true,
-        get() {
-          return trimmed === result.pretty;
-        },
-      },
-    });
-    return result;
-  } catch {
-    return null;
-  }
+  const parsed = parseStructuredJson(trimmed, MAX_SMART_TEXT_CHARS);
+  if (parsed === undefined) return null;
+  const formatted = JSON.stringify(parsed, null, 2);
+  return { kind: 'json', pretty: formatted === trimmed ? trimmed : formatted };
 }
 
 export function formatLocalTimestamp(date: Date): string {
@@ -390,7 +453,7 @@ export function formatLocalTimestamp(date: Date): string {
 export function formatRelativeTime(epochMs: number, locale: 'zh-CN' | 'en', nowMs = Date.now()): string {
   const diffSec = Math.round((epochMs - nowMs) / 1000);
   if (Math.abs(diffSec) < 5) return locale === 'zh-CN' ? '刚刚' : 'just now';
-  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const rtf = getRelativeTimeFormatter(locale);
   const abs = Math.abs(diffSec);
   if (abs < 60) return rtf.format(diffSec, 'second');
   if (abs < 3600) return rtf.format(Math.round(diffSec / 60), 'minute');
@@ -401,8 +464,15 @@ export function formatRelativeTime(epochMs: number, locale: 'zh-CN' | 'en', nowM
 }
 
 export function parseSmartTimestamp(trimmed: string): SmartTimestamp | null {
-  if (!/^\d{10}(?:\d{3})?$/.test(trimmed)) return null;
-  const unit: 'seconds' | 'milliseconds' = trimmed.length === 10 ? 'seconds' : 'milliseconds';
+  const len = trimmed.length;
+  if (len !== 10 && len !== 13) return null;
+  const c0 = trimmed.charCodeAt(0);
+  if (c0 < 49 || c0 > 52) return null;
+  for (let i = 1; i < len; i += 1) {
+    const ch = trimmed.charCodeAt(i);
+    if (ch < 48 || ch > 57) return null;
+  }
+  const unit: 'seconds' | 'milliseconds' = len === 10 ? 'seconds' : 'milliseconds';
   const raw = Number(trimmed);
   if (!Number.isSafeInteger(raw)) return null;
   const seconds = unit === 'seconds' ? raw : raw / 1000;
@@ -455,40 +525,47 @@ function buildSmartDateTime(epochMs: number, trimmed: string): SmartDateTime | n
 }
 
 export function parseSmartDateTime(trimmed: string): SmartDateTime | null {
-  if (trimmed.length < 10 || trimmed.length > 64 || /[\r\n]/.test(trimmed)) return null;
+  if (trimmed.length < 10 || trimmed.length > 64 || hasLineBreak(trimmed)) return null;
+  const c0 = trimmed.charCodeAt(0);
+  const isDigit = c0 >= 48 && c0 <= 57;
+  const isAsciiLetter = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122);
+  if (!isDigit && !isAsciiLetter) return null;
 
-  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(trimmed);
-  if (isoMatch) {
-    const year = Number(isoMatch[1]);
-    const month = Number(isoMatch[2]);
-    const day = Number(isoMatch[3]);
-    if (!isValidCalendarDate(year, month, day)) return null;
-    const hasTime = isoMatch[4] !== undefined;
-    const hour = hasTime ? Number(isoMatch[4]) : 0;
-    const minute = hasTime ? Number(isoMatch[5]) : 0;
-    const second = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0;
-    const ms = isoMatch[7] !== undefined ? Number(isoMatch[7].slice(0, 3).padEnd(3, '0')) : 0;
-    if (!isValidTime(hour, minute, second)) return null;
-    if (isoMatch[8]) {
-      const offsetMs = parseTimezoneOffsetMs(isoMatch[8]);
-      if (offsetMs === null) return null;
-      return buildSmartDateTime(Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMs, trimmed);
+  if (isDigit && trimmed.charCodeAt(4) === 45) {
+    const isoMatch = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(trimmed);
+    if (isoMatch) {
+      const year = Number(isoMatch[1]);
+      const month = Number(isoMatch[2]);
+      const day = Number(isoMatch[3]);
+      if (!isValidCalendarDate(year, month, day)) return null;
+      const hasTime = isoMatch[4] !== undefined;
+      const hour = hasTime ? Number(isoMatch[4]) : 0;
+      const minute = hasTime ? Number(isoMatch[5]) : 0;
+      const second = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0;
+      const ms = isoMatch[7] !== undefined ? Number(isoMatch[7].slice(0, 3).padEnd(3, '0')) : 0;
+      if (!isValidTime(hour, minute, second)) return null;
+      if (isoMatch[8]) {
+        const offsetMs = parseTimezoneOffsetMs(isoMatch[8]);
+        if (offsetMs === null) return null;
+        return buildSmartDateTime(Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMs, trimmed);
+      }
+      return buildSmartDateTime(new Date(year, month - 1, day, hour, minute, second, ms).getTime(), trimmed);
     }
-    return buildSmartDateTime(new Date(year, month - 1, day, hour, minute, second, ms).getTime(), trimmed);
+  } else if (isDigit && trimmed.charCodeAt(4) === 47) {
+    const slashMatch = /^(\d{4})\/(\d{1,2})\/(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+    if (slashMatch) {
+      const year = Number(slashMatch[1]);
+      const month = Number(slashMatch[2]);
+      const day = Number(slashMatch[3]);
+      const hour = Number(slashMatch[4]);
+      const minute = Number(slashMatch[5]);
+      const second = slashMatch[6] !== undefined ? Number(slashMatch[6]) : 0;
+      if (!isValidCalendarDate(year, month, day) || !isValidTime(hour, minute, second)) return null;
+      return buildSmartDateTime(new Date(year, month - 1, day, hour, minute, second, 0).getTime(), trimmed);
+    }
   }
 
-  const slashMatch = /^(\d{4})\/(\d{1,2})\/(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
-  if (slashMatch) {
-    const year = Number(slashMatch[1]);
-    const month = Number(slashMatch[2]);
-    const day = Number(slashMatch[3]);
-    const hour = Number(slashMatch[4]);
-    const minute = Number(slashMatch[5]);
-    const second = slashMatch[6] !== undefined ? Number(slashMatch[6]) : 0;
-    if (!isValidCalendarDate(year, month, day) || !isValidTime(hour, minute, second)) return null;
-    return buildSmartDateTime(new Date(year, month - 1, day, hour, minute, second, 0).getTime(), trimmed);
-  }
-
+  if (trimmed.indexOf(':') === -1) return null;
   const rfcMatch = /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s*)?(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s+(GMT|UTC|[+-]\d{4})$/i.exec(trimmed);
   if (rfcMatch) {
     const day = Number(rfcMatch[1]);
@@ -510,15 +587,10 @@ function isTrackingParam(key: string): boolean {
   return lower.startsWith('utm_') || TRACKING_PARAMS.has(lower);
 }
 
-export function parseSmartUrl(trimmed: string): SmartUrl | null {
-  const parsed = parseClipboardLinkTrimmed(trimmed);
-  if (!parsed || !parsed.httpPreviewable) return null;
-  const { url } = parsed;
-
-  const allParams = Array.from(url.searchParams.entries());
+function parseSmartUrlFromUrl(trimmed: string, url: URL): SmartUrl | null {
   let removedTrackingCount = 0;
   const kept: Array<[string, string]> = [];
-  for (const [key, value] of allParams) {
+  for (const [key, value] of url.searchParams.entries()) {
     if (isTrackingParam(key)) removedTrackingCount += 1;
     else kept.push([key, value]);
   }
@@ -535,6 +607,13 @@ export function parseSmartUrl(trimmed: string): SmartUrl | null {
     cleanUrl: serialized,
     removedTrackingCount,
   };
+}
+
+export function parseSmartUrl(trimmed: string): SmartUrl | null {
+  if (!trimmed.includes('?')) return null;
+  const parsed = parseClipboardLinkTrimmed(trimmed);
+  if (!parsed || !parsed.httpPreviewable) return null;
+  return parseSmartUrlFromUrl(trimmed, parsed.url);
 }
 
 function decodeBase64Bytes(input: string, urlSafe: boolean): Uint8Array | null {
@@ -554,7 +633,7 @@ function decodeBase64Bytes(input: string, urlSafe: boolean): Uint8Array | null {
 
 function decodeUtf8Strict(bytes: Uint8Array): string | null {
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return UTF8_STRICT_DECODER.decode(bytes);
   } catch {
     return null;
   }
@@ -567,11 +646,23 @@ function parseJwtClaimEpochMs(value: unknown): number | null {
 }
 
 export function parseSmartJwt(trimmed: string): SmartJwt | null {
-  if (trimmed.length < 20 || trimmed.length > MAX_SMART_TEXT_CHARS || /[\s]/.test(trimmed)) return null;
-  const match = /^([A-Za-z0-9_-]{8,})\.([A-Za-z0-9_-]{8,})\.([A-Za-z0-9_-]*)$/.exec(trimmed);
-  if (!match) return null;
-  const headerBytes = decodeBase64Bytes(match[1], true);
-  const payloadBytes = decodeBase64Bytes(match[2], true);
+  const len = trimmed.length;
+  if (len < 20 || len > MAX_SMART_TEXT_CHARS) return null;
+  // First 8 chars must be valid Base64URL (rejects <svg, data:, prose, paths in O(1) before scanning for '.').
+  if (!isBase64UrlSlice(trimmed, 0, 8)) return null;
+  const dot1 = trimmed.indexOf('.', 8);
+  if (dot1 === -1) return null;
+  const dot2 = trimmed.indexOf('.', dot1 + 1);
+  if (dot2 - dot1 - 1 < 8 || trimmed.indexOf('.', dot2 + 1) !== -1) return null;
+  if (
+    !isBase64UrlSlice(trimmed, 8, dot1)
+    || !isBase64UrlSlice(trimmed, dot1 + 1, dot2)
+    || !isBase64UrlSlice(trimmed, dot2 + 1, len)
+  ) {
+    return null;
+  }
+  const headerBytes = decodeBase64Bytes(trimmed.slice(0, dot1), true);
+  const payloadBytes = decodeBase64Bytes(trimmed.slice(dot1 + 1, dot2), true);
   if (!headerBytes || !payloadBytes) return null;
   const headerText = decodeUtf8Strict(headerBytes);
   const payloadText = decodeUtf8Strict(payloadBytes);
@@ -745,7 +836,12 @@ export function parseSmartEscape(trimmed: string): SmartDecoded | null {
   if (trimmed.length < 4 || trimmed.length > MAX_SMART_TEXT_CHARS || !trimmed.includes('\\')) return null;
 
   // 1. Valid JSON-quoted string literal (e.g. "{\"ok\":true,\n\"n\":1}" or "C:\\Users\\Alice").
-  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 6 && /\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])/.test(trimmed)) {
+  if (
+    trimmed.charCodeAt(0) === 34
+    && trimmed.charCodeAt(trimmed.length - 1) === 34
+    && trimmed.length >= 6
+    && /\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])/.test(trimmed)
+  ) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (typeof parsed === 'string' && parsed !== trimmed.slice(1, -1) && isPrintableDecodedText(parsed)) {
@@ -756,18 +852,26 @@ export function parseSmartEscape(trimmed: string): SmartDecoded | null {
     }
   }
 
+  // Multi-line unquoted escapes are only valid for >= 2 Unicode escapes (\uXXXX) without shebang.
+  const hasRealNewline = hasLineBreak(trimmed);
+  if (hasRealNewline) {
+    if (trimmed.startsWith('#!')) return null;
+    const firstU = trimmed.indexOf('\\u');
+    if (firstU === -1 || trimmed.indexOf('\\u', firstU + 2) === -1) return null;
+  }
+
   // Reject Windows/UNC paths (leading or embedded), regex literals, and braced LaTeX commands.
   if (
     /(?:^|[\s"'(=])(?:[A-Za-z]:\\|\\\\[A-Za-z0-9._-]+\\)/.test(trimmed)
-    || /^\/.+\/[dgimsuvy]*$/.test(trimmed)
+    || (trimmed.charCodeAt(0) === 47 && /^\/.+\/[dgimsuvy]*$/.test(trimmed))
     || /\\(?:frac|text(?:bf|it|tt|rm)?|begin|end|sqrt|sum|int)\{/.test(trimmed)
   ) {
     return null;
   }
 
   const unescaped = unescapeTextSequences(trimmed);
-  const hasRealNewline = /[\r\n]/.test(trimmed);
-  const hasEmbeddedSingleQuoted = /(?:^|[\s(=:,])'[^'\r\n]*\\[uUnrtbf"'\\][^'\r\n]*'(?:$|[\s),;])/.test(trimmed);
+  const hasEmbeddedSingleQuoted = trimmed.includes("'")
+    && /(?:^|[\s(=:,])'[^'\r\n]*\\[uUnrtbf"'\\][^'\r\n]*'(?:$|[\s),;])/.test(trimmed);
 
   // 2. Unicode escape sequences (\uXXXX / \u{XXXXX}).
   if (unescaped.unicodeCount > 0) {
@@ -777,7 +881,6 @@ export function parseSmartEscape(trimmed: string): SmartDecoded | null {
         || unescaped.unknownCount > 0
         || unescaped.hasUnescapedDoubleQuote
         || hasEmbeddedSingleQuoted
-        || trimmed.startsWith('#!')
       ) {
         return null;
       }
@@ -806,12 +909,26 @@ export function parseSmartEscape(trimmed: string): SmartDecoded | null {
   return { kind: 'decoded', encoding: 'escape', text: unescaped.text, jsonPretty: tryPrettyJson(unescaped.text) };
 }
 
-export function parseSmartPercentEncoded(trimmed: string): SmartDecoded | null {
-  if (trimmed.length < 3 || trimmed.length > MAX_SMART_TEXT_CHARS || !trimmed.includes('%') || /[\r\n]/.test(trimmed)) return null;
-  if (parseClipboardLinkTrimmed(trimmed)) return null;
-  const matches = trimmed.match(/%[0-9A-Fa-f]{2}/g);
-  if (!matches) return null;
-  if (matches.length < 2 && !COMMON_URL_ENCODED_TOKENS.has(matches[0].toLowerCase())) return null;
+export function parseSmartPercentEncoded(trimmed: string, knownNotLink = false): SmartDecoded | null {
+  const len = trimmed.length;
+  if (len < 3 || len > MAX_SMART_TEXT_CHARS || !trimmed.includes('%') || hasLineBreak(trimmed)) return null;
+  if (!knownNotLink && parseClipboardLinkTrimmed(trimmed)) return null;
+
+  let count = 0;
+  let firstToken = '';
+  let idx = trimmed.indexOf('%');
+  while (idx !== -1 && idx + 2 < len) {
+    if (isHexCharCode(trimmed.charCodeAt(idx + 1)) && isHexCharCode(trimmed.charCodeAt(idx + 2))) {
+      count += 1;
+      if (count === 1) firstToken = trimmed.slice(idx, idx + 3);
+      else break;
+      idx = trimmed.indexOf('%', idx + 3);
+    } else {
+      idx = trimmed.indexOf('%', idx + 1);
+    }
+  }
+  if (count === 0) return null;
+  if (count === 1 && !COMMON_URL_ENCODED_TOKENS.has(firstToken.toLowerCase())) return null;
   try {
     const decoded = decodeURIComponent(trimmed);
     if (decoded === trimmed || !isPrintableDecodedText(decoded)) return null;
@@ -822,20 +939,60 @@ export function parseSmartPercentEncoded(trimmed: string): SmartDecoded | null {
 }
 
 export function parseSmartBase64(trimmed: string): SmartDecoded | null {
-  if (trimmed.length < 8 || trimmed.length > MAX_SMART_TEXT_CHARS || /[ \t]/.test(trimmed)) return null;
-  const compact = trimmed.replace(/[\r\n]+/g, '');
-  if (compact.length < 8 || compact.length % 4 === 1) return null;
+  if (
+    trimmed.length < 8
+    || trimmed.length > MAX_SMART_TEXT_CHARS
+    || trimmed.indexOf(' ') !== -1
+    || trimmed.indexOf('\t') !== -1
+  ) {
+    return null;
+  }
+  const compact = hasLineBreak(trimmed) ? trimmed.replace(/[\r\n]+/g, '') : trimmed;
+  const len = compact.length;
+  if (len < 8 || len % 4 === 1) return null;
 
-  const isStandard = /^[A-Za-z0-9+/]+={0,2}$/.test(compact);
-  const isUrlSafe = !isStandard && /^[A-Za-z0-9_-]+={0,2}$/.test(compact);
-  if (!isStandard && !isUrlSafe) return null;
+  let bodyEnd = len;
+  if (compact.charCodeAt(bodyEnd - 1) === 61) bodyEnd -= 1;
+  if (bodyEnd > 0 && compact.charCodeAt(bodyEnd - 1) === 61) bodyEnd -= 1;
+  if (bodyEnd === 0) return null;
 
-  const padded = compact.endsWith('=');
+  let hasStandardOnly = false;
+  let hasUrlSafeOnly = false;
+  let allHex = true;
+  let allLower = true;
+  let allUpper = true;
+  for (let i = 0; i < bodyEnd; i += 1) {
+    const c = compact.charCodeAt(i);
+    if (c >= 65 && c <= 90) {
+      allLower = false;
+      if (c > 70) allHex = false;
+    } else if (c >= 97 && c <= 122) {
+      allUpper = false;
+      if (c > 102) allHex = false;
+    } else if (c >= 48 && c <= 57) {
+      allLower = false;
+      allUpper = false;
+    } else if (c === 43 || c === 47) {
+      hasStandardOnly = true;
+      allHex = false;
+      allLower = false;
+      allUpper = false;
+    } else if (c === 45 || c === 95) {
+      hasUrlSafeOnly = true;
+      allHex = false;
+      allLower = false;
+      allUpper = false;
+    } else {
+      return null;
+    }
+  }
+  if (hasStandardOnly && hasUrlSafeOnly) return null;
+
+  const isUrlSafe = hasUrlSafeOnly;
+  const padded = bodyEnd < len;
   if (!padded) {
-    if (compact.length < 16) return null;
-    if (/^[0-9a-fA-F]+$/.test(compact)) return null;
-    if (/^[a-z]+$/.test(compact) || /^[A-Z]+$/.test(compact)) return null;
-    if (/^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(compact)) return null;
+    if (len < 16 || allHex || allLower || allUpper) return null;
+    if (hasUrlSafeOnly && /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(compact)) return null;
   }
 
   const bytes = decodeBase64Bytes(compact, isUrlSafe);
@@ -845,42 +1002,47 @@ export function parseSmartBase64(trimmed: string): SmartDecoded | null {
   return { kind: 'decoded', encoding: 'base64', text: decoded, jsonPretty: tryPrettyJson(decoded) };
 }
 
-const IMAGE_DATA_URI_RE = /^data:image\/(png|jpe?g|gif|webp|svg\+xml|avif|bmp|x-icon|vnd\.microsoft\.icon|ico)((?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*)(;base64)?,([\s\S]+)$/i;
+const IMAGE_DATA_URI_HEADER_RE = /^data:image\/(png|jpe?g|gif|webp|svg\+xml|avif|bmp|x-icon|vnd\.microsoft\.icon|ico)((?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*)(;base64)?$/i;
 
-const IMAGE_FORMAT_LABELS: Record<string, string> = {
-  png: 'PNG',
-  jpg: 'JPEG',
-  jpeg: 'JPEG',
-  gif: 'GIF',
-  webp: 'WebP',
-  'svg+xml': 'SVG',
-  avif: 'AVIF',
-  bmp: 'BMP',
-  'x-icon': 'ICO',
-  'vnd.microsoft.icon': 'ICO',
-  ico: 'ICO',
+const IMAGE_FORMATS: Record<string, { label: string; extension: SmartImageExtension }> = {
+  png: { label: 'PNG', extension: 'png' },
+  jpg: { label: 'JPEG', extension: 'jpg' },
+  jpeg: { label: 'JPEG', extension: 'jpg' },
+  gif: { label: 'GIF', extension: 'gif' },
+  webp: { label: 'WebP', extension: 'webp' },
+  'svg+xml': { label: 'SVG', extension: 'svg' },
+  avif: { label: 'AVIF', extension: 'avif' },
+  bmp: { label: 'BMP', extension: 'bmp' },
+  'x-icon': { label: 'ICO', extension: 'ico' },
+  'vnd.microsoft.icon': { label: 'ICO', extension: 'ico' },
+  ico: { label: 'ICO', extension: 'ico' },
 };
 
-const IMAGE_FORMAT_EXTENSIONS: Record<string, SmartImageExtension> = {
-  png: 'png',
-  jpg: 'jpg',
-  jpeg: 'jpg',
-  gif: 'gif',
-  webp: 'webp',
-  'svg+xml': 'svg',
-  avif: 'avif',
-  bmp: 'bmp',
-  'x-icon': 'ico',
-  'vnd.microsoft.icon': 'ico',
-  ico: 'ico',
-};
+function roundDimensions(dims: { width: number; height: number } | null): { width: number; height: number } | null {
+  return dims ? { width: Math.round(dims.width), height: Math.round(dims.height) } : null;
+}
 
-function ensureSvgXmlns(svg: string): string {
-  const openEnd = svg.indexOf('>');
-  if (openEnd === -1) return svg;
-  const openTag = svg.slice(0, openEnd + 1);
-  if (/\bxmlns\s*=/i.test(openTag)) return svg;
-  return `${svg.slice(0, 4)} xmlns="http://www.w3.org/2000/svg"${svg.slice(4)}`;
+function resolveBase64SvgDimensions(cleanBase64: string): { width: number; height: number } | null {
+  // Opening <svg ...> tag is almost always in the first 3 KiB; decode only a bounded multiple-of-4 prefix first.
+  const headLen = Math.min(cleanBase64.length, 4096) & ~3;
+  if (headLen >= 4) {
+    const headText = decodeUtf8Base64(cleanBase64.slice(0, headLen));
+    if (headText) {
+      const parsed = parseSvgIntrinsicDimensions(headText);
+      if (parsed || headText.includes('>') || headLen === cleanBase64.length) {
+        return roundDimensions(parsed);
+      }
+    }
+  }
+  const fullText = decodeUtf8Base64(cleanBase64);
+  return fullText ? roundDimensions(parseSvgIntrinsicDimensions(fullText)) : null;
+}
+
+function validateStandardBase64(input: string): { clean: string; hasWhitespace: boolean } | null {
+  const hasWhitespace = WHITESPACE_RE.test(input);
+  const clean = hasWhitespace ? input.replace(/\s+/g, '') : input;
+  if (clean.length < 8 || clean.length % 4 === 1 || !STANDARD_BASE64_RE.test(clean)) return null;
+  return { clean, hasWhitespace };
 }
 
 function stripSvgProlog(raw: string): string {
@@ -910,33 +1072,64 @@ function stripSvgProlog(raw: string): string {
   return rest;
 }
 
-export function parseSmartImageData(trimmed: string): SmartImageData | null {
-  if (trimmed.length < 15 || trimmed.length > MAX_SMART_TEXT_CHARS) return null;
+function parseInlineSvgEnvelope(raw: string): { svg: string; openEnd: number } | null {
+  const svg = stripSvgProlog(raw);
+  if (svg.length < 11 || !/^<svg(?=[\s>])/i.test(svg) || svg.slice(-6).toLowerCase() !== '</svg>') {
+    return null;
+  }
+  const openEnd = svg.indexOf('>');
+  return openEnd === -1 ? null : { svg, openEnd };
+}
 
-  if (/^data:image\//i.test(trimmed)) {
-    const match = IMAGE_DATA_URI_RE.exec(trimmed);
+function normalizeSvgMarkup(svg: string, openEnd: number): string {
+  const openTag = svg.slice(0, openEnd + 1);
+  return /\bxmlns\s*=/i.test(openTag)
+    ? svg
+    : `${svg.slice(0, 4)} xmlns="http://www.w3.org/2000/svg"${svg.slice(4)}`;
+}
+
+type ParsedImageData =
+  | {
+    kind: 'base64';
+    header: string;
+    subtype: string;
+    params: string;
+    format: string;
+    extension: SmartImageExtension;
+    clean: string;
+    hasWhitespace: boolean;
+  }
+  | { kind: 'data-svg'; decoded: string; svg: string; openEnd: number }
+  | { kind: 'inline-svg'; svg: string; openEnd: number };
+
+function parseImageDataDescriptor(trimmed: string): ParsedImageData | null {
+  if (trimmed.length < 15) return null;
+  const c0 = trimmed.charCodeAt(0);
+  if (c0 !== 60 && c0 !== 100 && c0 !== 68) return null; // '<', 'd', 'D'
+
+  if (c0 === 100 || c0 === 68) {
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx < 11 || commaIdx > 160 || commaIdx + 1 >= trimmed.length) return null;
+    const header = trimmed.slice(0, commaIdx);
+    const match = IMAGE_DATA_URI_HEADER_RE.exec(header);
     if (!match) return null;
     const subtype = match[1].toLowerCase();
-    const params = match[2] ?? '';
-    const isBase64 = Boolean(match[3]);
-    const payload = match[4];
-    const format = IMAGE_FORMAT_LABELS[subtype] ?? subtype.toUpperCase();
-    const extension = IMAGE_FORMAT_EXTENSIONS[subtype];
-    if (!extension) return null;
+    const spec = IMAGE_FORMATS[subtype];
+    if (!spec) return null;
+    const payload = trimmed.slice(commaIdx + 1);
 
-    if (isBase64) {
-      const clean = payload.replace(/\s+/g, '');
-      if (clean.length < 8 || clean.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(clean)) return null;
-      const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
-      const estimatedBytes = Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+    if (match[3]) {
+      const validated = validateStandardBase64(payload);
+      if (!validated) return null;
       return {
-        kind: 'imageData',
-        sourceKind: 'data-uri',
-        format,
-        extension,
-        src: `data:image/${subtype}${params};base64,${clean}`,
-        rawBase64: clean,
-        estimatedBytes,
+        kind: 'base64',
+        header,
+        subtype,
+        params: match[2] ?? '',
+        format: spec.label,
+        extension: spec.extension,
+        clean: validated.clean,
+        hasWhitespace: validated.hasWhitespace,
       };
     }
 
@@ -947,60 +1140,159 @@ export function parseSmartImageData(trimmed: string): SmartImageData | null {
     } catch {
       // Allow unencoded inline SVG inside data:image/svg+xml,...
     }
-    const svg = stripSvgProlog(decoded);
-    if (!/^<svg(?=[\s>])/i.test(svg) || !/<\/svg>$/i.test(svg)) return null;
-    const normalizedSvg = ensureSvgXmlns(svg);
+    const envelope = parseInlineSvgEnvelope(decoded);
+    return envelope ? { kind: 'data-svg', decoded, ...envelope } : null;
+  }
+
+  const envelope = parseInlineSvgEnvelope(trimmed);
+  return envelope ? { kind: 'inline-svg', ...envelope } : null;
+}
+
+export function parseSmartImageData(trimmed: string): SmartImageData | null {
+  if (trimmed.length > MAX_SMART_TEXT_CHARS) return null;
+  const parsed = parseImageDataDescriptor(trimmed);
+  if (!parsed) return null;
+
+  if (parsed.kind === 'base64') {
+    const padding = parsed.clean.endsWith('==') ? 2 : parsed.clean.endsWith('=') ? 1 : 0;
+    const estimatedBytes = Math.max(0, Math.floor((parsed.clean.length * 3) / 4) - padding);
+    const intrinsicDimensions = parsed.extension === 'svg' ? resolveBase64SvgDimensions(parsed.clean) : null;
     return {
       kind: 'imageData',
       sourceKind: 'data-uri',
-      format: 'SVG',
-      extension: 'svg',
-      src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalizedSvg)}`,
-      svgText: normalizedSvg,
-      estimatedBytes: new TextEncoder().encode(decoded).length,
+      format: parsed.format,
+      extension: parsed.extension,
+      intrinsicDimensions,
+      estimatedBytes,
     };
   }
 
-  if (trimmed[0] === '<') {
-    const svg = stripSvgProlog(trimmed);
-    if (svg.length < 11 || !/^<svg(?=[\s>])/i.test(svg) || !/<\/svg>$/i.test(svg)) return null;
-    const openEnd = svg.indexOf('>');
-    if (openEnd === -1) return null;
-    const normalizedSvg = ensureSvgXmlns(svg);
-    return {
-      kind: 'imageData',
-      sourceKind: 'svg',
-      format: 'SVG',
-      extension: 'svg',
-      src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalizedSvg)}`,
-      svgText: normalizedSvg,
-      estimatedBytes: new TextEncoder().encode(trimmed).length,
-    };
+  const openTag = parsed.svg.slice(0, parsed.openEnd + 1);
+  return {
+    kind: 'imageData',
+    sourceKind: parsed.kind === 'data-svg' ? 'data-uri' : 'svg',
+    format: 'SVG',
+    extension: 'svg',
+    intrinsicDimensions: roundDimensions(parseSvgIntrinsicDimensions(openTag)),
+    estimatedBytes: utf8ByteLength(parsed.kind === 'data-svg' ? parsed.decoded : trimmed),
+  };
+}
+
+/**
+ * Lazily builds the canonical `data:image/*` URI only when the user opens the
+ * on-demand preview, avoiding eager SVG `encodeURIComponent` and duplicate string
+ * retention during normal plain-text browsing.
+ */
+export function buildSmartImageDataSrc(raw: string): string | null {
+  if (!raw || raw.length > MAX_SMART_TEXT_CHARS) return null;
+  const { trimmed } = trimClassifyNoiseBounds(raw);
+  const parsed = parseImageDataDescriptor(trimmed);
+  if (!parsed) return null;
+
+  if (parsed.kind === 'base64') {
+    const canonicalHeader = `data:image/${parsed.subtype}${parsed.params};base64`;
+    return !parsed.hasWhitespace && parsed.header === canonicalHeader
+      ? trimmed
+      : `${canonicalHeader},${parsed.clean}`;
   }
 
-  return null;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalizeSvgMarkup(parsed.svg, parsed.openEnd))}`;
+}
+
+function analyzeNonStructuredSmartDetail(trimmed: string): SmartDetailMatch | null {
+  return parseSmartTimestamp(trimmed)
+    ?? parseSmartDateTime(trimmed)
+    ?? parseSmartJwt(trimmed)
+    ?? parseSmartImageData(trimmed)
+    ?? parseSmartNumber(trimmed)
+    ?? parseSmartMath(trimmed)
+    ?? parseSmartCron(trimmed)
+    ?? parseSmartEscape(trimmed)
+    ?? parseSmartPercentEncoded(trimmed, true)
+    ?? parseSmartBase64(trimmed);
+}
+
+function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): RecognizedText {
+  if (smart?.kind === 'timestamp' || smart?.kind === 'datetime' || smart?.kind === 'cron') {
+    return { kind: 'time' };
+  }
+  if (smart?.kind === 'jwt') {
+    return { kind: 'token' };
+  }
+  return { kind: classifyPlainTextKind(trimmed, false, { skipJson: true }) };
+}
+
+/**
+ * Unified single-pass detail analyzer combining L1 text recognition and L2 smart
+ * detail parsing. Guarantees exact 1:1 consistency between JSON recognition and
+ * auto-formatted JSON display while eliminating duplicate trims, URL parses, and
+ * JSON.parse passes.
+ */
+export function analyzeDetailText(raw: string): DetailTextAnalysis {
+  const { leading, trimmed, trailing } = trimClassifyNoiseBounds(raw);
+  const makeResult = (match: RecognizedText, smart: SmartDetailMatch | null = null): DetailTextAnalysis => ({
+    recognized: { leading, trimmed, trailing, match },
+    smart,
+  });
+  if (!trimmed) return makeResult({ kind: 'plain' });
+
+  if (trimmed.length <= 4096 && !hasAnyWhitespace(trimmed)) {
+    const link = parseClipboardLinkTrimmed(trimmed);
+    if (link) {
+      const smart = raw.length <= MAX_SMART_TEXT_CHARS && link.httpPreviewable && trimmed.includes('?')
+        ? parseSmartUrlFromUrl(trimmed, link.url)
+        : null;
+      return makeResult({
+        kind: 'link',
+        prefix: link.prefix,
+        host: link.host,
+        rest: link.rest,
+        canonicalHost: link.canonicalHost,
+        httpPreviewable: link.httpPreviewable,
+      }, smart);
+    }
+    const email = parseClipboardEmailTrimmed(trimmed);
+    if (email) {
+      return makeResult({
+        kind: 'email',
+        prefix: email.prefix,
+        local: email.local,
+        domain: email.domain,
+      });
+    }
+  }
+
+  const color = parseClipboardColorTrimmed(trimmed);
+  if (color) {
+    return makeResult(color, raw.length <= MAX_SMART_TEXT_CHARS ? parseSmartColor(trimmed) : null);
+  }
+
+  if (raw.length > MAX_SMART_TEXT_CHARS) {
+    return makeResult({ kind: classifyPlainTextKind(trimmed, false, { skipJson: true }) });
+  }
+
+  const json = parseSmartJson(trimmed);
+  if (json) return makeResult({ kind: 'json' }, json);
+
+  const smart = analyzeNonStructuredSmartDetail(trimmed);
+  return makeResult(resolveFallbackMatch(trimmed, smart), smart);
 }
 
 export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {
   if (!raw || raw.length > MAX_SMART_TEXT_CHARS) return null;
   const { trimmed } = trimClassifyNoiseBounds(raw);
   if (!trimmed) return null;
-  const early = parseSmartColor(trimmed)
-    ?? parseSmartTimestamp(trimmed)
-    ?? parseSmartDateTime(trimmed)
-    ?? parseSmartJwt(trimmed);
-  if (early) return early;
-  if (parseClipboardLinkTrimmed(trimmed)) {
-    return parseSmartUrl(trimmed);
+  const color = parseSmartColor(trimmed);
+  if (color) return color;
+  if (trimmed.length <= 4096 && !hasAnyWhitespace(trimmed)) {
+    const link = parseClipboardLinkTrimmed(trimmed);
+    if (link) {
+      return link.httpPreviewable && trimmed.includes('?')
+        ? parseSmartUrlFromUrl(trimmed, link.url)
+        : null;
+    }
   }
-  return parseSmartImageData(trimmed)
-    ?? parseSmartJson(trimmed)
-    ?? parseSmartNumber(trimmed)
-    ?? parseSmartMath(trimmed)
-    ?? parseSmartCron(trimmed)
-    ?? parseSmartEscape(trimmed)
-    ?? parseSmartPercentEncoded(trimmed)
-    ?? parseSmartBase64(trimmed);
+  return parseSmartJson(trimmed) ?? analyzeNonStructuredSmartDetail(trimmed);
 }
 
 export function isOpenableQrLink(raw: string): boolean {

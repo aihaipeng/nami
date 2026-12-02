@@ -2307,7 +2307,10 @@ pub async fn clipboard_record_detail(
                 speech_source
                     .filter(|text| {
                         !text.trim().is_empty()
-                            && text.encode_utf16().count() <= nami::speech::MAX_SPEECH_UTF16_LEN
+                            && (text.len() <= nami::speech::MAX_SPEECH_UTF16_LEN
+                                || (text.len() <= nami::speech::MAX_SPEECH_UTF16_LEN * 3
+                                    && text.encode_utf16().count()
+                                        <= nami::speech::MAX_SPEECH_UTF16_LEN))
                     })
                     .and_then(|text| platform::speech_resolve_language(text, false)),
             );

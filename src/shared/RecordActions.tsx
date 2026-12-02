@@ -1,7 +1,7 @@
 // Adapted from EcoPaste ClipboardQuickActions; modified for Nami. See licenses/EcoPaste.txt.
 import type { ViewProps } from '../App';
 import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
-import { CircleCheck, ClipboardPaste, ExternalLink, FolderOpen, Send, Square, Undo2, Volume2 } from 'lucide-react';
+import { CircleCheck, ClipboardPaste, ExternalLink, Eye, FolderOpen, Send, Square, Undo2, Volume2 } from 'lucide-react';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { useActionDone } from './useActionDone';
@@ -9,9 +9,10 @@ import { useActionDone } from './useActionDone';
 type ActionOutcome = boolean | void | Promise<boolean | void>;
 const DETAIL_ACTION_EASE = [0.22, 1, 0.36, 1] as const;
 
-export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onCopy, onPaste, onSpeak, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
+export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onPreview, onCopy, onPaste, onSpeak, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
   favorite: boolean; pinned: boolean; deleteLabel: string;
   onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; onClick: () => ActionOutcome };
+  onPreview?: { active: boolean; label: string; backLabel: string; onClick: () => void };
   onCopy?: () => ActionOutcome;
   onPaste?: () => ActionOutcome;
   onSpeak?: { speaking: boolean; label: string; disabled?: boolean; onClick: () => void };
@@ -49,6 +50,13 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
           ? <Send aria-hidden="true" />
           : <ExternalLink aria-hidden="true" />,
       onClick: () => { void run('openTarget', onOpenTarget.onClick); },
+    }] : []),
+    ...(onPreview ? [{
+      id: 'preview',
+      label: onPreview.active ? onPreview.backLabel : onPreview.label,
+      customIcon: onPreview.active ? <Undo2 aria-hidden="true" /> : <Eye aria-hidden="true" />,
+      pressed: onPreview.active,
+      onClick: onPreview.onClick,
     }] : []),
     ...(onCopy ? [{ id: 'copy', label: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true }); } }] : []),
     ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true }); } }] : []),

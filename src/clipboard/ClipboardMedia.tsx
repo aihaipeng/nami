@@ -541,7 +541,7 @@ export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons
   const single = resolvedTotal === 1 ? entries[0] : null;
   const hasMore = resolvedTotal > entries.length;
   return <span className="clipboard-files" data-file-kind={kind}>
-    <span className="clipboard-file" title={single?.path} data-missing={allMissing}>
+    <span className="clipboard-file" data-missing={allMissing}>
       <FilesIconStack kind={kind} icons={icons} />
       <span className="clipboard-file-name">
         {single
@@ -662,7 +662,7 @@ function SingleImageFileRow({
   onThumbError?: () => void;
 }) {
   return <span className="clipboard-files" data-file-kind="image-file">
-    <span className="clipboard-file" title={entry.path} data-missing={!entry.exists}>
+    <span className="clipboard-file" data-missing={!entry.exists}>
       <SingleImageFileThumb
         recordId={recordId}
         version={entry.mtimeMs}

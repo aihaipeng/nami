@@ -1,16 +1,39 @@
 import type { SmartImageData } from './smartDetail';
 
 const MAX_SVG_RASTER_PX = 2048;
+const BASE64_MARKER = ';base64,';
+const SVG_UTF8_PREFIX = 'data:image/svg+xml;charset=utf-8,';
+const UTF8_LENIENT_DECODER = new TextDecoder('utf-8', { fatal: false });
 
 export function decodeUtf8Base64(base64: string): string | null {
   try {
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return UTF8_LENIENT_DECODER.decode(bytes);
   } catch {
     return null;
   }
+}
+
+export function extractBase64FromDataUri(src: string): string | null {
+  const idx = src.indexOf(BASE64_MARKER);
+  if (idx === -1) return null;
+  const payload = src.slice(idx + BASE64_MARKER.length);
+  return payload.length > 0 ? payload : null;
+}
+
+export function extractSvgMarkupFromImageData(imageData: SmartImageData, src: string): string | null {
+  if (imageData.extension !== 'svg') return null;
+  if (src.startsWith(SVG_UTF8_PREFIX)) {
+    try {
+      return decodeURIComponent(src.slice(SVG_UTF8_PREFIX.length));
+    } catch {
+      return null;
+    }
+  }
+  const base64 = extractBase64FromDataUri(src);
+  return base64 ? decodeUtf8Base64(base64) : null;
 }
 
 export function computeVectorRasterSize(
@@ -111,6 +134,11 @@ export interface PreparedSmartImage {
   vector: boolean;
 }
 
+function resolveVectorRasterSize(naturalW: number, naturalH: number): { width: number; height: number } {
+  const dpr = Math.min(3, Math.max(2, window.devicePixelRatio || 2));
+  return computeVectorRasterSize(naturalW, naturalH, 360, dpr, MAX_SVG_RASTER_PX);
+}
+
 export function rasterizeVectorImageForEnlarge(
   sourceImg: HTMLImageElement,
   naturalWidth?: number | null,
@@ -122,8 +150,7 @@ export function rasterizeVectorImageForEnlarge(
   const nh = naturalHeight && naturalHeight > 0
     ? naturalHeight
     : (sourceImg.naturalHeight > 0 ? sourceImg.naturalHeight : 300);
-  const dpr = Math.min(3, Math.max(2, window.devicePixelRatio || 2));
-  const { width, height } = computeVectorRasterSize(nw, nh, 360, dpr, MAX_SVG_RASTER_PX);
+  const { width, height } = resolveVectorRasterSize(nw, nh);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -146,21 +173,22 @@ export function rasterizeVectorImageForEnlarge(
 
 export async function prepareSmartImageForEnlarge(
   imageData: SmartImageData,
+  src: string,
   renderedImg: HTMLImageElement | null,
 ): Promise<PreparedSmartImage> {
   if (imageData.extension !== 'svg') {
-    if (!imageData.rawBase64) throw new Error('image_payload_missing');
-    return { imageBase64: imageData.rawBase64, vector: false };
+    const rawBase64 = extractBase64FromDataUri(src);
+    if (!rawBase64) throw new Error('image_payload_missing');
+    return { imageBase64: rawBase64, vector: false };
   }
 
-  const rawSvg = imageData.svgText ?? (imageData.rawBase64 ? decodeUtf8Base64(imageData.rawBase64) : null);
-  const parsedDims = rawSvg ? parseSvgIntrinsicDimensions(rawSvg) : null;
+  const rawSvg = extractSvgMarkupFromImageData(imageData, src);
+  const parsedDims = imageData.intrinsicDimensions ?? (rawSvg ? parseSvgIntrinsicDimensions(rawSvg) : null);
   const nw = parsedDims?.width
     ?? (renderedImg && renderedImg.naturalWidth > 0 ? renderedImg.naturalWidth : 300);
   const nh = parsedDims?.height
     ?? (renderedImg && renderedImg.naturalHeight > 0 ? renderedImg.naturalHeight : 300);
-  const dpr = Math.min(3, Math.max(2, window.devicePixelRatio || 2));
-  const { width, height } = computeVectorRasterSize(nw, nh, 360, dpr, MAX_SVG_RASTER_PX);
+  const { width, height } = resolveVectorRasterSize(nw, nh);
 
   let sourceImg: HTMLImageElement | null = null;
   if (rawSvg) {

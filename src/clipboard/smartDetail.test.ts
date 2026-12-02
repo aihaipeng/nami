@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { recognizeClipboardText } from './contentRecognition';
 import {
+  analyzeDetailText,
   analyzeSmartDetail,
+  buildSmartImageDataSrc,
   computeNextCronRuns,
   describeCron,
   formatCronRunTime,
@@ -29,15 +32,16 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail('#2026')).toBeNull();
   });
 
-  it('parses valid JSON objects and arrays while skipping invalid or oversized input', () => {
+  it('parses valid JSON objects and arrays while skipping invalid, trivial, or oversized input', () => {
     const json = analyzeSmartDetail('{"b":2,"a":[1,true]}');
     expect(json).toEqual({
       kind: 'json',
       pretty: '{\n  "b": 2,\n  "a": [\n    1,\n    true\n  ]\n}',
-      minified: '{"b":2,"a":[1,true]}',
-      alreadyPretty: false,
     });
     expect(analyzeSmartDetail('{"broken":')).toBeNull();
+    expect(analyzeSmartDetail('{}')).toBeNull();
+    expect(analyzeSmartDetail('[]')).toBeNull();
+    expect(analyzeSmartDetail('[1]')).toBeNull();
     expect(analyzeSmartDetail('"just a string"')).toBeNull();
     expect(analyzeSmartDetail(`{"big":"${'a'.repeat(200_005)}"}`)).toBeNull();
   });
@@ -223,25 +227,26 @@ describe('smartDetail', () => {
     }
   });
 
-  it('recognizes inline SVG and data:image/* URIs safely while rejecting non-image data URIs', () => {
+  it('recognizes inline SVG and data:image/* URIs lazily while building canonical data URIs only on demand', () => {
     const rawSvg = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>';
     const svg = analyzeSmartDetail(rawSvg);
     expect(svg?.kind).toBe('imageData');
     if (svg?.kind === 'imageData') {
       expect(svg.sourceKind).toBe('svg');
       expect(svg.format).toBe('SVG');
-      expect(svg.src.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
-      expect(decodeURIComponent(svg.src)).toContain('xmlns="http://www.w3.org/2000/svg"');
+      expect(svg.intrinsicDimensions).toEqual({ width: 24, height: 24 });
+      expect('src' in svg).toBe(false);
       expect(svg.estimatedBytes).toBe(new TextEncoder().encode(rawSvg).length);
     }
+    const svgSrc = buildSmartImageDataSrc(rawSvg)!;
+    expect(svgSrc.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
+    expect(decodeURIComponent(svgSrc)).toContain('xmlns="http://www.w3.org/2000/svg"');
 
     const withProlog = '<?xml version="1.0"?><!-- icon --><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>';
     const svgWithXmlns = analyzeSmartDetail(withProlog);
     expect(svgWithXmlns?.kind).toBe('imageData');
-    if (svgWithXmlns?.kind === 'imageData') {
-      const decoded = decodeURIComponent(svgWithXmlns.src);
-      expect(decoded.match(/xmlns=/g)).toHaveLength(1);
-    }
+    const decodedWithXmlns = decodeURIComponent(buildSmartImageDataSrc(withProlog)!);
+    expect(decodedWithXmlns.match(/xmlns=/g)).toHaveLength(1);
 
     const pngUri = 'data:image/png;base64,iVBORw0KGgo=\n';
     const png = analyzeSmartDetail(pngUri);
@@ -250,10 +255,19 @@ describe('smartDetail', () => {
       sourceKind: 'data-uri',
       format: 'PNG',
       extension: 'png',
-      src: 'data:image/png;base64,iVBORw0KGgo=',
-      rawBase64: 'iVBORw0KGgo=',
+      intrinsicDimensions: null,
       estimatedBytes: 8,
     });
+    expect(buildSmartImageDataSrc(pngUri)).toBe('data:image/png;base64,iVBORw0KGgo=');
+
+    const cleanPngUri = 'data:image/png;base64,iVBORw0KGgo=';
+    const cleanPng = analyzeSmartDetail(cleanPngUri);
+    expect(cleanPng?.kind).toBe('imageData');
+    if (cleanPng?.kind === 'imageData') {
+      expect('src' in cleanPng).toBe(false);
+      expect('rawBase64' in cleanPng).toBe(false);
+    }
+    expect(buildSmartImageDataSrc(cleanPngUri)).toBe(cleanPngUri);
 
     const encodedSvgUri = 'data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2010%2010%22%3E%3Crect%20width%3D%2210%22%20height%3D%2210%22%2F%3E%3C%2Fsvg%3E';
     const svgUri = analyzeSmartDetail(encodedSvgUri);
@@ -261,8 +275,17 @@ describe('smartDetail', () => {
     if (svgUri?.kind === 'imageData') {
       expect(svgUri.format).toBe('SVG');
       expect(svgUri.extension).toBe('svg');
-      expect(svgUri.svgText).toContain('xmlns="http://www.w3.org/2000/svg"');
-      expect(decodeURIComponent(svgUri.src)).toContain('xmlns="http://www.w3.org/2000/svg"');
+      expect(svgUri.intrinsicDimensions).toEqual({ width: 10, height: 10 });
+      expect('svgText' in svgUri).toBe(false);
+      expect('src' in svgUri).toBe(false);
+    }
+    expect(decodeURIComponent(buildSmartImageDataSrc(encodedSvgUri)!)).toContain('xmlns="http://www.w3.org/2000/svg"');
+
+    const b64Svg = btoa('<svg width="48" height="32" viewBox="0 0 48 32"><rect width="48" height="32"/></svg>');
+    const b64SvgUri = analyzeSmartDetail(`data:image/svg+xml;base64,${b64Svg}`);
+    expect(b64SvgUri?.kind).toBe('imageData');
+    if (b64SvgUri?.kind === 'imageData') {
+      expect(b64SvgUri.intrinsicDimensions).toEqual({ width: 48, height: 32 });
     }
 
     for (const nonImage of [
@@ -272,6 +295,7 @@ describe('smartDetail', () => {
       '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/>',
     ]) {
       expect(analyzeSmartDetail(nonImage)).toBeNull();
+      expect(buildSmartImageDataSrc(nonImage)).toBeNull();
     }
   });
 
@@ -544,23 +568,64 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail('{"msg":"line1\\nline2"}')?.kind).toBe('json');
   });
 
-  it('computes SmartJson pretty and minified lazily on first property access', () => {
+  it('keeps JSON recognition and auto-formatting strictly unified in a single JSON.parse pass without AST retention', () => {
+    const parseSpy = vi.spyOn(JSON, 'parse');
     const stringifySpy = vi.spyOn(JSON, 'stringify');
     try {
-      const smart = analyzeSmartDetail('{"a":1,"b":[2,3]}');
-      expect(smart?.kind).toBe('json');
-      expect(stringifySpy).toHaveBeenCalledTimes(0);
-      if (smart?.kind === 'json') {
-        expect(smart.pretty).toBe('{\n  "a": 1,\n  "b": [\n    2,\n    3\n  ]\n}');
-        expect(stringifySpy).toHaveBeenCalledTimes(1);
-        // Memoized on subsequent reads.
-        expect(smart.pretty).toContain('"a": 1');
-        expect(stringifySpy).toHaveBeenCalledTimes(1);
-        expect(smart.minified).toBe('{"a":1,"b":[2,3]}');
-        expect(stringifySpy).toHaveBeenCalledTimes(2);
+      const compact = '{"a":1,"b":[2,3]}';
+      const { recognized, smart } = analyzeDetailText(compact);
+      expect(recognized.match.kind).toBe('json');
+      expect(smart).toEqual({ kind: 'json', pretty: '{\n  "a": 1,\n  "b": [\n    2,\n    3\n  ]\n}' });
+      expect(Object.getOwnPropertyDescriptor(smart!, 'pretty')?.get).toBeUndefined();
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(stringifySpy).toHaveBeenCalledTimes(1);
+
+      const alreadyPretty = '{\n  "a": 1\n}';
+      const prettyResult = analyzeDetailText(alreadyPretty);
+      expect(prettyResult.recognized.match.kind).toBe('json');
+      expect(prettyResult.smart?.kind).toBe('json');
+      if (prettyResult.smart?.kind === 'json') {
+        expect(prettyResult.smart.pretty).toBe(alreadyPretty);
       }
     } finally {
+      parseSpy.mockRestore();
       stringifySpy.mockRestore();
     }
+
+    // Strict equivalence between list recognition (untruncated) and detail auto-formatting.
+    const matrix = [
+      '{"name":"nami","version":2}',
+      '[1, 2, 3]',
+      '["alpha"]',
+      '[{"id": 1}]',
+      '{}',
+      '[]',
+      '[1]',
+      '{"broken":',
+      '{"a": 1, "b": undefined}',
+      'const obj = { a: 1 };',
+      '#610ad6',
+      'https://example.test/docs?id=1&utm_source=x',
+      'team@example.com',
+      '1700000000',
+      '*/15 9-18 * * 1-5',
+      '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>',
+    ];
+    for (const input of matrix) {
+      const listRec = recognizeClipboardText(input, false);
+      const detail = analyzeDetailText(input);
+      expect(detail.recognized.match.kind, input).toBe(listRec.match.kind);
+      expect(detail.smart?.kind === 'json', input).toBe(listRec.match.kind === 'json');
+      expect(detail.smart, input).toEqual(analyzeSmartDetail(input));
+    }
+
+    // Large multi-line source with backslashes must fast-reject without full-string unescape allocation.
+    const largeCode = Array.from({ length: 2400 }, (_, i) => `const p${i} = "a/b"; // \\n \\t`).join('\n');
+    const t0 = performance.now();
+    const largeResult = analyzeDetailText(largeCode);
+    const elapsedMs = performance.now() - t0;
+    expect(largeResult.smart).toBeNull();
+    expect(largeResult.recognized.match.kind).toBe('code');
+    expect(elapsedMs).toBeLessThan(50);
   });
 });

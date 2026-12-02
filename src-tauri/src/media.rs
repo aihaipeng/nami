@@ -510,11 +510,10 @@ async fn resolve_preview_source(
 ) -> Result<PreviewSource, String> {
     let (record, representation) = clipboard_runtime::database(app, move |database| {
         let record = database.clipboard_record(&record_id)?;
-        let representation = if record.kind != "text" {
-            database.clipboard_file_representation(&record_id)?
-        } else {
-            None
-        };
+        if record.kind != "image" && record.kind != "files" {
+            return Err("invalid_argument".into());
+        }
+        let representation = database.clipboard_file_representation(&record_id)?;
         Ok((record, representation))
     })
     .await?;
@@ -541,11 +540,6 @@ async fn resolve_preview_source(
             if !nami::clipboard::open_target::is_safe_local_file_path(&path) {
                 return Err("invalid_argument".into());
             }
-            Ok(PreviewSource::LocalFile { path })
-        }
-        "text" => {
-            let path = nami::clipboard::open_target::resolve_local_file_path(&record.text)
-                .ok_or("invalid_argument")?;
             Ok(PreviewSource::LocalFile { path })
         }
         _ => Err("invalid_argument".into()),
