@@ -122,7 +122,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [enlarging, setEnlarging] = useState(false);
-  const [textViewMode, setTextViewMode] = useState<'rich' | 'plain'>('rich');
   const [imageViewMode, setImageViewMode] = useState<'image' | 'text'>('image');
   const [jsonMode, setJsonMode] = useState<JsonViewMode>('pretty');
   const [imageDataMode, setImageDataMode] = useState<ImageDataViewMode>('preview');
@@ -242,7 +241,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
-    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setTextViewMode('rich'); setImageViewMode('image'); setJsonMode('pretty'); setImageDataMode('preview'); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null);
+    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setImageViewMode('image'); setJsonMode('pretty'); setImageDataMode('preview'); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
     const cachedPalette = paletteCacheRef.current.get(id);
@@ -309,9 +308,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const isLinkRecord = current?.kind === 'text' && effectiveTextSubtype === 'link';
   const isHttpLinkRecord = isLinkRecord
     && (recognizedText?.match.kind === 'link' ? recognizedText.match.httpPreviewable : true);
-  const hasRichPreview = Boolean(current?.kind === 'text' && current.richTextHtml && effectiveTextSubtype === null);
-  const showingRich = hasRichPreview && textViewMode === 'rich';
-  const displayedText = current?.kind === 'text' && !showingRich && smart?.kind === 'json'
+  const showingRich = Boolean(
+    current?.kind === 'text'
+      && current.richTextHtml
+      && effectiveTextSubtype === null
+      && smart === null,
+  );
+  const displayedText = current?.kind === 'text' && smart?.kind === 'json'
     ? (jsonMode === 'pretty' ? smart.pretty : jsonMode === 'minified' ? smart.minified : current.text)
     : current?.text ?? '';
   const imageDataSrc = smart?.kind === 'imageData' ? smart.src : null;
@@ -676,7 +679,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   }
   const showingJsonDerived = Boolean(
     current?.kind === 'text'
-    && !showingRich
     && smart?.kind === 'json'
     && (jsonMode === 'pretty' || jsonMode === 'minified'),
   );
@@ -818,14 +820,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     ? null
     : current?.width != null && current?.height != null
       ? { width: current.width, height: current.height }
-      : smart?.kind === 'imageData' && !showingRich
+      : smart?.kind === 'imageData'
         ? resolveImageDataDimensions(smart, imageDataDims)
         : null;
   const detailBytesLabel = showingImageText
     ? null
     : current?.size != null
       ? formatSize(current.size)
-      : smart?.kind === 'imageData' && !showingRich
+      : smart?.kind === 'imageData'
         ? formatSize(smart.estimatedBytes)
         : null;
   const detailSizeLabel = detailDimensions && detailBytesLabel
@@ -837,28 +839,21 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const toolbarModeKey = current?.id ?? '';
   const toolbarMode = smart?.kind === 'json'
     ? <div key={`${toolbarModeKey}:json`} className="clipboard-detail-mode" role="group" aria-label="JSON" data-tauri-drag-region="false">
-      {hasRichPreview && <button key="rich" type="button" aria-pressed={showingRich} onClick={() => setTextViewMode('rich')}>{t('clipboardRichView')}</button>}
-      <button key="pretty" type="button" aria-pressed={!showingRich && jsonMode === 'pretty'} onClick={() => { setTextViewMode('plain'); setJsonMode('pretty'); }}>{t('clipboardJsonFormat')}</button>
-      <button key="minified" type="button" aria-pressed={!showingRich && jsonMode === 'minified'} onClick={() => { setTextViewMode('plain'); setJsonMode('minified'); }}>{t('clipboardJsonMinify')}</button>
-      <button key="original" type="button" aria-pressed={!showingRich && jsonMode === 'original'} onClick={() => { setTextViewMode('plain'); setJsonMode('original'); }}>{t('clipboardJsonOriginal')}</button>
+      <button key="pretty" type="button" aria-pressed={jsonMode === 'pretty'} onClick={() => setJsonMode('pretty')}>{t('clipboardJsonFormat')}</button>
+      <button key="minified" type="button" aria-pressed={jsonMode === 'minified'} onClick={() => setJsonMode('minified')}>{t('clipboardJsonMinify')}</button>
+      <button key="original" type="button" aria-pressed={jsonMode === 'original'} onClick={() => setJsonMode('original')}>{t('clipboardJsonOriginal')}</button>
     </div>
     : smart?.kind === 'imageData'
       ? <div key={`${toolbarModeKey}:imageData`} className="clipboard-detail-mode" role="group" aria-label={smart.format} data-tauri-drag-region="false">
-        {hasRichPreview && <button key="rich" type="button" aria-pressed={showingRich} onClick={() => setTextViewMode('rich')}>{t('clipboardRichView')}</button>}
-        <button key="preview" type="button" aria-pressed={!showingRich && imageDataMode === 'preview'} onClick={() => { setTextViewMode('plain'); setImageDataMode('preview'); }}>{t('clipboardImagePreview')}</button>
-        <button key="source" type="button" aria-pressed={!showingRich && imageDataMode === 'source'} onClick={() => { setTextViewMode('plain'); setImageDataMode('source'); }}>{t('clipboardImageSource')}</button>
+        <button key="preview" type="button" aria-pressed={imageDataMode === 'preview'} onClick={() => setImageDataMode('preview')}>{t('clipboardImagePreview')}</button>
+        <button key="source" type="button" aria-pressed={imageDataMode === 'source'} onClick={() => setImageDataMode('source')}>{t('clipboardImageSource')}</button>
       </div>
-      : hasRichPreview
-        ? <div key={`${toolbarModeKey}:rich`} className="clipboard-detail-mode" role="group" aria-label={t('clipboardRichPreviewMode')} data-tauri-drag-region="false">
-          <button key="rich" type="button" aria-pressed={showingRich} onClick={() => setTextViewMode('rich')}>{t('clipboardRichView')}</button>
-          <button key="plain" type="button" aria-pressed={!showingRich} onClick={() => setTextViewMode('plain')}>{t('clipboardPlainView')}</button>
+      : current?.kind === 'image' && hasOcrText
+        ? <div key={`${toolbarModeKey}:image`} className="clipboard-detail-mode" role="group" aria-label={t('clipboardImageViewMode')} data-tauri-drag-region="false">
+          <button key="image" type="button" data-tab="image" aria-pressed={!showingImageText} onClick={() => setImageViewMode('image')}>{t('clipboardImage')}</button>
+          <button key="text" type="button" data-tab="text" aria-pressed={showingImageText} onClick={() => setImageViewMode('text')}>{t('text')}</button>
         </div>
-        : current?.kind === 'image' && hasOcrText
-          ? <div key={`${toolbarModeKey}:image`} className="clipboard-detail-mode" role="group" aria-label={t('clipboardImageViewMode')} data-tauri-drag-region="false">
-            <button key="image" type="button" data-tab="image" aria-pressed={!showingImageText} onClick={() => setImageViewMode('image')}>{t('clipboardImage')}</button>
-            <button key="text" type="button" data-tab="text" aria-pressed={showingImageText} onClick={() => setImageViewMode('text')}>{t('text')}</button>
-          </div>
-          : null;
+        : null;
   const renderImagePreviewContent = () => current ? <>
     <ImagePreview
       key={current.id}

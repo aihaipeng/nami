@@ -9,6 +9,8 @@ import {
   MAX_HOVER_PREVIEW_DELAY_MS,
   MAX_IMAGE_CAPTURE_MB,
   MAX_TEXT_CAPTURE_MB,
+  MIN_IMAGE_CAPTURE_MB,
+  MIN_TEXT_CAPTURE_MB,
 } from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SETTINGS_AUTO_SAVE_DELAY_MS, registerSettingsFlush } from './autoSave';
@@ -558,6 +560,7 @@ function CaptureSizeLimitRow({
   help,
   unit,
   saved,
+  min,
   max,
   available,
   ready,
@@ -571,6 +574,7 @@ function CaptureSizeLimitRow({
   help: string;
   unit: string;
   saved: number;
+  min: number;
   max: number;
   available: boolean;
   ready: boolean;
@@ -593,7 +597,7 @@ function CaptureSizeLimitRow({
 
   const trimmed = draft?.trim() ?? '';
   const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
-  const valid = Number.isInteger(parsed) && parsed >= 0 && parsed <= max;
+  const valid = Number.isInteger(parsed) && parsed >= min && parsed <= max;
   const invalid = draft !== null && !valid;
 
   function clearAutoSave() {
@@ -660,7 +664,7 @@ function CaptureSizeLimitRow({
     const nextTrimmed = raw.trim();
     if (!/^\d+$/.test(nextTrimmed)) return;
     const value = Number(nextTrimmed);
-    if (!Number.isInteger(value) || value < 0 || value > max) return;
+    if (!Number.isInteger(value) || value < min || value > max) return;
     if (value === savedRef.current) return;
     autoSaveTimer.current = window.setTimeout(() => {
       autoSaveTimer.current = null;
@@ -699,11 +703,16 @@ function CaptureSizeLimitRow({
             clearAutoSave();
             pending.current = parsed;
             void flush();
-          } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          } else if (
+            (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+            && !event.shiftKey
+            && !event.altKey
+            && !event.ctrlKey
+            && !event.metaKey
+          ) {
             event.preventDefault();
-            const step = event.shiftKey ? 10 : 1;
             const base = valid ? parsed : savedRef.current;
-            const next = Math.min(max, Math.max(0, base + (event.key === 'ArrowUp' ? step : -step)));
+            const next = Math.min(max, Math.max(min, base + (event.key === 'ArrowUp' ? 1 : -1)));
             edit(String(next));
           }
         }} />
@@ -742,6 +751,7 @@ export function ClipboardCaptureSizeLimits({ t, state, available, locale }: {
       help={t('clipboardMaxTextSizeHelp')}
       unit={t('storageUnitMb')}
       saved={maxTextSizeMb}
+      min={MIN_TEXT_CAPTURE_MB}
       max={MAX_TEXT_CAPTURE_MB}
       available={available}
       ready={Boolean(options)}
@@ -756,6 +766,7 @@ export function ClipboardCaptureSizeLimits({ t, state, available, locale }: {
       help={t('clipboardMaxImageSizeHelp')}
       unit={t('storageUnitMb')}
       saved={maxImageSizeMb}
+      min={MIN_IMAGE_CAPTURE_MB}
       max={MAX_IMAGE_CAPTURE_MB}
       available={available}
       ready={Boolean(options)}
@@ -975,13 +986,18 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
                   clearDelayAutoSave();
                   pendingDelay.current = parsedDelay;
                   void flushDelay();
-                } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                } else if (
+                  (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+                  && !event.shiftKey
+                  && !event.altKey
+                  && !event.ctrlKey
+                  && !event.metaKey
+                ) {
                   event.preventDefault();
-                  const step = event.shiftKey ? 10 : 1;
                   const base = delayValid ? parsedDelay : savedDelayRef.current;
                   const next = Math.min(
                     MAX_HOVER_PREVIEW_DELAY_MS,
-                    Math.max(0, base + (event.key === 'ArrowUp' ? step : -step)),
+                    Math.max(0, base + (event.key === 'ArrowUp' ? 1 : -1)),
                   );
                   editDelay(String(next));
                 }

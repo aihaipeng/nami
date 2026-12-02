@@ -168,13 +168,18 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
               clearAutoSave();
               pending.current = parsed;
               void flushHeight();
-            } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            } else if (
+              (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+              && !event.shiftKey
+              && !event.altKey
+              && !event.ctrlKey
+              && !event.metaKey
+            ) {
               event.preventDefault();
-              const step = event.shiftKey ? 10 : 1;
               const base = valid ? parsed : savedRef.current;
               const next = Math.min(
                 MAX_CLIPBOARD_IMAGE_HEIGHT,
-                Math.max(MIN_CLIPBOARD_IMAGE_HEIGHT, base + (event.key === 'ArrowUp' ? step : -step)),
+                Math.max(MIN_CLIPBOARD_IMAGE_HEIGHT, base + (event.key === 'ArrowUp' ? 1 : -1)),
               );
               editHeight(String(next));
             }

@@ -612,16 +612,9 @@ it('renders sanitized rich text, blocks script/external media/link navigation, a
   expect(links[1].getAttribute('href')).toBeNull();
   expect(fireEvent.click(links[0])).toBe(false);
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
-  expectNoCopyButtons();
-
-  const modeGroup = within(pane()).getByRole('group', { name: 'Preview Format' });
-  fireEvent.click(within(modeGroup).getByRole('button', { name: 'Plain' }));
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
-  expect(pane().querySelector('.clipboard-detail-rich')).toBeNull();
-  expectNoCopyButtons();
-
-  fireEvent.click(within(modeGroup).getByRole('button', { name: 'Rich' }));
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')).toBeTruthy());
+  expect(within(pane()).queryByRole('group', { name: 'Preview Format' })).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Plain' })).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Rich' })).toBeNull();
   expectNoCopyButtons();
   expect(calls('clipboard_record_use')).toHaveLength(0);
 });
@@ -1150,7 +1143,7 @@ it('renders inline SVG/data-URI preview toggle in the top-left toolbar with type
   expectNoCopyButtons();
 });
 
-it('merges Rich Text with JSON and inline SVG modes into a single top-left toolbar control', async () => {
+it('prioritizes smart structured views over rich HTML without rendering a Rich/Plain toggle', async () => {
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   let payload: { text: string; richTextFormat?: 'html'; richTextHtml?: string } = {
     text: '{"a":1}',
@@ -1178,25 +1171,15 @@ it('merges Rich Text with JSON and inline SVG modes into a single top-left toolb
   const jsonGroup = await within(pane()).findByRole('group', { name: 'JSON' });
   expect(jsonGroup.closest('.clipboard-detail-toolbar')).not.toBeNull();
   expect(pane().querySelectorAll('.clipboard-detail-mode')).toHaveLength(1);
-  expect(within(jsonGroup).getAllByRole('button').map((button) => button.textContent)).toEqual(['Rich', 'Format', 'Minify', 'Original']);
-  expect(within(jsonGroup).getByRole('button', { name: 'Rich' }).getAttribute('aria-pressed')).toBe('true');
-  expect(pane().querySelector('.clipboard-detail-rich')).not.toBeNull();
-  expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
-  expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
-
-  fireEvent.click(within(jsonGroup).getByRole('button', { name: 'Format' }));
+  expect(within(jsonGroup).getAllByRole('button').map((button) => button.textContent)).toEqual(['Format', 'Minify', 'Original']);
   expect(within(jsonGroup).getByRole('button', { name: 'Format' }).getAttribute('aria-pressed')).toBe('true');
+  expect(pane().querySelector('.clipboard-detail-rich')).toBeNull();
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "a": 1\n}');
   expect(within(pane()).getByRole('button', { name: 'Copy' })).toBeTruthy();
   expect(within(pane()).getByRole('button', { name: 'Paste' })).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
 
-  fireEvent.click(within(jsonGroup).getByRole('button', { name: 'Rich' }));
-  expect(pane().querySelector('.clipboard-detail-rich')).not.toBeNull();
-  expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
-  expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
-
-  // Rich Text + inline SVG merges into [Rich, Preview, Source] and updates the footer Size row.
+  // Rich Text + inline SVG prioritizes SVG Preview/Source without a Rich button and shows Size metadata immediately.
   payload = {
     text: '<svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg>',
     richTextFormat: 'html',
@@ -1206,26 +1189,29 @@ it('merges Rich Text with JSON and inline SVG modes into a single top-left toolb
   const svgGroup = await within(pane()).findByRole('group', { name: 'SVG' });
   expect(svgGroup.closest('.clipboard-detail-toolbar')).not.toBeNull();
   expect(pane().querySelectorAll('.clipboard-detail-mode')).toHaveLength(1);
-  expect(within(svgGroup).getAllByRole('button').map((button) => button.textContent)).toEqual(['Rich', 'Preview', 'Source']);
-  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
-  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
-
-  fireEvent.click(within(svgGroup).getByRole('button', { name: 'Preview' }));
+  expect(within(svgGroup).getAllByRole('button').map((button) => button.textContent)).toEqual(['Preview', 'Source']);
   expect(await within(pane()).findByRole('img', { name: 'SVG Preview' })).toBeTruthy();
+  expect(pane().querySelector('.clipboard-detail-rich')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('24 × 24 ·');
 
   fireEvent.click(within(svgGroup).getByRole('button', { name: 'Source' }));
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(payload.text);
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('24 × 24 ·');
 
-  // Switching from plain JSON (Format pressed at slot 1) to a Rich Text record (Plain unpressed at slot 1)
-  // mounts a fresh mode toggle instead of reusing the pressed Format button as Plain.
-  payload = { text: '{"plain":true}' };
+  // Rich Text + smart card (timestamp) prioritizes plain text + smart card instead of hiding the card under rich HTML.
+  payload = {
+    text: '1700000000',
+    richTextFormat: 'html',
+    richTextHtml: '<span style="color:#000;background-color:#fff">1700000000</span>',
+  };
   await emit('clipboard_changed', 3);
-  const plainJsonGroup = await within(pane()).findByRole('group', { name: 'JSON' });
-  const plainJsonFormatBtn = within(plainJsonGroup).getByRole('button', { name: 'Format' });
-  expect(plainJsonFormatBtn.getAttribute('aria-pressed')).toBe('true');
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('1700000000'));
+  expect(pane().querySelector('.clipboard-detail-rich')).toBeNull();
+  expect(pane().querySelector('.clipboard-smart-card')).not.toBeNull();
+  expect(pane().querySelector('.clipboard-detail-mode')).toBeNull();
 
+  // Ordinary Rich Text record renders rich HTML directly without any top-left mode toggle.
   rendered.rerender(
     <ClipboardDetail
       snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'second' } }}
@@ -1235,12 +1221,8 @@ it('merges Rich Text with JSON and inline SVG modes into a single top-left toolb
       activity={vi.fn()}
     />,
   );
-  const richGroup = await within(pane()).findByRole('group', { name: 'Preview Format' });
-  const plainViewBtn = within(richGroup).getByRole('button', { name: 'Plain' });
-  expect(plainViewBtn.getAttribute('aria-pressed')).toBe('false');
-  expect(richGroup).not.toBe(plainJsonGroup);
-  expect(plainViewBtn).not.toBe(plainJsonFormatBtn);
-  expect(plainJsonFormatBtn.isConnected).toBe(false);
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich strong')?.textContent).toBe('Rich paragraph'));
+  expect(pane().querySelector('.clipboard-detail-mode')).toBeNull();
 });
 
 it('aligns detail key-value rows on a shared grid with centered keys and left-aligned wrapping values for long labels and results', async () => {
@@ -1461,10 +1443,9 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
     expect(screen.queryByRole('tooltip')).toBeNull();
   }
 
-  const richButton = within(detail).getByRole('button', { name: 'Rich' });
+  expect(within(detail).queryByRole('button', { name: 'Rich' })).toBeNull();
   const formatButton = within(detail).getByRole('button', { name: 'Format' });
   const originalButton = within(detail).getByRole('button', { name: 'Original' });
-  expect(richButton.hasAttribute('data-tooltip')).toBe(false);
   expect(formatButton.hasAttribute('data-tooltip')).toBe(false);
   expect(originalButton.hasAttribute('data-tooltip')).toBe(false);
   fireEvent.mouseOver(originalButton);
@@ -1474,8 +1455,7 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   fireEvent.mouseOver(translateButton);
   expect(screen.queryByRole('tooltip')).toBeNull();
 
-  // Switching directly to Format in the merged top-left toolbar renders formatted JSON without hover tooltips.
-  fireEvent.click(formatButton);
+  // JSON smart view renders formatted JSON immediately without hover tooltips.
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "hello": "world"\n}');
   fireEvent.mouseOver(formatButton);
   expect(screen.queryByRole('tooltip')).toBeNull();
@@ -2220,14 +2200,18 @@ it('ignores the first trusted stationary mouseMove after window blur so dismissi
   }
 });
 
-it('reports SVG viewBox dimensions accurately, strips low-contrast rich text colors, refreshes silently on background updates, and scopes detail delete confirmation', async () => {
-  // 1) Rich text contrast sanitization strips dark foreground in dark mode without an opaque background, while keeping highlighted text.
-  const darkHtml = sanitizeRichHtmlFragment('<p style="color:#000">Dark on dark</p><span style="background-color:#fef08a;color:#000">Highlighted</span>', true);
-  expect(darkHtml).not.toContain('color:#000">Dark on dark');
-  expect(darkHtml).toContain('background-color:#fef08a;color:#000');
-  const lightHtml = sanitizeRichHtmlFragment('<p style="color:#ffffff">White on white</p><p style="color:#111111">Readable</p>', false);
-  expect(lightHtml).not.toContain('color:#ffffff');
-  expect(lightHtml).toContain('color:#111111');
+it('reports SVG viewBox dimensions accurately, strips inline rich text colors, refreshes silently on background updates, and scopes detail delete confirmation', async () => {
+  // 1) Rich text sanitization strips all inline color and background-color styles while preserving structural formatting.
+  const strippedHtml = sanitizeRichHtmlFragment(
+    '<p style="color:#000;background-color:#ffffff;font-weight:bold">Bold body</p>'
+    + '<span style="background-color:#fef08a;color:#000;font-style:italic">Highlighted</span>'
+    + '<p style="color:#ffffff;background-color:#1e1e1e;text-align:center">Centered</p>',
+  );
+  expect(strippedHtml).not.toContain('color:');
+  expect(strippedHtml).not.toContain('background-color');
+  expect(strippedHtml).toContain('font-weight:bold');
+  expect(strippedHtml).toContain('font-style:italic');
+  expect(strippedHtml).toContain('text-align:center');
 
   // 2) Inline SVG reports viewBox intrinsic 24 × 24 instead of WebKit fallback 150 × 150.
   records = [{ ...first(), kind: 'text', text: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>', isPinned: true }];
@@ -2270,32 +2254,20 @@ it('reports SVG viewBox dimensions accurately, strips low-contrast rich text col
   expect(calls('records_editor_set').at(-1)?.[1]).toEqual({ dirty: false, open: false });
 });
 
-it('injects contrasting ink for background-only rich text highlights, formats byte sizes cleanly, guards loading detail actions, and traps Tab in scoped delete confirm', async () => {
-  // 1) Dark-mode yellow highlight without explicit color gets contrasting dark ink, low-alpha color is stripped,
-  // nested background respects inherited foreground, and <mark> takes priority over dark ancestor background.
-  const highlightDark = sanitizeRichHtmlFragment(
+it('strips all inline foreground and background colors while keeping structural tags, formats byte sizes cleanly, guards loading detail actions, and traps Tab in scoped delete confirm', async () => {
+  // 1) Inline color and background-color styles (solid, alpha, named, editor canvas) are stripped across all elements.
+  const sanitized = sanitizeRichHtmlFragment(
     '<span style="background-color:#ffff00">Highlight</span>'
-    + '<span style="color:rgba(0,0,0,0.1)">Faint</span>'
+    + '<span style="color:rgba(0,0,0,0.1);text-decoration:underline">Faint</span>'
     + '<div style="background-color:#ffffff;color:#000000"><span style="background-color:#1e1e1e">Badge</span></div>'
-    + '<div style="background-color:#1e1e1e"><mark style="color:#ffffff">Marked</mark></div>',
-    true,
+    + '<div style="background-color:#1e1e1e"><mark style="color:#ffffff">Marked</mark></div>'
+    + '<span style="color:#2563eb">Link</span><span style="color:#dc2626">Danger</span>',
   );
-  expect(highlightDark).toContain('background-color:#ffff00;color:#111111');
-  expect(highlightDark).not.toContain('rgba(0,0,0,0.1)');
-  expect(highlightDark).toContain('background-color:#1e1e1e;color:#f5f5f5">Badge');
-  expect(highlightDark).toContain('<mark style="color:#111111">Marked</mark>');
-
-  // Light mode strips unreadable dark-app light gray foregrounds (< 2.8:1 on Paper-50) while keeping readable semantic colors.
-  const lightAppColors = sanitizeRichHtmlFragment(
-    '<span style="color:#d4d4d4">VSCode</span><span style="color:#c9d1d9">GitHub</span>'
-    + '<span style="color:#2563eb">Link</span><span style="color:#dc2626">Danger</span><span style="color:#16a34a">Success</span>',
-    false,
-  );
-  expect(lightAppColors).not.toContain('#d4d4d4');
-  expect(lightAppColors).not.toContain('#c9d1d9');
-  expect(lightAppColors).toContain('color:#2563eb');
-  expect(lightAppColors).toContain('color:#dc2626');
-  expect(lightAppColors).toContain('color:#16a34a');
+  expect(sanitized).not.toContain('color:');
+  expect(sanitized).not.toContain('background-color');
+  expect(sanitized).toContain('<span style="text-decoration:underline">Faint</span>');
+  expect(sanitized).toContain('<mark>Marked</mark>');
+  expect(sanitized).toContain('<span>Badge</span>');
 
   // 2) Sub-1KB file size renders in bytes (B) rather than 0.x KB.
   records = [{ ...first(), kind: 'files', text: JSON.stringify(['/tmp/tiny.txt']), size: 512, files: [{ path: '/tmp/tiny.txt', name: 'tiny.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }], isPinned: true }];
@@ -2384,7 +2356,7 @@ it('serves revisited detail records immediately from session LRU cache without b
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('First detail content');
 });
 
-it('re-sanitizes rich text contrast dynamically when explicit appearance changes', async () => {
+it('strips inline foreground and background colors consistently across dark and light appearances', async () => {
   bridge.snapshot.appearance = 'dark';
   records = [{ ...first(), kind: 'text', text: 'Dark check', isPinned: true }];
   const baseInvoke = bridge.invoke.getMockImplementation()!;
@@ -2398,7 +2370,7 @@ it('re-sanitizes rich text contrast dynamically when explicit appearance changes
         size: null,
         characterCount: record.text.length,
         richTextFormat: 'html',
-        richTextHtml: '<p style="color:#000000">Dark check</p><p style="color:#ffffff">Light check</p>',
+        richTextHtml: '<p style="color:#000000;background-color:#ffffff">Dark check</p><p style="color:#ffffff;background-color:#000000;font-weight:bold">Light check</p>',
         files: [],
       };
     }
@@ -2407,21 +2379,23 @@ it('re-sanitizes rich text contrast dynamically when explicit appearance changes
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).toContain('color:#ffffff'));
-  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('color:#000000');
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).toContain('font-weight:bold'));
+  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('color:');
+  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('background-color');
   await emit('appearance_changed', 'light');
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).toContain('color:#000000'));
-  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('color:#ffffff');
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).toContain('font-weight:bold'));
+  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('color:');
+  expect(pane().querySelector('.clipboard-detail-rich')?.innerHTML).not.toContain('background-color');
 });
 
 it('wraps orphan rich-text list items into ul without double-wrapping valid lists', async () => {
-  expect(sanitizeRichHtmlFragment('<li>Alpha</li>\n<li>Beta</li>', false))
+  expect(sanitizeRichHtmlFragment('<li>Alpha</li>\n<li>Beta</li>'))
     .toBe('<ul><li>Alpha</li>\n<li>Beta</li></ul>');
-  expect(sanitizeRichHtmlFragment('<section><li>Alpha</li></section><section><li>Beta</li></section><p>After</p><li>Gamma</li>', false))
+  expect(sanitizeRichHtmlFragment('<section><li>Alpha</li></section><section><li>Beta</li></section><p>After</p><li>Gamma</li>'))
     .toBe('<ul><li>Alpha</li><li>Beta</li></ul><p>After</p><ul><li>Gamma</li></ul>');
-  expect(sanitizeRichHtmlFragment('<div><li>Nested</li></div><blockquote><li>Quoted</li></blockquote>', false))
+  expect(sanitizeRichHtmlFragment('<div><li>Nested</li></div><blockquote><li>Quoted</li></blockquote>'))
     .toBe('<div><ul><li>Nested</li></ul></div><blockquote><ul><li>Quoted</li></ul></blockquote>');
-  expect(sanitizeRichHtmlFragment('<ul><li>Parent<ul><li>Child</li></ul></li></ul><ol><li>One</li><li>Two</li></ol><ul><div><li>Kept</li></div></ul>', false))
+  expect(sanitizeRichHtmlFragment('<ul><li>Parent<ul><li>Child</li></ul></li></ul><ol><li>One</li><li>Two</li></ol><ul><div><li>Kept</li></div></ul>'))
     .toBe('<ul><li>Parent<ul><li>Child</li></ul></li></ul><ol><li>One</li><li>Two</li></ol><ul><div><li>Kept</li></div></ul>');
 
   records = [{ ...first(), kind: 'text', text: 'Alpha\nBeta', isPinned: true }];
@@ -2579,15 +2553,10 @@ it('speaks natural text and rich-text detail records, stops on context changes, 
   await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Stop speaking' }).getAttribute('aria-pressed')).toBe('true'));
   expect(within(pane()).getByRole('button', { name: 'Stop speaking' }).classList.contains('speech-active')).toBe(true);
 
-  // Switching between Rich and Plain preview keeps speech playing uninterrupted.
-  const stopsBeforeViewSwitch = calls('speech_stop').length;
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Plain' }));
-  expect(calls('speech_stop')).toHaveLength(stopsBeforeViewSwitch);
-  expect(within(pane()).getByRole('button', { name: 'Stop speaking' }).getAttribute('aria-pressed')).toBe('true');
-
   // Switching to another record automatically stops speech and resolves the new record's language.
+  const stopsBeforeRecordSwitch = calls('speech_stop').length;
   fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
-  await waitFor(() => expect(calls('speech_stop').length).toBeGreaterThan(stopsBeforeViewSwitch));
+  await waitFor(() => expect(calls('speech_stop').length).toBeGreaterThan(stopsBeforeRecordSwitch));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('今天在 Rust 中使用语音朗读。'));
   const secondSpeakBtn = await within(pane()).findByRole('button', { name: 'Speak text' });
   fireEvent.click(secondSpeakBtn);
@@ -3362,3 +3331,4 @@ it('renders Stage 1 title and cross-domain Target URL immediately, ignores stale
   expect(img.getAttribute('src')).toBe(stage2ImageUrl);
   expect(calls('clipboard_link_preview_get')).toHaveLength(1);
 });
+

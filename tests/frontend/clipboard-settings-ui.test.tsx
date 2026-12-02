@@ -1661,62 +1661,77 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(textInput.value).toBe('4');
     expect(imageInput.value).toBe('32');
 
-    // Out-of-range values mark aria-invalid and revert on blur without saving.
+    // Out-of-range values (including 0) mark aria-invalid and revert on blur/Escape without saving.
+    fireEvent.change(textInput, { target: { value: '0' } });
+    expect(textInput.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.keyDown(textInput, { key: 'Enter' });
+    expect(calls('clipboard_capture_limits_set')).toHaveLength(0);
     fireEvent.change(textInput, { target: { value: '17' } });
     expect(textInput.getAttribute('aria-invalid')).toBe('true');
     fireEvent.blur(textInput);
     expect(textInput.value).toBe('4');
     expect(calls('clipboard_capture_limits_set')).toHaveLength(0);
 
+    fireEvent.change(imageInput, { target: { value: '0' } });
+    expect(imageInput.getAttribute('aria-invalid')).toBe('true');
     fireEvent.change(imageInput, { target: { value: '65' } });
     expect(imageInput.getAttribute('aria-invalid')).toBe('true');
     fireEvent.keyDown(imageInput, { key: 'Escape' });
     expect(imageInput.value).toBe('32');
     expect(imageInput.getAttribute('aria-invalid')).toBeNull();
 
-    // Enter saves valid text limit immediately, including 0 (unlimited).
-    fireEvent.change(textInput, { target: { value: '0' } });
+    // Enter saves valid text limit immediately, including lower bound 1 MB.
+    fireEvent.change(textInput, { target: { value: '1' } });
     fireEvent.keyDown(textInput, { key: 'Enter' });
-    await waitFor(() => expect(calls('clipboard_capture_limits_set').at(-1)?.[1]).toEqual({ maxTextSizeMb: 0 }));
-    expect(textInput.value).toBe('0');
+    await waitFor(() => expect(calls('clipboard_capture_limits_set').at(-1)?.[1]).toEqual({ maxTextSizeMb: 1 }));
+    expect(textInput.value).toBe('1');
 
-    // Arrow keys step by 1 and Shift + Arrow keys step by 10, clamped to [0, max], and auto-save after 2s.
+    // Arrow keys step by 1 clamped to [1, max], Shift + Arrow does not step by 10, and valid edits auto-save after 2s.
     vi.useFakeTimers();
     try {
+      fireEvent.keyDown(textInput, { key: 'ArrowDown' });
+      expect(textInput.value).toBe('1');
       fireEvent.keyDown(textInput, { key: 'ArrowUp', shiftKey: true });
-      expect(textInput.value).toBe('10');
-      fireEvent.keyDown(textInput, { key: 'ArrowUp', shiftKey: true });
+      expect(textInput.value).toBe('1');
+      fireEvent.keyDown(textInput, { key: 'ArrowUp' });
+      expect(textInput.value).toBe('2');
+      fireEvent.change(textInput, { target: { value: '16' } });
+      fireEvent.keyDown(textInput, { key: 'ArrowUp' });
       expect(textInput.value).toBe('16');
       fireEvent.keyDown(imageInput, { key: 'ArrowDown', shiftKey: true });
-      expect(imageInput.value).toBe('22');
+      expect(imageInput.value).toBe('32');
+      fireEvent.keyDown(imageInput, { key: 'ArrowDown' });
+      expect(imageInput.value).toBe('31');
       fireEvent.keyDown(imageInput, { key: 'ArrowUp' });
-      expect(imageInput.value).toBe('23');
+      expect(imageInput.value).toBe('32');
+      fireEvent.keyDown(imageInput, { key: 'ArrowDown' });
+      expect(imageInput.value).toBe('31');
       await act(async () => { vi.advanceTimersByTime(2000); });
     } finally {
       vi.useRealTimers();
     }
-    await waitFor(() => expect(savedLimits).toEqual({ maxTextSizeMb: 16, maxImageSizeMb: 23 }));
+    await waitFor(() => expect(savedLimits).toEqual({ maxTextSizeMb: 16, maxImageSizeMb: 31 }));
 
     // Switching pages flushes pending valid edits via registerSettingsFlush.
-    fireEvent.change(imageInput, { target: { value: '0' } });
+    fireEvent.change(imageInput, { target: { value: '1' } });
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    await waitFor(() => expect(savedLimits.maxImageSizeMb).toBe(0));
+    await waitFor(() => expect(savedLimits.maxImageSizeMb).toBe(1));
     expect(await screen.findByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
 
-    // Switching back to Clipboard shows the saved 0 MB value and surfaces save errors cleanly.
+    // Switching back to Clipboard shows the saved 1 MB value and surfaces save errors cleanly.
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     const reloadedImage = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' });
-    expect(reloadedImage.value).toBe('0');
+    expect(reloadedImage.value).toBe('1');
     failNextSave = true;
     fireEvent.change(reloadedImage, { target: { value: '12' } });
     fireEvent.blur(reloadedImage);
     expect((await screen.findByRole('alert')).textContent).toContain('Couldn’t save the change');
     expect(reloadedImage.value).toBe('12');
     fireEvent.keyDown(reloadedImage, { key: 'Escape' });
-    expect(reloadedImage.value).toBe('0');
+    expect(reloadedImage.value).toBe('1');
   });
 
-  it('localizes capture size labels in zh-CN and disables inputs when clipboard capture is unavailable', async () => {
+  it('localizes capture size labels and two-line help copy in zh-CN and disables inputs when clipboard capture is unavailable', async () => {
     bridge.snapshot.locale = 'zh-CN';
     bridge.snapshot.capabilities.clipboardWrite = false;
     await mount('settings');
@@ -1725,6 +1740,18 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.getByText('图片最大收录大小')).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: '文本最大收录大小' })).toBeNull();
     expect(screen.queryByRole('textbox', { name: '图片最大收录大小' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '文本最大收录大小 说明' }));
+    const textLines = Array.from(screen.getByRole('tooltip').querySelectorAll('.clipboard-tip-lines > div')).map((node) => node.textContent);
+    expect(textLines).toEqual([
+      '纯文本超限不进入历史，HTML 或 RTF 超限降级为纯文本。',
+      '约束范围 1–16 MB。',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: '图片最大收录大小 说明' }));
+    const imageLines = Array.from(screen.getByRole('tooltip').querySelectorAll('.clipboard-tip-lines > div')).map((node) => node.textContent);
+    expect(imageLines).toEqual([
+      '剪贴板图片超过此大小时不会进入历史，本地文件路径不受影响。',
+      '约束范围 1–64 MB。',
+    ]);
   });
 
   it('prevents stale records_storage_info from overwriting newer records_storage_changed updates (S2)', async () => {
@@ -1815,7 +1842,7 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
   });
 
-  it('trims retention drafts and supports Arrow/Shift+Arrow stepping on retention and preview delay inputs (S12)', async () => {
+  it('trims retention drafts and supports plain Arrow stepping (without Shift+Arrow step-10) on retention and preview delay inputs (S12)', async () => {
     await openStorageSettings();
     const age = screen.getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
     const limit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' });
@@ -1832,31 +1859,37 @@ describe('clipboard privacy, retention and behavior', () => {
     const dialog = await screen.findByRole('alertdialog', { name: 'Change history retention?' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
-    // ArrowUp / Shift+ArrowUp / ArrowDown step retention inputs within bounds.
+    // Plain ArrowUp / ArrowDown step by 1 within bounds; Shift+Arrow does not step by 10.
     fireEvent.keyDown(limit, { key: 'ArrowUp', shiftKey: true });
-    expect(limit.value).toBe('510');
+    expect(limit.value).toBe('500');
+    fireEvent.keyDown(limit, { key: 'ArrowUp' });
+    expect(limit.value).toBe('501');
     fireEvent.keyDown(limit, { key: 'ArrowDown' });
-    expect(limit.value).toBe('509');
+    expect(limit.value).toBe('500');
     fireEvent.keyDown(limit, { key: 'Escape' });
 
     fireEvent.keyDown(storageLimit, { key: 'ArrowUp', shiftKey: true });
-    expect(storageLimit.value).toBe('10');
+    expect(storageLimit.value).toBe('0');
+    fireEvent.keyDown(storageLimit, { key: 'ArrowUp' });
+    expect(storageLimit.value).toBe('1');
     fireEvent.keyDown(storageLimit, { key: 'Escape' });
 
     fireEvent.keyDown(interval, { key: 'ArrowUp' });
     expect(interval.value).toBe('2');
     fireEvent.keyDown(interval, { key: 'Escape' });
 
-    // Hover preview delay on Clipboard page also supports ArrowUp / Shift+ArrowDown stepping.
+    // Hover preview delay on Clipboard page also supports plain Arrow stepping without Shift+Arrow step-10.
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     const autoPreview = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' });
     if (!autoPreview.checked) fireEvent.click(autoPreview);
     const delay = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
     await waitFor(() => expect(delay.disabled).toBe(false));
     fireEvent.keyDown(delay, { key: 'ArrowUp', shiftKey: true });
-    expect(delay.value).toBe('1010');
+    expect(delay.value).toBe('1000');
+    fireEvent.keyDown(delay, { key: 'ArrowUp' });
+    expect(delay.value).toBe('1001');
     fireEvent.keyDown(delay, { key: 'ArrowDown' });
-    expect(delay.value).toBe('1009');
+    expect(delay.value).toBe('1000');
     fireEvent.keyDown(delay, { key: 'Escape' });
   });
 

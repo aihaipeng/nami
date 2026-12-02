@@ -9,18 +9,20 @@ use std::{collections::HashSet, fs::File, io::Write, path::Path};
 pub const MAX_FILE_COUNT: usize = 4096;
 pub const PREVIEW_FILE_LIMIT: usize = 24;
 const PREVIEW_CLASSIFY_STAT_LIMIT: usize = 256;
-pub const MAX_RICH_TEXT_BYTES: usize = 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_RICH_TEXT_BYTES: usize = MAX_TEXT_BYTES;
 pub const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 pub const BYTES_PER_MIB: usize = 1024 * 1024;
+pub const MIN_TEXT_CAPTURE_MB: u32 = 1;
 pub const DEFAULT_MAX_TEXT_CAPTURE_MB: u32 = 4;
 pub const MAX_TEXT_CAPTURE_MB: u32 = (MAX_TEXT_BYTES / BYTES_PER_MIB) as u32;
+pub const MIN_IMAGE_CAPTURE_MB: u32 = 1;
 pub const DEFAULT_MAX_IMAGE_CAPTURE_MB: u32 = 32;
 pub const MAX_IMAGE_CAPTURE_MB: u32 = (MAX_IMAGE_BYTES / BYTES_PER_MIB) as u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptureSizeLimits {
-    /// User-configured max size for plain text, HTML, and RTF (`None` = 0 / no custom limit).
+    /// User-configured max size for plain text (skips record) and HTML/RTF (falls back to plain text); `None` = 0 / no custom limit.
     pub max_text_bytes: Option<usize>,
     /// User-configured max size for raw clipboard images (`None` = 0 / no custom limit).
     pub max_image_bytes: Option<usize>,
