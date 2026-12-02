@@ -82,50 +82,29 @@ describe('smartDetail', () => {
     }
   });
 
-  it('parses URLs with query params, percent-encoding, and tracking parameters while skipping bare URLs', () => {
+  it('parses tracking-parameter URLs into cleanUrl while ignoring plain, percent-encoded, and bare URLs', () => {
     const tracked = analyzeSmartDetail('https://example.test/video?id=42&utm_source=share&fbclid=abc&si=xyz&tab=info');
     expect(tracked).toEqual({
       kind: 'url',
       cleanUrl: 'https://example.test/video?id=42&tab=info',
       removedTrackingCount: 3,
-      decodedUrl: null,
-      params: [
-        { key: 'id', value: '42' },
-        { key: 'utm_source', value: 'share' },
-        { key: 'fbclid', value: 'abc' },
-        { key: 'si', value: 'xyz' },
-        { key: 'tab', value: 'info' },
-      ],
     });
 
     const onlyTracking = analyzeSmartDetail('https://example.test/post?utm_campaign=launch&spm=1.2');
-    expect(onlyTracking).toMatchObject({
+    expect(onlyTracking).toEqual({
       kind: 'url',
       cleanUrl: 'https://example.test/post',
       removedTrackingCount: 2,
     });
 
-    const encoded = analyzeSmartDetail('https://example.test/wiki/%E4%B8%AD%E6%96%87?q=%E6%B5%8B%E8%AF%95');
-    expect(encoded).toMatchObject({
-      kind: 'url',
-      cleanUrl: null,
-      decodedUrl: 'https://example.test/wiki/中文?q=测试',
-      params: [{ key: 'q', value: '测试' }],
-    });
-
-    const manyParams = Array.from({ length: 30 }, (_, i) => `k${i}=v${i}`).join('&');
-    const expanded = analyzeSmartDetail(`https://example.test/api?${manyParams}`);
-    expect(expanded?.kind).toBe('url');
-    if (expanded?.kind === 'url') {
-      expect(expanded.params).toHaveLength(30);
-      expect(expanded.params[0]).toEqual({ key: 'k0', value: 'v0' });
-      expect(expanded.params[29]).toEqual({ key: 'k29', value: 'v29' });
-    }
-
+    // Percent-encoded and plain-query URLs without tracking params stay null and never fall through to URL-decoded card.
+    expect(analyzeSmartDetail('https://example.test/wiki/%E4%B8%AD%E6%96%87?q=%E6%B5%8B%E8%AF%95')).toBeNull();
+    expect(analyzeSmartDetail('https://example.test/api?k0=v0&k1=v1')).toBeNull();
     expect(analyzeSmartDetail('https://example.test/docs')).toBeNull();
     expect(analyzeSmartDetail('https://user:pass@example.test/?q=1')).toBeNull();
-    expect(analyzeSmartDetail('ftp://ftp.example.com/pub?x=1')).toBeNull();
-    expect(analyzeSmartDetail('\u200Bgithub.com/aihaipeng/nami?utm_source=x&tab=code\n')).toMatchObject({
+    expect(analyzeSmartDetail('ftp://ftp.example.com/pub?x=1&utm_source=a')).toBeNull();
+    expect(analyzeSmartDetail('ftp://ftp.example.com/%E4%B8%AD%E6%96%87')).toBeNull();
+    expect(analyzeSmartDetail('\u200Bgithub.com/aihaipeng/nami?utm_source=x&tab=code\n')).toEqual({
       kind: 'url',
       cleanUrl: 'https://github.com/aihaipeng/nami?tab=code',
       removedTrackingCount: 1,

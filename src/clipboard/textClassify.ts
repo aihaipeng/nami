@@ -46,9 +46,30 @@ const ASCII_ALPHA_RE = /^[A-Za-z]+$/;
 const ASCII_DIGITS_RE = /^[0-9]+$/;
 const ASCII_HEX_RE = /^[0-9A-Fa-f]+$/;
 
-const EDGE_NOISE_RE = /[\s\uFEFF\u200B\u200C\u200D\u2060]/;
 const FORBIDDEN_LINK_FIRST_CHARS = new Set(['(', '[', '{', "'", '"', '‘', '“', '《', '【']);
 const FORBIDDEN_LINK_LAST_CHARS = new Set([',', ';', "'", '"', '。', '、', '，', '；', '：', '”', '’', '》', '】', '？', '！']);
+
+function isEdgeNoiseCode(code: number): boolean {
+  if (code === 32 || (code >= 9 && code <= 13)) return true;
+  if (code < 0x00a0) return false;
+  return code === 0x00a0
+    || code === 0x1680
+    || (code >= 0x2000 && code <= 0x200d)
+    || code === 0x2028
+    || code === 0x2029
+    || code === 0x202f
+    || code === 0x205f
+    || code === 0x2060
+    || code === 0x3000
+    || code === 0xfeff;
+}
+
+function isAsciiString(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) >= 0x80) return false;
+  }
+  return true;
+}
 
 /**
  * Curated conflict-free public web TLDs allowed for scheme-less bare domains.
@@ -66,8 +87,11 @@ export const BARE_DOMAIN_TLDS = new Set<string>([
 export function trimClassifyNoiseBounds(raw: string): { leading: string; trimmed: string; trailing: string } {
   let start = 0;
   let end = raw.length;
-  while (start < end && EDGE_NOISE_RE.test(raw[start])) start += 1;
-  while (end > start && EDGE_NOISE_RE.test(raw[end - 1])) end -= 1;
+  while (start < end && isEdgeNoiseCode(raw.charCodeAt(start))) start += 1;
+  while (end > start && isEdgeNoiseCode(raw.charCodeAt(end - 1))) end -= 1;
+  if (start === 0 && end === raw.length) {
+    return { leading: '', trimmed: raw, trailing: '' };
+  }
   return {
     leading: raw.slice(0, start),
     trimmed: raw.slice(start, end),
@@ -215,23 +239,27 @@ function splitAuthorityHostPort(authority: string): { host: string; port: number
 }
 
 function explicitLinkScheme(value: string): { scheme: 'http' | 'https' | 'ftp' | 'ftps'; end: number } | null {
-  const lower = value.toLowerCase();
-  if (lower.startsWith('https://')) return { scheme: 'https', end: 8 };
-  if (lower.startsWith('http://')) return { scheme: 'http', end: 7 };
-  if (lower.startsWith('ftps://')) return { scheme: 'ftps', end: 7 };
-  if (lower.startsWith('ftp://')) return { scheme: 'ftp', end: 6 };
+  if (value.length < 7) return null;
+  const c0 = value.charCodeAt(0) | 32;
+  if (c0 !== 104 && c0 !== 102) return null; // 'h' or 'f'
+  const head = value.slice(0, 8).toLowerCase();
+  if (head.startsWith('https://')) return { scheme: 'https', end: 8 };
+  if (head.startsWith('http://')) return { scheme: 'http', end: 7 };
+  if (head.startsWith('ftps://')) return { scheme: 'ftps', end: 7 };
+  if (head.startsWith('ftp://')) return { scheme: 'ftp', end: 6 };
   return null;
 }
 
 function findAuthorityEnd(afterScheme: string): number {
   for (let i = 0; i < afterScheme.length; i += 1) {
-    const ch = afterScheme[i];
-    if (ch === '/' || ch === '?' || ch === '#') return i;
+    const ch = afterScheme.charCodeAt(i);
+    if (ch === 47 || ch === 63 || ch === 35) return i; // '/', '?', '#'
   }
   return afterScheme.length;
 }
 
 export function parseClipboardLinkTrimmed(value: string): ParsedClipboardLink | null {
+  if (value.indexOf('.') === -1 && value.indexOf(':') === -1) return null;
   if (!validSingleTokenBounds(value) || !hasValidLinkSyntax(value)) return null;
 
   const explicit = explicitLinkScheme(value);
@@ -290,8 +318,18 @@ export function parseClipboardLinkTrimmed(value: string): ParsedClipboardLink | 
     return null;
   }
 
-  const isWww = rawHost.toLowerCase().startsWith('www.');
+  const isWww = rawHost.length > 4 && rawHost.slice(0, 4).toLowerCase() === 'www.';
   if (isWww && !rawHost.slice(4).includes('.')) return null;
+
+  // Fast-reject non-matching ASCII bare hosts (e.g. JWTs, README.md, v1.2.3) before constructing URL.
+  if (rawHost.length > 253) return null;
+  if (isAsciiString(rawHost)) {
+    if (!isValidAsciiDomain(rawHost)) return null;
+    if (!isWww) {
+      const rawTld = rawHost.slice(rawHost.lastIndexOf('.') + 1);
+      if (!isBareDomainTld(rawTld)) return null;
+    }
+  }
 
   const parsed = parseUncredentialedUrl(`https://${value}`);
   if (!parsed) return null;
@@ -371,10 +409,11 @@ export function extractTruncatedLinkDisplay(raw: string): TruncatedLinkDisplay |
 }
 
 export function parseClipboardEmailTrimmed(value: string): ParsedClipboardEmail | null {
+  if (value.length < 5 || value.indexOf('@') <= 0) return null;
   if (!validSingleTokenBounds(value)) return null;
   let prefix = '';
   let address = value;
-  if (value.toLowerCase().startsWith('mailto:')) {
+  if (value.length > 7 && (value.charCodeAt(0) | 32) === 109 && value.slice(0, 7).toLowerCase() === 'mailto:') {
     const rest = value.slice(7);
     if (!rest || rest.startsWith('/')) return null;
     prefix = value.slice(0, 7);
@@ -441,7 +480,10 @@ function splitColorArgs(inner: string): { channels: string[]; alpha: string | nu
 }
 
 export function parseClipboardColorTrimmed(value: string): ParsedClipboardColor | null {
-  if (value.length < 4 || value.length > 96 || /[\r\n]/.test(value)) return null;
+  if (value.length < 4 || value.length > 96) return null;
+  const c0 = value.charCodeAt(0);
+  if (c0 !== 35 && (c0 | 32) !== 114 && (c0 | 32) !== 104 && (c0 | 32) !== 111) return null; // #, r, h, o
+  if (value.indexOf('\n') !== -1 || value.indexOf('\r') !== -1) return null;
   const hexMatch = HEX_RE.exec(value);
   if (hexMatch) {
     const hex = hexMatch[1];
