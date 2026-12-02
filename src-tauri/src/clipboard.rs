@@ -1,6 +1,5 @@
 pub mod classify;
 pub mod open_target;
-pub mod rich_text;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -438,10 +437,6 @@ pub struct ClipboardDetail {
     pub height: Option<u32>,
     pub size: Option<u64>,
     pub character_count: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rich_text_format: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rich_text_html: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_index_status: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1036,6 +1031,214 @@ pub fn remove_image(root: &Path, relative: &str) -> Result<(), String> {
     }
 }
 
+fn sniff_html_charset(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    let head_len = bytes.len().min(1024);
+    let head = String::from_utf8_lossy(&bytes[..head_len]);
+    let lower = head.to_ascii_lowercase();
+    let bytes_lower = lower.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find("charset") {
+        let mut cursor = pos + rel + 7;
+        while cursor < bytes_lower.len() && bytes_lower[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor < bytes_lower.len() && bytes_lower[cursor] == b'=' {
+            cursor += 1;
+            while cursor < bytes_lower.len()
+                && (bytes_lower[cursor].is_ascii_whitespace()
+                    || matches!(bytes_lower[cursor], b'"' | b'\''))
+            {
+                cursor += 1;
+            }
+            let start = cursor;
+            while cursor < bytes_lower.len()
+                && !bytes_lower[cursor].is_ascii_whitespace()
+                && !matches!(bytes_lower[cursor], b'"' | b'\'' | b';' | b'>' | b'/')
+            {
+                cursor += 1;
+            }
+            if let Some(enc) = encoding_rs::Encoding::for_label(&bytes_lower[start..cursor]) {
+                return Some(
+                    if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE {
+                        encoding_rs::UTF_8
+                    } else {
+                        enc
+                    },
+                );
+            }
+        }
+        pos = cursor.max(pos + rel + 7);
+    }
+    None
+}
+
+fn decode_html_entity(entity: &str) -> Option<char> {
+    if let Some(hex) = entity
+        .strip_prefix("#x")
+        .or_else(|| entity.strip_prefix("#X"))
+    {
+        return u32::from_str_radix(hex, 16)
+            .ok()
+            .and_then(char::from_u32)
+            .filter(|&ch| ch != '\0');
+    }
+    if let Some(dec) = entity.strip_prefix('#') {
+        return dec
+            .parse::<u32>()
+            .ok()
+            .and_then(char::from_u32)
+            .filter(|&ch| ch != '\0');
+    }
+    match entity {
+        "nbsp" => Some(' '),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => None,
+    }
+}
+
+/// Offline plain-text fallback for `public.html` when `public.utf8-plain-text` is absent.
+/// Never invokes WebKit or loads external resources.
+pub fn extract_plain_text_from_html(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let decoded: std::borrow::Cow<'_, str> =
+        if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
+            enc.decode_without_bom_handling(&bytes[bom_len..]).0
+        } else {
+            let enc = sniff_html_charset(bytes).unwrap_or(encoding_rs::UTF_8);
+            if enc == encoding_rs::UTF_8 {
+                match std::str::from_utf8(bytes) {
+                    Ok(s) => std::borrow::Cow::Borrowed(s),
+                    Err(_) => enc.decode_without_bom_handling(bytes).0,
+                }
+            } else {
+                enc.decode_without_bom_handling(bytes).0
+            }
+        };
+
+    let s = decoded.as_ref();
+    let raw = s.as_bytes();
+    let mut out = String::with_capacity(s.len().min(64 * 1024));
+    let mut skip_tag: Option<&'static str> = None;
+    let mut i = 0;
+
+    while i < raw.len() {
+        if raw[i] == b'<' {
+            if raw[i..].starts_with(b"<!--") {
+                if let Some(end) = s[i + 4..].find("-->") {
+                    i = i + 4 + end + 3;
+                } else {
+                    break;
+                }
+                continue;
+            }
+            let Some(rel_end) = s[i + 1..].find('>') else {
+                break;
+            };
+            let inner = s[i + 1..i + 1 + rel_end].trim();
+            i = i + 1 + rel_end + 1;
+            if inner.is_empty() || inner.starts_with('!') || inner.starts_with('?') {
+                continue;
+            }
+            let (closing, rest) = match inner.strip_prefix('/') {
+                Some(r) => (true, r.trim_start()),
+                None => (false, inner),
+            };
+            let name_end = rest
+                .find(|c: char| c.is_ascii_whitespace() || c == '/')
+                .unwrap_or(rest.len());
+            let mut tag_buf = [0u8; 16];
+            let name_bytes = &rest.as_bytes()[..name_end.min(tag_buf.len())];
+            for (dst, &src) in tag_buf.iter_mut().zip(name_bytes) {
+                *dst = src.to_ascii_lowercase();
+            }
+            let tag = std::str::from_utf8(&tag_buf[..name_bytes.len()]).unwrap_or("");
+            if let Some(active_skip) = skip_tag {
+                if closing && tag == active_skip {
+                    skip_tag = None;
+                }
+                continue;
+            }
+            if !closing {
+                match tag {
+                    "script" => skip_tag = Some("script"),
+                    "style" => skip_tag = Some("style"),
+                    "head" => skip_tag = Some("head"),
+                    "noscript" => skip_tag = Some("noscript"),
+                    "title" => skip_tag = Some("title"),
+                    "br" | "hr" => {
+                        if out.ends_with('\t') {
+                            out.pop();
+                        }
+                        out.push('\n');
+                    }
+                    _ => {}
+                }
+            } else {
+                match tag {
+                    "td" | "th" => {
+                        if !out.is_empty() && !out.ends_with('\n') && !out.ends_with('\t') {
+                            out.push('\t');
+                        }
+                    }
+                    "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                    | "blockquote" | "pre" => {
+                        while out.ends_with('\t') {
+                            out.pop();
+                        }
+                        if !out.is_empty() && !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+
+        if skip_tag.is_some() {
+            let next_lt = s[i..].find('<').map_or(raw.len(), |rel| i + rel);
+            i = next_lt;
+            continue;
+        }
+
+        if raw[i] == b'&' {
+            if let Some(rel_semi) = s[i + 1..raw.len().min(i + 16)].find(';') {
+                let entity = &s[i + 1..i + 1 + rel_semi];
+                if let Some(ch) = decode_html_entity(entity) {
+                    out.push(ch);
+                    i = i + 1 + rel_semi + 1;
+                    continue;
+                }
+            }
+            out.push('&');
+            i += 1;
+            continue;
+        }
+
+        let next_special = s[i..]
+            .find(['<', '&', '\r', '\0'])
+            .map_or(raw.len(), |rel| i + rel);
+        if next_special > i {
+            out.push_str(&s[i..next_special]);
+            i = next_special;
+        } else {
+            if raw[i] == b'\r' && raw.get(i + 1) != Some(&b'\n') {
+                out.push('\n');
+            }
+            i += 1;
+        }
+    }
+
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1452,5 +1655,33 @@ mod file_display_tests {
         assert_eq!(strict.max_text_bytes, None);
         assert_eq!(strict.max_image_bytes, None);
         assert!(!strict.skip_over_hard_limit);
+    }
+
+    #[test]
+    fn extract_plain_text_from_html_decodes_offline_with_table_tabs_and_skips_scripts() {
+        let html = br#"<!doctype html><html><head><title>Hidden</title><style>body{color:red}</style></head>
+            <body><script>fetch('https://evil.example')</script>
+            <img src="https://evil.example/tracker.png">
+            <p>Hello &amp; <strong>World</strong></p>
+            <table><tr><th>Col1</th><th>Col2</th></tr><tr><td>1-A</td><td>Active&nbsp;OK</td></tr></table>
+            </body></html>"#;
+        let extracted = extract_plain_text_from_html(html).unwrap();
+        assert!(extracted.contains("Hello & World"));
+        assert!(extracted.contains("Col1\tCol2\n1-A\tActive OK"));
+        assert!(!extracted.contains("Hidden"));
+        assert!(!extracted.contains("evil.example"));
+        assert!(!extracted.contains("color:red"));
+
+        // Non-UTF-8 GBK HTML via <meta charset="gbk">
+        let (gbk_bytes, _, _) =
+            encoding_rs::GBK.encode(r#"<meta charset="gbk"><p>中文测试 &#x4F60;&#22909;</p>"#);
+        let gbk_text = extract_plain_text_from_html(&gbk_bytes).unwrap();
+        assert_eq!(gbk_text, "中文测试 你好");
+
+        // Empty or tag-only HTML returns None
+        assert_eq!(
+            extract_plain_text_from_html(b"<div><script>x()</script>   </div>"),
+            None
+        );
     }
 }

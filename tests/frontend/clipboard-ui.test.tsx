@@ -4197,7 +4197,36 @@ describe('clipboard open target', () => {
     expect(plainPreview.dataset.contentKind).toBeUndefined();
     expect(plainEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('text');
     expect(plainEntry.querySelector('.clipboard-row-icon .lucide-type')).toBeTruthy();
-    expect(plainPreview.textContent).toBe('First line Second line');
+    expect(plainPreview.textContent).toBe('First line');
+  });
+
+  it('renders Maccy-aligned first-line middle-truncated titles and keeps mixed prose docs as plain text', async () => {
+    const longTitle = 'Nami Rich Text Preview Max Threshold Test (256 KB)';
+    const mixedDoc = [
+      longTitle,
+      '用于测试 Nami 详情页渲染富文本 HTML 在最大预览阈值下的性能、内存与排版表现。',
+      '一级列表项 1.1：关键指标 — 清洗耗时、DOM 节点数、首帧绘制延迟',
+      '1-A\trich_text::sanitize_html\t原始上限 1 MB\tActive',
+      'export function benchmarkSection1(input: string) {',
+      '  return input.length;',
+      '}',
+    ].join('\n');
+    records = [
+      { id: 'mixed-doc', kind: 'text', text: mixedDoc, date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+
+    const entry = row('mixed-doc').querySelector<HTMLElement>('.clipboard-row-entry')!;
+    const preview = row('mixed-doc').querySelector<HTMLElement>('.history-text-preview')!;
+    expect(preview.dataset.contentKind).toBeUndefined();
+    expect(entry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('text');
+    expect(preview.textContent).toBe(longTitle);
+    const start = preview.querySelector<HTMLElement>('.clipboard-row-truncate-start');
+    const end = preview.querySelector<HTMLElement>('.clipboard-row-truncate-end');
+    expect(start?.textContent).toBeTruthy();
+    expect(end?.textContent).toBeTruthy();
+    expect(`${start!.textContent}${end!.textContent}`).toBe(longTitle);
   });
 
   it('batches remote favicon prefetch for public hosts, updates on event, skips private hosts, and respects settings', async () => {

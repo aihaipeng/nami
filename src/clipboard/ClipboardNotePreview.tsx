@@ -7,9 +7,10 @@ import type { Translate } from '../shared/i18n';
 import {
   ClipboardRowTypeIcon,
   ClipboardTextPreview,
-  collapseSingleLine,
+  renderMiddleTruncatedTitle,
   resolveListTextDisplay,
 } from './ClipboardTextPreview';
+import { formatListTitle } from './previewText';
 import { TEXT_SUMMARY_MAX_CHARS } from './openTarget';
 import type { ClipboardRecord } from './useClipboard';
 
@@ -145,7 +146,7 @@ export function ClipboardNotePreview({
           active={active}
           linkPreviewEnabled={linkPreviewEnabled}
         />
-        <span className="clipboard-row-entry-text">{collapseSingleLine(record.title ?? '')}</span>
+        <span className="clipboard-row-entry-text">{renderMiddleTruncatedTitle(formatListTitle(record.title ?? ''))}</span>
       </span>
     </motion.span>
     <ActivityBeam label={t ? t('working') : 'Working'} active={revealed && !ready} />

@@ -1763,16 +1763,7 @@ impl HistoryDatabase {
         Ok((removed, u64::try_from(bytes).unwrap_or(0)))
     }
 
-    pub fn clipboard_detail_raw(
-        &self,
-        id: &str,
-    ) -> Result<
-        (
-            crate::clipboard::ClipboardDetail,
-            Option<ClipboardTextFormatting>,
-        ),
-        String,
-    > {
+    pub fn clipboard_detail(&self, id: &str) -> Result<crate::clipboard::ClipboardDetail, String> {
         let record = self.clipboard_record(id)?;
         let title = self
             .connection
@@ -1786,47 +1777,27 @@ impl HistoryDatabase {
             .then(|| crate::clipboard::classify::classify_text_subtype(&record.text))
             .flatten()
             .map(str::to_string);
-        let formatting = if record.kind == "text" && text_subtype.is_none() {
-            self.clipboard_text_formatting(id)?
-        } else {
-            None
-        };
-        Ok((
-            crate::clipboard::ClipboardDetail {
-                title,
-                character_count: (record.kind == "text").then(|| record.text.chars().count()),
-                rich_text_format: None,
-                rich_text_html: None,
-                image_index_status: None,
-                ocr_text: None,
-                open_target_kind: None,
-                speech_language: None,
-                id: record.id,
-                date: record.date,
-                is_favorite: record.is_favorite,
-                is_pinned: record.is_pinned,
-                source_app: record.source_app,
-                image_path: record.image_path,
-                text: record.text,
-                kind: record.kind,
-                text_subtype,
-                width: None,
-                height: None,
-                size: None,
-                files: Vec::new(),
-            },
-            formatting,
-        ))
-    }
-
-    pub fn clipboard_detail(&self, id: &str) -> Result<crate::clipboard::ClipboardDetail, String> {
-        let (mut detail, formatting) = self.clipboard_detail_raw(id)?;
-        if let Some(formatting) = formatting.as_ref() {
-            let (format, html) = crate::clipboard::rich_text::preview(formatting);
-            detail.rich_text_format = format;
-            detail.rich_text_html = html;
-        }
-        Ok(detail)
+        Ok(crate::clipboard::ClipboardDetail {
+            title,
+            character_count: (record.kind == "text").then(|| record.text.chars().count()),
+            image_index_status: None,
+            ocr_text: None,
+            open_target_kind: None,
+            speech_language: None,
+            id: record.id,
+            date: record.date,
+            is_favorite: record.is_favorite,
+            is_pinned: record.is_pinned,
+            source_app: record.source_app,
+            image_path: record.image_path,
+            text: record.text,
+            kind: record.kind,
+            text_subtype,
+            width: None,
+            height: None,
+            size: None,
+            files: Vec::new(),
+        })
     }
 
     pub fn clipboard_edit(
@@ -4207,22 +4178,19 @@ mod tests {
             crate::clipboard::fingerprint("text", b"Rich hello")
         );
         assert_eq!(db.clipboard_text_formatting(plain_copy_id).unwrap(), None);
-        assert_eq!(plain_detail.rich_text_format, None);
-        assert_eq!(plain_detail.rich_text_html, None);
         assert!(
             plain_detail.title.is_empty() && !plain_detail.is_favorite && !plain_detail.is_pinned
         );
 
         let rich_copy_detail = db.clipboard_detail(rich_copy_id).unwrap();
+        assert_eq!(rich_copy_detail.text, "Rich hello");
         assert_eq!(
             db.clipboard_text_formatting(rich_copy_id).unwrap(),
             Some(formatting.clone())
         );
-        assert_eq!(rich_copy_detail.rich_text_format, Some("html+rtf"));
 
         // Original rich record remains intact.
         let original_detail = db.clipboard_detail("rich-src").unwrap();
-        assert_eq!(original_detail.rich_text_format, Some("html+rtf"));
         assert_eq!(original_detail.title, "Styled note");
         assert!(original_detail.is_favorite);
         assert_eq!(
@@ -5562,7 +5530,7 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_detail_includes_sanitized_rich_text_preview_and_clears_after_body_edit() {
+    fn clipboard_detail_uses_plain_text_while_preserving_formatting_until_body_edit() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         let html_item = record("rich-html", "Hello World");
         let formatting = ClipboardTextFormatting {
@@ -5575,12 +5543,15 @@ mod tests {
         db.clipboard_insert_capture(&html_item, None, Some(&formatting))
             .unwrap();
         let detail = db.clipboard_detail("rich-html").unwrap();
-        assert_eq!(detail.rich_text_format, Some("html"));
-        let preview = detail.rich_text_html.as_deref().unwrap();
-        assert!(preview.contains("<strong>World</strong>"));
-        assert!(!preview.contains("script"));
-        assert!(!preview.contains("onclick"));
-        assert!(!preview.contains("<img"));
+        assert_eq!(detail.text, "Hello World");
+        assert_eq!(detail.character_count, Some(11));
+        let json = serde_json::to_value(&detail).unwrap();
+        assert!(json.get("richTextHtml").is_none());
+        assert!(json.get("richTextFormat").is_none());
+        assert_eq!(
+            db.clipboard_text_formatting("rich-html").unwrap(),
+            Some(formatting)
+        );
 
         let rtf_item = record("rich-rtf", "Bold RTF");
         let rtf_formatting = ClipboardTextFormatting {
@@ -5590,18 +5561,17 @@ mod tests {
         db.clipboard_insert_capture(&rtf_item, None, Some(&rtf_formatting))
             .unwrap();
         let rtf_detail = db.clipboard_detail("rich-rtf").unwrap();
-        assert_eq!(rtf_detail.rich_text_format, Some("rtf"));
-        assert!(rtf_detail
-            .rich_text_html
-            .as_deref()
-            .unwrap()
-            .contains("<strong>Bold RTF</strong>"));
+        assert_eq!(rtf_detail.text, "Bold RTF");
+        assert_eq!(
+            db.clipboard_text_formatting("rich-rtf").unwrap(),
+            Some(rtf_formatting)
+        );
 
         db.clipboard_edit("rich-html", "", Some("Edited plain text"))
             .unwrap();
         let edited_detail = db.clipboard_detail("rich-html").unwrap();
-        assert_eq!(edited_detail.rich_text_format, None);
-        assert_eq!(edited_detail.rich_text_html, None);
+        assert_eq!(edited_detail.text, "Edited plain text");
+        assert_eq!(db.clipboard_text_formatting("rich-html").unwrap(), None);
     }
 
     #[test]
@@ -6225,8 +6195,10 @@ mod tests {
 
             let detail = db.clipboard_detail(id).unwrap();
             assert_eq!(detail.text_subtype.as_deref(), Some(subtype));
-            assert_eq!(detail.rich_text_format, None);
-            assert_eq!(detail.rich_text_html, None);
+            assert_eq!(detail.text, text);
+            let json = serde_json::to_value(&detail).unwrap();
+            assert!(json.get("richTextHtml").is_none());
+            assert!(json.get("richTextFormat").is_none());
         }
     }
 
