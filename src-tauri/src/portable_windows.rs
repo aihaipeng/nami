@@ -136,7 +136,6 @@ pub fn emit_state(app: &AppHandle) -> Result<(), String> {
     };
     if ended {
         let app_state = app.state::<AppState>();
-        platform::speech_stop();
         app_state.clipboard_side_translation.clear();
         app_state.clipboard_translation.lock().unwrap().take();
         crate::clipboard_runtime::visibility(app, false)?;
@@ -300,7 +299,6 @@ pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Resu
             )
     };
     if changed {
-        platform::speech_stop();
         app.state::<AppState>()
             .enlarged_preview_operation
             .fetch_add(1, Ordering::SeqCst);
@@ -454,7 +452,6 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn hide_after_clipboard_use(app: &AppHandle) -> Result<(), String> {
-    platform::speech_stop();
     let state = app.state::<AppState>();
     state.standalone_translation.bump_revision();
     state.windows.lock().unwrap().dismiss();
@@ -468,7 +465,6 @@ pub fn reveal_without_focus(window: &Window) -> Result<(), String> {
 pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
     match region {
         "translation" | "clipboard" => {
-            platform::speech_stop();
             let state = app.state::<AppState>();
             state.standalone_translation.bump_revision();
             if region == "clipboard" {

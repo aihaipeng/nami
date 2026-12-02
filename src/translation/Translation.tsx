@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { invoke } from '@tauri-apps/api/core';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
-import { ChevronsUpDown, CircleCheck, ClipboardPaste, Globe, Square, Volume2, X } from 'lucide-react';
+import { ChevronsUpDown, CircleCheck, ClipboardPaste, Globe, X } from 'lucide-react';
 import { AnimatePresence, useIsPresent, useReducedMotion } from 'motion/react';
 import type { ViewProps } from '../App';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
@@ -18,7 +18,6 @@ import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from 
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
 import { translationShortcutEnabled, type ClipboardResult, type TranslationOutput, type TranslationPreferences } from '../shared/contracts';
 import { useActionDone } from '../shared/useActionDone';
-import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
 import { cn } from '../lib/utils';
 import { ClipboardDetail } from '../clipboard/ClipboardDetail';
 import { RecordsWorkspace } from '../shared/RecordsWorkspace';
@@ -109,7 +108,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const [shortcutsClosing, setShortcutsClosing] = useState(false);
   const [cachedResults, setCachedResults] = useState<string[]>([]);
   const [completedOutputState, setCompletedOutputState] = useState<TranslationOutput | null>(null);
-  const [supportedSpeechLanguages, setSupportedSpeechLanguages] = useState<string[]>([]);
 
   const requestRevision = useRef(0);
   const copyPasteRevision = useRef(0);
@@ -233,12 +231,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     if (shortcutsOpen || shortcutsClosing) closeShortcuts(immediate);
   }
 
-  const { speechState, voiceRefreshSeq, stopSpeech, speak } = useSpeechPlayback({
-    native,
-    enabled: capabilities.speech,
-    active: standaloneVisible,
-  });
-
   const { doneKey, run: runAction } = useActionDone(`${standaloneVisible}:${activeItem}:${draft}`);
 
   useRecordsPreviewShortcut({
@@ -356,7 +348,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     setSessionEngine(null);
     sessionEngineRef.current = null;
     clearDebounce();
-    stopSpeech();
     cancelRequest();
     setCachedResults([]);
     setServiceError(null);
@@ -365,13 +356,12 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     if (standaloneVisibleRef.current && draftRef.current.trim()) {
       void translateText(draftRef.current, sourceRef.current, [primaryRef.current, secondaryRef.current], undefined, undefined, snapshot.translationEngine);
     }
-  }, [snapshot.translationEngine, stopSpeech]);
+  }, [snapshot.translationEngine]);
 
   const wasStandaloneVisible = useRef(standaloneVisible);
   useEffect(() => {
     if (wasStandaloneVisible.current && !standaloneVisible) {
       clearDebounce();
-      stopSpeech();
       cancelRequest();
       clearAnnouncement();
       setSessionEngine(null);
@@ -380,7 +370,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       setActiveItem('primary');
     }
     wasStandaloneVisible.current = standaloneVisible;
-  }, [standaloneVisible, stopSpeech]);
+  }, [standaloneVisible]);
 
   useEffect(() => {
     if (!native) return;
@@ -439,35 +429,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     document.addEventListener('pointerdown', onOutside, true);
     return () => document.removeEventListener('pointerdown', onOutside, true);
   }, [shortcutsOpen, reduceMotion]);
-
-  const resolvedSourceLanguage = source === 'auto' ? detectedSource : source;
-  const speechCandidatesKey = [...new Set(
-    [resolvedSourceLanguage, primary, secondary].filter(isSpeakableLanguage),
-  )].join(',');
-
-  const consumedVoiceRefreshSeq = useRef(voiceRefreshSeq);
-  useEffect(() => {
-    const forceRefresh = consumedVoiceRefreshSeq.current !== voiceRefreshSeq;
-    if (forceRefresh) consumedVoiceRefreshSeq.current = voiceRefreshSeq;
-    if (!native || !capabilities.speech || !standaloneVisible) {
-      setSupportedSpeechLanguages([]);
-      return;
-    }
-    const languages = speechCandidatesKey ? speechCandidatesKey.split(',') : [];
-    if (languages.length === 0) {
-      setSupportedSpeechLanguages([]);
-      return;
-    }
-    let cancelled = false;
-    void invoke<string[]>('speech_supported_languages', forceRefresh ? { languages, refresh: true } : { languages })
-      .then((supported) => {
-        if (!cancelled) setSupportedSpeechLanguages(Array.isArray(supported) ? supported : []);
-      })
-      .catch(() => {
-        if (!cancelled) setSupportedSpeechLanguages([]);
-      });
-    return () => { cancelled = true; };
-  }, [native, capabilities.speech, standaloneVisible, speechCandidatesKey, voiceRefreshSeq]);
 
   function stepSourceDrag() {
     const field = input.current;
@@ -696,7 +657,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   function retryTranslation(engine?: Engine) {
     const ticket = partialTicket.current;
     if (retrying || snapshot.storageError) return;
-    stopSpeech();
     if (ticket && ticket.id === partial?.id && !ticket.pending) {
       ticket.pending = true;
       setRetrying(true); setServiceError(null); setServiceErrorKind(null);
@@ -748,7 +708,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   receiveSelection.current = (context) => {
     setPopup(null);
     clearDebounce();
-    stopSpeech();
     completedOutput.current = null;
     setCompletedOutputState(null);
     lastSlotMapping.current = undefined;
@@ -782,7 +741,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const current = { source: sourceRef.current, primary: primaryRef.current, secondary: secondaryRef.current };
     if (current[side] === value) return;
     clearDebounce();
-    stopSpeech();
     const swapped = (side === 'primary' && value === current.secondary) || (side === 'secondary' && value === current.primary);
     const next = swapped
       ? { source: current.source, primary: current.secondary, secondary: current.primary }
@@ -835,7 +793,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   function selectEngine(nextEngine: Engine) {
     setPopup(null);
-    stopSpeech();
     const currentIndex = activeItem === 'secondary' ? 1 : 0;
     const currentActiveEngine: Engine = (activeItem !== 'source'
       ? (completedOutputState?.translation.targetEngines?.[currentIndex]
@@ -869,7 +826,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     setCompletedOutputState(null);
     lastSlotMapping.current = undefined;
     clearDebounce();
-    stopSpeech();
     cancelRequest();
     setServiceError(null);
     setServiceErrorKind(null);
@@ -887,7 +843,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     closePopup();
     userPickedItem.current = true;
     if (next !== activeItemRef.current) {
-      stopSpeech();
       setActiveItem(next);
     }
     if (options?.focusRow) {
@@ -968,41 +923,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const showCopy = contentActionsReady && canCopy;
   const showPaste = contentActionsReady && canPaste;
 
-  const activeSpeechLanguage = activeItem === 'source'
-    ? resolvedSourceLanguage
-    : activeItem === 'secondary'
-      ? secondary
-      : primary;
-  const hasFinishedForSpeech = showResultsBody && !debouncePending && !notice && !activeColumnBusy && (
-    activeItem === 'source'
-      ? Boolean(draft.trim()) && (completedOutputState !== null || partial !== null || source !== 'auto')
-      : Boolean(activeResult.trim()) && !activePartialError
-  );
-  const canSpeak = native
-    && capabilities.speech
-    && hasFinishedForSpeech
-    && isSpeakableLanguage(activeSpeechLanguage)
-    && supportedSpeechLanguages.includes(activeSpeechLanguage);
-  const isSpeakingHere = speechState.speaking
-    && speechState.scope === 'standalone'
-    && speechState.tab === activeItem;
-
-  function toggleSpeech() {
-    if (!native || !capabilities.speech) return;
-    if (isSpeakingHere) {
-      stopSpeech();
-      return;
-    }
-    if (!canSpeak || !isSpeakableLanguage(activeSpeechLanguage)) return;
-    void speak({
-      text: displayedText,
-      language: activeSpeechLanguage,
-      scope: 'standalone',
-      recordId: null,
-      tab: activeItem,
-    });
-  }
-
   async function copyCurrentItem(options?: { hideAfterCopy?: boolean }): Promise<boolean> {
     const part = activeItem;
     if (!showCopy || copyingParts.current.has(part)) return false;
@@ -1024,7 +944,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       if (options?.hideAfterCopy && !translationPinnedRef.current && standaloneVisibleRef.current) {
         closePopup(true);
         clearDebounce();
-        stopSpeech();
         void command('window_hide', { region: 'translation', copyHud: true });
       } else {
         announce(t('copiedToClipboard'));
@@ -1157,7 +1076,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       event.preventDefault();
       closePopup(true);
       clearDebounce();
-      stopSpeech();
       void command('window_hide', { region: 'translation' });
     }
   }
@@ -1230,7 +1148,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const activePickerTooltip = t(activeItem === 'source' ? 'switchSourceLanguage' : activeItem === 'primary' ? 'switchPrimaryLanguage' : 'switchSecondaryLanguage');
   const activeCopyTooltip = t(activeItem === 'source' ? 'copyTranslateSource' : activeItem === 'primary' ? 'copyTranslatePrimary' : 'copyTranslateSecondary');
   const activePasteTooltip = t(activeItem === 'source' ? 'pasteTranslateSource' : activeItem === 'primary' ? 'pasteTranslatePrimary' : 'pasteTranslateSecondary');
-  const activeSpeakTooltip = t(activeItem === 'source' ? 'speakTranslateSource' : activeItem === 'primary' ? 'speakTranslatePrimary' : 'speakTranslateSecondary');
   const activePickerValue = activeItem === 'source' ? source : activeItem === 'primary' ? primary : secondary;
   const activePickerValueLabel = activeItem === 'source' ? sourceLabel : activeItem === 'primary' ? primaryLabel : secondaryLabel;
   const activePickerItems = [
@@ -1361,7 +1278,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               completedOutput.current = null;
               setCompletedOutputState(null);
               lastSlotMapping.current = undefined;
-              stopSpeech();
               cancelRequest();
               setServiceError(null);
               setServiceErrorKind(null);
@@ -1565,16 +1481,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                   {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
                 </StandaloneActionButton>
               </AnimatedDetailAction>}
-              {(canSpeak || isSpeakingHere) && <AnimatedDetailAction key="speak" actionId="speak" reduceMotion={reduceMotion}>
-                <StandaloneActionButton
-                  className={isSpeakingHere ? 'icon-button speech-active' : 'icon-button'}
-                  label={isSpeakingHere ? t('stopSpeaking') : activeSpeakTooltip}
-                  pressed={isSpeakingHere}
-                  onClick={toggleSpeech}
-                >
-                  {isSpeakingHere ? <Square className="speech-stop-icon" aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
-                </StandaloneActionButton>
-              </AnimatedDetailAction>}
             </AnimatePresence>
             {showResultsBody && (
               <span className="history-action" data-action="language">
@@ -1631,13 +1537,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 function StandaloneActionButton({
   className,
   label,
-  pressed,
   onClick,
   children,
 }: {
   className: string;
   label: string;
-  pressed?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -1648,7 +1552,6 @@ function StandaloneActionButton({
     data-tooltip={label}
     data-tooltip-side="top"
     aria-label={label}
-    aria-pressed={pressed}
     disabled={!present}
     aria-hidden={!present}
     inert={!present}

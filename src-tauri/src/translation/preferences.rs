@@ -3,10 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{engine_available, known_language, languages, supports_language, STRATEGY_VERSION};
 
-fn default_speech_rate() -> String {
-    crate::speech::DEFAULT_SPEECH_RATE.into()
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
@@ -17,8 +13,6 @@ pub struct Preferences {
     pub proxy_url: String,
     pub proxy_enabled: bool,
     pub selection_enabled: bool,
-    #[serde(default = "default_speech_rate")]
-    pub speech_rate: String,
     #[serde(default)]
     pub disabled_shortcuts: Vec<shortcuts::ShortcutAction>,
     pub shortcuts: TranslationShortcuts,
@@ -42,7 +36,6 @@ impl Preferences {
             proxy_url: String::new(),
             proxy_enabled: false,
             selection_enabled: true,
-            speech_rate: default_speech_rate(),
             disabled_shortcuts: Vec::new(),
             shortcuts: TranslationShortcuts::defaults(primary),
         }
@@ -87,8 +80,6 @@ impl Preferences {
         if let Some(enabled) = read("translation_selection_enabled") {
             preferences.selection_enabled = enabled == "true";
         }
-        preferences.speech_rate =
-            crate::speech::normalize_speech_rate(read("translation_speech_rate").as_deref());
         if let Some(disabled) = read("translation_disabled_shortcuts")
             .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
         {
@@ -181,13 +172,6 @@ impl Preferences {
         if let Some(enabled) = patch.selection_enabled {
             self.selection_enabled = enabled;
         }
-        if let Some(rate) = patch.speech_rate {
-            let trimmed = rate.trim();
-            if !crate::speech::is_valid_speech_rate(trimmed) {
-                return Err("invalid_argument".into());
-            }
-            self.speech_rate = trimmed.to_string();
-        }
         Ok(engine_changed)
     }
 
@@ -247,7 +231,6 @@ impl Preferences {
                 }
                 .into(),
             ),
-            ("translation_speech_rate", self.speech_rate.clone()),
             (
                 "translation_disabled_shortcuts",
                 serde_json::to_string(&self.disabled_shortcuts).unwrap_or_else(|_| "[]".into()),
@@ -270,7 +253,6 @@ pub struct PreferencePatch {
     pub proxy_url: Option<String>,
     pub proxy_enabled: Option<bool>,
     pub selection_enabled: Option<bool>,
-    pub speech_rate: Option<String>,
 }
 
 pub fn reusable_results(
@@ -402,43 +384,6 @@ mod tests {
             restored.shortcuts.get(Selection),
             Some(&KeyBinding::new("F7", &[]))
         );
-    }
-
-    #[test]
-    fn speech_rate_preference_validates_defaults_and_persists() {
-        let defaults = Preferences::from_store(|_| None, "meta");
-        assert_eq!(defaults.speech_rate, "1.0");
-
-        let fallback = Preferences::from_store(
-            |key| (key == "translation_speech_rate").then(|| "9.9".into()),
-            "meta",
-        );
-        assert_eq!(fallback.speech_rate, "1.0");
-
-        let mut loaded = Preferences::from_store(
-            |key| (key == "translation_speech_rate").then(|| "1.3".into()),
-            "meta",
-        );
-        assert_eq!(loaded.speech_rate, "1.3");
-        assert!(loaded
-            .apply(PreferencePatch {
-                speech_rate: Some("2.5".into()),
-                ..Default::default()
-            })
-            .is_err());
-        assert_eq!(loaded.speech_rate, "1.3");
-        let engine_changed = loaded
-            .apply(PreferencePatch {
-                speech_rate: Some("0.9".into()),
-                ..Default::default()
-            })
-            .unwrap();
-        assert!(!engine_changed);
-        assert_eq!(loaded.speech_rate, "0.9");
-        assert!(loaded
-            .entries()
-            .iter()
-            .any(|(k, v)| *k == "translation_speech_rate" && v == "0.9"));
     }
 
     #[test]

@@ -445,8 +445,6 @@ pub struct ClipboardDetail {
     pub ocr_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_target_kind: Option<Option<&'static str>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub speech_language: Option<Option<String>>,
     pub files: Vec<FileEntry>,
     #[serde(skip)]
     pub image_path: Option<String>,

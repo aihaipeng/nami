@@ -220,31 +220,6 @@ describe('Settings', () => {
     expect((await within(backupSection).findByRole('status')).textContent).toContain('Import complete');
   });
 
-  it('shows speech speed selector and system voice settings in Translation settings only when speech capability is available', async () => {
-    const user = userEvent.setup();
-    const view = await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'Translation' }));
-
-    const speechSection = screen.getByRole('region', { name: 'Speech' });
-    const rateButton = within(speechSection).getByRole('button', { name: /Speech Speed/ });
-    expect(rateButton.textContent).toContain('1.0× (Default)');
-
-    await user.click(rateButton);
-    await user.click(screen.getByRole('option', { name: '1.3×' }));
-    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ speechRate: '1.3' }));
-    expect(within(speechSection).getByRole('button', { name: /Speech Speed/ }).textContent).toContain('1.3×');
-
-    await user.click(within(speechSection).getByRole('button', { name: 'Open System Voice Settings' }));
-    expect(calls('speech_settings_open')).toHaveLength(1);
-
-    // Non-speech host hides the Speech section completely.
-    view.unmount();
-    bridge.snapshot.capabilities.speech = false;
-    await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'Translation' }));
-    expect(screen.queryByRole('region', { name: 'Speech' })).toBeNull();
-  });
-
   it('validates, steps with arrow keys, saves, and flushes clipboard image height in General settings', async () => {
     const view = await mount('settings');
     const input = screen.getByLabelText('Image Height') as HTMLInputElement;
