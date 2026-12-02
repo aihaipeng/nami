@@ -309,7 +309,7 @@ export function ClipboardDetailTranslate({
         <span className="history-action" data-action="translate">
           <button type="button"
             className="icon-button"
-            data-tooltip={t('back')} data-tooltip-side="bottom" aria-label={t('back')}
+            aria-label={t('back')}
             disabled={!native || busy}
             onClick={() => { stopSpeech(); void onExitTranslate(); }}>
             <Undo2 aria-hidden="true" />
@@ -327,6 +327,7 @@ export function ClipboardDetailTranslate({
             triggerTitle={activePickerTooltip}
             iconTrigger={<Globe aria-hidden="true" />}
             side="bottom"
+            showTooltip={false}
             open={popup === 'language'}
             onOpenChange={(open) => setPopup(open ? 'language' : null)}
           />
@@ -347,6 +348,7 @@ export function ClipboardDetailTranslate({
             triggerTitle={t('switchTranslationEngine')}
             iconTrigger={<ArrowLeftRight aria-hidden="true" />}
             side="bottom"
+            showTooltip={false}
             open={popup === 'engine'}
             onOpenChange={(open) => setPopup(open ? 'engine' : null)}
           />
@@ -407,8 +409,6 @@ function TranslateContentActionButton({
   return <button
     type="button"
     className={className}
-    data-tooltip={label}
-    data-tooltip-side="bottom"
     aria-label={label}
     aria-pressed={pressed}
     disabled={!present}

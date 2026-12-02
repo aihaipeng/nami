@@ -34,11 +34,10 @@ function useCopiedKey() {
   };
 }
 
-function SmartCopyButton({ active, disabled, label, tooltip, onClick }: {
+function SmartCopyButton({ active, disabled, label, onClick }: {
   active: boolean;
   disabled: boolean;
   label: string;
-  tooltip: string;
   onClick: () => void;
 }) {
   return <button
@@ -46,7 +45,6 @@ function SmartCopyButton({ active, disabled, label, tooltip, onClick }: {
     className={`icon-button clipboard-smart-icon-button${active ? ' record-copied' : ''}`}
     disabled={disabled}
     aria-label={label}
-    data-tooltip={tooltip}
     onClick={onClick}
   >
     {active ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
@@ -206,7 +204,6 @@ export function ClipboardFilesCard({ entries, compact = false, canCopy, onCopy, 
             active={copied === 'file-0'}
             disabled={!canCopy || !single.exists}
             label={`${t('copy')} ${single.name}`}
-            tooltip={t('copy')}
             onClick={() => { void copyValue('file-0', single.path, onCopy); }}
           />
           {onReveal && <button
@@ -214,7 +211,6 @@ export function ClipboardFilesCard({ entries, compact = false, canCopy, onCopy, 
             className={`icon-button clipboard-smart-icon-button${revealDone ? ' record-copied' : ''}`}
             data-action="reveal-file"
             aria-label={`${revealLabel}: ${single.name}`}
-            data-tooltip={revealLabel}
             disabled={!single.exists}
             onClick={() => { void runAction('reveal-0', () => onReveal(0)); }}
           >
@@ -240,7 +236,6 @@ export function ClipboardFilesCard({ entries, compact = false, canCopy, onCopy, 
             className={`icon-button clipboard-smart-icon-button${revealDone ? ' record-copied' : ''}`}
             data-action="reveal-file"
             aria-label={`${revealLabel}: ${entry.name}`}
-            data-tooltip={revealLabel}
             disabled={!entry.exists}
             onClick={() => { void runAction(revealKey, () => onReveal(index)); }}
           >
@@ -256,7 +251,6 @@ export function ClipboardFilesCard({ entries, compact = false, canCopy, onCopy, 
             active={copied === key}
             disabled={!canCopy || !entry.exists}
             label={`${t('copy')} ${entry.name}`}
-            tooltip={t('copy')}
             onClick={() => { void copyValue(key, entry.path, onCopy); }}
           />
         </div>
@@ -265,38 +259,50 @@ export function ClipboardFilesCard({ entries, compact = false, canCopy, onCopy, 
   </div>;
 }
 
-export function ClipboardUrlCard({ url, canCopy, onCopy, t }: {
-  url: SmartUrl;
+export function ClipboardUrlCard({ url, title = null, canCopy, onCopy, t }: {
+  url: SmartUrl | null;
+  title?: string | null;
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
   t: Translate;
 }) {
   const { copied, copyValue } = useCopiedKey();
-  const hasTopRows = url.cleanUrl !== null || url.decodedUrl !== null;
+  const cleanTitle = title?.trim() ? title.trim() : null;
+  const cleanUrl = url?.cleanUrl ?? null;
+  const decodedUrl = url?.decodedUrl ?? null;
+  const params = url?.params ?? [];
+  const hasTopRows = cleanTitle !== null || cleanUrl !== null || decodedUrl !== null;
+  if (!hasTopRows && params.length === 0) return null;
   return <div className="clipboard-smart-card clipboard-smart-url" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
       {hasTopRows && <div className="clipboard-smart-section">
-        {url.cleanUrl !== null && <div className="clipboard-smart-row">
-          <span className="clipboard-smart-key" title={t('clipboardUrlClean')}>{t('clipboardUrlClean')}</span>
-          <code className="clipboard-smart-value" title={url.cleanUrl}>{url.cleanUrl}</code>
-          <SmartCopyButton active={copied === 'clean'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlClean')}`} tooltip={t('copy')}
-            onClick={() => { void copyValue('clean', url.cleanUrl!, onCopy); }} />
+        {cleanTitle !== null && <div className="clipboard-smart-row" data-meta="title">
+          <span className="clipboard-smart-key" title={t('clipboardDetailTitle')}>{t('clipboardDetailTitle')}</span>
+          <span className="clipboard-smart-value clipboard-smart-value-plain" title={cleanTitle}>{cleanTitle}</span>
+          <SmartCopyButton active={copied === 'title'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardDetailTitle')}`}
+            onClick={() => { void copyValue('title', cleanTitle, onCopy); }} />
         </div>}
-        {url.decodedUrl !== null && <div className="clipboard-smart-row">
+        {cleanUrl !== null && <div className="clipboard-smart-row">
+          <span className="clipboard-smart-key" title={t('clipboardUrlClean')}>{t('clipboardUrlClean')}</span>
+          <code className="clipboard-smart-value" title={cleanUrl}>{cleanUrl}</code>
+          <SmartCopyButton active={copied === 'clean'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlClean')}`}
+            onClick={() => { void copyValue('clean', cleanUrl, onCopy); }} />
+        </div>}
+        {decodedUrl !== null && <div className="clipboard-smart-row">
           <span className="clipboard-smart-key" title={t('clipboardUrlDecoded')}>{t('clipboardUrlDecoded')}</span>
-          <code className="clipboard-smart-value" title={url.decodedUrl}>{url.decodedUrl}</code>
-          <SmartCopyButton active={copied === 'decoded'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlDecoded')}`} tooltip={t('copy')}
-            onClick={() => { void copyValue('decoded', url.decodedUrl!, onCopy); }} />
+          <code className="clipboard-smart-value" title={decodedUrl}>{decodedUrl}</code>
+          <SmartCopyButton active={copied === 'decoded'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlDecoded')}`}
+            onClick={() => { void copyValue('decoded', decodedUrl, onCopy); }} />
         </div>}
       </div>}
-      {url.params.length > 0 && <div className={`clipboard-smart-section${hasTopRows ? ' clipboard-smart-divider' : ''} clipboard-smart-params`}>
-        {url.params.map((param, index) => {
+      {params.length > 0 && <div className={`clipboard-smart-section${hasTopRows ? ' clipboard-smart-divider' : ''} clipboard-smart-params`}>
+        {params.map((param, index) => {
           const linkParam = isOpenableQrLink(param.value);
           const key = `param-${index}`;
           return <div className="clipboard-smart-row" key={`${index}:${param.key}`}>
             <span className="clipboard-smart-key clipboard-smart-param-key" title={param.key}>{param.key}</span>
             <code className="clipboard-smart-value" title={param.value}>{param.value}</code>
-            {linkParam && <SmartCopyButton active={copied === key} disabled={!canCopy} label={`${t('copy')} ${param.key}`} tooltip={t('copy')}
+            {linkParam && <SmartCopyButton active={copied === key} disabled={!canCopy} label={`${t('copy')} ${param.key}`}
               onClick={() => { void copyValue(key, param.value.trim(), onCopy); }} />}
           </div>;
         })}
@@ -391,8 +397,15 @@ function resolveSvgIntrinsicDimensions(imageData: SmartImageData): { width: numb
   return parsed ? { width: Math.round(parsed.width), height: Math.round(parsed.height) } : null;
 }
 
+export function resolveImageDataDimensions(
+  imageData: SmartImageData,
+  dimensions: { width: number; height: number } | null,
+): { width: number; height: number } | null {
+  return dimensions ?? resolveSvgIntrinsicDimensions(imageData);
+}
+
 export function formatImageDataMeta(imageData: SmartImageData, dimensions: { width: number; height: number } | null): string {
-  const effectiveDims = dimensions ?? resolveSvgIntrinsicDimensions(imageData);
+  const effectiveDims = resolveImageDataDimensions(imageData, dimensions);
   return effectiveDims
     ? `${imageData.format} · ${effectiveDims.width} × ${effectiveDims.height} · ${formatEstimatedBytes(imageData.estimatedBytes)}`
     : `${imageData.format} · ${formatEstimatedBytes(imageData.estimatedBytes)}`;
@@ -548,7 +561,6 @@ export function ClipboardImagePalette({ colors, canCopy, onCopy, t }: {
           className={`clipboard-palette-swatch${active ? ' record-copied' : ''}`}
           disabled={!canCopy}
           aria-label={`${t('copy')} ${hex}`}
-          data-tooltip={`${t('copy')} ${hex}`}
           onClick={() => { void copyValue(hex, hex, onCopy); }}
         >
           <span className="clipboard-palette-chip" style={{ '--swatch-color': hex } as CSSProperties} aria-hidden="true">
@@ -582,10 +594,10 @@ export function ClipboardImageQrBar({ codes, canCopy, canOpen, onCopy, onOpenUrl
         <ScanQrCode className="clipboard-smart-icon" aria-hidden="true" />
         <code className="clipboard-smart-value clipboard-smart-value-wrap" title={code}>{code}</code>
         <span className="clipboard-smart-actions">
-          <SmartCopyButton active={copied === key} disabled={!canCopy} label={`${t('copy')} ${t('clipboardQrDetected')}`} tooltip={t('copy')}
+          <SmartCopyButton active={copied === key} disabled={!canCopy} label={`${t('copy')} ${t('clipboardQrDetected')}`}
             onClick={() => { void copyValue(key, code.trim(), onCopy); }} />
           {canOpenLink && <button type="button" className={`icon-button clipboard-smart-icon-button${openDone ? ' record-copied' : ''}`}
-            aria-label={t('clipboardQrOpenLink')} data-tooltip={t('clipboardQrOpenLink')}
+            aria-label={t('clipboardQrOpenLink')}
             onClick={() => { void runAction(openKey, () => onOpenUrl(code.trim())); }}>
             {openDone ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ExternalLink aria-hidden="true" />}
           </button>}
