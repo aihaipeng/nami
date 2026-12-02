@@ -54,11 +54,23 @@ describe('previewText (Maccy 2.8.0 alignment)', () => {
     expect(stripUnsafeTitleScalars('图\uFFFC\u0301片\uFFFC标题')).toBe('图\u0301片标题');
   });
 
-  it('formats list titles like Maccy: trims whitespace, strips U+FFFC, and keeps only the first line', () => {
-    expect(formatListTitle('First line\nSecond line\nThird line')).toBe('First line');
-    expect(formatListTitle('\n\n  \uFFFCLeading line  \r\nSecond line')).toBe('Leading line');
-    expect(formatListTitle('Alpha\u2028Beta')).toBe('Alpha');
+  it('formats list titles into dense single lines by folding newlines, indentation, and whitespace runs', () => {
+    expect(formatListTitle('First line\nSecond line\nThird line')).toBe('First line Second line Third line');
+    expect(formatListTitle('\n\n  \uFFFCLeading line  \r\n  Second line  \n')).toBe('Leading line Second line');
+    expect(formatListTitle('Alpha\u2028Beta\t\tGamma')).toBe('Alpha Beta Gamma');
     expect(formatListTitle('   \n\t  ')).toBe('');
+
+    const formattedJson = '{\n    "model": "gpt-4o",\n    "temperature": 0.7,\n    "stream": true\n}';
+    expect(formatListTitle(formattedJson)).toBe('{ "model": "gpt-4o", "temperature": 0.7, "stream": true }');
+
+    // Zero-allocation fast path returns clean single-line strings verbatim.
+    const clean = 'Ordinary single line title';
+    expect(formatListTitle(clean)).toBe(clean);
+
+    // Caps output to maxScalars without splitting surrogate pairs or leaving trailing spaces.
+    expect(formatListTitle('hello   world   again', 11)).toBe('hello world');
+    expect(formatListTitle('abcde 😀 tail', 7)).toBe('abcde 😀');
+    expect(formatListTitle('abcde 😀 tail', 6)).toBe('abcde');
   });
 
   it('splits long list titles on valid Unicode scalar boundaries for middle truncation', () => {
