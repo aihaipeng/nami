@@ -214,6 +214,7 @@ pub struct WindowState {
     pub records_browsing: bool,
     pub clipboard_detail_id: Option<String>,
     pub clipboard_detail_translate: bool,
+    pub clipboard_detail_preview: bool,
     #[serde(skip)]
     pub clipboard_detail_modes: VecDeque<(String, ClipboardDetailMode)>,
     #[serde(skip)]
@@ -258,6 +259,7 @@ impl Default for WindowState {
             records_browsing: true,
             clipboard_detail_id: None,
             clipboard_detail_translate: false,
+            clipboard_detail_preview: false,
             clipboard_detail_modes: VecDeque::new(),
             detail_selection_revision: 0,
             preview_qr_revision: 0,
@@ -376,7 +378,20 @@ impl WindowState {
     }
 
     pub fn has_clipboard_detail_mode(&self) -> bool {
-        self.clipboard_detail_visible && self.clipboard_detail_translate
+        self.clipboard_detail_visible
+            && (self.clipboard_detail_translate || self.clipboard_detail_preview)
+    }
+
+    pub fn set_clipboard_detail_preview(&mut self, open: bool) -> bool {
+        let next = open
+            && self.clipboard_visible
+            && self.clipboard_detail_visible
+            && !self.clipboard_detail_translate;
+        if self.clipboard_detail_preview == next {
+            return false;
+        }
+        self.clipboard_detail_preview = next;
+        true
     }
 
     fn remember_clipboard_detail_mode(&mut self, record_id: String, mode: ClipboardDetailMode) {
@@ -408,11 +423,13 @@ impl WindowState {
             None
         };
         self.clipboard_detail_translate = mode == Some(ClipboardDetailMode::Translate);
+        self.clipboard_detail_preview = false;
     }
 
     pub fn reset_clipboard_detail_modes(&mut self) {
         self.clipboard_detail_modes.clear();
         self.clipboard_detail_translate = false;
+        self.clipboard_detail_preview = false;
     }
 
     pub fn forget_clipboard_detail_mode(&mut self, record_id: &str) -> (bool, bool) {
@@ -420,8 +437,10 @@ impl WindowState {
             .retain(|(stored, _)| stored != record_id);
         if self.clipboard_detail_id.as_deref() == Some(record_id) {
             let exited_translate = self.clipboard_detail_translate;
+            let exited_preview = self.clipboard_detail_preview;
             self.clipboard_detail_translate = false;
-            (exited_translate, exited_translate)
+            self.clipboard_detail_preview = false;
+            (exited_translate || exited_preview, exited_translate)
         } else {
             (false, false)
         }
@@ -454,6 +473,7 @@ impl WindowState {
                 .retain(|(stored, _)| stored != &record_id);
         }
         self.clipboard_detail_translate = false;
+        self.clipboard_detail_preview = false;
         exited_translate
     }
 
@@ -1015,6 +1035,46 @@ mod tests {
         assert_eq!(AppearanceMode::System.as_str(), "system");
         assert_eq!(AppearanceMode::Light.as_str(), "light");
         assert_eq!(AppearanceMode::Dark.as_str(), "dark");
+    }
+
+    #[test]
+    fn clipboard_detail_preview_tracks_escape_mode_and_resets_on_navigation() {
+        let mut state = WindowState::default();
+        state.show_clipboard();
+        // Cannot enable preview before detail pane is visible.
+        assert!(!state.set_clipboard_detail_preview(true));
+        assert!(!state.clipboard_detail_preview);
+
+        state.preview_clipboard_record("rec-1".into());
+        assert!(state.set_clipboard_detail_preview(true));
+        assert!(state.clipboard_detail_preview);
+        assert!(state.has_clipboard_detail_mode());
+        // Idempotent repeat returns false.
+        assert!(!state.set_clipboard_detail_preview(true));
+
+        // Exiting detail mode clears preview without flagging translate exit.
+        let exited_translate = state.clear_clipboard_detail_modes();
+        assert!(!exited_translate);
+        assert!(!state.clipboard_detail_preview);
+        assert!(!state.has_clipboard_detail_mode());
+
+        // Switching record or opening translate resets preview.
+        assert!(state.set_clipboard_detail_preview(true));
+        state.select_clipboard_detail(Some("rec-2".into()));
+        assert!(!state.clipboard_detail_preview);
+
+        assert!(state.set_clipboard_detail_preview(true));
+        state.open_clipboard_translation("rec-2".into());
+        assert!(!state.clipboard_detail_preview);
+        assert!(state.clipboard_detail_translate);
+        // Preview cannot turn on while translate is active.
+        assert!(!state.set_clipboard_detail_preview(true));
+
+        state.clear_clipboard_detail_modes();
+        assert!(state.set_clipboard_detail_preview(true));
+        state.toggle_clipboard_details();
+        assert!(!state.clipboard_detail_visible);
+        assert!(!state.clipboard_detail_preview);
     }
 
     #[test]

@@ -423,6 +423,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   className,
   as = 'span',
   layout = 'detail',
+  filePreviewMode,
   textSubtype,
   summaryTruncated = false,
   recognized,
@@ -435,6 +436,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   className: string;
   as?: 'span' | 'div';
   layout?: 'list' | 'detail';
+  filePreviewMode?: 'code' | 'prose';
   textSubtype?: ClipboardTextSubtype;
   summaryTruncated?: boolean;
   recognized?: TextRecognitionResult | null;
@@ -448,17 +450,43 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
     [layout, text, textSubtype, summaryTruncated],
   );
   const detailRecognized = useMemo(
-    () => (layout === 'list' ? null : recognized ?? recognizeClipboardText(text)),
-    [layout, recognized, text],
+    () => (layout === 'list' || filePreviewMode ? null : recognized ?? recognizeClipboardText(text)),
+    [layout, filePreviewMode, recognized, text],
   );
   const detailPreview = useMemo(() => {
-    if (layout === 'list' || !detailRecognized) return null;
-    const { kind } = detailRecognized.match;
-    if (kind === 'color' || kind === 'link' || kind === 'email') return null;
+    if (layout === 'list') return null;
+    if (!filePreviewMode) {
+      if (!detailRecognized) return null;
+      const { kind } = detailRecognized.match;
+      if (kind === 'color' || kind === 'link' || kind === 'email') return null;
+    }
     const { text: capped } = truncatePreviewByParagraphBytes(text);
     return { text: capped, chunks: splitLargeDetailChunks(capped) };
-  }, [layout, detailRecognized, text]);
+  }, [layout, filePreviewMode, detailRecognized, text]);
   const Tag = as;
+
+  if (filePreviewMode) {
+    if (detailPreview?.chunks) {
+      return (
+        <Tag className={className} data-file-preview={filePreviewMode} data-tauri-drag-region={dragRegion}>
+          {detailPreview.chunks.map((chunk, index) => (
+            <div
+              key={index}
+              className="clipboard-detail-chunk"
+              style={{ '--chunk-lines': chunk.lines } as CSSProperties}
+            >
+              {chunk.text}
+            </div>
+          ))}
+        </Tag>
+      );
+    }
+    return (
+      <Tag className={className} data-file-preview={filePreviewMode} data-tauri-drag-region={dragRegion}>
+        {detailPreview ? detailPreview.text : text}
+      </Tag>
+    );
+  }
 
   if (listDisplay) {
     const { match, linkParts } = listDisplay;

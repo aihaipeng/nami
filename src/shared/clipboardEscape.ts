@@ -5,7 +5,7 @@ import { matchesBinding } from './shortcuts';
 export function hasClipboardDetailMode(windowState: WindowState) {
   return Boolean(
     windowState.clipboardDetailVisible
-    && windowState.clipboardDetailTranslate,
+    && (windowState.clipboardDetailTranslate || windowState.clipboardDetailPreview),
   );
 }
 

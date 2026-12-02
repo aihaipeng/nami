@@ -601,6 +601,24 @@ pub fn clipboard_detail_mode_exit(window: Webview, app: AppHandle) -> Result<boo
 }
 
 #[tauri::command]
+pub fn clipboard_detail_preview_set(
+    window: Webview,
+    app: AppHandle,
+    open: bool,
+) -> Result<bool, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let state = app.state::<AppState>();
+    let changed = {
+        let mut regions = state.windows.lock().unwrap();
+        regions.set_clipboard_detail_preview(open)
+    };
+    if changed {
+        windows::emit_state(&app)?;
+    }
+    Ok(changed)
+}
+
+#[tauri::command]
 pub fn clipboard_detail_mode_forget(
     window: Webview,
     app: AppHandle,
@@ -2182,6 +2200,35 @@ pub async fn clipboard_record_detail(
         .await;
     }
     Ok(detail)
+}
+
+#[tauri::command]
+pub async fn clipboard_file_text_preview(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+) -> Result<nami::clipboard::FileTextPreview, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let detail = crate::clipboard_runtime::database(&app, move |database| {
+        database.clipboard_detail(&record_id)
+    })
+    .await?;
+    if detail.kind != "files" {
+        return Err("invalid_argument".into());
+    }
+    let paths: Vec<String> =
+        serde_json::from_str(&detail.text).map_err(|_| "storage_corrupt".to_owned())?;
+    let [path]: [String; 1] = paths
+        .try_into()
+        .map_err(|_| "clipboard_file_unpreviewable".to_owned())?;
+    if path.contains('\0') || !std::path::Path::new(&path).is_absolute() {
+        return Err("storage_corrupt".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::clipboard_detail::read_single_file_text_preview(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|_| "storage_worker".to_owned())?
 }
 
 #[tauri::command]

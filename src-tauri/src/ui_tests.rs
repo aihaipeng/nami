@@ -9040,9 +9040,16 @@ return {{ready:true,textMenuId:{record_id:?},textMenu:items}};
                 br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="4" fill="#0ea5e9"/></svg>"##,
             )
             .map_err(|e| e.to_string())?;
+            let local_html = fixture.join("preview.html");
+            let local_html_content =
+                "<!doctype html>\n<html lang=\"zh-CN\">\n<title>Nami File Preview</title>\n</html>";
+            std::fs::write(&local_html, local_html_content).map_err(|e| e.to_string())?;
             let text_jpg_str = text_jpg.to_string_lossy().into_owned();
             let local_svg_json = serde_json::to_string(&[local_svg.to_string_lossy().into_owned()])
                 .map_err(|e| e.to_string())?;
+            let local_html_json =
+                serde_json::to_string(&[local_html.to_string_lossy().into_owned()])
+                    .map_err(|e| e.to_string())?;
             {
                 let state = app.state::<AppState>();
                 let mut database = state.database.lock().unwrap();
@@ -9069,6 +9076,17 @@ return {{ready:true,textMenuId:{record_id:?},textMenu:items}};
                     image_path: None,
                     fingerprint: "file-local-svg".into(),
                 })?;
+                database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                    id: "file-local-html".into(),
+                    kind: "files".into(),
+                    text: local_html_json,
+                    date: "2099-01-02T00:00:02Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                    fingerprint: "file-local-html".into(),
+                })?;
             }
             let _ = crate::clipboard_runtime::changed(app);
             // Clear the previous text-menu search filter so the newly inserted records are visible in the list.
@@ -9081,7 +9099,7 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
             )?;
             wait_records(
                 app,
-                r#"return {ready:Boolean(document.querySelector('[data-record-id="text-local-jpg"]')&&document.querySelector('[data-record-id="file-local-svg"]'))};"#,
+                r#"return {ready:Boolean(document.querySelector('[data-record-id="text-local-jpg"]')&&document.querySelector('[data-record-id="file-local-svg"]')&&document.querySelector('[data-record-id="file-local-html"]'))};"#,
             )?;
             evaluate_view_dom(
                 app,
@@ -9130,6 +9148,88 @@ const ready=Boolean(
 return {ready,localSvgSrc:img?.getAttribute('src')??null,displayWidth:imgRect?.width??0,displayHeight:imgRect?.height??0,triggerAfter,cardName,size};
 "#,
             )?);
+            // Single text/code file: default file card + on-demand Eye preview + cross-WebView Escape exit.
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"const row=document.querySelector('[data-record-id="file-local-html"] .history-row-select');row.focus();return true;"#,
+            )?;
+            samples.push(wait_dom(
+                app,
+                r#"
+const card=document.querySelector('.clipboard-detail .clipboard-smart-file-item');
+const cardName=card?.querySelector('.clipboard-smart-file-head .clipboard-file-name')?.textContent??'';
+const previewBtn=document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button');
+const labels=[...document.querySelectorAll('.clipboard-detail .clipboard-detail-metadata > div > span:first-child')].map(el=>el.textContent);
+const ready=Boolean(cardName==='preview.html'&&previewBtn&&!previewBtn.disabled&&previewBtn.getAttribute('aria-pressed')==='false'&&labels.join('|')==='Application|Type|Size|Copied');
+return {ready,cardName,labels};
+"#,
+            )?);
+            evaluate_view_dom(
+                app,
+                "translation",
+                r#"document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button')?.click();return true;"#,
+            )?;
+            samples.push(wait_dom(
+                app,
+                &format!(
+                    r#"
+const textEl=document.querySelector('.clipboard-detail .clipboard-detail-text');
+const card=document.querySelector('.clipboard-detail .clipboard-smart-file-item');
+const previewBtn=document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button');
+const labels=[...document.querySelectorAll('.clipboard-detail .clipboard-detail-metadata > div > span:first-child')].map(el=>el.textContent);
+const ready=Boolean(textEl&&textEl.dataset.filePreview==='code'&&textEl.textContent==={local_html_content:?}&&!card&&previewBtn?.getAttribute('aria-pressed')==='true'&&labels.join('|')==='Application|Type|Size|Copied');
+return {{ready,filePreview:textEl?.dataset.filePreview??null,labels}};
+"#
+                ),
+            )?);
+            // Wait until Rust window state reflects clipboard_detail_preview=true, then press Escape from the list WebView.
+            let preview_synced = {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                loop {
+                    if app
+                        .state::<AppState>()
+                        .windows
+                        .lock()
+                        .unwrap()
+                        .clipboard_detail_preview
+                    {
+                        break true;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            };
+            if !preview_synced {
+                return Err("clipboard_detail_preview did not sync to window state".into());
+            }
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));return true;"#,
+            )?;
+            samples.push(wait_dom(
+                app,
+                r#"
+const card=document.querySelector('.clipboard-detail .clipboard-smart-file-item');
+const textEl=document.querySelector('.clipboard-detail .clipboard-detail-text');
+const previewBtn=document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button');
+const ready=Boolean(card&&!textEl&&previewBtn?.getAttribute('aria-pressed')==='false');
+return {ready,hasCard:Boolean(card),hasText:Boolean(textEl)};
+"#,
+            )?);
+            {
+                let state = app.state::<AppState>();
+                let windows = state.windows.lock().unwrap();
+                if !windows.clipboard_visible
+                    || !windows.clipboard_detail_visible
+                    || windows.clipboard_detail_preview
+                {
+                    return Err("Escape from list failed to exit file preview cleanly".into());
+                }
+            }
             Ok::<(), String>(())
         })();
         let _ = std::fs::remove_dir_all(fixture);
