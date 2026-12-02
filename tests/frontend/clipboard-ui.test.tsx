@@ -5389,7 +5389,9 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(listRows()).toHaveLength(1));
 
     const linkRow = row('fav-link');
-    expect(linkRow.querySelector('.clipboard-row-truncate-host')?.textContent).toBe('github.com');
+    const middleWrap = linkRow.querySelector<HTMLElement>('.clipboard-row-middle-truncate')!;
+    expect(middleWrap.children).toHaveLength(2);
+    expect(linkRow.querySelector('.clipboard-row-truncate-start .clipboard-link-host')?.textContent).toBe('github.com');
     const tailText = linkRow.querySelector('.clipboard-row-truncate-end')?.textContent ?? '';
     expect(tailText.length).toBeGreaterThan(0);
     expect(tailText.length).toBeLessThanOrEqual(11);
@@ -5494,5 +5496,61 @@ describe('clipboard open target', () => {
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1, clipboardVisible: true });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull());
     expect(document.querySelector('footer.history-footer')).toBe(footerBefore);
+  });
+
+  it('keeps ClipboardEditor open on scrim right-click and lets filter/shortcut popovers focus the search input on first click', async () => {
+    const user = userEvent.setup();
+    records = [{ id: 'row-1', kind: 'text', text: 'Alpha note body', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false }];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+
+    // Clicking the search input while the filter dropdown is open closes the dropdown AND focuses the search input.
+    const searchInput = screen.getByRole('searchbox', { name: 'Search clipboard' });
+    await user.click(filterTrigger());
+    expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    await user.click(searchInput);
+    expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
+    expect(document.activeElement).toBe(searchInput);
+
+    // Same for HotKey popover: clicking search input closes it and focuses search cleanly.
+    await user.click(screen.getByRole('button', { name: 'HotKey' }));
+    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    await user.click(searchInput);
+    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(document.activeElement).toBe(searchInput);
+
+    // Opening ClipboardEditor and right-clicking its backdrop must NOT close it; primary click still closes it.
+    fireEvent.contextMenu(row('row-1'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Note' }));
+    const editorDialog = await screen.findByRole('dialog', { name: 'Note' });
+    const layer = editorDialog.closest<HTMLElement>('.clipboard-editor-layer')!;
+    fireEvent.pointerDown(layer, { button: 2 });
+    expect(document.querySelector('.clipboard-editor-layer.closing')).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Note' })).toBe(editorDialog);
+
+    fireEvent.pointerDown(layer, { button: 0 });
+    expect(layer.classList.contains('closing')).toBe(true);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note' })).toBeNull());
+  });
+
+  it('truncates long note previews on a valid UTF-16 surrogate boundary and expands text notes in non-native preview', () => {
+    const emojiBoundary = `${'a'.repeat(4095)}🚀tail`;
+    const record = {
+      id: 'note-surrogate',
+      kind: 'text' as const,
+      title: 'Emoji note',
+      text: emojiBoundary,
+      date: '2026-12-02T12:00:00Z',
+      isFavorite: false,
+      isPinned: false,
+    };
+    const { container } = render(<ClipboardNotePreview record={record} revealed native={false} />);
+    const body = container.querySelector<HTMLElement>('.clipboard-record-body')!;
+    expect(body.dataset.expanded).toBe('true');
+    const previewText = container.querySelector('.clipboard-record-original')?.textContent ?? '';
+    expect(previewText.endsWith('…')).toBe(true);
+    // Must not leave an unpaired high surrogate before the ellipsis.
+    const charBeforeEllipsis = previewText.charCodeAt(previewText.length - 2);
+    expect(charBeforeEllipsis < 0xd800 || charBeforeEllipsis > 0xdbff).toBe(true);
   });
 });

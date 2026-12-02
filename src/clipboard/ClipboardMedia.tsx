@@ -136,16 +136,14 @@ function ensureSharedMediaObserver(): IntersectionObserver | null {
   return sharedMediaObserver;
 }
 
-function observeMediaVisibility(node: Element, onChange: (intersecting: boolean) => void): () => void {
+function observeMediaVisibility(node: Element, onChange: (intersecting: boolean) => void, once = false): () => void {
   const observer = ensureSharedMediaObserver();
   if (!observer) {
     onChange(true);
     return () => {};
   }
-  sharedMediaVisibilityListeners.set(node, onChange);
-  observer.observe(node);
   let active = true;
-  return () => {
+  const dispose = () => {
     if (!active) return;
     active = false;
     sharedMediaVisibilityListeners.delete(node);
@@ -155,6 +153,18 @@ function observeMediaVisibility(node: Element, onChange: (intersecting: boolean)
       sharedMediaObserver = null;
     }
   };
+  sharedMediaVisibilityListeners.set(node, (intersecting) => {
+    if (!active) return;
+    if (once) {
+      if (!intersecting) return;
+      dispose();
+      onChange(true);
+      return;
+    }
+    onChange(intersecting);
+  });
+  observer.observe(node);
+  return dispose;
 }
 
 function useVisible(enabled: boolean, trackVisibility = false) {
@@ -168,16 +178,7 @@ function useVisible(enabled: boolean, trackVisibility = false) {
     if (typeof IntersectionObserver === 'undefined') { setVisible(true); return; }
     const node = element.current;
     if (!node) return;
-    let unobserve: (() => void) | null = null;
-    unobserve = observeMediaVisibility(node, (intersecting) => {
-      if (trackVisibility) {
-        setVisible(intersecting);
-      } else if (intersecting) {
-        setVisible(true);
-        unobserve?.();
-      }
-    });
-    return () => { unobserve?.(); };
+    return observeMediaVisibility(node, setVisible, !trackVisibility);
   }, [enabled, trackVisibility]);
   return { element, visible };
 }
@@ -253,10 +254,13 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   const [maxHeight, setMaxHeight] = useState(() => previewHeightLimit(maxDisplayHeight));
   const cacheKey = `${recordId}:${maxHeight ?? 0}`;
   const [src, setSrc] = useState<string | null>(() => (native && active ? warmImageUrls.get(cacheKey) ?? null : null));
+  const [loaded, setLoaded] = useState(() => Boolean(native && active && warmImageUrls.has(cacheKey)));
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    setSrc(native && mediaActiveRef.current ? warmImageUrls.get(cacheKey) ?? null : null);
+    const warm = native && mediaActiveRef.current ? warmImageUrls.get(cacheKey) ?? null : null;
+    setSrc(warm);
+    setLoaded(warm !== null);
     setFailed(false);
   }, [recordId, cacheKey, native]);
 
@@ -264,6 +268,7 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     if (!mediaActive) {
       warmImageUrls.delete(cacheKey);
       setSrc(null);
+      setLoaded(false);
       setFailed(false);
     }
   }, [mediaActive, cacheKey]);
@@ -282,30 +287,38 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     if (!native || !mediaActive || !visible) return;
     const next = mediaImageUrl(recordId, maxPixels, maxHeight);
     setFailed(false);
-    setSrc((current) => (current === next ? current : next));
-  }, [native, mediaActive, visible, recordId, maxPixels, maxHeight]);
+    setSrc((current) => {
+      if (current === next) return current;
+      setLoaded(warmImageUrls.get(cacheKey) === next);
+      return next;
+    });
+  }, [native, mediaActive, visible, recordId, cacheKey, maxPixels, maxHeight]);
 
   const hasIntrinsicDimensions = !maxDisplayHeight
     && typeof intrinsicWidth === 'number' && intrinsicWidth > 0
     && typeof intrinsicHeight === 'number' && intrinsicHeight > 0;
-  const placeholderStyle: CSSProperties | undefined = hasIntrinsicDimensions
+  const intrinsicBoxStyle: CSSProperties | undefined = hasIntrinsicDimensions
     ? { width: `min(100%, ${intrinsicWidth}px)`, aspectRatio: `${intrinsicWidth} / ${intrinsicHeight}` }
     : undefined;
+  const imagePending = Boolean(src && !loaded);
 
   const image = src
     ? <img
       src={src}
       width={hasIntrinsicDimensions ? intrinsicWidth : undefined}
       height={hasIntrinsicDimensions ? intrinsicHeight : undefined}
+      data-intrinsic={hasIntrinsicDimensions && !onEnlarge ? 'true' : undefined}
+      data-loading={imagePending && !onEnlarge ? 'true' : undefined}
+      style={!onEnlarge ? intrinsicBoxStyle : undefined}
       crossOrigin={onImageLoad ? 'anonymous' : undefined}
       decoding="async"
       alt={t('clipboardImage')}
-      onLoad={(event) => { putBounded(warmImageUrls, cacheKey, src); onImageLoad?.(event.currentTarget); }}
-      onError={() => { warmImageUrls.delete(cacheKey); setSrc(null); setFailed(true); }}
+      onLoad={(event) => { setLoaded(true); putBounded(warmImageUrls, cacheKey, src); onImageLoad?.(event.currentTarget); }}
+      onError={() => { warmImageUrls.delete(cacheKey); setSrc(null); setLoaded(false); setFailed(true); }}
     />
     : null;
 
-  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}</button> : image) : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span> : <span className="clipboard-media-placeholder" style={placeholderStyle}>{mediaActive && visible ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
+  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={intrinsicBoxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && hasIntrinsicDimensions && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span> : <span className="clipboard-media-placeholder" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} style={intrinsicBoxStyle}>{mediaActive && visible ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
 }
 
 export function FileIcon({ entry }: { entry: FileEntry }) {

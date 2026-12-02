@@ -324,7 +324,9 @@
   .history-scrollbar-thumb { display: block; opacity: 0; transition: opacity 180ms ease-out, background-color 140ms ease-out; position: absolute; top: 0; right: 3px; width: 4px; border-radius: 999px; background: var(--history-scroll-thumb, hsl(var(--foreground) / .24)); }
   .history-scrollbar.visible .history-scrollbar-thumb { opacity: 1; }
   @media (prefers-reduced-motion: reduce) { .history-scrollbar-thumb { transition: none; } }
+  .history-scrollbar:focus-visible { outline: none; }
   :where(:root:not([data-window-moving=true])) .history-scrollbar:hover .history-scrollbar-thumb, .history-scrollbar:focus-visible .history-scrollbar-thumb { background: var(--history-scroll-thumb-hover, hsl(var(--foreground) / .42)); }
+  .history-scrollbar:focus-visible .history-scrollbar-thumb { box-shadow: 0 0 0 1px hsl(var(--foreground) / .24); }
   .history-footer { position: absolute; bottom: 4px; left: 0; right: 0; height: 24px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px 0 14px; color: var(--history-secondary); font-size: 11px; }
   .history-footer .history-shortcuts { color: var(--history-secondary); margin-left: auto; }
   .history-footer .history-filters { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 1px; }
@@ -344,11 +346,6 @@
   .history-footer:has(.history-filters) .history-record-count { max-width: calc(50% - 28px); }
   .history-footer .history-filters .icon-button { color: var(--history-secondary); background: transparent; }
   .history-footer .history-filters .icon-button[aria-pressed=true] { color: var(--history-label); }
-  .history-panel .history-toolbar > .icon-button:focus-visible,
-  .history-panel .history-search button:focus-visible,
-  .history-footer .icon-button:focus-visible,
-  .history-footer .history-filters .icon-button:focus-visible,
-  .history-row-actions .icon-button:focus-visible { outline: none; background: hsl(var(--foreground) / .08); }
   .history-panel .history-toolbar > .records-details[aria-expanded=true] { color: var(--history-label); }
   .records-details:disabled { opacity: .35; }
   .record-view { position: absolute; inset: 0; }
@@ -439,7 +436,7 @@
 .preview-navigation { display: flex; gap: 4px; }
 .preview-navigation button { padding: 5px 9px; font-size: 11px; border-radius: 6px; }
 .preview-navigation button[aria-pressed=true] { background: hsl(var(--foreground) / .1); }
-@media (prefers-reduced-transparency: reduce) { .floating-panel, .clipboard-delete-confirm, .history-error { -webkit-backdrop-filter: none; backdrop-filter: none; } }
+@media (prefers-reduced-transparency: reduce) { .floating-panel, .clipboard-delete-confirm, .clipboard-navigation-confirm, .history-error { -webkit-backdrop-filter: none; backdrop-filter: none; } .clipboard-navigation-confirm { background: hsl(var(--background)); } }
 
 .dropdown-capsule { border: 1px solid hsl(var(--foreground) / .15); background: hsl(var(--foreground) / .09); flex-shrink: 0; }
 .dropdown-capsule[aria-expanded=true] { background: hsl(var(--foreground) / .16); }
@@ -512,6 +509,8 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 :where(:root:not([data-window-moving=true])) .history-panel .history-toolbar > .icon-button:hover:not(:disabled),
 :where(:root:not([data-window-moving=true])) .history-panel .history-search button:hover:not(:disabled),
 :where(:root:not([data-window-moving=true])) .history-footer .icon-button:hover:not(:disabled) { background: hsl(var(--foreground) / .1); color: var(--history-label); }
+:where(:root:not([data-window-moving=true])) .history-panel .history-toolbar > .icon-button.history-filter-trigger[aria-expanded=true]:hover:not(:disabled),
+:where(:root:not([data-window-moving=true])) .history-footer .history-shortcuts[aria-expanded=true]:hover:not(:disabled) { background: hsl(var(--foreground) / .15); color: var(--history-label); }
 .history-panel .history-toolbar > .icon-button:active:not(:disabled),
 .history-panel .history-search button:active:not(:disabled),
 .history-footer .icon-button:active:not(:disabled) { background: hsl(var(--foreground) / .16); color: var(--history-label); }
@@ -523,6 +522,13 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .history-row-actions .icon-button.history-delete:active:not(:disabled) { background: hsl(var(--destructive) / .22); color: var(--history-red); }
 :is(.history-row-actions, .history-toolbar, .history-footer) .icon-button.record-favorite:hover:not(:disabled),
 :is(.history-row-actions, .history-toolbar, .history-footer) .icon-button.record-favorite:active:not(:disabled) { color: var(--record-favorite-color); }
+.history-panel .history-toolbar > .icon-button:focus-visible,
+.history-panel .history-search button:focus-visible,
+.history-footer .icon-button:focus-visible,
+.history-footer .history-filters .icon-button:focus-visible,
+.history-row-actions .icon-button:focus-visible,
+.history-row-actions .icon-button[aria-pressed=true]:focus-visible { outline: none; background: hsl(var(--foreground) / .11); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .22); }
+.history-row-actions .icon-button.history-delete:focus-visible { background: hsl(var(--destructive) / .14); color: var(--history-red); box-shadow: inset 0 0 0 1px hsl(var(--destructive) / .38); }
 .history-row-actions .icon-button.record-copied,
 .history-row-actions .icon-button.record-copied.record-active,
 .history-row-actions .icon-button.record-copied.record-favorite,
@@ -531,6 +537,8 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .clipboard-smart-icon-button.record-copied,
 .clipboard-smart-icon-button.record-copied:hover:not(:disabled),
 .clipboard-smart-icon-button.record-copied:active:not(:disabled) { background: transparent; color: var(--record-success-color); }
+.history-row-actions .icon-button.record-copied:focus-visible,
+.clipboard-smart-icon-button.record-copied:focus-visible { outline: none; background: transparent; color: var(--record-success-color); box-shadow: inset 0 0 0 1px var(--record-success-color); }
 .history-row-actions .icon-button > svg, .clipboard-smart-icon-button > svg { width: 14px; height: 14px; stroke-width: 1.5; }
 .copy-success { animation: record-done-pop 240ms cubic-bezier(.22, 1.2, .36, 1); }
 @keyframes record-done-pop {

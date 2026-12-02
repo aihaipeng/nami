@@ -181,13 +181,18 @@ export function ClipboardDetailTranslate({
   const activeIndex = currentTab === 'secondary' ? 1 : 0;
   const activeResult = currentTab === 'source' ? '' : (notice ? '' : cachedResults[activeIndex] ?? '');
   const activePartialError = currentTab === 'source' ? null : partial?.errors[activeIndex] ?? null;
-  const activeServiceError = currentTab === 'source' || !activeTabSupported
+  const activeServiceError = currentTab === 'source' || partial !== null || !activeTabSupported
+    || (failedRequest?.reuseTargetIndex !== undefined && failedRequest.reuseTargetIndex !== activeIndex)
+    || (failedRequest?.mapping !== undefined && !failedRequest.mapping.slotIndices.includes(activeIndex))
     ? null
-    : (failedRequest?.mapping && !failedRequest.mapping.slotIndices.includes(activeIndex) ? null : serviceError);
+    : serviceError;
   const displayedPartialError = localizeTranslationError(activePartialError, t);
   const displayedServiceError = localizeTranslationError(activeServiceError, t);
   const taskStatus = displayedServiceError ?? (notice ? t(notice) : !activeTabSupported ? t('languageNotSupported') : null);
   const activeColumnPending = currentTab !== 'source' && !activeResult && !activePartialError && !taskStatus && (translating || retrying);
+  const activeColumnBusy = currentTab === 'source'
+    ? (translating || retrying) && completedOutput === null && partial === null
+    : !activeResult.trim() && (translating || retrying);
   const activeEngine: Engine = (currentTab !== 'source'
     ? (completedOutput?.translation.targetEngines?.[activeIndex] ?? completedOutput?.translation.engine ?? partialEngine ?? failedRequest?.engine)
     : (completedOutput?.translation.engine ?? partialEngine ?? failedRequest?.engine)) ?? effectiveEngine;
@@ -206,7 +211,7 @@ export function ClipboardDetailTranslate({
       : primaryLabel;
   const canCopy = native && Boolean(displayedText.trim()) && capabilities.clipboardWrite;
   const canPaste = native && Boolean(displayedText.trim()) && capabilities.autoPaste && capabilities.clipboardWrite;
-  const contentActionsReady = !translating && !retrying && !busy && !notice && (
+  const contentActionsReady = !busy && !notice && !activeColumnBusy && (
     currentTab === 'source'
       ? Boolean(draft.trim())
       : Boolean(activeResult.trim()) && !activePartialError
@@ -218,7 +223,7 @@ export function ClipboardDetailTranslate({
     : currentTab === 'secondary'
       ? secondary
       : primary;
-  const hasFinishedTranslation = !translating && !retrying && !busy && !notice && (
+  const hasFinishedTranslation = !busy && !notice && !activeColumnBusy && (
     currentTab === 'source'
       ? Boolean(draft.trim()) && (completedOutput !== null || partial !== null)
       : Boolean(activeResult.trim()) && !activePartialError
@@ -368,7 +373,7 @@ export function ClipboardDetailTranslate({
         </span>
       </div>
     </header>
-    <HistoryList scrollOnly active={active} scrollLabel={t('scrollRecordsAria')} list={resultList} pinnedList={resultPinned} pinned={[]} onNearEnd={() => {}}>
+    <HistoryList scrollOnly active={active} scrollLabel={currentTab === 'source' ? t('scrollSourceAria') : t('scrollTranslationAria')} list={resultList} pinnedList={resultPinned} pinned={[]} onNearEnd={() => {}}>
       {currentTab === 'source'
         ? <div className="clipboard-translate-result" role="region" aria-label={t('sourceLabel')}>
           {draft && <div className="clipboard-detail-text">{draft}</div>}

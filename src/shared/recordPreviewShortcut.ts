@@ -1,8 +1,7 @@
 import { useEffect, useEffectEvent } from 'react';
 import type { AppSnapshot } from './contracts';
+import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR } from './clipboardRightKeys';
 import { clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, sharedRecordActions } from './clipboardShortcuts';
-
-const BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .clipboard-navigation-confirm, .clipboard-delete-confirm';
 
 export function isPreviewShortcutEvent(
   event: KeyboardEvent,
@@ -11,7 +10,7 @@ export function isPreviewShortcutEvent(
   options: { blocked?: boolean; includedContainer?: string; excludedContainers?: string } = {},
 ) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Dead' || options.blocked) return false;
-  if (document.querySelector(BLOCKING_OVERLAY_SELECTOR)) return false;
+  if (document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) return false;
   const target = event.target;
   if (options.includedContainer && !(target instanceof Element && target.closest(options.includedContainer))) return false;
   if (target instanceof Element) {
