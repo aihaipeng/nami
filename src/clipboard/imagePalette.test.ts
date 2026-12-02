@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { extractPaletteFromRgba } from './imagePalette';
+import { describe, expect, it, vi } from 'vitest';
+import { extractImagePalette, extractPaletteFromRgba, releaseImagePaletteCanvas } from './imagePalette';
 
 function makeRgba(segments: Array<{ rgb: [number, number, number]; alpha?: number; count: number }>): Uint8ClampedArray {
   const total = segments.reduce((sum, item) => sum + item.count, 0);
@@ -70,5 +70,46 @@ describe('extractPaletteFromRgba', () => {
     const palette = extractPaletteFromRgba(data, 5);
     expect(palette.length).toBeGreaterThanOrEqual(4);
     expect(new Set(palette).size).toBe(palette.length);
+  });
+
+  it('reuses a single offscreen canvas across extractions and releases backing store on demand', () => {
+    const data = makeRgba([{ rgb: [14, 165, 233], count: 48 * 48 }]);
+    const created: Array<{ width: number; height: number; getContext: ReturnType<typeof vi.fn> }> = [];
+    const previousDocument = globalThis.document;
+    vi.stubGlobal('document', {
+      createElement: (tagName: string) => {
+        if (tagName.toLowerCase() !== 'canvas') throw new Error(`unexpected tag ${tagName}`);
+        const canvas = {
+          width: 0,
+          height: 0,
+          getContext: vi.fn(() => ({
+            drawImage: vi.fn(),
+            getImageData: vi.fn(() => ({ data })),
+          })),
+        };
+        created.push(canvas);
+        return canvas;
+      },
+    });
+    const fakeImg = { naturalWidth: 640, naturalHeight: 480 } as HTMLImageElement;
+
+    try {
+      releaseImagePaletteCanvas();
+      expect(extractImagePalette(fakeImg)).toEqual(['#0EA5E9']);
+      expect(extractImagePalette(fakeImg)).toEqual(['#0EA5E9']);
+      expect(created).toHaveLength(1);
+      expect(created[0].width).toBe(48);
+      expect(created[0].height).toBe(36);
+
+      releaseImagePaletteCanvas();
+      expect(created[0].width).toBe(0);
+      expect(created[0].height).toBe(0);
+
+      expect(extractImagePalette(fakeImg)).toEqual(['#0EA5E9']);
+      expect(created).toHaveLength(2);
+    } finally {
+      releaseImagePaletteCanvas();
+      vi.stubGlobal('document', previousDocument);
+    }
   });
 });

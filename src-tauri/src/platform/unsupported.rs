@@ -243,6 +243,14 @@ pub fn clipboard_image_preview(_: &[u8], _: u32) -> Result<Vec<u8>, &'static str
 }
 
 #[allow(dead_code)]
+pub fn clipboard_image_preview_encoded_from_path(
+    _: &std::path::Path,
+    _: u32,
+) -> Result<super::EncodedPreviewImage, &'static str> {
+    Err(UNAVAILABLE)
+}
+
+#[allow(dead_code)]
 pub fn normalize_link_preview_image(
     _: &[u8],
     _: u32,

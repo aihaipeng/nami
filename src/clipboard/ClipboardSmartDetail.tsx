@@ -457,14 +457,27 @@ export function ClipboardNumberCard({ number, t }: {
   </div>;
 }
 
-export function ClipboardImagePalette({ colors, canCopy, onCopy, t }: {
+const PALETTE_PLACEHOLDER_SLOTS = [0, 1, 2, 3, 4] as const;
+
+export function ClipboardImagePalette({ colors, canCopy, onCopy, reserveSlot = false, t }: {
   colors: string[];
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
+  reserveSlot?: boolean;
   t: Translate;
 }) {
   const { copied, copyValue } = useCopiedKey();
-  if (!colors.length) return null;
+  if (!colors.length) {
+    if (!reserveSlot) return null;
+    return <div className="clipboard-smart-card clipboard-smart-palette" data-placeholder="true" aria-hidden="true" data-tauri-drag-region="false">
+      <div className="clipboard-palette-grid">
+        {PALETTE_PLACEHOLDER_SLOTS.map((slot) => <div key={slot} className="clipboard-palette-swatch clipboard-palette-swatch-placeholder">
+          <span className="clipboard-palette-chip" />
+          <span className="clipboard-palette-hex" />
+        </div>)}
+      </div>
+    </div>;
+  }
   return <div className="clipboard-smart-card clipboard-smart-palette" role="group" aria-label={t('clipboardImagePalette')} data-tauri-drag-region="false">
     <div className="clipboard-palette-grid">
       {colors.map((hex) => {
