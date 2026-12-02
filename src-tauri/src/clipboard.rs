@@ -11,6 +11,8 @@ const PREVIEW_CLASSIFY_STAT_LIMIT: usize = 256;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RICH_TEXT_BYTES: usize = MAX_TEXT_BYTES;
 pub const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_SVG_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_LOCAL_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 pub const BYTES_PER_MIB: usize = 1024 * 1024;
 pub const MIN_TEXT_CAPTURE_MB: u32 = 1;
 pub const DEFAULT_MAX_TEXT_CAPTURE_MB: u32 = 4;
@@ -420,6 +422,17 @@ pub struct ClipboardQueryResult {
     pub alternate: Option<ClipboardPage>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalImagePreview {
+    pub path: String,
+    pub name: String,
+    /// `"raster"` or `"svg"`.
+    pub format: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtime_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardDetail {
@@ -445,6 +458,8 @@ pub struct ClipboardDetail {
     pub open_target_kind: Option<Option<&'static str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_language: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_image: Option<LocalImagePreview>,
     pub files: Vec<FileEntry>,
     #[serde(skip)]
     pub image_path: Option<String>,
@@ -458,6 +473,12 @@ pub struct FileEntry {
     pub exists: bool,
     pub is_dir: bool,
     pub is_image: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previewable: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub access_denied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime_ms: Option<u64>,
     pub icon_data_url: Option<String>,
 }
 
@@ -491,8 +512,7 @@ pub fn detect_directory_paths(paths: &[String]) -> Vec<String> {
     let mut dirs = Vec::new();
     for path in paths {
         let file = Path::new(path);
-        if file.is_absolute()
-            && !path.contains('\0')
+        if open_target::is_safe_local_file_path(file)
             && std::fs::metadata(file).is_ok_and(|meta| meta.is_dir())
             && !dirs.iter().any(|existing| existing == path)
         {
@@ -577,7 +597,10 @@ pub fn file_preview_summary_with_targets(
         let mut probed: [Option<usize>; 2] = [None, None];
         let mut probe_count = 0usize;
         let inspect = |path: &str| {
-            let metadata = std::fs::metadata(path).ok();
+            let file = Path::new(path);
+            let metadata = open_target::is_safe_local_file_path(file)
+                .then(|| std::fs::metadata(file).ok())
+                .flatten();
             let exists = metadata.is_some();
             let is_dir =
                 metadata.map_or_else(|| known_dir_set.contains(path), |meta| meta.is_dir());
@@ -744,27 +767,134 @@ fn file_entries_with_limit(
     file_entries_from_paths_with_limit(paths, limit, known_dirs)
 }
 
+pub const RASTER_IMAGE_FILE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "heic", "heif", "avif",
+    "apng", "icns", "jp2", "jxl",
+];
+
+pub fn is_svg_extension(extension: &str) -> bool {
+    extension.eq_ignore_ascii_case("svg")
+}
+
+pub fn is_raster_image_extension(extension: &str) -> bool {
+    RASTER_IMAGE_FILE_EXTENSIONS
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+}
+
+pub fn is_image_file_extension(extension: &str) -> bool {
+    is_raster_image_extension(extension) || is_svg_extension(extension)
+}
+
+pub fn is_svg_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(is_svg_extension)
+}
+
+pub fn is_raster_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(is_raster_image_extension)
+}
+
+pub fn is_image_file_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(is_image_file_extension)
+}
+
+pub fn file_mtime_ms(metadata: &std::fs::Metadata) -> Option<u64> {
+    let modified = metadata.modified().ok()?;
+    let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(duration.as_millis()).ok()
+}
+
+pub fn map_local_file_io_error(error: &std::io::Error) -> &'static str {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        "clipboard_file_denied"
+    } else {
+        "clipboard_file_missing"
+    }
+}
+
+/// Returns the browser-renderable MIME type for a verified raster image header.
+/// Formats like TIFF/HEIC return `None` because Chromium/WebView2 cannot render them natively
+/// without OS transcoding (handled on macOS via ImageIO).
+pub fn detect_web_raster_mime(bytes: &[u8]) -> Option<&'static str> {
+    match detect_raster_image_extension(bytes)? {
+        "png" => Some("image/png"),
+        "jpg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+/// Validates that a bounded UTF-8 byte buffer starts with an `<svg ...>` root element
+/// (skipping BOM, whitespace, XML declarations, DOCTYPE, and XML comments).
+pub fn is_likely_svg(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.contains(&0) {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
+    for _ in 0..16 {
+        if let Some(after) = rest.strip_prefix("<?xml") {
+            let Some(end) = after.find("?>") else {
+                return false;
+            };
+            rest = after[end + 2..].trim_start();
+        } else if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case("<!doctype") {
+            let Some(end) = rest.find('>') else {
+                return false;
+            };
+            rest = rest[end + 1..].trim_start();
+        } else if let Some(after) = rest.strip_prefix("<!--") {
+            let Some(end) = after.find("-->") else {
+                return false;
+            };
+            rest = after[end + 3..].trim_start();
+        } else {
+            break;
+        }
+    }
+    if rest.len() < 5 || !rest[..4].eq_ignore_ascii_case("<svg") {
+        return false;
+    }
+    matches!(
+        rest.as_bytes()[4],
+        b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'
+    )
+}
+
 fn build_file_entry(path: String, known_dir_set: &HashSet<&str>) -> Result<FileEntry, String> {
     let file = Path::new(&path);
     if !file.is_absolute() || path.contains('\0') {
         return Err("storage_corrupt".into());
     }
-    let metadata = std::fs::metadata(file).ok();
+    let (metadata, access_denied) = if open_target::is_safe_local_file_path(file) {
+        match std::fs::metadata(file) {
+            Ok(meta) => (Some(meta), false),
+            Err(err) => (None, err.kind() == std::io::ErrorKind::PermissionDenied),
+        }
+    } else {
+        (None, false)
+    };
     let is_dir = match &metadata {
         Some(value) => value.is_dir(),
         None => known_dir_set.contains(path.as_str()),
     };
-    let is_image = !is_dir
-        && file
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|extension| {
-                [
-                    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "heic",
-                    "heif", "avif", "svg", "apng",
-                ]
-                .contains(&extension.to_ascii_lowercase().as_str())
-            });
+    let is_image = !is_dir && is_image_file_path(file);
+    let mtime_ms = metadata
+        .as_ref()
+        .filter(|meta| meta.is_file())
+        .and_then(file_mtime_ms);
     Ok(FileEntry {
         name: file
             .file_name()
@@ -775,6 +905,9 @@ fn build_file_entry(path: String, known_dir_set: &HashSet<&str>) -> Result<FileE
         exists: metadata.is_some(),
         is_dir,
         is_image,
+        previewable: None,
+        access_denied,
+        mtime_ms,
         icon_data_url: None,
     })
 }
@@ -796,24 +929,42 @@ fn file_entries_from_paths_with_limit(
 }
 
 pub fn open_file_preview(path: &Path) -> Result<File, String> {
-    let metadata = std::fs::metadata(path).map_err(|_| "clipboard_file_missing")?;
+    if !open_target::is_safe_local_file_path(path) {
+        return Err("invalid_argument".into());
+    }
+    let metadata = std::fs::metadata(path).map_err(|err| map_local_file_io_error(&err))?;
     if !metadata.is_file() {
         return Err("invalid_argument".into());
     }
     if metadata.len() > MAX_IMAGE_BYTES as u64 {
         return Err("clipboard_image_limit".into());
     }
-    File::open(path).map_err(|_| "clipboard_file_missing".into())
+    File::open(path).map_err(|err| map_local_file_io_error(&err).to_owned())
 }
 
 pub fn read_file_preview(path: &Path) -> Result<Vec<u8>, String> {
+    read_file_preview_bounded(path, MAX_IMAGE_BYTES)
+}
+
+pub fn read_file_preview_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let file = open_file_preview(path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_IMAGE_BYTES as u64 + 1)
+    if !open_target::is_safe_local_file_path(path) {
+        return Err("invalid_argument".into());
+    }
+    let limit = max_bytes.min(MAX_IMAGE_BYTES);
+    let metadata = std::fs::metadata(path).map_err(|err| map_local_file_io_error(&err))?;
+    if !metadata.is_file() {
+        return Err("invalid_argument".into());
+    }
+    if metadata.len() > limit as u64 {
+        return Err("clipboard_image_limit".into());
+    }
+    let file = File::open(path).map_err(|err| map_local_file_io_error(&err))?;
+    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(limit));
+    file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "clipboard_file_missing")?;
-    if bytes.len() > MAX_IMAGE_BYTES {
+        .map_err(|err| map_local_file_io_error(&err))?;
+    if bytes.len() > limit {
         return Err("clipboard_image_limit".into());
     }
     Ok(bytes)

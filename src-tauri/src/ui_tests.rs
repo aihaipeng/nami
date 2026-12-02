@@ -3555,6 +3555,7 @@ if(!window.__namiPreviewBudgetCheck){
 }
 if(!window.__namiPreviewBudgetCheck.done)return {ready:false};
 const imageThumb=document.querySelector('[data-record-id="media-image"] .clipboard-file-thumb > img');
+const imageThumbBox=document.querySelector('[data-record-id="media-image"] .clipboard-file-thumb');
 const imageRow=document.querySelector('[data-record-id="media-image"] .clipboard-file');
 const wide=document.querySelector('[data-record-id="media-wide"] .clipboard-image-preview > img');
 const fileIds=['media-files','media-folders','media-docs','media-single-folder','media-single-file'];
@@ -3562,7 +3563,9 @@ const fileEls=fileIds.map(id=>document.querySelector(`[data-record-id="${id}"] .
 if(!imageThumb?.naturalWidth||!wide?.naturalWidth||fileEls.some(el=>{const imgs=[...(el?.querySelectorAll('img.clipboard-file-icon-layer')??[])];return imgs.length===0||imgs.some(img=>!img.naturalWidth);}))return {ready:false};
 const wideRect=wide.getBoundingClientRect();
 const thumbRect=imageThumb.getBoundingClientRect();
-const imageTail=imageRow?.querySelector('.clipboard-file-path-tail')?.textContent??'';
+const thumbBoxStyle=imageThumbBox?getComputedStyle(imageThumbBox):null;
+const thumbAfterStyle=imageThumbBox?getComputedStyle(imageThumbBox,'::after'):null;
+const imageName=imageRow?.querySelector('.clipboard-file-name')?.textContent??'';
 const summaries=Object.fromEntries(fileIds.map((id,idx)=>{
   const rows=[...fileEls[idx].querySelectorAll('.clipboard-file')];
   const row=rows[0],stack=row.querySelector('.clipboard-file-icon-stack'),stackRect=stack.getBoundingClientRect(),name=row.querySelector('.clipboard-file-name'),nameStyle=getComputedStyle(name);
@@ -3570,7 +3573,7 @@ const summaries=Object.fromEntries(fileIds.map((id,idx)=>{
   const items=[...name.querySelectorAll('.clipboard-file-name-item')].map(el=>({text:el.textContent,missing:el.dataset.missing??null,decoration:getComputedStyle(el).textDecorationLine}));
   return [id,{rowCount:rows.length,icon:stack.dataset.fileIcon,stackCount:Number(stack.dataset.stackCount),iconWidth:stackRect.width,iconHeight:stackRect.height,gap:getComputedStyle(row).columnGap,path:row.title,missing:row.dataset.missing,text:name.textContent,whiteSpace:nameStyle.whiteSpace,textOverflow:nameStyle.textOverflow,layers,items}];
 }));
-return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:{naturalWidth:wide.naturalWidth,naturalHeight:wide.naturalHeight,width:wideRect.width,height:wideRect.height,maxHeight:getComputedStyle(wide).maxHeight,dpr:devicePixelRatio},csp:document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content??null,sourceScheme:imageThumb.src.split(':')[0],image:{width:thumbRect.width,height:thumbRect.height,tail:imageTail,path:imageRow?.title??'',gap:imageRow?getComputedStyle(imageRow).columnGap:'',ratio:imageThumb.naturalWidth/imageThumb.naturalHeight},summaries};
+return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:{naturalWidth:wide.naturalWidth,naturalHeight:wide.naturalHeight,width:wideRect.width,height:wideRect.height,maxHeight:getComputedStyle(wide).maxHeight,dpr:devicePixelRatio},csp:document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content??null,sourceScheme:imageThumb.src.split(':')[0],image:{width:thumbRect.width,height:thumbRect.height,name:imageName,objectFit:getComputedStyle(imageThumb).objectFit,thumbBg:thumbBoxStyle?.backgroundColor??'',thumbAfter:thumbAfterStyle?.content??'none',path:imageRow?.title??'',gap:imageRow?getComputedStyle(imageRow).columnGap:'',ratio:imageThumb.naturalWidth/imageThumb.naturalHeight},summaries};
 "#,
             )?;
             if sample["ready"] == true {
@@ -3579,7 +3582,10 @@ return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:
                     || sample["sourceScheme"] != "nami-media"
                     || sample["image"]["width"] != 22
                     || sample["image"]["height"] != 22
-                    || sample["image"]["tail"] != "/Preview.JPG"
+                    || sample["image"]["name"] != "Preview.JPG"
+                    || sample["image"]["objectFit"] != "contain"
+                    || sample["image"]["thumbBg"] != "rgba(0, 0, 0, 0)"
+                    || sample["image"]["thumbAfter"] != "none"
                     || sample["image"]["gap"] != "8px"
                     || sample["image"]["path"]
                         .as_str()
@@ -8989,6 +8995,108 @@ return {{ready:true,textMenuId:{record_id:?},textMenu:items}};
                     "return {ready:!document.querySelector('.clipboard-context-menu')};",
                 )?;
             }
+
+            // Verify real WKWebView rendering of plain-text local image path and local SVG file via nami-media://.
+            let text_jpg = fixture.join("synthetic_local_photo.jpg");
+            std::fs::write(
+                &text_jpg,
+                include_bytes!("../../tests/fixtures/clipboard-wide.jpg"),
+            )
+            .map_err(|e| e.to_string())?;
+            let local_svg = fixture.join("vector.svg");
+            std::fs::write(
+                &local_svg,
+                br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="4" fill="#0ea5e9"/></svg>"##,
+            )
+            .map_err(|e| e.to_string())?;
+            let text_jpg_str = text_jpg.to_string_lossy().into_owned();
+            let local_svg_json = serde_json::to_string(&[local_svg.to_string_lossy().into_owned()])
+                .map_err(|e| e.to_string())?;
+            {
+                let state = app.state::<AppState>();
+                let mut database = state.database.lock().unwrap();
+                let database = database.as_mut().ok_or("isolated test database")?;
+                database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                    id: "text-local-jpg".into(),
+                    kind: "text".into(),
+                    text: text_jpg_str.clone(),
+                    date: "2099-01-02T00:00:00Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                    fingerprint: "text-local-jpg".into(),
+                })?;
+                database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                    id: "file-local-svg".into(),
+                    kind: "files".into(),
+                    text: local_svg_json,
+                    date: "2099-01-02T00:00:01Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                    fingerprint: "file-local-svg".into(),
+                })?;
+            }
+            let _ = crate::clipboard_runtime::changed(app);
+            // Clear the previous text-menu search filter so the newly inserted records are visible in the list.
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"
+const search=document.querySelector('.clipboard-panel input[type=search]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(search,'');search.dispatchEvent(new Event('input',{bubbles:true}));return true;
+"#,
+            )?;
+            wait_records(
+                app,
+                r#"return {ready:Boolean(document.querySelector('[data-record-id="text-local-jpg"]')&&document.querySelector('[data-record-id="file-local-svg"]'))};"#,
+            )?;
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"const row=document.querySelector('[data-record-id="text-local-jpg"] .history-row-select');row.focus();return true;"#,
+            )?;
+            samples.push(wait_dom(
+                app,
+                &format!(
+                    r#"
+const img=document.querySelector('.clipboard-detail .clipboard-image-preview img');
+const text=document.querySelector('.clipboard-detail .clipboard-detail-text')?.textContent??'';
+const size=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent??'';
+const ready=Boolean(img&&img.complete&&img.naturalWidth>0&&text==={text_jpg_str:?}&&size.includes('2048 × 256'));
+return {{ready,textLocalJpgSrc:img?.getAttribute('src')??null,naturalWidth:img?.naturalWidth??0,size}};
+"#
+                ),
+            )?);
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"const row=document.querySelector('[data-record-id="file-local-svg"] .history-row-select');row.focus();return true;"#,
+            )?;
+            samples.push(wait_dom(
+                app,
+                r#"
+const trigger=document.querySelector('.clipboard-detail .clipboard-image-trigger');
+const img=document.querySelector('.clipboard-detail .clipboard-image-preview img');
+const size=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent??'';
+const card=document.querySelector('.clipboard-detail .clipboard-smart-file-item');
+const cardName=card?.querySelector('.clipboard-smart-file-head .clipboard-file-name')?.textContent??'';
+const cardIcon=card?.querySelector('.clipboard-smart-file-head .clipboard-file > img');
+const imgRect=img?.getBoundingClientRect();
+const triggerAfter=trigger?getComputedStyle(trigger,'::after').content:'none';
+const ready=Boolean(
+  trigger?.dataset.vector==='true'
+  && triggerAfter==='none'
+  && img&&img.complete&&img.naturalWidth>0
+  && imgRect&&Math.abs(imgRect.width-128)<2&&Math.abs(imgRect.height-128)<2
+  && size.includes('24 × 24')
+  && cardName==='vector.svg'
+  && cardIcon?.naturalWidth>0
+);
+return {ready,localSvgSrc:img?.getAttribute('src')??null,displayWidth:imgRect?.width??0,displayHeight:imgRect?.height??0,triggerAfter,cardName,size};
+"#,
+            )?);
             Ok::<(), String>(())
         })();
         let _ = std::fs::remove_dir_all(fixture);

@@ -265,26 +265,7 @@ fn prepare_drag_payload(
             }
             let preview_image = (resolved.len() == 1)
                 .then(|| resolved[0].clone())
-                .filter(|path| {
-                    path.is_file()
-                        && path
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| {
-                                matches!(
-                                    ext.to_ascii_lowercase().as_str(),
-                                    "png"
-                                        | "jpg"
-                                        | "jpeg"
-                                        | "webp"
-                                        | "gif"
-                                        | "bmp"
-                                        | "tif"
-                                        | "tiff"
-                                        | "heic"
-                                )
-                            })
-                });
+                .filter(|path| path.is_file() && clipboard::is_raster_image_path(path));
             let preview_png = preview_image.as_deref().and_then(|path| {
                 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
                 {
