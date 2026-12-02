@@ -35,15 +35,18 @@ const MAX_PREALLOC_BODY_CAP: usize = 256 * 1024;
 const MAX_PORTABLE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const FAVICON_TARGET_PIXELS: u32 = 64;
 const DIRECT_FAVICON_CRISP_MIN_DIM: u32 = 32;
+const FALLBACK_ICON_COVER_MIN_DIM: u32 = 120;
+const MAX_PRIMARY_COVER_CANDIDATES: usize = 3;
+const MAX_FALLBACK_ICON_CANDIDATES: usize = 2;
 const PREVIEW_IMAGE_MAX_WIDTH: u32 = 960;
 const PREVIEW_IMAGE_MAX_HEIGHT: u32 = 480;
 const MAX_REDIRECTS: usize = 5;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-const DNS_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
-const FAVICON_TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
-const DETAIL_HTML_TOTAL_TIMEOUT: Duration = Duration::from_secs(6);
-const DETAIL_IMAGE_TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
-const OEMBED_TOTAL_TIMEOUT: Duration = Duration::from_secs(4);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const DNS_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
+const FAVICON_TOTAL_TIMEOUT: Duration = Duration::from_secs(6);
+const DETAIL_HTML_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
+const DETAIL_IMAGE_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
+const OEMBED_TOTAL_TIMEOUT: Duration = Duration::from_secs(6);
 const IDLE_POOL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_IDLE_PER_HOST: usize = 2;
 const MAX_CONCURRENT_FAVICONS: usize = 3;
@@ -58,7 +61,7 @@ const MAX_CACHED_CLIENTS: usize = 2;
 const PRUNE_WRITE_INTERVAL: usize = 32;
 const ORPHAN_IMAGE_MIN_AGE: Duration = Duration::from_secs(60);
 
-const META_CACHE_VERSION: u8 = 3;
+const META_CACHE_VERSION: u8 = 5;
 const META_SOFT_TTL_SECS: u64 = 60 * 60;
 const META_HARD_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 const NEGATIVE_STRUCTURAL_TTL_SECS: u64 = 20 * 60;
@@ -235,6 +238,34 @@ struct LinkPreviewUpdatedEvent {
     final_url: Option<String>,
 }
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoverImageCandidate {
+    url: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    icon_fallback: bool,
+}
+
+impl CoverImageCandidate {
+    fn primary(url: String) -> Self {
+        Self {
+            url,
+            icon_fallback: false,
+        }
+    }
+
+    fn fallback(url: String) -> Self {
+        Self {
+            url,
+            icon_fallback: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CachedMeta {
@@ -247,10 +278,23 @@ struct CachedMeta {
     image_hash: Option<String>,
     #[serde(default)]
     has_image: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolved_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_image_candidates: Vec<CoverImageCandidate>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    image_retry_after_secs: u64,
     failed: bool,
     #[serde(default)]
     negative_ttl_secs: u64,
     fetched_at_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CoverFetchOutcome {
+    Saved(String),
+    TransientFailure,
+    StructuralFailure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,14 +369,26 @@ impl LinkPreviewRuntime {
         platform::release_allocator_memory();
     }
 
-    pub(crate) fn cancel_detail(&self) {
-        self.detail_generation.fetch_add(1, Ordering::SeqCst);
-        if let Some(cancel) = self.detail_stage1_cancel.lock().unwrap().take() {
+    fn begin_detail_generation(
+        &self,
+        stage1_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> u64 {
+        let generation = self.detail_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let prev_s1 = match stage1_cancel {
+            Some(tx) => self.detail_stage1_cancel.lock().unwrap().replace(tx),
+            None => self.detail_stage1_cancel.lock().unwrap().take(),
+        };
+        if let Some(cancel) = prev_s1 {
             let _ = cancel.send(());
         }
         if let Some(cancel) = self.detail_stage2_cancel.lock().unwrap().take() {
             let _ = cancel.send(());
         }
+        generation
+    }
+
+    pub(crate) fn cancel_detail(&self) {
+        let _ = self.begin_detail_generation(None);
     }
 
     pub(crate) fn reset_favicon_state(&self) {
@@ -395,6 +451,7 @@ impl FetchErrorKind {
 struct ParsedHeadMetadata {
     title: Option<String>,
     image_urls: Vec<String>,
+    fallback_icon_urls: Vec<String>,
     favicon_urls: Vec<String>,
     has_structured_og: bool,
 }
@@ -456,13 +513,15 @@ impl<'a> RedirectOptions<'a> {
 struct NormalizedImageBytes {
     bytes: Vec<u8>,
     source_max_dim: u32,
+    width: u32,
+    height: u32,
 }
 
 #[derive(Clone, Debug)]
 struct Stage1Outcome {
     meta: CachedMeta,
     resolved_url: Option<Url>,
-    image_candidates: Vec<String>,
+    image_candidates: Vec<CoverImageCandidate>,
     favicon_candidates: Vec<String>,
     should_persist: bool,
     reused_target_cache: bool,
@@ -596,6 +655,14 @@ fn meta_url_hash(url: &Url) -> String {
 
 fn cover_image_hash(image_url: &str) -> String {
     sha256_hex(b"link-image\0", image_url)
+}
+
+fn cover_candidate_hash(candidate: &CoverImageCandidate) -> String {
+    if candidate.icon_fallback {
+        sha256_hex(b"link-icon-cover\0", &candidate.url)
+    } else {
+        cover_image_hash(&candidate.url)
+    }
 }
 
 pub(crate) fn canonical_favicon_host(raw: &str) -> Option<String> {
@@ -942,6 +1009,7 @@ fn http_client(proxy: Option<&str>, policy: &FetchPolicy) -> Result<Client, Fetc
         .connect_timeout(CONNECT_TIMEOUT)
         .pool_max_idle_per_host(MAX_IDLE_PER_HOST)
         .pool_idle_timeout(IDLE_POOL_TIMEOUT)
+        .http2_max_header_list_size(64 * 1024)
         .redirect(redirect::Policy::none());
 
     if allow_loopback {
@@ -1404,26 +1472,82 @@ fn is_disallowed_preview_image_href(raw: &str) -> bool {
         || lower.contains(".svg#")
 }
 
+fn href_path_has_ext(lower_href: &str, ext: &str) -> bool {
+    lower_href
+        .split(['?', '#'])
+        .next()
+        .is_some_and(|path| path.ends_with(ext))
+}
+
+fn is_disallowed_fallback_icon_href(raw: &str, mime: Option<&str>) -> bool {
+    let lower_href = raw.trim().to_ascii_lowercase();
+    let lower_mime = mime.unwrap_or("").to_ascii_lowercase();
+    is_disallowed_preview_image_href(&lower_href)
+        || lower_mime.contains("svg")
+        || lower_mime.contains("x-icon")
+        || lower_mime.contains("vnd.microsoft.icon")
+        || href_path_has_ext(&lower_href, ".ico")
+}
+
+fn parse_icon_size_pairs(sizes: &str) -> impl Iterator<Item = (u32, u32)> + '_ {
+    sizes.split_whitespace().filter_map(|token| {
+        let (w, h) = token.split_once(['x', 'X'])?;
+        let (w, h) = (w.parse::<u32>().ok()?, h.parse::<u32>().ok()?);
+        (w > 0 && h > 0).then_some((w, h))
+    })
+}
+
 fn parse_icon_size(sizes: &str) -> Option<u32> {
-    let mut best: Option<u32> = None;
-    for token in sizes.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        let Some((w, h)) = lower.split_once('x') else {
-            continue;
-        };
-        let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>()) else {
-            continue;
-        };
-        if w == 0 || h == 0 {
-            continue;
-        }
-        let dim = w.max(h);
-        best = Some(match best {
-            Some(prev) if prev.abs_diff(64) <= dim.abs_diff(64) => prev,
-            _ => dim,
-        });
+    parse_icon_size_pairs(sizes)
+        .map(|(w, h)| w.max(h))
+        .min_by_key(|dim| dim.abs_diff(64))
+}
+
+fn parse_max_icon_min_axis(sizes: &str) -> Option<u32> {
+    parse_icon_size_pairs(sizes).map(|(w, h)| w.min(h)).max()
+}
+
+fn score_fallback_icon_candidate(
+    rel: &str,
+    href: &str,
+    sizes: Option<&str>,
+    mime: Option<&str>,
+) -> i32 {
+    if is_disallowed_fallback_icon_href(href, mime) {
+        return -10_000;
     }
-    best
+    let tokens: Vec<&str> = rel.split_whitespace().collect();
+    if tokens.contains(&"mask-icon") {
+        return -10_000;
+    }
+    let declared_min_axis = sizes.and_then(parse_max_icon_min_axis);
+    if declared_min_axis.is_some_and(|dim| dim < FALLBACK_ICON_COVER_MIN_DIM) {
+        return -10_000;
+    }
+    let is_touch_or_fluid = tokens.contains(&"apple-touch-icon")
+        || tokens.contains(&"apple-touch-icon-precomposed")
+        || tokens.contains(&"fluid-icon");
+    let mut score = if is_touch_or_fluid {
+        declared_min_axis.map_or(260, |dim| 300 + dim.min(512) as i32)
+    } else if tokens.contains(&"icon") {
+        let Some(dim) = declared_min_axis else {
+            return -10_000;
+        };
+        200 + dim.min(512) as i32
+    } else {
+        return -10_000;
+    };
+
+    let lower_href = href.trim().to_ascii_lowercase();
+    let lower_mime = mime.unwrap_or("").to_ascii_lowercase();
+    if lower_mime.contains("png")
+        || lower_mime.contains("webp")
+        || href_path_has_ext(&lower_href, ".png")
+        || href_path_has_ext(&lower_href, ".webp")
+    {
+        score += 20;
+    }
+    score
 }
 
 fn score_favicon_candidate(rel: &str, href: &str, sizes: Option<&str>, mime: Option<&str>) -> i32 {
@@ -1510,6 +1634,7 @@ fn parse_html_head(html: &str, resolved_url: &Url) -> ParsedHeadMetadata {
     let mut doc_title: Option<String> = None;
     let mut og_images_raw: Vec<String> = Vec::new();
     let mut twitter_images_raw: Vec<String> = Vec::new();
+    let mut scored_fallback_icons_raw: Vec<(i32, String)> = Vec::new();
     let mut scored_favicons_raw: Vec<(i32, String)> = Vec::new();
 
     while i < len {
@@ -1590,6 +1715,7 @@ fn parse_html_head(html: &str, resolved_url: &Url) -> ParsedHeadMetadata {
             "meta" => {
                 let attrs = parse_tag_attributes(attr_str);
                 let mut keys: Vec<String> = Vec::with_capacity(2);
+                let mut itemprop_image = false;
                 let mut content: Option<String> = None;
                 for (attr_name, attr_val) in attrs {
                     match attr_name.as_str() {
@@ -1599,6 +1725,9 @@ fn parse_html_head(html: &str, resolved_url: &Url) -> ParsedHeadMetadata {
                                 keys.push(lower);
                             }
                         }
+                        "itemprop" if attr_val.eq_ignore_ascii_case("image") => {
+                            itemprop_image = true;
+                        }
                         "content" if content.is_none() && !attr_val.is_empty() => {
                             content = Some(attr_val);
                         }
@@ -1606,6 +1735,9 @@ fn parse_html_head(html: &str, resolved_url: &Url) -> ParsedHeadMetadata {
                     }
                 }
                 if let Some(content) = content {
+                    if itemprop_image && !is_disallowed_fallback_icon_href(&content, None) {
+                        scored_fallback_icons_raw.push((900, content.trim().to_string()));
+                    }
                     for key in keys {
                         match key.as_str() {
                             "og:title" if og_title.is_none() => {
@@ -1631,6 +1763,11 @@ fn parse_html_head(html: &str, resolved_url: &Url) -> ParsedHeadMetadata {
                                 if !twitter_images_raw.contains(&trimmed) {
                                     twitter_images_raw.push(trimmed);
                                 }
+                            }
+                            "msapplication-tileimage"
+                                if !is_disallowed_fallback_icon_href(&content, None) =>
+                            {
+                                scored_fallback_icons_raw.push((180, content.trim().to_string()));
                             }
                             _ => {}
                         }
@@ -1658,6 +1795,15 @@ fn parse_html_head(html: &str, resolved_url: &Url) -> ParsedHeadMetadata {
                     if score > 0 {
                         scored_favicons_raw.push((score, href.trim().to_string()));
                     }
+                    let fallback_score = score_fallback_icon_candidate(
+                        &rel,
+                        &href,
+                        sizes.as_deref(),
+                        mime.as_deref(),
+                    );
+                    if fallback_score > 0 {
+                        scored_fallback_icons_raw.push((fallback_score, href.trim().to_string()));
+                    }
                 }
             }
             _ => {}
@@ -1668,8 +1814,18 @@ fn parse_html_head(html: &str, resolved_url: &Url) -> ParsedHeadMetadata {
     let image_urls = collect_unique_http_urls(
         base_url,
         og_images_raw.into_iter().chain(twitter_images_raw),
-        3,
+        MAX_PRIMARY_COVER_CANDIDATES,
     );
+    scored_fallback_icons_raw.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let fallback_icon_urls = collect_unique_http_urls(
+        base_url,
+        scored_fallback_icons_raw.into_iter().map(|(_, raw)| raw),
+        MAX_FALLBACK_ICON_CANDIDATES + image_urls.len(),
+    )
+    .into_iter()
+    .filter(|url| !image_urls.contains(url))
+    .take(MAX_FALLBACK_ICON_CANDIDATES)
+    .collect();
     scored_favicons_raw.sort_by_key(|a| std::cmp::Reverse(a.0));
     let favicon_urls = collect_unique_http_urls(
         base_url,
@@ -1682,6 +1838,7 @@ fn parse_html_head(html: &str, resolved_url: &Url) -> ParsedHeadMetadata {
     ParsedHeadMetadata {
         title: og_title.or(twitter_title).or(doc_title),
         image_urls,
+        fallback_icon_urls,
         favicon_urls,
         has_structured_og,
     }
@@ -1845,6 +2002,78 @@ pub(crate) fn detect_raster_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+fn detect_raster_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    if (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) && bytes.len() >= 10 {
+        let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+        let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        if bytes.len() >= 30 && &bytes[12..16] == b"VP8X" {
+            let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+            let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        if bytes.len() >= 25 && &bytes[12..16] == b"VP8L" {
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            let w = (bits & 0x3fff) + 1;
+            let h = ((bits >> 14) & 0x3fff) + 1;
+            return Some((w, h));
+        }
+        if bytes.len() >= 30 && &bytes[12..16] == b"VP8 " {
+            let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff);
+            let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff);
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+    }
+    if bytes.len() >= 4 && bytes[0] == 0xff && bytes[1] == 0xd8 {
+        let mut i = 2;
+        while i + 4 < bytes.len() {
+            while i < bytes.len() && bytes[i] != 0xff {
+                i += 1;
+            }
+            while i < bytes.len() && bytes[i] == 0xff {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xd9 || marker == 0xda {
+                break;
+            }
+            if (0xd0..=0xd8).contains(&marker) || marker == 0x01 {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            if matches!(
+                marker,
+                0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
+            ) && seg_len >= 7
+            {
+                let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+                let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            i += seg_len;
+        }
+    }
+    None
+}
+
 fn normalize_downloaded_image(
     bytes: &[u8],
     max_w: u32,
@@ -1860,18 +2089,27 @@ fn normalize_downloaded_image(
         Some(NormalizedImageBytes {
             bytes: normalized.bytes,
             source_max_dim: normalized.source_max_dim,
+            width: normalized.width,
+            height: normalized.height,
         })
     }
     #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
     {
-        let _ = (max_w, max_h, kind);
+        let _ = (max_w, max_h);
         if bytes.len() > MAX_PORTABLE_IMAGE_BYTES {
             return None;
         }
         detect_raster_mime(bytes)?;
+        let (width, height) = detect_raster_dimensions(bytes)
+            .unwrap_or((FAVICON_TARGET_PIXELS, FAVICON_TARGET_PIXELS));
+        if matches!(kind, LinkPreviewImageKind::Cover) && (width < 32 || height < 32) {
+            return None;
+        }
         Some(NormalizedImageBytes {
             bytes: bytes.to_vec(),
-            source_max_dim: FAVICON_TARGET_PIXELS,
+            source_max_dim: width.max(height),
+            width,
+            height,
         })
     }
 }
@@ -2650,7 +2888,10 @@ pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> Favi
 
 fn read_fresh_target_cache(root: &Path, target_hash: &str, now: u64) -> Option<CachedMeta> {
     let cached = read_cached_meta(root, target_hash)?;
-    if cached.failed || cached.version < META_CACHE_VERSION {
+    if cached.failed
+        || cached.version < META_CACHE_VERSION
+        || !cached.pending_image_candidates.is_empty()
+    {
         return None;
     }
     if now.saturating_sub(cached.fetched_at_secs) >= META_SOFT_TTL_SECS {
@@ -2672,13 +2913,10 @@ async fn fetch_detail_stage1(
         Stage1Outcome {
             meta: CachedMeta {
                 version: META_CACHE_VERSION,
-                title: None,
-                final_url: None,
-                image_hash: None,
-                has_image: false,
                 failed: true,
                 negative_ttl_secs: neg_ttl.unwrap_or(0),
                 fetched_at_secs,
+                ..CachedMeta::default()
             },
             resolved_url: None,
             image_candidates: Vec::new(),
@@ -2739,9 +2977,8 @@ async fn fetch_detail_stage1(
                                 .then_some(target_meta.image_hash)
                                 .flatten(),
                             has_image: has_usable_image,
-                            failed: false,
-                            negative_ttl_secs: 0,
                             fetched_at_secs,
+                            ..CachedMeta::default()
                         },
                         resolved_url: Some(resolved_url),
                         image_candidates: Vec::new(),
@@ -2792,7 +3029,7 @@ async fn fetch_detail_stage1(
                 if let Some(img) = oe_image {
                     if !parsed.image_urls.contains(&img) {
                         parsed.image_urls.insert(0, img);
-                        parsed.image_urls.truncate(3);
+                        parsed.image_urls.truncate(MAX_PRIMARY_COVER_CANDIDATES);
                     }
                 }
                 primary_err = None;
@@ -2845,19 +3082,31 @@ async fn fetch_detail_stage1(
     }
 
     let final_url = cross_domain_final_url(&origin_url, &resolved_url);
+    let mut image_candidates: Vec<CoverImageCandidate> = parsed
+        .image_urls
+        .into_iter()
+        .take(MAX_PRIMARY_COVER_CANDIDATES)
+        .map(CoverImageCandidate::primary)
+        .collect();
+    for fallback_url in parsed.fallback_icon_urls {
+        if !image_candidates.iter().any(|c| c.url == fallback_url) {
+            image_candidates.push(CoverImageCandidate::fallback(fallback_url));
+        }
+    }
+    let pending_resolved =
+        (!image_candidates.is_empty()).then(|| resolved_url.as_str().to_string());
     Stage1Outcome {
         meta: CachedMeta {
             version: META_CACHE_VERSION,
             title: parsed.title,
             final_url,
-            image_hash: None,
-            has_image: false,
-            failed: false,
-            negative_ttl_secs: 0,
+            resolved_url: pending_resolved,
+            pending_image_candidates: image_candidates.clone(),
             fetched_at_secs,
+            ..CachedMeta::default()
         },
         resolved_url: Some(resolved_url),
-        image_candidates: parsed.image_urls,
+        image_candidates,
         favicon_candidates: parsed.favicon_urls,
         should_persist: true,
         reused_target_cache: false,
@@ -2865,28 +3114,40 @@ async fn fetch_detail_stage1(
 }
 
 async fn fetch_and_store_cover_image(
-    candidates: &[String],
+    candidates: &[CoverImageCandidate],
     resolved_url: &Url,
     root: &Path,
     proxy: Option<&str>,
     decode_semaphore: Option<&Arc<Semaphore>>,
     policy: &FetchPolicy,
-) -> Option<String> {
+) -> CoverFetchOutcome {
     if candidates.is_empty() {
-        return None;
+        return CoverFetchOutcome::StructuralFailure;
     }
-    let client = http_client(proxy, policy).ok()?;
+    let Ok(client) = http_client(proxy, policy) else {
+        return CoverFetchOutcome::TransientFailure;
+    };
     let same_origin_referer = resolved_url
         .host_str()
         .map(|host| format!("{}://{host}/", resolved_url.scheme()));
+    let mut saw_primary_transient = false;
+    let mut saw_transient = false;
 
-    for candidate in candidates.iter().take(3) {
-        let Ok(image_url) = Url::parse(candidate) else {
+    for candidate in candidates
+        .iter()
+        .take(MAX_PRIMARY_COVER_CANDIDATES + MAX_FALLBACK_ICON_CANDIDATES)
+    {
+        // Never downgrade a temporarily unreachable primary og:image/twitter:image to a site icon;
+        // let Stage 2 retry the real cover image after the transient cooldown instead.
+        if candidate.icon_fallback && saw_primary_transient {
+            break;
+        }
+        let Ok(image_url) = Url::parse(&candidate.url) else {
             continue;
         };
-        let img_hash = cover_image_hash(image_url.as_str());
+        let img_hash = cover_candidate_hash(candidate);
         if preview_image_file_exists(root, &img_hash) {
-            return Some(img_hash);
+            return CoverFetchOutcome::Saved(img_hash);
         }
 
         let first_attempt = fetch_and_normalize_image(
@@ -2899,35 +3160,99 @@ async fn fetch_and_store_cover_image(
         )
         .await;
 
-        let normalized = match first_attempt {
-            Ok(img) => Some(img),
-            Err(FetchErrorKind::Transient("http_status_403")) => {
-                if let Some(ref referer) = same_origin_referer {
-                    fetch_and_normalize_image(
-                        &client,
-                        image_url,
-                        COVER_IMAGE_SPEC,
-                        Some(referer.as_str()),
-                        decode_semaphore,
-                        policy,
-                    )
-                    .await
-                    .ok()
-                } else {
-                    None
-                }
+        let attempt = match first_attempt {
+            Err(FetchErrorKind::Transient("http_status_403")) if same_origin_referer.is_some() => {
+                fetch_and_normalize_image(
+                    &client,
+                    image_url,
+                    COVER_IMAGE_SPEC,
+                    same_origin_referer.as_deref(),
+                    decode_semaphore,
+                    policy,
+                )
+                .await
             }
-            Err(_) => None,
+            other => other,
         };
 
-        if let Some(img) = normalized {
-            if write_cached_asset(root, "images", format!("{img_hash}.img"), img.bytes).await {
-                return Some(img_hash);
+        let img = match attempt {
+            Ok(img) => img,
+            Err(FetchErrorKind::Transient(_)) => {
+                saw_transient = true;
+                saw_primary_transient |= !candidate.icon_fallback;
+                continue;
+            }
+            Err(FetchErrorKind::Structural(_) | FetchErrorKind::Blocked(_)) => continue,
+        };
+
+        if candidate.icon_fallback
+            && (img.width < FALLBACK_ICON_COVER_MIN_DIM || img.height < FALLBACK_ICON_COVER_MIN_DIM)
+        {
+            continue;
+        }
+        if write_cached_asset(root, "images", format!("{img_hash}.img"), img.bytes).await {
+            return CoverFetchOutcome::Saved(img_hash);
+        }
+        saw_transient = true;
+        saw_primary_transient |= !candidate.icon_fallback;
+    }
+
+    if saw_transient {
+        CoverFetchOutcome::TransientFailure
+    } else {
+        CoverFetchOutcome::StructuralFailure
+    }
+}
+
+fn apply_cover_outcome(meta: &mut CachedMeta, outcome: CoverFetchOutcome, now: u64) {
+    match outcome {
+        CoverFetchOutcome::Saved(img_hash) => {
+            meta.image_hash = Some(img_hash);
+            meta.has_image = true;
+            meta.resolved_url = None;
+            meta.pending_image_candidates.clear();
+            meta.image_retry_after_secs = 0;
+            meta.failed = false;
+            meta.negative_ttl_secs = 0;
+        }
+        CoverFetchOutcome::TransientFailure => {
+            // Keep pending candidates for a short cooldown retry while immediately serving
+            // any cached title instead of locking the record as imageless for an hour.
+            meta.has_image = false;
+            meta.image_hash = None;
+            meta.image_retry_after_secs = now.saturating_add(NEGATIVE_TRANSIENT_TTL_SECS);
+            if meta.title.is_none() {
+                meta.failed = true;
+                meta.negative_ttl_secs = NEGATIVE_TRANSIENT_TTL_SECS;
+            }
+        }
+        CoverFetchOutcome::StructuralFailure => {
+            meta.has_image = false;
+            meta.image_hash = None;
+            meta.resolved_url = None;
+            meta.pending_image_candidates.clear();
+            meta.image_retry_after_secs = 0;
+            if meta.title.is_none() {
+                meta.failed = true;
+                meta.negative_ttl_secs = NEGATIVE_STRUCTURAL_TTL_SECS;
             }
         }
     }
+}
 
-    None
+fn pending_stage2_resume(meta: &CachedMeta, now: u64) -> Option<(Url, Vec<CoverImageCandidate>)> {
+    if meta.failed
+        || meta.has_image
+        || meta.pending_image_candidates.is_empty()
+        || now < meta.image_retry_after_secs
+    {
+        return None;
+    }
+    let resolved = meta
+        .resolved_url
+        .as_deref()
+        .and_then(|raw| Url::parse(raw).ok())?;
+    Some((resolved, meta.pending_image_candidates.clone()))
 }
 
 async fn refresh_detail_full(
@@ -2944,7 +3269,7 @@ async fn refresh_detail_full(
     }
     if !stage1.reused_target_cache && !stage1.image_candidates.is_empty() {
         if let Some(ref resolved) = stage1.resolved_url {
-            if let Some(img_hash) = fetch_and_store_cover_image(
+            let outcome = fetch_and_store_cover_image(
                 &stage1.image_candidates,
                 resolved,
                 &root,
@@ -2952,11 +3277,8 @@ async fn refresh_detail_full(
                 decode_semaphore.as_ref(),
                 &policy,
             )
-            .await
-            {
-                stage1.meta.image_hash = Some(img_hash);
-                stage1.meta.has_image = true;
-            }
+            .await;
+            apply_cover_outcome(&mut stage1.meta, outcome, now_secs());
         }
     }
     if stage1.meta.title.is_none() && !stage1.meta.has_image {
@@ -3011,7 +3333,7 @@ struct Stage2Job {
     origin_hash: String,
     meta: CachedMeta,
     resolved_url: Url,
-    candidates: Vec<String>,
+    candidates: Vec<CoverImageCandidate>,
     root: PathBuf,
     proxy: Option<String>,
     generation: u64,
@@ -3098,15 +3420,7 @@ fn spawn_detail_stage2(app: &AppHandle, job: Stage2Job) -> bool {
             ) => res,
         };
 
-        if let Some(img_hash) = image_outcome {
-            meta.image_hash = Some(img_hash);
-            meta.has_image = true;
-            meta.failed = false;
-            meta.negative_ttl_secs = 0;
-        } else if meta.title.is_none() {
-            meta.failed = true;
-            meta.negative_ttl_secs = NEGATIVE_TRANSIENT_TTL_SECS;
-        }
+        apply_cover_outcome(&mut meta, image_outcome, now_secs());
 
         save_cached_meta(&root, &origin_hash, &meta).await;
 
@@ -3166,6 +3480,21 @@ pub(crate) async fn load_detail_preview(
                 return LinkPreviewResult::default();
             }
         } else if meta.version >= META_CACHE_VERSION && age < META_SOFT_TTL_SECS {
+            if let Some((resolved_url, candidates)) = pending_stage2_resume(&meta, now) {
+                let generation = state.link_preview.begin_detail_generation(None);
+                let job = Stage2Job {
+                    record_id: record_id.to_string(),
+                    origin_hash: origin_hash.clone(),
+                    meta: meta.clone(),
+                    resolved_url,
+                    candidates,
+                    root: root.clone(),
+                    proxy: app_proxy(app),
+                    generation,
+                };
+                let pending = spawn_detail_stage2(app, job);
+                return meta_to_result(&meta, &origin_hash, &root, pending);
+            }
             return meta_to_result(&meta, &origin_hash, &root, false);
         } else if meta.version >= META_CACHE_VERSION && age < META_HARD_TTL_SECS {
             let result = meta_to_result(&meta, &origin_hash, &root, false);
@@ -3177,30 +3506,8 @@ pub(crate) async fn load_detail_preview(
     }
 
     // Single-channel detail fetch: cancel any previous in-flight Stage 1 & Stage 2 tasks.
-    let generation = state
-        .link_preview
-        .detail_generation
-        .fetch_add(1, Ordering::SeqCst)
-        + 1;
-    if let Some(prev_s2) = state
-        .link_preview
-        .detail_stage2_cancel
-        .lock()
-        .unwrap()
-        .take()
-    {
-        let _ = prev_s2.send(());
-    }
     let (s1_tx, s1_rx) = tokio::sync::oneshot::channel::<()>();
-    if let Some(prev_s1) = state
-        .link_preview
-        .detail_stage1_cancel
-        .lock()
-        .unwrap()
-        .replace(s1_tx)
-    {
-        let _ = prev_s1.send(());
-    }
+    let generation = state.link_preview.begin_detail_generation(Some(s1_tx));
 
     let proxy = app_proxy(app);
     let stage1 = tokio::select! {
@@ -3274,6 +3581,60 @@ mod tests {
 
     fn tiny_png() -> &'static [u8] {
         include_bytes!("../icons/icon.png")
+    }
+
+    fn make_rgba_png(w: u32, h: u32, alpha: u8) -> Vec<u8> {
+        use flate2::{write::ZlibEncoder, Compression};
+
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc: u32 = 0xffff_ffff;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+                }
+            }
+            !crc
+        }
+
+        fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(12 + data.len());
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let mut crc_buf = Vec::with_capacity(4 + data.len());
+            crc_buf.extend_from_slice(kind);
+            crc_buf.extend_from_slice(data);
+            out.extend_from_slice(&crc32(&crc_buf).to_be_bytes());
+            out
+        }
+
+        let mut raw = Vec::with_capacity((h as usize) * (1 + (w as usize) * 4));
+        for y in 0..h {
+            raw.push(0); // filter type None
+            for x in 0..w {
+                raw.push(((x * 7 + y * 3) % 256) as u8);
+                raw.push(((x * 5 + y * 11) % 256) as u8);
+                raw.push(((x * 13 + y * 17) % 256) as u8);
+                raw.push(alpha);
+            }
+        }
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+        z.write_all(&raw).unwrap();
+        let idat = z.finish().unwrap();
+
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+        png.extend_from_slice(&png_chunk(b"IDAT", &idat));
+        png.extend_from_slice(&png_chunk(b"IEND", &[]));
+        png
     }
 
     fn loopback_policy() -> FetchPolicy {
@@ -3640,13 +4001,10 @@ mod tests {
 
         let transient_failed = CachedMeta {
             version: META_CACHE_VERSION,
-            title: None,
-            final_url: None,
-            image_hash: None,
-            has_image: false,
             failed: true,
             negative_ttl_secs: NEGATIVE_TRANSIENT_TTL_SECS,
             fetched_at_secs: now,
+            ..CachedMeta::default()
         };
         assert!(should_serve_negative_cache(&transient_failed, now));
         assert!(!should_serve_negative_cache(
@@ -4090,7 +4448,10 @@ mod tests {
             .await;
             assert!(!s4.meta.failed);
             assert_eq!(s4.meta.title.as_deref(), Some("Demo OEmbed Video"));
-            assert_eq!(s4.image_candidates, vec![format!("{base}/thumb.png")]);
+            assert_eq!(
+                s4.image_candidates,
+                vec![CoverImageCandidate::primary(format!("{base}/thumb.png"))]
+            );
         });
 
         server.join().unwrap();
@@ -4137,8 +4498,8 @@ mod tests {
         let base = format!("http://127.0.0.1:{}", addr.port());
         let resolved = Url::parse(&format!("{base}/post")).unwrap();
         let candidates = vec![
-            format!("{base}/broken.png"),
-            format!("{base}/protected.png"),
+            CoverImageCandidate::primary(format!("{base}/broken.png")),
+            CoverImageCandidate::primary(format!("{base}/protected.png")),
         ];
 
         let stored_hash = tauri::async_runtime::block_on(fetch_and_store_cover_image(
@@ -4152,7 +4513,7 @@ mod tests {
         server.join().unwrap();
 
         let expected_hash = cover_image_hash(&format!("{base}/protected.png"));
-        assert_eq!(stored_hash.as_deref(), Some(expected_hash.as_str()));
+        assert_eq!(stored_hash, CoverFetchOutcome::Saved(expected_hash.clone()));
         assert!(preview_image_file_exists(&root, &expected_hash));
 
         let _ = std::fs::remove_dir_all(root);
@@ -4199,12 +4560,10 @@ mod tests {
             &CachedMeta {
                 version: META_CACHE_VERSION,
                 title: Some("Cached Landing Title".into()),
-                final_url: None,
                 image_hash: Some(shared_img_hash.clone()),
                 has_image: true,
-                failed: false,
-                negative_ttl_secs: 0,
                 fetched_at_secs: seeded_ts,
+                ..CachedMeta::default()
             },
         );
 
@@ -4306,7 +4665,9 @@ mod tests {
             assert_eq!(stage1.meta.title.as_deref(), Some("Fast Title"));
             assert_eq!(
                 stage1.image_candidates,
-                vec![format!("{base}/never-waited-in-stage1.png")]
+                vec![CoverImageCandidate::primary(format!(
+                    "{base}/never-waited-in-stage1.png"
+                ))]
             );
             assert!(!stage1.meta.has_image);
         });
@@ -4318,60 +4679,6 @@ mod tests {
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     #[test]
     fn macos_image_normalization_selects_best_ico_frame_fits_cover_box_and_encodes_jpeg() {
-        use flate2::{write::ZlibEncoder, Compression};
-
-        fn crc32(bytes: &[u8]) -> u32 {
-            let mut crc: u32 = 0xffff_ffff;
-            for &b in bytes {
-                crc ^= u32::from(b);
-                for _ in 0..8 {
-                    let mask = (crc & 1).wrapping_neg();
-                    crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-                }
-            }
-            !crc
-        }
-
-        fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
-            let mut out = Vec::with_capacity(12 + data.len());
-            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-            out.extend_from_slice(kind);
-            out.extend_from_slice(data);
-            let mut crc_buf = Vec::with_capacity(4 + data.len());
-            crc_buf.extend_from_slice(kind);
-            crc_buf.extend_from_slice(data);
-            out.extend_from_slice(&crc32(&crc_buf).to_be_bytes());
-            out
-        }
-
-        fn make_rgba_png(w: u32, h: u32, alpha: u8) -> Vec<u8> {
-            let mut raw = Vec::with_capacity((h as usize) * (1 + (w as usize) * 4));
-            for y in 0..h {
-                raw.push(0); // filter type None
-                for x in 0..w {
-                    raw.push(((x * 7 + y * 3) % 256) as u8);
-                    raw.push(((x * 5 + y * 11) % 256) as u8);
-                    raw.push(((x * 13 + y * 17) % 256) as u8);
-                    raw.push(alpha);
-                }
-            }
-            let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
-            z.write_all(&raw).unwrap();
-            let idat = z.finish().unwrap();
-
-            let mut ihdr = Vec::with_capacity(13);
-            ihdr.extend_from_slice(&w.to_be_bytes());
-            ihdr.extend_from_slice(&h.to_be_bytes());
-            ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
-
-            let mut png = Vec::new();
-            png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-            png.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
-            png.extend_from_slice(&png_chunk(b"IDAT", &idat));
-            png.extend_from_slice(&png_chunk(b"IEND", &[]));
-            png
-        }
-
         fn build_two_frame_ico(small_png: &[u8], large_png: &[u8]) -> Vec<u8> {
             let mut ico = Vec::new();
             // ICONDIR: reserved=0, type=1 (ICO), count=2
@@ -4454,5 +4761,495 @@ mod tests {
             LinkPreviewImageKind::Cover,
         )
         .is_err());
+    }
+
+    #[test]
+    fn stage2_pending_meta_resumes_after_cancel_or_transient_error_and_stops_on_structural_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_png = tiny_png().to_vec();
+
+        let server = std::thread::spawn(move || {
+            let mut flaky_hits = 0usize;
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (path, _) = read_mock_http_request(&mut stream);
+                match path.as_str() {
+                    "/page" => {
+                        let body = r#"<html><head><meta property="og:title" content="VS Code Title"><meta property="og:image" content="/flaky.png"></head></html>"#;
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(body.as_bytes());
+                    }
+                    "/flaky.png" => {
+                        flaky_hits += 1;
+                        if flaky_hits == 1 {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        } else {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                server_png.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                            let _ = stream.write_all(&server_png);
+                        }
+                    }
+                    "/missing.png" => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    _ => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+            }
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("nami-link-preview-stage2-{}", uuid::Uuid::new_v4()));
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let page_url = Url::parse(&format!("{base}/page")).unwrap();
+        let page_hash = meta_url_hash(&page_url);
+        let policy = loopback_policy();
+
+        // 1. Stage 1 persists pending_image_candidates so an interrupted Stage 2 can resume immediately.
+        let stage1 = tauri::async_runtime::block_on(fetch_detail_stage1(
+            page_url.clone(),
+            &page_hash,
+            &root,
+            None,
+            &policy,
+        ));
+        assert_eq!(stage1.meta.title.as_deref(), Some("VS Code Title"));
+        assert!(!stage1.meta.has_image);
+        assert_eq!(stage1.meta.pending_image_candidates.len(), 1);
+        assert_eq!(stage1.meta.image_retry_after_secs, 0);
+        write_cached_meta(&root, &page_hash, &stage1.meta);
+
+        // Unfinished landing meta must not be reused as complete target cache.
+        assert!(read_fresh_target_cache(&root, &page_hash, now_secs()).is_none());
+
+        // Legacy v4 cache entries without image must be rejected under v5.
+        let v4_hash = sha256_hex(b"link-meta\0", "https://legacy.example/v4");
+        write_cached_meta(
+            &root,
+            &v4_hash,
+            &CachedMeta {
+                version: 4,
+                title: Some("Legacy v4".into()),
+                fetched_at_secs: now_secs(),
+                ..CachedMeta::default()
+            },
+        );
+        assert!(read_fresh_target_cache(&root, &v4_hash, now_secs()).is_none());
+
+        // Simulated cancel: disk meta still exposes pending Stage 2 resume immediately.
+        let mut persisted = read_cached_meta(&root, &page_hash).unwrap();
+        let now = now_secs();
+        let (resume_url, resume_candidates) = pending_stage2_resume(&persisted, now).unwrap();
+        assert_eq!(resume_url, page_url);
+
+        // 2. First Stage 2 attempt hits transient 503 -> keeps candidates with 3-min cooldown.
+        let transient_outcome = tauri::async_runtime::block_on(fetch_and_store_cover_image(
+            &resume_candidates,
+            &resume_url,
+            &root,
+            None,
+            None,
+            &policy,
+        ));
+        assert_eq!(transient_outcome, CoverFetchOutcome::TransientFailure);
+        apply_cover_outcome(&mut persisted, transient_outcome, now);
+        assert!(!persisted.failed);
+        assert!(!persisted.has_image);
+        assert_eq!(persisted.pending_image_candidates.len(), 1);
+        assert_eq!(
+            persisted.image_retry_after_secs,
+            now + NEGATIVE_TRANSIENT_TTL_SECS
+        );
+        assert!(pending_stage2_resume(&persisted, now + 10).is_none());
+
+        // 3. After cooldown expires, Stage 2 resumes and saves the cover image, clearing pending state.
+        let (retry_url, retry_candidates) =
+            pending_stage2_resume(&persisted, now + NEGATIVE_TRANSIENT_TTL_SECS).unwrap();
+        let saved_outcome = tauri::async_runtime::block_on(fetch_and_store_cover_image(
+            &retry_candidates,
+            &retry_url,
+            &root,
+            None,
+            None,
+            &policy,
+        ));
+        let CoverFetchOutcome::Saved(saved_hash) = saved_outcome.clone() else {
+            panic!("expected Saved outcome on retry, got {saved_outcome:?}");
+        };
+        apply_cover_outcome(
+            &mut persisted,
+            saved_outcome,
+            now + NEGATIVE_TRANSIENT_TTL_SECS,
+        );
+        assert!(persisted.has_image);
+        assert_eq!(persisted.image_hash.as_deref(), Some(saved_hash.as_str()));
+        assert!(persisted.pending_image_candidates.is_empty());
+        assert_eq!(persisted.image_retry_after_secs, 0);
+        assert!(pending_stage2_resume(&persisted, now + NEGATIVE_TRANSIENT_TTL_SECS).is_none());
+        write_cached_meta(&root, &page_hash, &persisted);
+        assert!(read_fresh_target_cache(&root, &page_hash, now_secs()).is_some());
+
+        // 4. Structural 404 clears pending candidates permanently for the soft TTL window.
+        let mut structural_meta = CachedMeta {
+            version: META_CACHE_VERSION,
+            title: Some("Broken Image Page".into()),
+            resolved_url: Some(page_url.as_str().to_string()),
+            pending_image_candidates: vec![CoverImageCandidate::primary(format!(
+                "{base}/missing.png"
+            ))],
+            fetched_at_secs: now,
+            ..CachedMeta::default()
+        };
+        let structural_outcome = tauri::async_runtime::block_on(fetch_and_store_cover_image(
+            &structural_meta.pending_image_candidates,
+            &page_url,
+            &root,
+            None,
+            None,
+            &policy,
+        ));
+        assert_eq!(structural_outcome, CoverFetchOutcome::StructuralFailure);
+        apply_cover_outcome(&mut structural_meta, structural_outcome, now);
+        assert!(!structural_meta.failed);
+        assert!(!structural_meta.has_image);
+        assert!(structural_meta.pending_image_candidates.is_empty());
+        assert!(pending_stage2_resume(&structural_meta, now + 9999).is_none());
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn fallback_icon_cover_uses_high_res_site_icon_and_protects_primary_og_image() {
+        // 1. Head parser collects >=120px / unsized apple-touch-icon & itemprop="image",
+        //    skips tiny declared icons, .ico, .svg, and bare rel="icon", and does NOT mark
+        //    has_structured_og = true when only fallback icons exist.
+        let base_url = Url::parse("https://docs.example.com/guide/page").unwrap();
+        let html = r#"
+            <html><head>
+                <title>Guide Page</title>
+                <link rel="icon" href="/favicon.ico">
+                <link rel="icon" type="image/png" href="/bare-icon.png">
+                <link rel="icon" sizes="32x32" type="image/png" href="/icon-32.png">
+                <link rel="icon" sizes="192x192" type="image/png" href="/icon-192.png">
+                <link rel="apple-touch-icon" sizes="57x57" href="/touch-57.png">
+                <link rel="apple-touch-icon" sizes="180x180" href="/touch-180.png">
+                <link rel="apple-touch-icon" href="/touch-unsized.png">
+                <link rel="apple-touch-icon" href="/touch.svg">
+                <meta itemprop="image" content="/brand-128.png">
+            </head></html>
+        "#;
+        let parsed = parse_html_head(html, &base_url);
+        assert!(!parsed.has_structured_og);
+        assert!(parsed.image_urls.is_empty());
+        assert_eq!(
+            parsed.fallback_icon_urls,
+            vec![
+                "https://docs.example.com/brand-128.png".to_string(),
+                "https://docs.example.com/touch-180.png".to_string(),
+            ]
+        );
+
+        // 2. End-to-end Stage 1 + Stage 2 verification over local loopback HTTP.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let png_160 = make_rgba_png(160, 160, 255);
+        let png_64 = make_rgba_png(64, 64, 255);
+
+        let server = std::thread::spawn(move || {
+            // Requests:
+            // 1: /wiki-no-og (HTML) -> 2: /touch-160.png (160x160)
+            // 3: /small-icon (HTML) -> 4: /touch-64.png (64x64, rejected <120)
+            // 5: /primary-503.png (503 transient; fallback must NOT be fetched!)
+            // 6: /primary-404.png (404 structural) -> 7: /touch-160-b.png (160x160 fallback succeeds)
+            for _ in 0..7 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (path, _) = read_mock_http_request(&mut stream);
+                match path.as_str() {
+                    "/wiki-no-og" => {
+                        let body = r#"<html><head><title>Wikipedia Page</title><link rel="apple-touch-icon" href="/touch-160.png"><link rel="icon" href="/favicon.ico"></head></html>"#;
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(body.as_bytes());
+                    }
+                    "/small-icon" => {
+                        let body = r#"<html><head><title>Tiny Touch Icon</title><link rel="apple-touch-icon" href="/touch-64.png"></head></html>"#;
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(body.as_bytes());
+                    }
+                    "/touch-160.png" | "/touch-160-b.png" => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            png_160.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&png_160);
+                    }
+                    "/touch-64.png" => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            png_64.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&png_64);
+                    }
+                    "/primary-503.png" => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    _ => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!(
+            "nami-link-preview-icon-fallback-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let policy = loopback_policy();
+
+        // Case A: imageless page with 160x160 apple-touch-icon succeeds via fallback.
+        let wiki_url = Url::parse(&format!("{base}/wiki-no-og")).unwrap();
+        let wiki_stage1 = tauri::async_runtime::block_on(fetch_detail_stage1(
+            wiki_url.clone(),
+            &meta_url_hash(&wiki_url),
+            &root,
+            None,
+            &policy,
+        ));
+        assert_eq!(wiki_stage1.meta.title.as_deref(), Some("Wikipedia Page"));
+        assert_eq!(
+            wiki_stage1.image_candidates,
+            vec![CoverImageCandidate::fallback(format!(
+                "{base}/touch-160.png"
+            ))]
+        );
+        let wiki_cover = tauri::async_runtime::block_on(fetch_and_store_cover_image(
+            &wiki_stage1.image_candidates,
+            &wiki_url,
+            &root,
+            None,
+            None,
+            &policy,
+        ));
+        let expected_fallback_hash = cover_candidate_hash(&wiki_stage1.image_candidates[0]);
+        assert_eq!(
+            wiki_cover,
+            CoverFetchOutcome::Saved(expected_fallback_hash.clone())
+        );
+        assert!(preview_image_file_exists(&root, &expected_fallback_hash));
+
+        // Case B: imageless page whose unsized apple-touch-icon is actually 64x64 is rejected (<120px).
+        let small_url = Url::parse(&format!("{base}/small-icon")).unwrap();
+        let small_stage1 = tauri::async_runtime::block_on(fetch_detail_stage1(
+            small_url.clone(),
+            &meta_url_hash(&small_url),
+            &root,
+            None,
+            &policy,
+        ));
+        let small_cover = tauri::async_runtime::block_on(fetch_and_store_cover_image(
+            &small_stage1.image_candidates,
+            &small_url,
+            &root,
+            None,
+            None,
+            &policy,
+        ));
+        assert_eq!(small_cover, CoverFetchOutcome::StructuralFailure);
+
+        // Case C: transient 503 on primary og:image must NOT downgrade to fallback icon.
+        let transient_candidates = vec![
+            CoverImageCandidate::primary(format!("{base}/primary-503.png")),
+            CoverImageCandidate::fallback(format!("{base}/touch-160-never.png")),
+        ];
+        let transient_cover = tauri::async_runtime::block_on(fetch_and_store_cover_image(
+            &transient_candidates,
+            &wiki_url,
+            &root,
+            None,
+            None,
+            &policy,
+        ));
+        assert_eq!(transient_cover, CoverFetchOutcome::TransientFailure);
+
+        // Case D: structural 404 on primary og:image falls back cleanly to 160x160 site icon.
+        let structural_candidates = vec![
+            CoverImageCandidate::primary(format!("{base}/primary-404.png")),
+            CoverImageCandidate::fallback(format!("{base}/touch-160-b.png")),
+        ];
+        let fallback_after_404 = tauri::async_runtime::block_on(fetch_and_store_cover_image(
+            &structural_candidates,
+            &wiki_url,
+            &root,
+            None,
+            None,
+            &policy,
+        ));
+        assert_eq!(
+            fallback_after_404,
+            CoverFetchOutcome::Saved(cover_candidate_hash(&structural_candidates[1]))
+        );
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "live network verification against real public URLs"]
+    fn live_public_link_preview_matrix() {
+        let root =
+            std::env::temp_dir().join(format!("nami-link-preview-live-{}", uuid::Uuid::new_v4()));
+        let policy = FetchPolicy::default();
+
+        // 1. Privacy / local / non-HTTP URLs must be rejected before any network call.
+        for blocked in [
+            "https://github.com/tauri-apps/tauri?token=demo_secret_123&page=1",
+            "http://localhost:3000/api/items?limit=20&offset=0",
+            "http://192.168.1.1/index.html",
+            "ftp://ftp.gnu.org/gnu/bash/",
+        ] {
+            assert!(
+                prepare_preview_url(blocked, &policy).is_none(),
+                "expected blocked preview url: {blocked}"
+            );
+        }
+
+        // 2. Real public URLs covering HTTP/2, cross-domain redirect, tracking strip, bare domain,
+        //    same-domain redirect, oEmbed/OG cover images, high-res site-icon fallbacks, and imageless pages.
+        let cases: &[(&str, bool, bool)] = &[
+            ("https://aka.ms/vscode", true, true),
+            ("https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87", true, false),
+            (
+                "https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87?utm_source=nami&utm_medium=share&oldid=95575617",
+                true,
+                false,
+            ),
+            (
+                "https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87?utm_source=nami&utm_medium=share&oldid=1",
+                true,
+                false,
+            ),
+            ("https://zh.wikipedia.org/", true, false),
+            ("https://www.google.com/", true, false),
+            (
+                "https://www.bilibili.com/video/BV1xx411c7mD?vd_source=abc123&spm_id_from=333.1007&share_source=copy_web",
+                false,
+                false,
+            ),
+            (
+                "https://www.bilibili.com/video/BV1GJ411x7h7?vd_source=abc123&spm_id_from=333.1007&share_source=copy_web",
+                true,
+                false,
+            ),
+            ("https://youtu.be/dQw4w9WgXcQ", true, true),
+            ("https://github.com/tauri-apps/tauri", true, false),
+            ("rust-lang.org", true, false),
+            ("https://docs.rs/tokio", false, false),
+            ("https://vimeo.com/76979871", true, false),
+            ("https://example.com", false, false),
+            ("https://news.ycombinator.com/item?id=38632492", false, false),
+            ("https://x.com/rustlang", false, false),
+        ];
+
+        for &(raw, expect_image, expect_final_url) in cases {
+            let url = prepare_preview_url(raw, &policy)
+                .unwrap_or_else(|| panic!("expected previewable url: {raw}"));
+            let origin_hash = meta_url_hash(&url);
+            let stage1 = tauri::async_runtime::block_on(fetch_detail_stage1(
+                url.clone(),
+                &origin_hash,
+                &root,
+                None,
+                &policy,
+            ));
+            let cover = if let (Some(resolved), false) = (
+                stage1.resolved_url.as_ref(),
+                stage1.image_candidates.is_empty(),
+            ) {
+                Some(tauri::async_runtime::block_on(fetch_and_store_cover_image(
+                    &stage1.image_candidates,
+                    resolved,
+                    &root,
+                    None,
+                    None,
+                    &policy,
+                )))
+            } else {
+                None
+            };
+            eprintln!(
+                "[LIVE] {raw}\n  title={:?}\n  final_url={:?}\n  candidates={:?}\n  cover={:?}",
+                stage1.meta.title, stage1.meta.final_url, stage1.image_candidates, cover
+            );
+            assert!(
+                !stage1.meta.failed && stage1.meta.title.is_some(),
+                "expected title for {raw}, got meta={:?}",
+                stage1.meta
+            );
+            if expect_final_url {
+                assert!(
+                    stage1.meta.final_url.is_some(),
+                    "expected cross-domain final_url for {raw}"
+                );
+            }
+            if raw == "https://docs.rs/tokio" {
+                assert!(
+                    stage1.meta.final_url.is_none(),
+                    "same-domain redirect must not emit final_url for {raw}"
+                );
+            }
+            if expect_image {
+                assert!(
+                    matches!(cover, Some(CoverFetchOutcome::Saved(_))),
+                    "expected saved cover image for {raw}, got {cover:?}"
+                );
+            }
+        }
+
+        // 3. Real direct favicon fetches.
+        for host in [
+            "zh.wikipedia.org",
+            "www.bilibili.com",
+            "code.visualstudio.com",
+        ] {
+            let fav =
+                tauri::async_runtime::block_on(fetch_favicon_bytes(host, None, None, &policy));
+            eprintln!(
+                "[LIVE FAVICON] {host} -> bytes={:?}",
+                fav.as_ref().map(Vec::len)
+            );
+            assert!(fav.is_some(), "expected favicon for {host}");
+        }
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }
