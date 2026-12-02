@@ -182,40 +182,104 @@ describe('unified records workspace', () => {
     for (const label of ['Note', 'Favorite', 'Pin record']) expect((screen.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('suppresses very short activity and cancels its delayed reveal', () => {
+  it('suppresses very short activity without mounting glow layers and cancels its delayed reveal', () => {
     vi.useFakeTimers();
     try {
       const view = render(<ActivityBeam label="Working" active />);
       const track = view.container.firstElementChild!;
       expect(track.getAttribute('data-visible')).toBe('false');
-      act(() => vi.advanceTimersByTime(100));
+      expect(track.querySelectorAll('.activity-beam-glow')).toHaveLength(0);
+      act(() => vi.advanceTimersByTime(250));
       view.rerender(<ActivityBeam label="Working" active={false} />);
-      act(() => vi.advanceTimersByTime(500));
+      act(() => vi.advanceTimersByTime(800));
       expect(track.getAttribute('data-visible')).toBe('false');
+      expect(track.querySelectorAll('.activity-beam-glow')).toHaveLength(0);
       expect(screen.queryByRole('progressbar')).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
     } finally { vi.useRealTimers(); }
   });
 
-  it('reveals a whole-line glow after 180ms and preserves its node for fade-out', () => {
+  it('reveals 6-layer sweep glow after 300ms, preserves nodes for 700ms fade-out, and unmounts layers when idle', () => {
     vi.useFakeTimers();
     try {
       const view = render(<ActivityBeam label="Working" active />);
       const track = view.container.firstElementChild!;
-      act(() => vi.advanceTimersByTime(179));
+      act(() => vi.advanceTimersByTime(299));
       expect(track.getAttribute('data-visible')).toBe('false');
+      expect(track.querySelector('.activity-beam-sweep')).toBeNull();
       act(() => vi.advanceTimersByTime(1));
       expect(track.getAttribute('data-visible')).toBe('true');
       expect(track.getAttribute('style')).toBeNull();
+      expect(track.querySelectorAll('.activity-beam-sweep')).toHaveLength(1);
+      expect(track.querySelectorAll('.activity-beam-glow')).toHaveLength(6);
+
       view.rerender(<ActivityBeam label="Working" active={false} />);
       expect(view.container.firstElementChild).toBe(track);
       expect(track.getAttribute('data-visible')).toBe('false');
       expect(track.getAttribute('aria-hidden')).toBe('true');
       expect(screen.queryByRole('progressbar')).toBeNull();
+      // Layers stay mounted during the 700ms fade-out window, then unmount cleanly.
+      expect(track.querySelectorAll('.activity-beam-glow')).toHaveLength(6);
+      act(() => vi.advanceTimersByTime(750));
+      expect(track.querySelectorAll('.activity-beam-glow')).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Re-entering active mid-fade-out and cancelling still guarantees layer cleanup.
       view.rerender(<ActivityBeam label="Working" active />);
-      expect(track.getAttribute('data-visible')).toBe('false');
-      act(() => vi.advanceTimersByTime(180));
+      act(() => vi.advanceTimersByTime(300));
       expect(track.getAttribute('data-visible')).toBe('true');
+      view.rerender(<ActivityBeam label="Working" active={false} />);
+      act(() => vi.advanceTimersByTime(200));
+      view.rerender(<ActivityBeam label="Working" active />);
+      act(() => vi.advanceTimersByTime(100));
+      view.rerender(<ActivityBeam label="Working" active={false} />);
+      act(() => vi.advanceTimersByTime(750));
+      expect(track.querySelectorAll('.activity-beam-glow')).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('supports delay=0 immediate reveal on mounted instances and unmounts immediately under reduced motion', () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    let reduced = false;
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)' ? reduced : false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      const view = render(<ActivityBeam label="Working" active={false} delay={0} />);
+      const track = view.container.firstElementChild!;
+      expect(track.querySelectorAll('.activity-beam-glow')).toHaveLength(0);
+      view.rerender(<ActivityBeam label="Working" active delay={0} />);
+      expect(track.getAttribute('data-visible')).toBe('true');
+      expect(track.querySelectorAll('.activity-beam-glow')).toHaveLength(6);
+
+      // transitionend unmounts layers early and clears the fallback cleanup timer.
+      view.rerender(<ActivityBeam label="Working" active={false} delay={0} />);
+      const transition = new Event('transitionend', { bubbles: true });
+      Object.defineProperty(transition, 'propertyName', { value: 'opacity' });
+      fireEvent(track, transition);
+      expect(track.querySelectorAll('.activity-beam-glow')).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Under reduced motion, stopping unmounts immediately without waiting for fade-out.
+      reduced = true;
+      view.rerender(<ActivityBeam label="Working" active delay={0} />);
+      expect(track.getAttribute('data-visible')).toBe('true');
+      view.rerender(<ActivityBeam label="Working" active={false} delay={0} />);
+      expect(track.querySelectorAll('.activity-beam-glow')).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.stubGlobal('matchMedia', originalMatchMedia);
+      vi.useRealTimers();
+    }
   });
 
   it('cleans up the reveal timer when its media placeholder unmounts', () => {

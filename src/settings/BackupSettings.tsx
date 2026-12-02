@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import type { ActivityTracker } from '../shared/ActivityBeam';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SettingsDialog } from './SettingsDialog';
 import { useStorageTaskSnapshot, useStorageTaskStore } from './storageTaskState';
@@ -39,7 +40,7 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
   t: Translate;
   available: boolean;
   storageUnavailable?: boolean;
-  activity?: (delta: 1 | -1) => void;
+  activity?: ActivityTracker;
   onImported?: () => void;
 }) {
   const id = useId();
@@ -245,6 +246,8 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
       title={t('backupExportHeading')}
       onClose={closeExportDialog}
       className="settings-backup-dialog"
+      loading={busy === 'export'}
+      loadingLabel={t('working')}
     >
       <form className="settings-backup-form" onSubmit={(event) => { event.preventDefault(); void handleExportSubmit(); }}>
         <label className="settings-backup-field" htmlFor={`${id}-export-password`}>
@@ -289,6 +292,8 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
       description={preview.fileName}
       onClose={closeImportDialog}
       className="settings-backup-dialog"
+      loading={busy === 'unlock'}
+      loadingLabel={t('working')}
     >
       <form className="settings-backup-form" onSubmit={(event) => { event.preventDefault(); void handleImportUnlock(); }}>
         <label className="settings-backup-field" htmlFor={`${id}-unlock-password`}>
@@ -321,6 +326,8 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
       description={preview.encrypted ? `${preview.fileName} · ${t('backupEncryptedBadge')}` : preview.fileName}
       onClose={closeImportDialog}
       className="settings-backup-dialog"
+      loading={importing}
+      loadingLabel={t('working')}
     >
       <p className="settings-backup-summary">
         {formatCounts(preview.summary.clipboardCount, preview.summary.imageCount)}

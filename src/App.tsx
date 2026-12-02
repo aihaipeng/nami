@@ -13,7 +13,7 @@ import { RecordsWorkspace } from './shared/RecordsWorkspace';
 import { Settings } from './settings/Settings';
 import { Waves } from 'lucide-react';
 import { cn } from './lib/utils';
-import { ActivityBeam } from './shared/ActivityBeam';
+import { ActivityBeam, type ActivityTracker } from './shared/ActivityBeam';
 
 type ClipboardBindingChange = { binding: AppSnapshot['clipboardBinding']; enabled: boolean; shortcutErrors: string[] };
 
@@ -33,6 +33,7 @@ export default function App() {
   const [connected, setConnected] = useState(!native);
   const [error, setError] = useState(false);
   const [pending, setPending] = useState(0);
+  const [beamSuppressed, setBeamSuppressed] = useState(0);
   const t = translator(snapshot.locale);
 
   useEffect(listenForModifierTaps, []);
@@ -264,8 +265,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', keydown, true);
   }, [connected, target]);
 
-  const activity = useCallback((delta: 1 | -1) => { setPending((count) => count + delta); }, []);
-  const common = { t, snapshot, command, native, activity };
+  const activity = useCallback((delta: 1 | -1) => { setPending((count) => Math.max(0, count + delta)); }, []);
+  const suppressActivityBeam = useCallback((delta: 1 | -1) => { setBeamSuppressed((count) => Math.max(0, count + delta)); }, []);
+  const common = { t, snapshot, command, native, activity, suppressActivityBeam };
   return <>
     {!native && <nav className="preview-bar" aria-label={t('preview')}>
       <span className="preview-brand"><Waves /><strong>Nami</strong><span>{t('preview')}</span></span>
@@ -274,7 +276,7 @@ export default function App() {
     {snapshot.storageError && <div role="alert" className="global-error">{t('historyStorageError')}</div>}
     {error && <div role="alert" className="global-error">{t('nativeError')}</div>}
     <main className={cn('app-surface', target)}>
-      <ActivityBeam label={t('working')} active={!connected || pending > 0} />
+      <ActivityBeam label={t('working')} active={(!connected || pending > 0) && beamSuppressed === 0} />
       {connected && target === 'translation' && <Translation {...common} />}
       {connected && target === 'clipboard' && <RecordsWorkspace {...common} />}
       {connected && target === 'settings' && <Settings {...common} />}
@@ -287,5 +289,6 @@ export interface ViewProps {
   snapshot: AppSnapshot;
   command: (name: string, args?: Record<string, unknown>) => Promise<void>;
   native: boolean;
-  activity: (delta: 1 | -1) => void;
+  activity: ActivityTracker;
+  suppressActivityBeam?: ActivityTracker;
 }

@@ -14,12 +14,12 @@ const rows = [
   { kind: 'files', label: 'clipboardFiles', note: 'clipboardFilesDescription', icon: Folder },
 ] as const;
 
-export function ClipboardSettings({ t, snapshot, native }: Pick<ViewProps, 't' | 'snapshot' | 'native'>) {
+export function ClipboardSettings({ t, snapshot, native, activity }: Pick<ViewProps, 't' | 'snapshot' | 'native'> & Partial<Pick<ViewProps, 'activity'>>) {
   const [savingKey, setSavingKey] = useState<'capture' | typeof rows[number]['kind'] | null>(null);
   const pendingCapture = useRef(false);
   const [saveError, setSaveError] = useState<'capture' | null>(null);
   const canManage = native && !snapshot.storageError;
-  const options = useClipboardOptions(canManage);
+  const options = useClipboardOptions(canManage, activity);
   const canCapture = canManage && snapshot.capabilities.clipboardWrite;
   const enabled = snapshot.clipboardCaptureEnabled;
   const types = snapshot.clipboardRecordingTypes;

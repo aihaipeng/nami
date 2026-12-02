@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { AppWindow, FileText, Image, Plus, X } from 'lucide-react';
+import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import {
   DEFAULT_HOVER_PREVIEW_DELAY_MS,
@@ -42,15 +43,20 @@ function Setting({ label, hint, t, children }: { label: string; hint?: string; t
   </div>;
 }
 
-export function useClipboardOptions(available: boolean) {
+export function useClipboardOptions(available: boolean, activity?: ActivityTracker) {
   const [options, setOptions] = useState<Options>();
   const [loadError, setLoadError] = useState(false);
   const [revision, reload] = useState(0);
+  const activityRef = useRef(activity);
+  activityRef.current = activity;
   useEffect(() => {
     if (!available) return;
     let current = true;
-    void invoke<Options>('clipboard_options_get').then((value) => { if (current) setOptions(value); }, () => { if (current) setLoadError(true); });
-    return () => { current = false; };
+    const endActivity = beginActivity(activityRef.current);
+    void invoke<Options>('clipboard_options_get')
+      .then((value) => { if (current) setOptions(value); }, () => { if (current) setLoadError(true); })
+      .finally(endActivity);
+    return () => { current = false; endActivity(); };
   }, [available, revision]);
   return { options, setOptions, loadError, retry: () => { setLoadError(false); reload((value) => value + 1); } };
 }

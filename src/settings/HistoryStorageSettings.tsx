@@ -12,6 +12,7 @@ import {
   Layers,
   RotateCcw,
 } from 'lucide-react';
+import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SETTINGS_AUTO_SAVE_DELAY_MS, registerSettingsFlush } from './autoSave';
 import { BackupSettings } from './BackupSettings';
@@ -125,7 +126,7 @@ export function HistoryStorageSettings({
   locationsWritable?: boolean;
   backupAvailable: boolean;
   locale: string;
-  activity?: (delta: 1 | -1) => void;
+  activity?: ActivityTracker;
 }) {
   const id = useId();
   const storageTasks = useStorageTaskStore();
@@ -156,6 +157,8 @@ export function HistoryStorageSettings({
   const policyAutoSaveTimer = useRef<number | null>(null);
   const manualCleanupButton = useRef<HTMLButtonElement>(null);
   const clickingManualCleanup = useRef(false);
+  const activityRef = useRef(activity);
+  activityRef.current = activity;
   const inFlightPolicy = useRef<Promise<'ok' | 'blocked'> | null>(null);
 
   const currentLimit = storage?.limit ?? 500;
@@ -224,6 +227,7 @@ export function HistoryStorageSettings({
   useEffect(() => {
     if (!available) return;
     let current = true;
+    const endActivity = beginActivity(activityRef.current);
     const requestSeq = ++storageRequestSeq.current;
     const eventSeqAtStart = latestStorageEventSeq.current;
     void invoke<Storage>('records_storage_info').then(
@@ -235,8 +239,8 @@ export function HistoryStorageSettings({
         setStorageError(false);
       },
       () => { if (current && requestSeq === storageRequestSeq.current) setStorageError(true); },
-    );
-    return () => { current = false; };
+    ).finally(endActivity);
+    return () => { current = false; endActivity(); };
   }, [available, storageVersion]);
 
   useEffect(() => {
@@ -287,12 +291,14 @@ export function HistoryStorageSettings({
     pending.current = true;
     storageTasks.setCleanupBusy(kind);
     storageTasks.setCleanupFeedback(undefined);
+    const endActivity = beginActivity(activityRef.current);
     try { await action(); }
     catch (error) {
       const stale = errorCode(error) === 'clipboard_cleanup_changed';
       storageTasks.setCleanupFeedback({ message: stale ? 'clipboardCleanupChanged' : 'clipboardCleanupFailed', error: true });
       if (mounted.current && stale) reload();
     } finally {
+      endActivity();
       pending.current = false;
       storageTasks.setCleanupBusy(null);
     }
@@ -732,7 +738,7 @@ export function HistoryStorageSettings({
 
     <BackupSettings t={t} available={backupAvailable} storageUnavailable={storageUnavailable} activity={activity} onImported={reload} />
 
-    {cleanup && <SettingsDialog className="settings-cleanup-dialog" title={t(cleanup.policy ? 'clipboardHistoryPolicyHeading' : 'clipboardManualCleanup')}
+    {cleanup && <SettingsDialog className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')} title={t(cleanup.policy ? 'clipboardHistoryPolicyHeading' : 'clipboardManualCleanup')}
       description={cleanup.policy ? t(cleanup.count === 1 ? 'clipboardCleanupMessageOne' : 'clipboardCleanupMessage').replace('{count}', number.format(cleanup.count)) : undefined} onClose={close} onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape') {

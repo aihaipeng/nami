@@ -34,7 +34,6 @@ export function ClipboardDetailTranslate({
 }) {
   const capabilities = snapshot.capabilities;
   const entry = session.entry;
-  const [popup, setPopup] = useState<'language' | 'engine' | null>(null);
   const copyPasteRevision = useRef(0);
   const resultList = useRef<HTMLDivElement>(null);
   const resultPinned = useRef<HTMLDivElement>(null);
@@ -59,6 +58,15 @@ export function ClipboardDetailTranslate({
   const sessionEngine = entry?.sessionEngine ?? null;
 
   const currentTab: TranslationTab = activeTab;
+  const popupResetKey = `${snapshot.locale}:${active}:${currentTab}:${recordId ?? ''}:${session.popupResetSeq}`;
+  const [popupState, setPopupState] = useState<{ key: string; kind: 'language' | 'engine' | null }>({
+    key: popupResetKey,
+    kind: null,
+  });
+  const popup = popupState.key === popupResetKey ? popupState.kind : null;
+  const setPopup = (kind: 'language' | 'engine' | null) => {
+    setPopupState({ key: popupResetKey, kind });
+  };
   const { doneKey, run } = useActionDone(`${recordId ?? ''}:${currentTab}`);
   const effectiveEngine: Engine = sessionEngine ?? snapshot.translationEngine;
   const sourceSupported = supportsLanguage(effectiveEngine, 'source', source);
@@ -87,9 +95,8 @@ export function ClipboardDetailTranslate({
     ++copyPasteRevision.current;
   }, []);
 
-  useEffect(() => { setPopup(null); }, [snapshot.locale, active, currentTab, recordId, session.popupResetSeq]);
   useEffect(() => {
-    const close = () => setPopup(null);
+    const close = () => setPopupState((current) => (current.kind === null ? current : { key: current.key, kind: null }));
     window.addEventListener('blur', close);
     window.addEventListener('resize', close);
     window.addEventListener('nami:window-moved', close);
@@ -205,7 +212,7 @@ export function ClipboardDetailTranslate({
   }
 
   return <>
-    <ActivityBeam label={t('working')} active={active && (translating || busy)} />
+    <ActivityBeam label={t('working')} active={active && (translating || busy)} delay={0} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       <div key={recordId ?? ''} className="clipboard-detail-mode clipboard-translate-tabs" role="group" aria-label={t('translateViewTabs')} data-tauri-drag-region="false">
         <button key="primary" type="button" data-tab="primary" aria-pressed={currentTab === 'primary'} aria-description={primaryLabel} onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>

@@ -17,6 +17,7 @@ import { HotKeySettings } from './HotKeySettings';
 import { ClipboardSettings } from './ClipboardSettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { SettingHintTip } from './SettingHintTip';
+import { SettingsModalBeamContext } from './SettingsDialog';
 import { TranslationSettings } from './TranslationSettings';
 import { flushSettingsBeforeClose, registerSettingsFlush, SETTINGS_AUTO_SAVE_DELAY_MS } from './autoSave';
 import { StorageTaskContext, StorageTaskStore } from './storageTaskState';
@@ -191,7 +192,7 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
   </>;
 }
 
-export function Settings({ t, snapshot, command, native, activity }: ViewProps) {
+export function Settings({ t, snapshot, command, native, activity, suppressActivityBeam }: ViewProps) {
   const [page, setPage] = useState<SettingsPage>(() => resolveSettingsPage(snapshot.initialSettingsPage));
   const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | 'windowPosition' | 'recordsFocus' | null>(null);
   const [savingLaunch, setSavingLaunch] = useState(false);
@@ -250,7 +251,7 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
     finally { setSavingLaunch(false); }
   }
 
-  return <StorageTaskContext.Provider value={storageTasks}><div className="settings-shell">
+  return <SettingsModalBeamContext.Provider value={suppressActivityBeam}><StorageTaskContext.Provider value={storageTasks}><div className="settings-shell">
     <aside className="settings-sidebar">
       <div className="settings-brand" data-tauri-drag-region>{t('settings')}</div>
       <nav aria-label={t('settings')}>
@@ -317,7 +318,7 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
           </div>
         </section>}
         {page === 'translationPage' && <TranslationSettings t={t} snapshot={snapshot} command={command} native={native} />}
-        {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} native={native} />}
+        {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} native={native} activity={activity} />}
         {page === 'storage' && <HistoryStorageSettings t={t} available={canManageRecords} storageUnavailable={Boolean(snapshot.storageError)} locationsAvailable={native && snapshot.capabilities.storageLocations} locationsWritable={native && !snapshot.storageError && snapshot.capabilities.storageLocations} backupAvailable={native && !snapshot.storageError && snapshot.capabilities.localBackup} locale={resolveLanguage(snapshot.locale)} activity={activity} />}
         {page === 'hotKey' && <HotKeySettings t={t} snapshot={snapshot} native={native} />}
         {page === 'privacy' && <div className="settings-sections">
@@ -345,5 +346,5 @@ export function Settings({ t, snapshot, command, native, activity }: ViewProps) 
         {page === 'hotKey' && snapshot.shortcutErrors.length > 0 && <p className="settings-callout settings-error" role="alert">{t('shortcutFailed')}</p>}
       </div>
     </section>
-  </div></StorageTaskContext.Provider>;
+  </div></StorageTaskContext.Provider></SettingsModalBeamContext.Provider>;
 }

@@ -86,20 +86,34 @@ def test_detail_content_uses_consistent_stack_spacing_and_responsive_palette_gri
     assert '.clipboard-palette-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(52px, 1fr)); gap: 6px; min-width: 0; }' in clipboard
 
 
-def test_loading_glow_pulses_in_place_and_reduced_motion_stops_it():
+def test_loading_glow_sweeps_with_six_blur_layers_and_reduced_motion_stops_it():
     styles = (ROOT / 'src/styles.css').read_text()
-    assert 'beam-breathe 1200ms ease-in-out infinite' in styles
+    beam = next(block for block in styles.split('}') if block.lstrip().startswith('.activity-beam {'))
+    visible = next(block for block in styles.split('}') if block.lstrip().startswith('.activity-beam[data-visible=true] {'))
+    sweep_rule = next(block for block in styles.split('}') if block.lstrip().startswith('.activity-beam-sweep {'))
+    glow = next(block for block in styles.split('}') if block.lstrip().startswith('.activity-beam-glow {'))
+    assert 'overflow: clip' in beam
+    assert 'height: min(100%, 56px)' in beam
+    assert 'mask-image:' in beam and 'mask-composite: intersect' in beam
+    assert 'transition: opacity 700ms ease-out' in beam
+    assert 'transition: opacity 300ms ease-in' in visible
+    assert 'activity-beam-sweep 1500ms cubic-bezier(.45, 0, .55, 1) infinite paused' in sweep_rule
+    assert 'height: 1px' in glow
+    assert 'hsl(var(--loader)) 50%' in glow
+    assert 'transparent 4%' in glow and 'transparent 96%' in glow
+    for index, radius in enumerate([10, 8, 6, 4, 2], start=1):
+        assert f'.activity-beam-glow:nth-child({index}) {{ filter: blur({radius}px); }}' in styles
     assert 'beam-travel' not in styles
     assert '--beam-distance' not in styles
-    assert 'width: 100%' in next(block for block in styles.split('}') if '.activity-beam > span {' in block)
-    breathe = styles.split('@keyframes beam-breathe')[1].split('@media')[0]
-    assert 'opacity:' in breathe
-    for property in ['transform:', 'left:', 'width:']:
-        assert property not in breathe
-    assert 'transition: opacity 160ms ease-out' in styles
+    sweep_keyframes = styles.split('@keyframes activity-beam-sweep')[1].split('@media')[0]
+    assert 'translateX(-35%)' in sweep_keyframes
+    assert 'translateX(35%)' in sweep_keyframes
+    for property in ['left:', 'width:', 'background-position:', 'filter:']:
+        assert property not in sweep_keyframes
     reduced = next(block for block in styles.split('@media (prefers-reduced-motion: reduce)') if '.activity-beam { transition: none; }' in block)
     assert '.activity-beam { transition: none; }' in reduced
-    assert '.activity-beam > span { animation: none; opacity: .7; }' in reduced
+    assert '.activity-beam[data-visible=true] { opacity: .6; }' in reduced
+    assert '.activity-beam-sweep { animation: none; transform: none; will-change: auto; }' in reduced
 
 
 def test_theme_palette_is_unified_across_css_and_native():
