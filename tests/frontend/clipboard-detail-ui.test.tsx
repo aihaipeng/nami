@@ -3642,9 +3642,58 @@ it('keeps loaded detail images visible during maxPixels resize, shows ActivityBe
         expect(node).toBeTruthy();
         return node!;
       });
+      const cachedImg = cachedTrigger.querySelector<HTMLImageElement>('img')!;
       expect(cachedTrigger.dataset.loading).toBeUndefined();
       expect(cachedTrigger.querySelector('.activity-beam')).toBeNull();
       expect(onCachedLoad).toHaveBeenCalledTimes(1);
+      // Subsequent native onLoad for the same URL must not fire onImageLoad twice.
+      fireEvent.load(cachedImg);
+      expect(onCachedLoad).toHaveBeenCalledTimes(1);
+
+      // 3. Switching recordId while the prior <img> is already complete must never poison warm cache
+      //    or invoke onImageLoad with the previous record's URL/bitmap.
+      let completeNext = true;
+      Object.defineProperty(HTMLImageElement.prototype, 'complete', { configurable: true, get: () => completeNext });
+      const onSwitchedLoad = vi.fn();
+      const switchView = render(
+        <ImagePreview
+          recordId="switch-img-a"
+          native
+          onEnlarge={() => Promise.resolve(true)}
+          enlargeLabel="Enlarge"
+          onImageLoad={onSwitchedLoad}
+        />,
+      );
+      await waitFor(() => {
+        const node = switchView.container.querySelector<HTMLImageElement>('.clipboard-image-trigger img');
+        expect(node?.getAttribute('src')).toBe('nami-media://localhost/image/switch-img-a?w=1280');
+      });
+      expect(onSwitchedLoad).toHaveBeenCalledTimes(1);
+
+      // Before switching to record B, simulate B still decoding (complete = false on new <img>),
+      // while A's currently mounted <img> is still complete during render/commit.
+      completeNext = false;
+      switchView.rerender(
+        <ImagePreview
+          recordId="switch-img-b"
+          native
+          onEnlarge={() => Promise.resolve(true)}
+          enlargeLabel="Enlarge"
+          onImageLoad={onSwitchedLoad}
+        />,
+      );
+      const switchedImg = await waitFor(() => {
+        const node = switchView.container.querySelector<HTMLImageElement>('.clipboard-image-trigger img');
+        expect(node?.getAttribute('src')).toBe('nami-media://localhost/image/switch-img-b?w=1280');
+        return node!;
+      });
+      // Record B must start pending (not poisoned as loaded with record A's URL) and not fire onImageLoad early.
+      expect(switchedImg.closest<HTMLButtonElement>('.clipboard-image-trigger')?.dataset.loading).toBe('true');
+      expect(onSwitchedLoad).toHaveBeenCalledTimes(1);
+      fireEvent.load(switchedImg);
+      expect(switchedImg.closest<HTMLButtonElement>('.clipboard-image-trigger')?.dataset.loading).toBeUndefined();
+      expect(onSwitchedLoad).toHaveBeenCalledTimes(2);
+      switchView.unmount();
       cachedView.unmount();
     } finally {
       if (naturalWidthDesc) Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', naturalWidthDesc);
@@ -3697,9 +3746,12 @@ it('gates link preview cover fade-in on image decode, labels the detail scrollba
       expect(el).toBeTruthy();
       return el!;
     });
-    // Cover image stays unloaded until decode completes.
+    // Cover image and stage stay unloaded until decode completes.
+    const coverStage = coverImg.parentElement as HTMLElement;
+    expect(coverStage.dataset.loaded).toBeUndefined();
     expect(coverImg.dataset.loaded).toBeUndefined();
     fireEvent.load(coverImg);
+    expect(coverStage.dataset.loaded).toBe('true');
     expect(coverImg.dataset.loaded).toBe('true');
 
     // Detail scrollbar uses clipboard details aria-label in both English and Simplified Chinese.
