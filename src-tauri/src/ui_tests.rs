@@ -6573,13 +6573,11 @@ window.__previewPreferences='pending';
   const controls=(await invoke('app_snapshot')).clipboardControls;
   if(controls.imageHeight!==64)throw Error(`incorrect default image height: ${controls.imageHeight}`);
   if(controls.linkPreviewEnabled!==true)throw Error(`incorrect default linkPreviewEnabled: ${controls.linkPreviewEnabled}`);
-  if(controls.faviconProvider!=='direct')throw Error(`incorrect default faviconProvider: ${controls.faviconProvider}`);
   for(const height of [0,31,201]){
     const error=await invoke('records_image_height_set',{height}).then(()=>null,String);
     if(error!=='invalid_argument')throw Error(`out-of-range image height ${height} was accepted`);
   }
   await invoke('records_image_height_set',{height:120});
-  await invoke('clipboard_link_preview_set',{faviconProvider:'duckduckgo'});
   await invoke('clipboard_link_preview_set',{enabled:false});
 })().then(()=>window.__previewPreferences='saved',error=>window.__previewPreferences=String(error));return true;
 "#,
@@ -6595,7 +6593,6 @@ window.__previewPreferences='pending';
                 serde_json::to_value(reloaded.controls()).map_err(|error| error.to_string())?;
             if controls["imageHeight"] != serde_json::json!(120)
                 || controls["linkPreviewEnabled"] != serde_json::json!(false)
-                || controls["faviconProvider"] != serde_json::json!("duckduckgo")
             {
                 return Err("Preview preferences did not survive reload".into());
             }

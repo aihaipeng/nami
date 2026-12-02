@@ -1,13 +1,22 @@
-use crate::{media, platform, AppState};
-use reqwest::{header, redirect, Client, Url};
+use crate::{
+    media,
+    platform::{self, LinkPreviewImageKind},
+    AppState,
+};
+use encoding_rs::Encoding;
+use reqwest::{
+    dns::{Addrs, Name, Resolve, Resolving},
+    header, redirect, Client, StatusCode, Url,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -16,29 +25,45 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Notify, Semaphore};
 
 const MAX_HTML_BYTES: usize = 512 * 1024;
-const MAX_FAVICON_DOWNLOAD_BYTES: usize = 1024 * 1024;
-const MAX_PREVIEW_IMAGE_DOWNLOAD_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FAVICON_HTML_BYTES: usize = 128 * 1024;
+const MAX_OEMBED_BYTES: usize = 128 * 1024;
+const MAX_FAVICON_DOWNLOAD_BYTES: usize = 512 * 1024;
+const MAX_PREVIEW_IMAGE_DOWNLOAD_BYTES: usize = 5 * 1024 * 1024;
+const INITIAL_BODY_CAP: usize = 8 * 1024;
+const MAX_PREALLOC_BODY_CAP: usize = 256 * 1024;
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 const MAX_PORTABLE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-const MAX_DECODED_PIXELS: u64 = 64 * 1024 * 1024;
 const FAVICON_TARGET_PIXELS: u32 = 64;
-const PREVIEW_IMAGE_MAX_PIXELS: u32 = 960;
+const DIRECT_FAVICON_CRISP_MIN_DIM: u32 = 32;
+const PREVIEW_IMAGE_MAX_WIDTH: u32 = 960;
+const PREVIEW_IMAGE_MAX_HEIGHT: u32 = 480;
 const MAX_REDIRECTS: usize = 5;
-const FAVICON_REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
-const DETAIL_REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const DNS_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_CONCURRENT_FAVICONS: usize = 4;
+const FAVICON_TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
+const DETAIL_HTML_TOTAL_TIMEOUT: Duration = Duration::from_secs(6);
+const DETAIL_IMAGE_TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
+const OEMBED_TOTAL_TIMEOUT: Duration = Duration::from_secs(4);
+const IDLE_POOL_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_IDLE_PER_HOST: usize = 2;
+const MAX_CONCURRENT_FAVICONS: usize = 3;
+const MAX_CONCURRENT_IMAGE_DECODES: usize = 2;
+const MAX_CONCURRENT_BG_REFRESHES: usize = 1;
+const MAX_PENDING_BG_REFRESHES: usize = 2;
 const MAX_FAVICON_QUEUE: usize = 24;
 const MAX_MEMORY_STATUS_ENTRIES: usize = 512;
 const MAX_PREFETCH_BATCH_HOSTS: usize = 48;
 const MAX_TITLE_CHARS: usize = 300;
-const MAX_CACHED_CLIENTS: usize = 8;
+const MAX_CACHED_CLIENTS: usize = 2;
+const PRUNE_WRITE_INTERVAL: usize = 32;
+const ORPHAN_IMAGE_MIN_AGE: Duration = Duration::from_secs(60);
 
-const META_CACHE_VERSION: u8 = 2;
+const META_CACHE_VERSION: u8 = 3;
 const META_SOFT_TTL_SECS: u64 = 60 * 60;
 const META_HARD_TTL_SECS: u64 = 7 * 24 * 60 * 60;
-const NEGATIVE_TTL_SECS: u64 = 15 * 60;
+const NEGATIVE_STRUCTURAL_TTL_SECS: u64 = 20 * 60;
+const NEGATIVE_TRANSIENT_TTL_SECS: u64 = 3 * 60;
+const FAVICON_NEGATIVE_TTL_SECS: u64 = 15 * 60;
 
 const MAX_META_CACHE_FILES: usize = 512;
 const MAX_META_CACHE_BYTES: u64 = 4 * 1024 * 1024;
@@ -47,7 +72,17 @@ const MAX_FAVICON_CACHE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_IMAGE_CACHE_FILES: usize = 200;
 const MAX_IMAGE_CACHE_BYTES: u64 = 24 * 1024 * 1024;
 
-const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15";
+const SAFARI_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15";
+const SOCIAL_FALLBACK_USER_AGENT: &str =
+    "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
+const TWITTER_FALLBACK_USER_AGENT: &str = "Twitterbot/1.0";
+
+const HTML_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+const IMAGE_ACCEPT: &str =
+    "image/png,image/webp,image/jpeg,image/gif,image/x-icon,image/*;q=0.8,*/*;q=0.5";
+const JSON_ACCEPT: &str = "application/json,text/plain;q=0.5";
+
+static CACHE_WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "token",
@@ -99,41 +134,81 @@ const SENSITIVE_QUERY_SUFFIXES: &[&str] = &[
     "_credential",
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FaviconProvider {
-    #[default]
-    Direct,
-    Duckduckgo,
-    Google,
-    None,
-}
+/// Mirrors `TRACKING_PARAMS` in `src/clipboard/smartDetail.ts` so preview requests and cache keys
+/// stay privacy-preserving and deduplicated without altering stored clipboard text.
+const TRACKING_QUERY_KEYS: &[&str] = &[
+    "fbclid",
+    "gclid",
+    "gbraid",
+    "wbraid",
+    "dclid",
+    "msclkid",
+    "twclid",
+    "ttclid",
+    "yclid",
+    "li_fat_id",
+    "mc_cid",
+    "mc_eid",
+    "igshid",
+    "igsh",
+    "si",
+    "spm",
+    "spm_id_from",
+    "from_spmid",
+    "vd_source",
+    "share_source",
+    "share_medium",
+    "share_plat",
+    "share_session_id",
+    "share_tag",
+    "share_times",
+    "share_from",
+    "is_story_h5",
+    "buvid",
+    "up_id",
+    "ref_src",
+    "ref_url",
+    "_hsenc",
+    "_hsmi",
+    "mkt_tok",
+    "oly_anon_id",
+    "oly_enc_id",
+    "rb_clickid",
+    "wickedid",
+    "s_kwcid",
+    "ef_id",
+    "guccounter",
+    "guce_referrer",
+    "guce_referrer_sig",
+];
 
-impl FaviconProvider {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Direct => "direct",
-            Self::Duckduckgo => "duckduckgo",
-            Self::Google => "google",
-            Self::None => "none",
-        }
-    }
-
-    pub fn parse(value: Option<&str>) -> Self {
-        match value {
-            Some("duckduckgo") => Self::Duckduckgo,
-            Some("google") => Self::Google,
-            Some("none") => Self::None,
-            _ => Self::Direct,
-        }
-    }
-}
+const INTERSTITIAL_TITLE_MARKERS: &[&str] = &[
+    "just a moment...",
+    "attention required! | cloudflare",
+    "verify you are human",
+    "access denied",
+    "403 forbidden",
+    "robot check",
+    "are you a robot",
+    "pardon our interruption",
+    "ddos-guard",
+    "checking your browser",
+    "security check",
+    "请完成安全验证",
+    "验证中心",
+    "访问受限",
+    "环境异常",
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkPreviewResult {
     pub title: Option<String>,
     pub image_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_url: Option<String>,
+    #[serde(default)]
+    pub image_pending: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -150,14 +225,31 @@ struct FaviconUpdatedEvent {
     ready: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkPreviewUpdatedEvent {
+    record_id: String,
+    title: Option<String>,
+    image_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    final_url: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CachedMeta {
     #[serde(default)]
     version: u8,
     title: Option<String>,
+    #[serde(default)]
+    final_url: Option<String>,
+    #[serde(default)]
+    image_hash: Option<String>,
+    #[serde(default)]
     has_image: bool,
     failed: bool,
+    #[serde(default)]
+    negative_ttl_secs: u64,
     fetched_at_secs: u64,
 }
 
@@ -196,10 +288,13 @@ impl FaviconQueueState {
 pub(crate) struct LinkPreviewRuntime {
     favicon_state: Mutex<FaviconQueueState>,
     favicon_semaphore: Arc<Semaphore>,
+    image_decode_semaphore: Arc<Semaphore>,
+    bg_refresh_semaphore: Arc<Semaphore>,
     favicon_notify: Arc<Notify>,
     favicon_worker_started: Mutex<bool>,
     detail_generation: AtomicU64,
-    detail_cancel: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    detail_stage1_cancel: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    detail_stage2_cancel: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     detail_refreshing: Mutex<HashSet<String>>,
 }
 
@@ -208,10 +303,13 @@ impl Default for LinkPreviewRuntime {
         Self {
             favicon_state: Mutex::new(FaviconQueueState::default()),
             favicon_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_FAVICONS)),
+            image_decode_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IMAGE_DECODES)),
+            bg_refresh_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_BG_REFRESHES)),
             favicon_notify: Arc::new(Notify::new()),
             favicon_worker_started: Mutex::new(false),
             detail_generation: AtomicU64::new(0),
-            detail_cancel: Mutex::new(None),
+            detail_stage1_cancel: Mutex::new(None),
+            detail_stage2_cancel: Mutex::new(None),
             detail_refreshing: Mutex::new(HashSet::new()),
         }
     }
@@ -223,59 +321,230 @@ impl LinkPreviewRuntime {
         let mut state = self.favicon_state.lock().unwrap();
         state.pending.clear();
         state.queued.clear();
+        drop(state);
+        platform::release_allocator_memory();
     }
 
     pub(crate) fn cancel_detail(&self) {
         self.detail_generation.fetch_add(1, Ordering::SeqCst);
-        if let Some(cancel) = self.detail_cancel.lock().unwrap().take() {
+        if let Some(cancel) = self.detail_stage1_cancel.lock().unwrap().take() {
+            let _ = cancel.send(());
+        }
+        if let Some(cancel) = self.detail_stage2_cancel.lock().unwrap().take() {
             let _ = cancel.send(());
         }
     }
 
-    pub(crate) fn reset_favicon_state(&self, clear_disk_dir: Option<&Path>) {
-        {
-            let mut state = self.favicon_state.lock().unwrap();
-            state.epoch = state.epoch.wrapping_add(1);
-            state.pending.clear();
-            state.queued.clear();
-            state.status.clear();
-            state.status_order.clear();
-        }
-        if let Some(root) = clear_disk_dir {
-            clear_dir_files(&root.join("favicons"));
-        }
+    pub(crate) fn reset_favicon_state(&self) {
+        let mut state = self.favicon_state.lock().unwrap();
+        state.epoch = state.epoch.wrapping_add(1);
+        state.pending.clear();
+        state.queued.clear();
+        state.status.clear();
+        state.status_order.clear();
     }
 
     pub(crate) fn clear_all_caches(&self, root: Option<&Path>) {
         self.cancel_detail();
-        {
-            let mut state = self.favicon_state.lock().unwrap();
-            state.epoch = state.epoch.wrapping_add(1);
-            state.pending.clear();
-            state.queued.clear();
-            state.status.clear();
-            state.status_order.clear();
-        }
+        self.reset_favicon_state();
         self.detail_refreshing.lock().unwrap().clear();
         if let Some(root) = root {
             clear_dir_files(&root.join("meta"));
             clear_dir_files(&root.join("images"));
             clear_dir_files(&root.join("favicons"));
         }
+        platform::release_allocator_memory();
+    }
+}
+
+struct RefreshingGuard {
+    app: AppHandle,
+    key: String,
+}
+
+impl Drop for RefreshingGuard {
+    fn drop(&mut self) {
+        self.app
+            .state::<AppState>()
+            .link_preview
+            .detail_refreshing
+            .lock()
+            .unwrap()
+            .remove(&self.key);
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ParsedHeadMetadata {
-    title: Option<String>,
-    image_url: Option<String>,
-    favicon_urls: Vec<String>,
+enum FetchErrorKind {
+    Blocked(&'static str),
+    Structural(&'static str),
+    Transient(&'static str),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+impl FetchErrorKind {
+    fn negative_ttl_secs(&self) -> Option<u64> {
+        match self {
+            Self::Blocked(_) => None,
+            Self::Structural(_) => Some(NEGATIVE_STRUCTURAL_TTL_SECS),
+            Self::Transient(_) => Some(NEGATIVE_TRANSIENT_TTL_SECS),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ParsedHeadMetadata {
+    title: Option<String>,
+    image_urls: Vec<String>,
+    favicon_urls: Vec<String>,
+    has_structured_og: bool,
+}
+
+#[derive(Clone, Debug, Default)]
 struct FetchPolicy {
     #[cfg(test)]
     allow_loopback: bool,
+    #[cfg(test)]
+    oembed_override: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct RedirectOptions<'a> {
+    max_redirects: usize,
+    total_timeout: Duration,
+    user_agent: &'a str,
+    accept: &'a str,
+    referer: Option<&'a str>,
+    check_sensitive_query: bool,
+}
+
+impl<'a> RedirectOptions<'a> {
+    fn html(total_timeout: Duration, user_agent: &'a str) -> Self {
+        Self {
+            max_redirects: MAX_REDIRECTS,
+            total_timeout,
+            user_agent,
+            accept: HTML_ACCEPT,
+            referer: None,
+            check_sensitive_query: true,
+        }
+    }
+
+    fn image(total_timeout: Duration, referer: Option<&'a str>) -> Self {
+        Self {
+            max_redirects: MAX_REDIRECTS,
+            total_timeout,
+            user_agent: SAFARI_USER_AGENT,
+            accept: IMAGE_ACCEPT,
+            referer,
+            check_sensitive_query: false,
+        }
+    }
+
+    fn json(total_timeout: Duration) -> Self {
+        Self {
+            max_redirects: MAX_REDIRECTS,
+            total_timeout,
+            user_agent: SAFARI_USER_AGENT,
+            accept: JSON_ACCEPT,
+            referer: None,
+            check_sensitive_query: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct NormalizedImageBytes {
+    bytes: Vec<u8>,
+    source_max_dim: u32,
+}
+
+#[derive(Clone, Debug)]
+struct Stage1Outcome {
+    meta: CachedMeta,
+    resolved_url: Option<Url>,
+    image_candidates: Vec<String>,
+    favicon_candidates: Vec<String>,
+    should_persist: bool,
+    reused_target_cache: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct OEmbedPayload {
+    title: Option<String>,
+    thumbnail_url: Option<String>,
+}
+
+struct SafePublicResolver {
+    allow_loopback: bool,
+}
+
+impl Resolve for SafePublicResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let domain = name.as_str().to_string();
+        let allow_loopback = self.allow_loopback;
+        Box::pin(async move {
+            if let Ok(ip) = domain.parse::<IpAddr>() {
+                let ok = if allow_loopback {
+                    ip.is_loopback()
+                } else {
+                    is_public_ip(ip)
+                };
+                if !ok {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "private_dns_target",
+                    )) as _);
+                }
+                let addrs: Addrs = Box::new(std::iter::once(SocketAddr::new(ip, 0)));
+                return Ok(addrs);
+            }
+
+            let lookup = tokio::time::timeout(
+                DNS_CHECK_TIMEOUT,
+                tauri::async_runtime::spawn_blocking(move || {
+                    (domain.as_str(), 0u16)
+                        .to_socket_addrs()
+                        .map(|iter| iter.map(|addr| addr.ip()).collect::<Vec<_>>())
+                }),
+            )
+            .await;
+
+            match lookup {
+                Ok(Ok(Ok(ips))) if !ips.is_empty() => {
+                    let allowed = if allow_loopback {
+                        ips.iter().all(|ip| ip.is_loopback())
+                    } else {
+                        is_dns_resolved_ips_allowed(&ips)
+                    };
+                    if !allowed {
+                        return Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "private_dns_target",
+                        )) as _);
+                    }
+                    let addrs: Addrs = Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)));
+                    Ok(addrs)
+                }
+                _ => Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "dns_failed",
+                )) as _),
+            }
+        })
+    }
+}
+
+fn is_blocked_dns_error(err: &reqwest::Error) -> bool {
+    let mut source = std::error::Error::source(err);
+    while let Some(current) = source {
+        if let Some(io_err) = current.downcast_ref::<std::io::Error>() {
+            if io_err.kind() == std::io::ErrorKind::PermissionDenied {
+                return true;
+            }
+        }
+        source = current.source();
+    }
+    false
 }
 
 fn now_secs() -> u64 {
@@ -321,6 +590,14 @@ fn sha256_hex(prefix: &[u8], value: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+fn meta_url_hash(url: &Url) -> String {
+    sha256_hex(b"link-meta\0", url.as_str())
+}
+
+fn cover_image_hash(image_url: &str) -> String {
+    sha256_hex(b"link-image\0", image_url)
+}
+
 pub(crate) fn canonical_favicon_host(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('.').to_ascii_lowercase();
     if trimmed.is_empty()
@@ -355,6 +632,36 @@ pub(crate) fn is_valid_hex_hash(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
+fn is_tracking_query_key(raw_key: &str) -> bool {
+    let lower = raw_key.trim().to_ascii_lowercase();
+    lower.starts_with("utm_") || TRACKING_QUERY_KEYS.contains(&lower.as_str())
+}
+
+fn strip_tracking_query_params(url: &mut Url) {
+    let Some(query) = url.query() else {
+        return;
+    };
+    if query.is_empty() {
+        return;
+    }
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if !pairs.iter().any(|(k, _)| is_tracking_query_key(k)) {
+        return;
+    }
+    let kept: Vec<(String, String)> = pairs
+        .into_iter()
+        .filter(|(k, _)| !is_tracking_query_key(k))
+        .collect();
+    if kept.is_empty() {
+        url.set_query(None);
+    } else {
+        url.query_pairs_mut().clear().extend_pairs(kept);
+    }
+}
+
 pub(crate) fn normalize_link_url(raw: &str) -> Option<Url> {
     let mut parsed = nami::clipboard::classify::parse_link(raw)?;
     if !parsed.http_previewable {
@@ -365,9 +672,20 @@ pub(crate) fn normalize_link_url(raw: &str) -> Option<Url> {
     Some(parsed.url)
 }
 
+fn prepare_preview_url(raw: &str, policy: &FetchPolicy) -> Option<Url> {
+    let mut url = normalize_link_url(raw)?;
+    if validate_url_host(&url, policy).is_err() || has_sensitive_query_params(&url) {
+        return None;
+    }
+    strip_tracking_query_params(&mut url);
+    Some(url)
+}
+
+#[cfg(test)]
 pub(crate) fn detail_url_hash_for_text(text: &str) -> Option<String> {
-    let url = normalize_link_url(text)?;
-    Some(sha256_hex(b"link-meta\0", url.as_str()))
+    let mut url = normalize_link_url(text)?;
+    strip_tracking_query_params(&mut url);
+    Some(meta_url_hash(&url))
 }
 
 fn has_sensitive_query_params(url: &Url) -> bool {
@@ -432,7 +750,7 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
     }
     let seg = ip.segments();
     // Deprecated IPv4-compatible addresses ::/96.
-    if seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0 {
+    if seg[..6] == [0; 6] {
         return false;
     }
     // Unique local (fc00::/7), link-local (fe80::/10), site-local (fec0::/10).
@@ -480,28 +798,31 @@ fn is_dns_resolved_ips_allowed(ips: &[IpAddr]) -> bool {
     })
 }
 
+const BLOCKED_LOCAL_HOST_SUFFIXES: &[&str] = &[
+    ".localhost",
+    ".local",
+    ".internal",
+    ".arpa",
+    ".localdomain",
+    ".lan",
+    ".corp",
+    ".intranet",
+    ".ts.net",
+];
+
 fn is_valid_public_hostname(host: &str) -> bool {
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if lower.is_empty() || lower.len() > 253 {
         return false;
     }
-    if let Ok(ip) = lower.parse::<IpAddr>() {
+    if let Some(ip) = parse_host_ip(&lower) {
         return is_public_ip(ip);
-    }
-    if lower.starts_with('[') && lower.ends_with(']') {
-        return lower[1..lower.len() - 1]
-            .parse::<Ipv6Addr>()
-            .is_ok_and(is_public_ipv6);
     }
     if !lower.contains('.')
         || lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".internal")
-        || lower.ends_with(".arpa")
-        || lower.ends_with(".localdomain")
-        || lower.ends_with(".test")
-        || lower.ends_with(".invalid")
+        || BLOCKED_LOCAL_HOST_SUFFIXES
+            .iter()
+            .any(|suffix| lower.ends_with(suffix))
     {
         return false;
     }
@@ -527,7 +848,7 @@ fn parse_host_ip(host: &str) -> Option<IpAddr> {
     }
 }
 
-fn validate_url_host(url: &Url, policy: FetchPolicy) -> Result<(), &'static str> {
+fn validate_url_host(url: &Url, policy: &FetchPolicy) -> Result<(), &'static str> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("unsupported_scheme");
     }
@@ -558,49 +879,6 @@ fn validate_url_host(url: &Url, policy: FetchPolicy) -> Result<(), &'static str>
         .ok_or("private_host")
 }
 
-async fn verify_dns_public(
-    url: &Url,
-    has_proxy: bool,
-    policy: FetchPolicy,
-) -> Result<(), &'static str> {
-    validate_url_host(url, policy)?;
-    #[cfg(test)]
-    if policy.allow_loopback {
-        return Ok(());
-    }
-    let Some(host) = url.host_str() else {
-        return Err("missing_host");
-    };
-    if parse_host_ip(host).is_some() {
-        return Ok(());
-    }
-    let domain = host.to_string();
-    let port = url.port_or_known_default().unwrap_or(443);
-    let lookup = tokio::time::timeout(
-        DNS_CHECK_TIMEOUT,
-        tauri::async_runtime::spawn_blocking(move || {
-            (domain.as_str(), port)
-                .to_socket_addrs()
-                .map(|iter| iter.map(|addr| addr.ip()).collect::<Vec<_>>())
-        }),
-    )
-    .await;
-
-    match lookup {
-        Ok(Ok(Ok(ips))) if !ips.is_empty() => {
-            if is_dns_resolved_ips_allowed(&ips) {
-                Ok(())
-            } else {
-                Err("private_dns_target")
-            }
-        }
-        // When behind a proxy (including macOS system proxy), local DNS may be unavailable for
-        // external domains; target hostname was already validated above.
-        _ if has_proxy => Ok(()),
-        _ => Err("dns_failed"),
-    }
-}
-
 fn has_system_proxy() -> bool {
     if platform::has_system_proxy() {
         return true;
@@ -620,129 +898,376 @@ fn has_system_proxy() -> bool {
     false
 }
 
-fn http_client(proxy: Option<&str>, timeout: Duration) -> Result<Client, &'static str> {
-    static CLIENTS: OnceLock<Mutex<Vec<(String, u64, Client)>>> = OnceLock::new();
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClientCacheKey {
+    proxy: String,
+    pinned_resolver: bool,
+    allow_loopback: bool,
+}
+
+fn http_client(proxy: Option<&str>, policy: &FetchPolicy) -> Result<Client, FetchErrorKind> {
+    static CLIENTS: OnceLock<Mutex<Vec<(ClientCacheKey, Client)>>> = OnceLock::new();
     let pool = CLIENTS.get_or_init(|| Mutex::new(Vec::new()));
-    let key = proxy.unwrap_or("").to_string();
-    let secs = timeout.as_secs();
+
+    #[cfg(test)]
+    let allow_loopback = policy.allow_loopback;
+    #[cfg(not(test))]
+    let allow_loopback = {
+        let _ = policy;
+        false
+    };
+
+    let pinned_resolver = allow_loopback || (proxy.is_none() && !has_system_proxy());
+    let key = ClientCacheKey {
+        proxy: if allow_loopback {
+            String::new()
+        } else {
+            proxy.unwrap_or("").to_string()
+        },
+        pinned_resolver,
+        allow_loopback,
+    };
+
     {
         let mut guard = pool.lock().unwrap();
-        if let Some(pos) = guard
-            .iter()
-            .position(|(cached_key, cached_secs, _)| *cached_key == key && *cached_secs == secs)
-        {
+        if let Some(pos) = guard.iter().position(|(cached_key, _)| *cached_key == key) {
             let entry = guard.remove(pos);
-            let client = entry.2.clone();
+            let client = entry.1.clone();
             guard.push(entry);
             return Ok(client);
         }
     }
 
     let mut builder = Client::builder()
-        .user_agent(USER_AGENT)
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(timeout)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .pool_max_idle_per_host(MAX_IDLE_PER_HOST)
+        .pool_idle_timeout(IDLE_POOL_TIMEOUT)
         .redirect(redirect::Policy::none());
-    if let Some(proxy_url) = proxy {
-        let proxy = reqwest::Proxy::all(proxy_url).map_err(|_| "proxy_invalid")?;
-        builder = builder.proxy(proxy);
+
+    if allow_loopback {
+        builder = builder
+            .no_proxy()
+            .dns_resolver(Arc::new(SafePublicResolver {
+                allow_loopback: true,
+            }));
+    } else if let Some(proxy_url) = proxy {
+        let proxy_cfg = reqwest::Proxy::all(proxy_url)
+            .map_err(|_| FetchErrorKind::Transient("proxy_invalid"))?;
+        builder = builder.proxy(proxy_cfg);
+    } else if pinned_resolver {
+        builder = builder.dns_resolver(Arc::new(SafePublicResolver {
+            allow_loopback: false,
+        }));
     }
-    let client = builder.build().map_err(|_| "http_client")?;
+
+    let client = builder
+        .build()
+        .map_err(|_| FetchErrorKind::Transient("http_client"))?;
+
     {
         let mut guard = pool.lock().unwrap();
-        guard.retain(|(cached_key, cached_secs, _)| *cached_key != key || *cached_secs != secs);
+        guard.retain(|(cached_key, _)| *cached_key != key);
         if guard.len() >= MAX_CACHED_CLIENTS {
             guard.remove(0);
         }
-        guard.push((key, secs, client.clone()));
+        guard.push((key, client.clone()));
     }
     Ok(client)
+}
+
+fn is_followable_redirect(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT
+    )
+}
+
+fn validate_redirect_step(
+    current: &Url,
+    location: &str,
+    seen_https: bool,
+    visited: &HashSet<String>,
+    check_sensitive_query: bool,
+    policy: &FetchPolicy,
+) -> Result<Url, FetchErrorKind> {
+    let trimmed = location.trim();
+    if trimmed.is_empty() {
+        return Err(FetchErrorKind::Structural("redirect_missing_location"));
+    }
+    let mut next = current
+        .join(trimmed)
+        .map_err(|_| FetchErrorKind::Structural("redirect_invalid"))?;
+    next.set_fragment(None);
+    validate_url_host(&next, policy).map_err(FetchErrorKind::Blocked)?;
+    if seen_https && next.scheme() == "http" {
+        return Err(FetchErrorKind::Blocked("https_downgrade"));
+    }
+    if check_sensitive_query && has_sensitive_query_params(&next) {
+        return Err(FetchErrorKind::Blocked("sensitive_query"));
+    }
+    if visited.contains(next.as_str()) {
+        return Err(FetchErrorKind::Structural("redirect_loop"));
+    }
+    Ok(next)
 }
 
 async fn get_following_safe_redirects(
     client: &Client,
     initial_url: Url,
-    accept: &str,
-    has_proxy: bool,
-    policy: FetchPolicy,
-) -> Result<(Url, reqwest::Response), &'static str> {
-    let mut current = initial_url;
-    for _ in 0..=MAX_REDIRECTS {
-        verify_dns_public(&current, has_proxy, policy).await?;
-        let response = client
-            .get(current.clone())
-            .header(header::ACCEPT, accept)
-            .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
-            .send()
-            .await
-            .map_err(|_| "network_error")?;
-        if response.status().is_redirection() {
-            let Some(location) = response
-                .headers()
-                .get(header::LOCATION)
-                .and_then(|value| value.to_str().ok())
-            else {
-                return Err("redirect_missing_location");
-            };
-            let next = current.join(location).map_err(|_| "redirect_invalid")?;
-            current = next;
-            continue;
+    opts: &RedirectOptions<'_>,
+    policy: &FetchPolicy,
+) -> Result<(Url, reqwest::Response), FetchErrorKind> {
+    let deadline = tokio::time::Instant::now() + opts.total_timeout;
+    let run = async {
+        let mut current = initial_url;
+        current.set_fragment(None);
+        let mut visited: HashSet<String> = HashSet::with_capacity(opts.max_redirects + 1);
+        let mut seen_https = false;
+
+        for hop in 0..=opts.max_redirects {
+            validate_url_host(&current, policy).map_err(FetchErrorKind::Blocked)?;
+            if opts.check_sensitive_query && has_sensitive_query_params(&current) {
+                return Err(FetchErrorKind::Blocked("sensitive_query"));
+            }
+            seen_https |= current.scheme() == "https";
+            visited.insert(current.as_str().to_string());
+
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(FetchErrorKind::Transient("timeout"));
+            }
+
+            let mut req = client
+                .get(current.clone())
+                .timeout(remaining)
+                .header(header::USER_AGENT, opts.user_agent)
+                .header(header::ACCEPT, opts.accept)
+                .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9");
+            if hop == 0 {
+                if let Some(referer) = opts.referer {
+                    req = req.header(header::REFERER, referer);
+                }
+            }
+
+            let response = req.send().await.map_err(|err| {
+                if is_blocked_dns_error(&err) {
+                    FetchErrorKind::Blocked("private_dns_target")
+                } else if err.is_timeout() {
+                    FetchErrorKind::Transient("timeout")
+                } else {
+                    FetchErrorKind::Transient("network_error")
+                }
+            })?;
+
+            let status = response.status();
+            if is_followable_redirect(status) {
+                if hop >= opts.max_redirects {
+                    return Err(FetchErrorKind::Structural("too_many_redirects"));
+                }
+                let Some(location) = response
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                else {
+                    return Err(FetchErrorKind::Structural("redirect_missing_location"));
+                };
+                current = validate_redirect_step(
+                    &current,
+                    location,
+                    seen_https,
+                    &visited,
+                    opts.check_sensitive_query,
+                    policy,
+                )?;
+                continue;
+            }
+
+            if status == StatusCode::OK {
+                return Ok((current, response));
+            }
+            if status == StatusCode::FORBIDDEN {
+                return Err(FetchErrorKind::Transient("http_status_403"));
+            }
+            if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+                return Err(FetchErrorKind::Transient("http_status"));
+            }
+            return Err(FetchErrorKind::Structural("http_status"));
         }
-        if !response.status().is_success() {
-            return Err("http_status");
-        }
-        return Ok((current, response));
-    }
-    Err("too_many_redirects")
+        Err(FetchErrorKind::Structural("too_many_redirects"))
+    };
+
+    tokio::time::timeout(opts.total_timeout, run)
+        .await
+        .map_err(|_| FetchErrorKind::Transient("timeout"))?
 }
 
-async fn read_html_head(mut response: reqwest::Response) -> Result<String, &'static str> {
-    let content_type = response
+fn extract_charset_from_content_type(content_type: &str) -> Option<&'static Encoding> {
+    for part in content_type.split(';').skip(1) {
+        let trimmed = part.trim();
+        let Some((key, val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("charset") {
+            let label = val.trim().trim_matches(|ch| ch == '"' || ch == '\'');
+            if let Some(enc) = Encoding::for_label(label.as_bytes()) {
+                return Some(enc);
+            }
+        }
+    }
+    None
+}
+
+fn sniff_meta_charset(prefix: &[u8]) -> Option<&'static Encoding> {
+    let limit = prefix.len().min(2048);
+    let sample = String::from_utf8_lossy(&prefix[..limit]);
+    let bytes = sample.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        let Some(rel_lt) = bytes[i..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+        let tag_start = i + rel_lt + 1;
+        if tag_start + 4 > len {
+            break;
+        }
+        if !bytes[tag_start..tag_start + 4].eq_ignore_ascii_case(b"meta")
+            || (tag_start + 4 < len
+                && !bytes[tag_start + 4].is_ascii_whitespace()
+                && bytes[tag_start + 4] != b'/')
+        {
+            i = tag_start;
+            continue;
+        }
+        let Some(tag_end) = find_tag_end(&sample, tag_start + 4) else {
+            break;
+        };
+        let attrs = parse_tag_attributes(&sample[tag_start + 4..tag_end]);
+        i = tag_end + 1;
+
+        let mut is_http_equiv_ct = false;
+        let mut content_attr: Option<String> = None;
+        for (name, val) in attrs {
+            match name.as_str() {
+                "charset" => {
+                    if let Some(enc) = Encoding::for_label(val.trim().as_bytes()) {
+                        return Some(enc);
+                    }
+                }
+                "http-equiv" if val.trim().eq_ignore_ascii_case("content-type") => {
+                    is_http_equiv_ct = true;
+                }
+                "content" if content_attr.is_none() => {
+                    content_attr = Some(val);
+                }
+                _ => {}
+            }
+        }
+        if is_http_equiv_ct {
+            if let Some(content) = content_attr {
+                if let Some(enc) = extract_charset_from_content_type(&content) {
+                    return Some(enc);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn decode_html_bytes<'a>(
+    bytes: &'a [u8],
+    header_encoding: Option<&'static Encoding>,
+) -> Cow<'a, str> {
+    if let Some((enc, bom_len)) = Encoding::for_bom(bytes) {
+        let (decoded, _) = enc.decode_without_bom_handling(&bytes[bom_len..]);
+        return decoded;
+    }
+    let encoding = header_encoding
+        .or_else(|| sniff_meta_charset(bytes))
+        .unwrap_or(encoding_rs::UTF_8);
+    let (decoded, _) = encoding.decode_without_bom_handling(bytes);
+    decoded
+}
+
+async fn read_and_parse_html_head(
+    mut response: reqwest::Response,
+    resolved_url: &Url,
+    max_bytes: usize,
+) -> Result<ParsedHeadMetadata, FetchErrorKind> {
+    let raw_content_type = response
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
-        .to_ascii_lowercase();
-    if !content_type.is_empty()
-        && !content_type.contains("text/html")
-        && !content_type.contains("application/xhtml+xml")
+        .to_string();
+    let lower_ct = raw_content_type.to_ascii_lowercase();
+    if !lower_ct.is_empty()
+        && !lower_ct.contains("text/html")
+        && !lower_ct.contains("application/xhtml+xml")
     {
-        return Err("non_html");
+        return Err(FetchErrorKind::Structural("non_html"));
     }
+    let header_encoding = extract_charset_from_content_type(&raw_content_type);
 
-    let mut buffer = Vec::with_capacity(16 * 1024);
-    while let Some(chunk) = response.chunk().await.map_err(|_| "read_error")? {
-        let remaining = MAX_HTML_BYTES.saturating_sub(buffer.len());
+    let mut buffer = Vec::with_capacity(INITIAL_BODY_CAP.min(max_bytes));
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| FetchErrorKind::Transient("read_error"))?
+    {
+        let remaining = max_bytes.saturating_sub(buffer.len());
         if remaining == 0 {
             break;
         }
+        let prev_len = buffer.len();
         let take = chunk.len().min(remaining);
         buffer.extend_from_slice(&chunk[..take]);
-        if contains_ascii_case_insensitive(&buffer, b"</head>") || buffer.len() >= MAX_HTML_BYTES {
+        // Incremental O(N) scan with 6-byte overlap (`b"</head>".len() - 1`).
+        let scan_from = prev_len.saturating_sub(6);
+        if contains_ascii_case_insensitive(&buffer[scan_from..], b"</head>")
+            || buffer.len() >= max_bytes
+        {
             break;
         }
     }
-    Ok(String::from_utf8_lossy(&buffer).into_owned())
+
+    // Valid UTF-8 borrows directly from `buffer` with zero extra allocation.
+    let html = decode_html_bytes(&buffer, header_encoding);
+    Ok(parse_html_head(&html, resolved_url))
 }
 
 async fn read_bounded_bytes(
     mut response: reqwest::Response,
     max_bytes: usize,
-) -> Result<Vec<u8>, &'static str> {
+) -> Result<Vec<u8>, FetchErrorKind> {
     if let Some(len) = response.content_length() {
         if len > max_bytes as u64 {
-            return Err("response_too_large");
+            return Err(FetchErrorKind::Structural("response_too_large"));
         }
     }
-    let mut buffer = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "read_error")? {
+    let initial = response
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .map_or(INITIAL_BODY_CAP, |len| len.min(MAX_PREALLOC_BODY_CAP))
+        .min(max_bytes);
+    let mut buffer = Vec::with_capacity(initial);
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| FetchErrorKind::Transient("read_error"))?
+    {
         if buffer.len().saturating_add(chunk.len()) > max_bytes {
-            return Err("response_too_large");
+            return Err(FetchErrorKind::Structural("response_too_large"));
         }
         buffer.extend_from_slice(&chunk);
     }
     if buffer.is_empty() {
-        return Err("empty_body");
+        return Err(FetchErrorKind::Structural("empty_body"));
     }
     Ok(buffer)
 }
@@ -870,6 +1395,15 @@ fn clean_title(raw: &str) -> Option<String> {
     Some(bounded)
 }
 
+fn is_disallowed_preview_image_href(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.starts_with("data:")
+        || lower.ends_with(".svg")
+        || lower.contains(".svg?")
+        || lower.contains(".svg#")
+}
+
 fn parse_icon_size(sizes: &str) -> Option<u32> {
     let mut best: Option<u32> = None;
     for token in sizes.split_whitespace() {
@@ -931,7 +1465,35 @@ fn score_favicon_candidate(rel: &str, href: &str, sizes: Option<&str>, mime: Opt
     score
 }
 
-fn parse_html_head(html: &str, base_url: &Url) -> ParsedHeadMetadata {
+fn resolve_http_url(base: &Url, raw: &str) -> Option<String> {
+    let mut resolved = base.join(raw.trim()).ok()?;
+    if !matches!(resolved.scheme(), "http" | "https") {
+        return None;
+    }
+    resolved.set_fragment(None);
+    Some(resolved.into())
+}
+
+fn collect_unique_http_urls(
+    base: &Url,
+    raws: impl IntoIterator<Item = String>,
+    limit: usize,
+) -> Vec<String> {
+    let mut out = Vec::with_capacity(limit);
+    for raw in raws {
+        if let Some(url) = resolve_http_url(base, &raw) {
+            if !out.contains(&url) {
+                out.push(url);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_html_head(html: &str, resolved_url: &Url) -> ParsedHeadMetadata {
     let slice = if let Some(end) = find_ascii_case_insensitive(html, "</head>", 0) {
         &html[..end]
     } else {
@@ -942,12 +1504,13 @@ fn parse_html_head(html: &str, base_url: &Url) -> ParsedHeadMetadata {
     let len = bytes.len();
     let mut i = 0;
 
+    let mut effective_base: Option<Url> = None;
     let mut og_title: Option<String> = None;
     let mut twitter_title: Option<String> = None;
     let mut doc_title: Option<String> = None;
-    let mut og_image: Option<String> = None;
-    let mut twitter_image: Option<String> = None;
-    let mut scored_favicons: Vec<(i32, String)> = Vec::new();
+    let mut og_images_raw: Vec<String> = Vec::new();
+    let mut twitter_images_raw: Vec<String> = Vec::new();
+    let mut scored_favicons_raw: Vec<(i32, String)> = Vec::new();
 
     while i < len {
         let Some(rel_lt) = bytes[i..].iter().position(|&b| b == b'<') else {
@@ -991,11 +1554,29 @@ fn parse_html_head(html: &str, base_url: &Url) -> ParsedHeadMetadata {
 
         match tag_name.as_str() {
             "script" | "style" | "noscript" => {
-                let closer = format!("</{tag_name}>");
-                if let Some(close_pos) = find_ascii_case_insensitive(slice, &closer, i) {
+                let closer = match tag_name.as_str() {
+                    "script" => "</script>",
+                    "style" => "</style>",
+                    _ => "</noscript>",
+                };
+                if let Some(close_pos) = find_ascii_case_insensitive(slice, closer, i) {
                     i = close_pos + closer.len();
                 } else {
                     break;
+                }
+            }
+            "base" => {
+                if effective_base.is_none() {
+                    for (attr_name, attr_val) in parse_tag_attributes(attr_str) {
+                        if attr_name == "href" && !attr_val.trim().is_empty() {
+                            if let Ok(joined) = resolved_url.join(attr_val.trim()) {
+                                if matches!(joined.scheme(), "http" | "https") {
+                                    effective_base = Some(joined);
+                                }
+                            }
+                            break;
+                        }
+                    }
                 }
             }
             "title" => {
@@ -1033,20 +1614,22 @@ fn parse_html_head(html: &str, base_url: &Url) -> ParsedHeadMetadata {
                             "twitter:title" if twitter_title.is_none() => {
                                 twitter_title = clean_title(&content);
                             }
-                            "og:image" | "og:image:secure_url" | "og:image:url"
-                                if og_image.is_none() =>
+                            "og:image:secure_url" | "og:image" | "og:image:url"
+                                if !is_disallowed_preview_image_href(&content)
+                                    && og_images_raw.len() < 4 =>
                             {
-                                if let Ok(resolved) = base_url.join(content.trim()) {
-                                    if matches!(resolved.scheme(), "http" | "https") {
-                                        og_image = Some(resolved.into());
-                                    }
+                                let trimmed = content.trim().to_string();
+                                if !og_images_raw.contains(&trimmed) {
+                                    og_images_raw.push(trimmed);
                                 }
                             }
-                            "twitter:image" | "twitter:image:src" if twitter_image.is_none() => {
-                                if let Ok(resolved) = base_url.join(content.trim()) {
-                                    if matches!(resolved.scheme(), "http" | "https") {
-                                        twitter_image = Some(resolved.into());
-                                    }
+                            "twitter:image" | "twitter:image:src"
+                                if !is_disallowed_preview_image_href(&content)
+                                    && twitter_images_raw.len() < 3 =>
+                            {
+                                let trimmed = content.trim().to_string();
+                                if !twitter_images_raw.contains(&trimmed) {
+                                    twitter_images_raw.push(trimmed);
                                 }
                             }
                             _ => {}
@@ -1073,11 +1656,7 @@ fn parse_html_head(html: &str, base_url: &Url) -> ParsedHeadMetadata {
                     let score =
                         score_favicon_candidate(&rel, &href, sizes.as_deref(), mime.as_deref());
                     if score > 0 {
-                        if let Ok(resolved) = base_url.join(href.trim()) {
-                            if matches!(resolved.scheme(), "http" | "https") {
-                                scored_favicons.push((score, resolved.into()));
-                            }
-                        }
+                        scored_favicons_raw.push((score, href.trim().to_string()));
                     }
                 }
             }
@@ -1085,22 +1664,169 @@ fn parse_html_head(html: &str, base_url: &Url) -> ParsedHeadMetadata {
         }
     }
 
-    scored_favicons.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let mut favicon_urls = Vec::new();
-    for (_, url) in scored_favicons {
-        if !favicon_urls.contains(&url) {
-            favicon_urls.push(url);
-        }
-        if favicon_urls.len() >= 3 {
-            break;
-        }
-    }
+    let base_url = effective_base.as_ref().unwrap_or(resolved_url);
+    let image_urls = collect_unique_http_urls(
+        base_url,
+        og_images_raw.into_iter().chain(twitter_images_raw),
+        3,
+    );
+    scored_favicons_raw.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let favicon_urls = collect_unique_http_urls(
+        base_url,
+        scored_favicons_raw.into_iter().map(|(_, raw)| raw),
+        3,
+    );
+
+    let has_structured_og = og_title.is_some() || twitter_title.is_some() || !image_urls.is_empty();
 
     ParsedHeadMetadata {
         title: og_title.or(twitter_title).or(doc_title),
-        image_url: og_image.or(twitter_image),
+        image_urls,
         favicon_urls,
+        has_structured_og,
     }
+}
+
+fn is_bot_interstitial(parsed: &ParsedHeadMetadata) -> bool {
+    if parsed.has_structured_og {
+        return false;
+    }
+    let Some(title) = parsed.title.as_deref() else {
+        return false;
+    };
+    let lower = title.trim().to_ascii_lowercase();
+    INTERSTITIAL_TITLE_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
+fn is_twitter_host(lower_host: &str) -> bool {
+    matches!(
+        lower_host,
+        "x.com" | "www.x.com" | "twitter.com" | "www.twitter.com" | "mobile.twitter.com"
+    )
+}
+
+fn is_social_shell_host(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    is_twitter_host(&lower)
+        || matches!(
+            lower.as_str(),
+            "instagram.com"
+                | "www.instagram.com"
+                | "facebook.com"
+                | "www.facebook.com"
+                | "m.facebook.com"
+                | "threads.net"
+                | "www.threads.net"
+                | "linkedin.com"
+                | "www.linkedin.com"
+        )
+}
+
+fn fallback_social_ua(url: &Url) -> &'static str {
+    let host = url
+        .host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if is_twitter_host(&host) {
+        TWITTER_FALLBACK_USER_AGENT
+    } else {
+        SOCIAL_FALLBACK_USER_AGENT
+    }
+}
+
+fn resolve_oembed_endpoint(url: &Url, policy: &FetchPolicy) -> Option<Url> {
+    #[cfg(test)]
+    if let Some(ref endpoint) = policy.oembed_override {
+        return Url::parse(endpoint).ok();
+    }
+    #[cfg(not(test))]
+    let _ = policy;
+
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    let path = url.path();
+    let base = match host.as_str() {
+        "youtube.com" | "www.youtube.com" | "m.youtube.com"
+            if path == "/watch" || path.starts_with("/shorts/") =>
+        {
+            "https://www.youtube.com/oembed"
+        }
+        "youtu.be" if path.len() > 1 => "https://www.youtube.com/oembed",
+        "vimeo.com" | "www.vimeo.com"
+            if path.len() > 1 && path[1..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            "https://vimeo.com/api/oembed.json"
+        }
+        "open.spotify.com" if path.len() > 1 => "https://open.spotify.com/oembed",
+        "figma.com" | "www.figma.com"
+            if path.starts_with("/file/")
+                || path.starts_with("/design/")
+                || path.starts_with("/board/") =>
+        {
+            "https://www.figma.com/api/oembed"
+        }
+        "reddit.com" | "www.reddit.com" | "old.reddit.com"
+            if path.starts_with("/r/") && path.contains("/comments/") =>
+        {
+            "https://www.reddit.com/oembed"
+        }
+        _ => return None,
+    };
+
+    let mut endpoint = Url::parse(base).ok()?;
+    endpoint
+        .query_pairs_mut()
+        .append_pair("url", url.as_str())
+        .append_pair("format", "json");
+    Some(endpoint)
+}
+
+async fn fetch_oembed_metadata(
+    client: &Client,
+    endpoint: Url,
+    policy: &FetchPolicy,
+) -> Option<(Option<String>, Option<String>)> {
+    let opts = RedirectOptions::json(OEMBED_TOTAL_TIMEOUT);
+    let (resolved, response) = get_following_safe_redirects(client, endpoint, &opts, policy)
+        .await
+        .ok()?;
+    let bytes = read_bounded_bytes(response, MAX_OEMBED_BYTES).await.ok()?;
+    let payload: OEmbedPayload = serde_json::from_slice(&bytes).ok()?;
+    let title = payload.title.as_deref().and_then(clean_title);
+    let image = payload
+        .thumbnail_url
+        .filter(|raw| !is_disallowed_preview_image_href(raw))
+        .and_then(|raw| resolve_http_url(&resolved, &raw));
+    if title.is_none() && image.is_none() {
+        None
+    } else {
+        Some((title, image))
+    }
+}
+
+fn canonical_display_host(url: &Url) -> Option<String> {
+    let raw = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    Some(raw.strip_prefix("www.").unwrap_or(&raw).to_string())
+}
+
+fn cross_domain_final_url(origin: &Url, resolved: &Url) -> Option<String> {
+    let origin_host = canonical_display_host(origin)?;
+    let final_host = canonical_display_host(resolved)?;
+    if origin_host == final_host {
+        return None;
+    }
+    if has_sensitive_query_params(resolved) {
+        return None;
+    }
+    let mut cleaned = resolved.clone();
+    cleaned.set_fragment(None);
+    strip_tracking_query_params(&mut cleaned);
+    Some(cleaned.into())
 }
 
 pub(crate) fn detect_raster_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -1119,26 +1845,34 @@ pub(crate) fn detect_raster_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn normalize_downloaded_image(bytes: &[u8], max_pixels: u32) -> Option<Vec<u8>> {
+fn normalize_downloaded_image(
+    bytes: &[u8],
+    max_w: u32,
+    max_h: Option<u32>,
+    kind: LinkPreviewImageKind,
+) -> Option<NormalizedImageBytes> {
     if bytes.is_empty() {
         return None;
     }
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     {
-        let (width, height) = platform::image_dimensions(bytes).ok()?;
-        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_DECODED_PIXELS {
-            return None;
-        }
-        platform::clipboard_image_preview(bytes, max_pixels).ok()
+        let normalized = platform::normalize_link_preview_image(bytes, max_w, max_h, kind).ok()?;
+        Some(NormalizedImageBytes {
+            bytes: normalized.bytes,
+            source_max_dim: normalized.source_max_dim,
+        })
     }
     #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
     {
-        let _ = max_pixels;
+        let _ = (max_w, max_h, kind);
         if bytes.len() > MAX_PORTABLE_IMAGE_BYTES {
             return None;
         }
         detect_raster_mime(bytes)?;
-        Some(bytes.to_vec())
+        Some(NormalizedImageBytes {
+            bytes: bytes.to_vec(),
+            source_max_dim: FAVICON_TARGET_PIXELS,
+        })
     }
 }
 
@@ -1153,6 +1887,16 @@ fn write_atomic_file(directory: &Path, filename: &str, bytes: &[u8]) -> std::io:
     Ok(())
 }
 
+fn maybe_schedule_throttled_prune(root: &Path) {
+    let count = CACHE_WRITE_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    if count.is_multiple_of(PRUNE_WRITE_INTERVAL) {
+        let root_buf = root.to_path_buf();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = prune_caches_in(&root_buf);
+        });
+    }
+}
+
 fn read_cached_meta(root: &Path, url_hash: &str) -> Option<CachedMeta> {
     let path = root.join("meta").join(format!("{url_hash}.json"));
     let meta = std::fs::symlink_metadata(&path).ok()?;
@@ -1165,8 +1909,34 @@ fn read_cached_meta(root: &Path, url_hash: &str) -> Option<CachedMeta> {
 
 fn write_cached_meta(root: &Path, url_hash: &str, meta: &CachedMeta) {
     if let Ok(bytes) = serde_json::to_vec(meta) {
-        let _ = write_atomic_file(&root.join("meta"), &format!("{url_hash}.json"), &bytes);
+        if write_atomic_file(&root.join("meta"), &format!("{url_hash}.json"), &bytes).is_ok() {
+            maybe_schedule_throttled_prune(root);
+        }
     }
+}
+
+async fn save_cached_meta(root: &Path, url_hash: &str, meta: &CachedMeta) {
+    let root = root.to_path_buf();
+    let url_hash = url_hash.to_string();
+    let meta = meta.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        write_cached_meta(&root, &url_hash, &meta);
+    })
+    .await;
+}
+
+async fn write_cached_asset(root: &Path, subdir: &str, filename: String, bytes: Vec<u8>) -> bool {
+    let dir = root.join(subdir);
+    let root_for_prune = root.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ok = write_atomic_file(&dir, &filename, &bytes).is_ok();
+        if ok {
+            maybe_schedule_throttled_prune(&root_for_prune);
+        }
+        ok
+    })
+    .await
+    .unwrap_or(false)
 }
 
 pub(crate) fn read_cached_favicon(
@@ -1180,13 +1950,14 @@ pub(crate) fn read_cached_favicon(
 
 pub(crate) fn read_cached_preview_image(
     app: &AppHandle,
-    url_hash: &str,
+    image_hash: &str,
 ) -> Option<(Vec<u8>, &'static str)> {
-    if !is_valid_hex_hash(url_hash) {
+    if !is_valid_hex_hash(image_hash) {
         return None;
     }
     let root = cache_root(app)?;
-    read_cached_image_file(&root.join("images").join(format!("{url_hash}.png")))
+    read_cached_image_file(&root.join("images").join(format!("{image_hash}.img")))
+        .or_else(|| read_cached_image_file(&root.join("images").join(format!("{image_hash}.png"))))
 }
 
 fn read_cached_image_file(path: &Path) -> Option<(Vec<u8>, &'static str)> {
@@ -1199,31 +1970,65 @@ fn read_cached_image_file(path: &Path) -> Option<(Vec<u8>, &'static str)> {
     Some((bytes, mime))
 }
 
-fn favicon_file_exists(root: &Path, host: &str) -> bool {
-    let Some(hash) = favicon_hash(host) else {
-        return false;
-    };
-    let path = root.join("favicons").join(format!("{hash}.png"));
-    std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+fn is_non_empty_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
 }
 
-fn preview_image_file_exists(root: &Path, url_hash: &str) -> bool {
-    let path = root.join("images").join(format!("{url_hash}.png"));
-    std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+fn favicon_file_exists(root: &Path, host: &str) -> bool {
+    favicon_hash(host)
+        .is_some_and(|hash| is_non_empty_file(&root.join("favicons").join(format!("{hash}.png"))))
+}
+
+fn preview_image_file_exists(root: &Path, image_hash: &str) -> bool {
+    let dir = root.join("images");
+    is_non_empty_file(&dir.join(format!("{image_hash}.img")))
+        || is_non_empty_file(&dir.join(format!("{image_hash}.png")))
 }
 
 pub(crate) fn remove_detail_cache_for_text(app: &AppHandle, text: &str) {
-    let Some(url_hash) = detail_url_hash_for_text(text) else {
-        return;
-    };
     let Some(root) = cache_root(app) else {
         return;
     };
-    let _ = std::fs::remove_file(root.join("meta").join(format!("{url_hash}.json")));
-    let _ = std::fs::remove_file(root.join("images").join(format!("{url_hash}.png")));
+    remove_detail_cache_for_text_in(&root, text);
 }
 
-fn prune_bucket(directory: &Path, max_files: usize, max_bytes: u64) -> (usize, u64) {
+fn remove_detail_cache_for_text_in(root: &Path, text: &str) {
+    let Some(raw_url) = normalize_link_url(text) else {
+        return;
+    };
+    let raw_hash = meta_url_hash(&raw_url);
+    let mut canonical = raw_url;
+    strip_tracking_query_params(&mut canonical);
+    let canonical_hash = meta_url_hash(&canonical);
+
+    // Delete meta entries for this URL (canonical + legacy raw hash) and any legacy per-URL PNG.
+    // Shared deduplicated `images/{image_hash}.img` files are reclaimed safely by `prune_caches_in`
+    // so deleting one record never breaks sibling records referencing the same cover image.
+    let _ = std::fs::remove_file(root.join("meta").join(format!("{canonical_hash}.json")));
+    let _ = std::fs::remove_file(root.join("images").join(format!("{canonical_hash}.png")));
+    if raw_hash != canonical_hash {
+        let _ = std::fs::remove_file(root.join("meta").join(format!("{raw_hash}.json")));
+        let _ = std::fs::remove_file(root.join("images").join(format!("{raw_hash}.png")));
+    }
+}
+
+fn is_older_than(modified: SystemTime, min_age: Duration) -> bool {
+    if min_age.is_zero() {
+        return true;
+    }
+    SystemTime::now()
+        .duration_since(modified)
+        .is_ok_and(|age| age >= min_age)
+}
+
+fn prune_bucket(
+    directory: &Path,
+    max_files: usize,
+    max_bytes: u64,
+    min_tmp_age: Duration,
+    referenced_stems: Option<&HashSet<String>>,
+    min_orphan_age: Duration,
+) -> (usize, u64) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return (0, 0);
     };
@@ -1240,15 +2045,28 @@ fn prune_bucket(directory: &Path, max_files: usize, max_bytes: u64) -> (usize, u
         if !meta.is_file() {
             continue;
         }
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') && name.ends_with(".tmp") {
-            if std::fs::remove_file(&path).is_ok() {
+            if is_older_than(modified, min_tmp_age) && std::fs::remove_file(&path).is_ok() {
                 removed += 1;
                 removed_bytes = removed_bytes.saturating_add(meta.len());
             }
             continue;
         }
-        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        if let Some(referenced) = referenced_stems {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if !referenced.contains(stem) && is_older_than(modified, min_orphan_age) {
+                if std::fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                    removed_bytes = removed_bytes.saturating_add(meta.len());
+                }
+                continue;
+            }
+        }
         total_bytes = total_bytes.saturating_add(meta.len());
         files.push((modified, meta.len(), path));
     }
@@ -1273,26 +2091,79 @@ fn prune_bucket(directory: &Path, max_files: usize, max_bytes: u64) -> (usize, u
     (removed, removed_bytes)
 }
 
-pub(crate) fn prune_caches_in(root: &Path) -> (usize, u64) {
+fn collect_referenced_image_hashes(meta_dir: &Path) -> HashSet<String> {
+    let mut referenced = HashSet::new();
+    let Ok(entries) = std::fs::read_dir(meta_dir) else {
+        return referenced;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !file_meta.is_file() || file_meta.len() > 64 * 1024 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_slice::<CachedMeta>(&bytes) else {
+            continue;
+        };
+        if let Some(hash) = parsed.image_hash {
+            if is_valid_hex_hash(&hash) {
+                referenced.insert(hash);
+            }
+        } else if parsed.has_image {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if is_valid_hex_hash(stem) {
+                    referenced.insert(stem.to_string());
+                }
+            }
+        }
+    }
+    referenced
+}
+
+fn prune_caches_in_with_ages(
+    root: &Path,
+    min_tmp_age: Duration,
+    min_orphan_age: Duration,
+) -> (usize, u64) {
+    let meta_dir = root.join("meta");
     let (m_count, m_bytes) = prune_bucket(
-        &root.join("meta"),
+        &meta_dir,
         MAX_META_CACHE_FILES,
         MAX_META_CACHE_BYTES,
+        min_tmp_age,
+        None,
+        min_orphan_age,
     );
+    let referenced_images = collect_referenced_image_hashes(&meta_dir);
     let (f_count, f_bytes) = prune_bucket(
         &root.join("favicons"),
         MAX_FAVICON_CACHE_FILES,
         MAX_FAVICON_CACHE_BYTES,
+        min_tmp_age,
+        None,
+        min_orphan_age,
     );
     let (i_count, i_bytes) = prune_bucket(
         &root.join("images"),
         MAX_IMAGE_CACHE_FILES,
         MAX_IMAGE_CACHE_BYTES,
+        min_tmp_age,
+        Some(&referenced_images),
+        min_orphan_age,
     );
     (
         m_count + f_count + i_count,
         m_bytes.saturating_add(f_bytes).saturating_add(i_bytes),
     )
+}
+
+pub(crate) fn prune_caches_in(root: &Path) -> (usize, u64) {
+    prune_caches_in_with_ages(root, ORPHAN_IMAGE_MIN_AGE, ORPHAN_IMAGE_MIN_AGE)
 }
 
 pub(crate) fn prune_caches(app: &AppHandle) -> (usize, u64) {
@@ -1314,121 +2185,41 @@ fn app_proxy(app: &AppHandle) -> Option<String> {
         .map(|_| prefs.proxy_url.trim().to_string())
 }
 
-async fn fetch_favicon_bytes(
-    host: &str,
-    provider: FaviconProvider,
-    proxy: Option<&str>,
-    policy: FetchPolicy,
-) -> Option<Vec<u8>> {
-    if provider == FaviconProvider::None {
-        return None;
-    }
-    let client = http_client(proxy, FAVICON_REQUEST_TIMEOUT).ok()?;
-    let has_proxy = proxy.is_some() || has_system_proxy();
-
-    match provider {
-        FaviconProvider::None => None,
-        FaviconProvider::Duckduckgo => {
-            let url = Url::parse(&format!("https://icons.duckduckgo.com/ip3/{host}.ico")).ok()?;
-            fetch_and_normalize_image(
-                &client,
-                url,
-                MAX_FAVICON_DOWNLOAD_BYTES,
-                FAVICON_TARGET_PIXELS,
-                has_proxy,
-                policy,
-            )
-            .await
-        }
-        FaviconProvider::Google => {
-            let url = Url::parse(&format!(
-                "https://www.google.com/s2/favicons?domain={host}&sz=64"
-            ))
-            .ok()?;
-            fetch_and_normalize_image(
-                &client,
-                url,
-                MAX_FAVICON_DOWNLOAD_BYTES,
-                FAVICON_TARGET_PIXELS,
-                has_proxy,
-                policy,
-            )
-            .await
-        }
-        FaviconProvider::Direct => fetch_direct_favicon(&client, host, has_proxy, policy).await,
-    }
+#[derive(Clone, Copy, Debug)]
+struct ImageFetchSpec {
+    max_download_bytes: usize,
+    max_w: u32,
+    max_h: Option<u32>,
+    kind: LinkPreviewImageKind,
+    total_timeout: Duration,
 }
 
-async fn fetch_direct_favicon(
-    client: &Client,
-    host: &str,
-    has_proxy: bool,
-    policy: FetchPolicy,
-) -> Option<Vec<u8>> {
-    let origin = Url::parse(&format!("https://{host}/")).ok()?;
-    let mut candidates = Vec::new();
-    let mut final_origin = origin.clone();
+const FAVICON_IMAGE_SPEC: ImageFetchSpec = ImageFetchSpec {
+    max_download_bytes: MAX_FAVICON_DOWNLOAD_BYTES,
+    max_w: FAVICON_TARGET_PIXELS,
+    max_h: Some(FAVICON_TARGET_PIXELS),
+    kind: LinkPreviewImageKind::Favicon,
+    total_timeout: FAVICON_TOTAL_TIMEOUT,
+};
 
-    if let Ok((resolved_url, response)) = get_following_safe_redirects(
-        client,
-        origin.clone(),
-        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        has_proxy,
-        policy,
-    )
-    .await
-    {
-        final_origin = resolved_url.clone();
-        if let Ok(html) = read_html_head(response).await {
-            let parsed = parse_html_head(&html, &resolved_url);
-            candidates.extend(parsed.favicon_urls);
-        }
-    }
-
-    if let Ok(default_ico) = final_origin.join("/favicon.ico") {
-        let s: String = default_ico.into();
-        if !candidates.contains(&s) {
-            candidates.push(s);
-        }
-    }
-
-    for candidate in candidates.into_iter().take(4) {
-        let Ok(url) = Url::parse(&candidate) else {
-            continue;
-        };
-        if let Some(png) = fetch_and_normalize_image(
-            client,
-            url,
-            MAX_FAVICON_DOWNLOAD_BYTES,
-            FAVICON_TARGET_PIXELS,
-            has_proxy,
-            policy,
-        )
-        .await
-        {
-            return Some(png);
-        }
-    }
-    None
-}
+const COVER_IMAGE_SPEC: ImageFetchSpec = ImageFetchSpec {
+    max_download_bytes: MAX_PREVIEW_IMAGE_DOWNLOAD_BYTES,
+    max_w: PREVIEW_IMAGE_MAX_WIDTH,
+    max_h: Some(PREVIEW_IMAGE_MAX_HEIGHT),
+    kind: LinkPreviewImageKind::Cover,
+    total_timeout: DETAIL_IMAGE_TOTAL_TIMEOUT,
+};
 
 async fn fetch_and_normalize_image(
     client: &Client,
     url: Url,
-    max_download_bytes: usize,
-    max_pixels: u32,
-    has_proxy: bool,
-    policy: FetchPolicy,
-) -> Option<Vec<u8>> {
-    let (_, response) = get_following_safe_redirects(
-        client,
-        url,
-        "image/png,image/webp,image/jpeg,image/gif,image/x-icon,image/*;q=0.8,*/*;q=0.5",
-        has_proxy,
-        policy,
-    )
-    .await
-    .ok()?;
+    spec: ImageFetchSpec,
+    referer: Option<&str>,
+    decode_semaphore: Option<&Arc<Semaphore>>,
+    policy: &FetchPolicy,
+) -> Result<NormalizedImageBytes, FetchErrorKind> {
+    let opts = RedirectOptions::image(spec.total_timeout, referer);
+    let (_, response) = get_following_safe_redirects(client, url, &opts, policy).await?;
     let content_type = response
         .headers()
         .get(header::CONTENT_TYPE)
@@ -1436,15 +2227,133 @@ async fn fetch_and_normalize_image(
         .unwrap_or("")
         .to_ascii_lowercase();
     if content_type.contains("svg") || content_type.contains("text/html") {
-        return None;
+        return Err(FetchErrorKind::Structural("non_raster_image"));
     }
-    let raw = read_bounded_bytes(response, max_download_bytes)
+    let raw = read_bounded_bytes(response, spec.max_download_bytes).await?;
+
+    let _decode_permit = match decode_semaphore {
+        Some(sem) => Some(
+            sem.clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| FetchErrorKind::Transient("decode_cancelled"))?,
+        ),
+        None => None,
+    };
+    let normalized = tauri::async_runtime::spawn_blocking(move || {
+        let out = normalize_downloaded_image(&raw, spec.max_w, spec.max_h, spec.kind);
+        drop(raw);
+        out
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(FetchErrorKind::Structural("image_decode_failed"))?;
+
+    Ok(normalized)
+}
+
+async fn fetch_direct_favicon_from_origin(
+    client: &Client,
+    origin: Url,
+    decode_semaphore: Option<&Arc<Semaphore>>,
+    policy: &FetchPolicy,
+) -> Option<Vec<u8>> {
+    // 1. Try lightweight `/favicon.ico` first to avoid downloading homepage HTML on most hosts.
+    let mut tried_default_ico = None;
+    let mut low_res_fallback: Option<Vec<u8>> = None;
+    if let Ok(default_ico) = origin.join("/favicon.ico") {
+        tried_default_ico = Some(default_ico.as_str().to_string());
+        if let Ok(img) = fetch_and_normalize_image(
+            client,
+            default_ico,
+            FAVICON_IMAGE_SPEC,
+            None,
+            decode_semaphore,
+            policy,
+        )
         .await
-        .ok()?;
-    tauri::async_runtime::spawn_blocking(move || normalize_downloaded_image(&raw, max_pixels))
+        {
+            if img.source_max_dim >= DIRECT_FAVICON_CRISP_MIN_DIM {
+                return Some(img.bytes);
+            }
+            low_res_fallback = Some(img.bytes);
+        }
+    }
+
+    // 2. Fall back to bounded homepage `<head>` (128 KiB max) to locate crisp PNG / apple-touch-icon.
+    let mut candidates = Vec::new();
+    let html_opts = RedirectOptions::html(FAVICON_TOTAL_TIMEOUT, SAFARI_USER_AGENT);
+    if let Ok((resolved_url, response)) =
+        get_following_safe_redirects(client, origin, &html_opts, policy).await
+    {
+        if let Ok(parsed) =
+            read_and_parse_html_head(response, &resolved_url, MAX_FAVICON_HTML_BYTES).await
+        {
+            candidates.extend(parsed.favicon_urls);
+        }
+        if let Ok(resolved_ico) = resolved_url.join("/favicon.ico") {
+            let s: String = resolved_ico.into();
+            if tried_default_ico.as_deref() != Some(s.as_str()) && !candidates.contains(&s) {
+                candidates.push(s);
+            }
+        }
+    }
+
+    for candidate in candidates.into_iter().take(3) {
+        if tried_default_ico.as_deref() == Some(candidate.as_str()) {
+            continue;
+        }
+        let Ok(url) = Url::parse(&candidate) else {
+            continue;
+        };
+        if let Ok(img) = fetch_and_normalize_image(
+            client,
+            url,
+            FAVICON_IMAGE_SPEC,
+            None,
+            decode_semaphore,
+            policy,
+        )
         .await
-        .ok()
-        .flatten()
+        {
+            return Some(img.bytes);
+        }
+    }
+
+    low_res_fallback
+}
+
+async fn fetch_favicon_bytes(
+    host: &str,
+    proxy: Option<&str>,
+    decode_semaphore: Option<&Arc<Semaphore>>,
+    policy: &FetchPolicy,
+) -> Option<Vec<u8>> {
+    let client = http_client(proxy, policy).ok()?;
+    let origin = Url::parse(&format!("https://{host}/")).ok()?;
+    fetch_direct_favicon_from_origin(&client, origin, decode_semaphore, policy).await
+}
+
+fn emit_favicon_updated(app: &AppHandle, host: String, ready: bool) {
+    if let Some(view) = app
+        .get_webview("clipboard")
+        .or_else(|| app.get_webview("translation"))
+    {
+        let _ = view.emit(
+            "clipboard_favicon_updated",
+            FaviconUpdatedEvent { host, ready },
+        );
+    }
+}
+
+fn emit_detail_preview_updated(app: &AppHandle, payload: LinkPreviewUpdatedEvent) {
+    if let Some(view) = app.get_webview("translation") {
+        let _ = view.emit("clipboard_link_preview_updated", payload.clone());
+    }
+    if let Some(view) = app.get_webview("clipboard") {
+        let _ = view.emit("clipboard_link_preview_updated", payload);
+    }
 }
 
 fn ensure_favicon_worker(app: &AppHandle) {
@@ -1463,6 +2372,11 @@ fn ensure_favicon_worker(app: &AppHandle) {
             .state::<AppState>()
             .link_preview
             .favicon_semaphore
+            .clone();
+        let decode_semaphore = app
+            .state::<AppState>()
+            .link_preview
+            .image_decode_semaphore
             .clone();
         loop {
             let next_job = {
@@ -1486,14 +2400,16 @@ fn ensure_favicon_worker(app: &AppHandle) {
                 break;
             };
             let task_app = app.clone();
+            let task_decode_sem = decode_semaphore.clone();
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
-                let (enabled, provider) = {
-                    let state = task_app.state::<AppState>();
-                    let options = state.clipboard_options.lock().unwrap();
-                    (options.link_preview_enabled, options.favicon_provider)
-                };
-                if !enabled || provider == FaviconProvider::None {
+                let enabled = task_app
+                    .state::<AppState>()
+                    .clipboard_options
+                    .lock()
+                    .unwrap()
+                    .link_preview_enabled;
+                if !enabled {
                     let state = task_app.state::<AppState>();
                     state
                         .link_preview
@@ -1506,23 +2422,20 @@ fn ensure_favicon_worker(app: &AppHandle) {
                 }
 
                 let proxy = app_proxy(&task_app);
-                let result =
-                    fetch_favicon_bytes(&host, provider, proxy.as_deref(), FetchPolicy::default())
-                        .await;
+                let result = fetch_favicon_bytes(
+                    &host,
+                    proxy.as_deref(),
+                    Some(&task_decode_sem),
+                    &FetchPolicy::default(),
+                )
+                .await;
 
-                let mut saved = false;
-                if let (Some(bytes), Some(root), Some(hash)) =
-                    (result, cache_root(&task_app), favicon_hash(&host))
-                {
-                    let dir = root.join("favicons");
-                    let filename = format!("{hash}.png");
-                    let written = tauri::async_runtime::spawn_blocking(move || {
-                        write_atomic_file(&dir, &filename, &bytes).is_ok()
-                    })
-                    .await
-                    .unwrap_or(false);
-                    saved = written;
-                }
+                let saved = match (result, cache_root(&task_app), favicon_hash(&host)) {
+                    (Some(bytes), Some(root), Some(hash)) => {
+                        write_cached_asset(&root, "favicons", format!("{hash}.png"), bytes).await
+                    }
+                    _ => false,
+                };
 
                 let should_emit = {
                     let state = task_app.state::<AppState>();
@@ -1533,7 +2446,7 @@ fn ensure_favicon_worker(app: &AppHandle) {
                             FaviconMemoryStatus::Ready
                         } else {
                             FaviconMemoryStatus::FailedUntil(
-                                now_secs().saturating_add(NEGATIVE_TTL_SECS),
+                                now_secs().saturating_add(FAVICON_NEGATIVE_TTL_SECS),
                             )
                         };
                         queue.record_status(host.clone(), status);
@@ -1544,28 +2457,115 @@ fn ensure_favicon_worker(app: &AppHandle) {
                 };
 
                 if should_emit {
-                    if let Some(view) = task_app
-                        .get_webview("clipboard")
-                        .or_else(|| task_app.get_webview("translation"))
-                    {
-                        let _ = view.emit(
-                            "clipboard_favicon_updated",
-                            FaviconUpdatedEvent { host, ready: saved },
-                        );
-                    }
+                    emit_favicon_updated(&task_app, host, saved);
                 }
             });
         }
     });
 }
 
+fn spawn_resolved_host_favicon_backfill(
+    app: &AppHandle,
+    resolved_url: &Url,
+    favicon_urls: Vec<String>,
+    proxy: Option<String>,
+) {
+    if favicon_urls.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let enabled = state.clipboard_options.lock().unwrap().link_preview_enabled;
+    if !enabled {
+        return;
+    }
+    // Strictly key backfill to the resolved landing host (never overwrite a shortlink host).
+    let Some(host) = resolved_url.host_str().and_then(canonical_favicon_host) else {
+        return;
+    };
+    let Some(root) = cache_root(app) else {
+        return;
+    };
+    if favicon_file_exists(&root, &host) {
+        return;
+    }
+    let epoch = {
+        let mut queue = state.link_preview.favicon_state.lock().unwrap();
+        if queue.in_flight.contains(&host)
+            || matches!(queue.status.get(&host), Some(FaviconMemoryStatus::Ready))
+        {
+            return;
+        }
+        queue.in_flight.insert(host.clone());
+        queue.epoch
+    };
+
+    let task_app = app.clone();
+    let semaphore = state.link_preview.favicon_semaphore.clone();
+    let decode_sem = state.link_preview.image_decode_semaphore.clone();
+    tauri::async_runtime::spawn(async move {
+        let Ok(_permit) = semaphore.acquire_owned().await else {
+            task_app
+                .state::<AppState>()
+                .link_preview
+                .favicon_state
+                .lock()
+                .unwrap()
+                .in_flight
+                .remove(&host);
+            return;
+        };
+
+        let policy = FetchPolicy::default();
+        let mut fetched_bytes = None;
+        if let Ok(client) = http_client(proxy.as_deref(), &policy) {
+            for candidate in favicon_urls.into_iter().take(2) {
+                let Ok(url) = Url::parse(&candidate) else {
+                    continue;
+                };
+                if let Ok(img) = fetch_and_normalize_image(
+                    &client,
+                    url,
+                    FAVICON_IMAGE_SPEC,
+                    None,
+                    Some(&decode_sem),
+                    &policy,
+                )
+                .await
+                {
+                    fetched_bytes = Some(img.bytes);
+                    break;
+                }
+            }
+        }
+
+        let saved = match (fetched_bytes, favicon_hash(&host)) {
+            (Some(bytes), Some(hash)) => {
+                write_cached_asset(&root, "favicons", format!("{hash}.png"), bytes).await
+            }
+            _ => false,
+        };
+
+        let should_emit = {
+            let state = task_app.state::<AppState>();
+            let mut queue = state.link_preview.favicon_state.lock().unwrap();
+            queue.in_flight.remove(&host);
+            if saved && queue.epoch == epoch {
+                queue.record_status(host.clone(), FaviconMemoryStatus::Ready);
+                true
+            } else {
+                false
+            }
+        };
+        if should_emit {
+            emit_favicon_updated(&task_app, host, true);
+        }
+    });
+}
+
 pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> FaviconPrefetchResult {
     let state = app.state::<AppState>();
-    let (enabled, provider) = {
-        let options = state.clipboard_options.lock().unwrap();
-        (options.link_preview_enabled, options.favicon_provider)
-    };
-    if !enabled || provider == FaviconProvider::None {
+    let enabled = state.clipboard_options.lock().unwrap().link_preview_enabled;
+    if !enabled {
         return FaviconPrefetchResult::default();
     }
 
@@ -1648,96 +2648,351 @@ pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> Favi
     FaviconPrefetchResult { ready, missing }
 }
 
-async fn fetch_detail_metadata_and_image(
-    url: Url,
-    url_hash: String,
-    root: PathBuf,
-    proxy: Option<String>,
-    policy: FetchPolicy,
-) -> CachedMeta {
+fn read_fresh_target_cache(root: &Path, target_hash: &str, now: u64) -> Option<CachedMeta> {
+    let cached = read_cached_meta(root, target_hash)?;
+    if cached.failed || cached.version < META_CACHE_VERSION {
+        return None;
+    }
+    if now.saturating_sub(cached.fetched_at_secs) >= META_SOFT_TTL_SECS {
+        return None;
+    }
+    Some(cached)
+}
+
+async fn fetch_detail_stage1(
+    origin_url: Url,
+    origin_hash: &str,
+    root: &Path,
+    proxy: Option<&str>,
+    policy: &FetchPolicy,
+) -> Stage1Outcome {
     let fetched_at_secs = now_secs();
-    let persist_meta = |root: PathBuf, url_hash: String, meta: CachedMeta| async move {
-        let meta_clone = meta.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            write_cached_meta(&root, &url_hash, &meta_clone);
-        })
-        .await;
-        meta
-    };
-    let failed_meta = || CachedMeta {
-        version: META_CACHE_VERSION,
-        title: None,
-        has_image: false,
-        failed: true,
-        fetched_at_secs,
-    };
-
-    let Ok(client) = http_client(proxy.as_deref(), DETAIL_REQUEST_TIMEOUT) else {
-        return persist_meta(root, url_hash, failed_meta()).await;
-    };
-    let has_proxy = proxy.is_some() || has_system_proxy();
-    let Ok((resolved_url, response)) = get_following_safe_redirects(
-        &client,
-        url,
-        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        has_proxy,
-        policy,
-    )
-    .await
-    else {
-        return persist_meta(root, url_hash, failed_meta()).await;
+    let make_failed = |err: FetchErrorKind| {
+        let neg_ttl = err.negative_ttl_secs();
+        Stage1Outcome {
+            meta: CachedMeta {
+                version: META_CACHE_VERSION,
+                title: None,
+                final_url: None,
+                image_hash: None,
+                has_image: false,
+                failed: true,
+                negative_ttl_secs: neg_ttl.unwrap_or(0),
+                fetched_at_secs,
+            },
+            resolved_url: None,
+            image_candidates: Vec::new(),
+            favicon_candidates: Vec::new(),
+            should_persist: neg_ttl.is_some(),
+            reused_target_cache: false,
+        }
     };
 
-    let Ok(html) = read_html_head(response).await else {
-        return persist_meta(root, url_hash, failed_meta()).await;
+    let client = match http_client(proxy, policy) {
+        Ok(client) => client,
+        Err(err) => return make_failed(err),
     };
-    let parsed = parse_html_head(&html, &resolved_url);
-    let mut has_image = false;
 
-    if let Some(image_str) = parsed.image_url {
-        if let Ok(image_url) = Url::parse(&image_str) {
-            if let Some(png_bytes) = fetch_and_normalize_image(
-                &client,
-                image_url,
-                MAX_PREVIEW_IMAGE_DOWNLOAD_BYTES,
-                PREVIEW_IMAGE_MAX_PIXELS,
-                has_proxy,
-                policy,
-            )
-            .await
-            {
-                let dir = root.join("images");
-                let filename = format!("{url_hash}.png");
-                has_image = tauri::async_runtime::spawn_blocking(move || {
-                    write_atomic_file(&dir, &filename, &png_bytes).is_ok()
+    let html_opts = RedirectOptions::html(DETAIL_HTML_TOTAL_TIMEOUT, SAFARI_USER_AGENT);
+
+    let primary =
+        get_following_safe_redirects(&client, origin_url.clone(), &html_opts, policy).await;
+
+    let mut resolved_url = origin_url.clone();
+    let mut parsed = ParsedHeadMetadata::default();
+    let mut primary_err: Option<FetchErrorKind> = None;
+    let mut interstitial = false;
+
+    match primary {
+        Ok((resolved, response)) => {
+            resolved_url = resolved;
+
+            // Single-direction read-through cache reuse when redirected to another canonical URL:
+            // reuse fresh landing-page metadata/image for this shortlink without ever writing
+            // back to the landing page's own cache key (prevents cross-URL cache poisoning).
+            let mut canonical_target = resolved_url.clone();
+            strip_tracking_query_params(&mut canonical_target);
+            let target_hash = meta_url_hash(&canonical_target);
+            if target_hash != origin_hash {
+                let root_for_read = root.to_path_buf();
+                let target_hash_read = target_hash.clone();
+                let reused = tauri::async_runtime::spawn_blocking(move || {
+                    read_fresh_target_cache(&root_for_read, &target_hash_read, fetched_at_secs)
                 })
                 .await
-                .unwrap_or(false);
+                .ok()
+                .flatten();
+
+                if let Some(target_meta) = reused {
+                    let has_usable_image = target_meta
+                        .image_hash
+                        .as_deref()
+                        .is_some_and(|h| preview_image_file_exists(root, h));
+                    let final_url = cross_domain_final_url(&origin_url, &resolved_url);
+                    drop(response);
+                    return Stage1Outcome {
+                        meta: CachedMeta {
+                            version: META_CACHE_VERSION,
+                            title: target_meta.title,
+                            final_url,
+                            image_hash: has_usable_image
+                                .then_some(target_meta.image_hash)
+                                .flatten(),
+                            has_image: has_usable_image,
+                            failed: false,
+                            negative_ttl_secs: 0,
+                            fetched_at_secs,
+                        },
+                        resolved_url: Some(resolved_url),
+                        image_candidates: Vec::new(),
+                        favicon_candidates: Vec::new(),
+                        should_persist: true,
+                        reused_target_cache: true,
+                    };
+                }
+            }
+
+            match read_and_parse_html_head(response, &resolved_url, MAX_HTML_BYTES).await {
+                Ok(head) => {
+                    interstitial = is_bot_interstitial(&head);
+                    parsed = head;
+                    if interstitial {
+                        parsed.title = None;
+                    }
+                }
+                Err(err) => {
+                    primary_err = Some(err);
+                }
+            }
+        }
+        Err(err) => {
+            if matches!(
+                err,
+                FetchErrorKind::Blocked(_) | FetchErrorKind::Structural(_)
+            ) {
+                return make_failed(err);
+            }
+            primary_err = Some(err);
+        }
+    }
+
+    // Conditional single fallback (at most 1 extra request, never for Blocked/Structural errors):
+    // 1. Official JSON oEmbed whitelist when title or cover image is missing.
+    // 2. Social-preview UA retry when hitting 403, interstitial bot wall, or known JS-shell host.
+    let mut used_fallback = false;
+    if let Some(oembed_endpoint) = resolve_oembed_endpoint(&resolved_url, policy) {
+        if primary_err.is_some() || parsed.title.is_none() || parsed.image_urls.is_empty() {
+            used_fallback = true;
+            if let Some((oe_title, oe_image)) =
+                fetch_oembed_metadata(&client, oembed_endpoint, policy).await
+            {
+                if parsed.title.is_none() {
+                    parsed.title = oe_title;
+                }
+                if let Some(img) = oe_image {
+                    if !parsed.image_urls.contains(&img) {
+                        parsed.image_urls.insert(0, img);
+                        parsed.image_urls.truncate(3);
+                    }
+                }
+                primary_err = None;
+                interstitial = false;
             }
         }
     }
 
-    let failed = parsed.title.is_none() && !has_image;
-    let meta = CachedMeta {
-        version: META_CACHE_VERSION,
-        title: parsed.title,
-        has_image,
-        failed,
-        fetched_at_secs,
-    };
-    persist_meta(root, url_hash, meta).await
+    let should_try_social_ua = !used_fallback
+        && (interstitial
+            || matches!(
+                primary_err,
+                Some(FetchErrorKind::Transient("http_status_403"))
+            )
+            || (primary_err.is_none()
+                && !parsed.has_structured_og
+                && is_social_shell_host(&resolved_url)));
+
+    if should_try_social_ua {
+        let fb_opts =
+            RedirectOptions::html(DETAIL_HTML_TOTAL_TIMEOUT, fallback_social_ua(&resolved_url));
+        if let Ok((fb_resolved, fb_resp)) =
+            get_following_safe_redirects(&client, origin_url.clone(), &fb_opts, policy).await
+        {
+            if let Ok(fb_head) =
+                read_and_parse_html_head(fb_resp, &fb_resolved, MAX_HTML_BYTES).await
+            {
+                if !is_bot_interstitial(&fb_head)
+                    && (fb_head.title.is_some() || !fb_head.image_urls.is_empty())
+                {
+                    resolved_url = fb_resolved;
+                    parsed = fb_head;
+                    primary_err = None;
+                    interstitial = false;
+                }
+            }
+        }
+    }
+
+    if let Some(err) = primary_err {
+        return make_failed(err);
+    }
+    if interstitial || (parsed.title.is_none() && parsed.image_urls.is_empty()) {
+        let kind = if interstitial {
+            FetchErrorKind::Transient("bot_interstitial")
+        } else {
+            FetchErrorKind::Structural("empty_metadata")
+        };
+        return make_failed(kind);
+    }
+
+    let final_url = cross_domain_final_url(&origin_url, &resolved_url);
+    Stage1Outcome {
+        meta: CachedMeta {
+            version: META_CACHE_VERSION,
+            title: parsed.title,
+            final_url,
+            image_hash: None,
+            has_image: false,
+            failed: false,
+            negative_ttl_secs: 0,
+            fetched_at_secs,
+        },
+        resolved_url: Some(resolved_url),
+        image_candidates: parsed.image_urls,
+        favicon_candidates: parsed.favicon_urls,
+        should_persist: true,
+        reused_target_cache: false,
+    }
+}
+
+async fn fetch_and_store_cover_image(
+    candidates: &[String],
+    resolved_url: &Url,
+    root: &Path,
+    proxy: Option<&str>,
+    decode_semaphore: Option<&Arc<Semaphore>>,
+    policy: &FetchPolicy,
+) -> Option<String> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let client = http_client(proxy, policy).ok()?;
+    let same_origin_referer = resolved_url
+        .host_str()
+        .map(|host| format!("{}://{host}/", resolved_url.scheme()));
+
+    for candidate in candidates.iter().take(3) {
+        let Ok(image_url) = Url::parse(candidate) else {
+            continue;
+        };
+        let img_hash = cover_image_hash(image_url.as_str());
+        if preview_image_file_exists(root, &img_hash) {
+            return Some(img_hash);
+        }
+
+        let first_attempt = fetch_and_normalize_image(
+            &client,
+            image_url.clone(),
+            COVER_IMAGE_SPEC,
+            None,
+            decode_semaphore,
+            policy,
+        )
+        .await;
+
+        let normalized = match first_attempt {
+            Ok(img) => Some(img),
+            Err(FetchErrorKind::Transient("http_status_403")) => {
+                if let Some(ref referer) = same_origin_referer {
+                    fetch_and_normalize_image(
+                        &client,
+                        image_url,
+                        COVER_IMAGE_SPEC,
+                        Some(referer.as_str()),
+                        decode_semaphore,
+                        policy,
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                }
+            }
+            Err(_) => None,
+        };
+
+        if let Some(img) = normalized {
+            if write_cached_asset(root, "images", format!("{img_hash}.img"), img.bytes).await {
+                return Some(img_hash);
+            }
+        }
+    }
+
+    None
+}
+
+async fn refresh_detail_full(
+    url: Url,
+    origin_hash: String,
+    root: PathBuf,
+    proxy: Option<String>,
+    decode_semaphore: Option<Arc<Semaphore>>,
+    policy: FetchPolicy,
+) -> CachedMeta {
+    let mut stage1 = fetch_detail_stage1(url, &origin_hash, &root, proxy.as_deref(), &policy).await;
+    if !stage1.should_persist {
+        return stage1.meta;
+    }
+    if !stage1.reused_target_cache && !stage1.image_candidates.is_empty() {
+        if let Some(ref resolved) = stage1.resolved_url {
+            if let Some(img_hash) = fetch_and_store_cover_image(
+                &stage1.image_candidates,
+                resolved,
+                &root,
+                proxy.as_deref(),
+                decode_semaphore.as_ref(),
+                &policy,
+            )
+            .await
+            {
+                stage1.meta.image_hash = Some(img_hash);
+                stage1.meta.has_image = true;
+            }
+        }
+    }
+    if stage1.meta.title.is_none() && !stage1.meta.has_image {
+        stage1.meta.failed = true;
+        if stage1.meta.negative_ttl_secs == 0 {
+            stage1.meta.negative_ttl_secs = NEGATIVE_TRANSIENT_TTL_SECS;
+        }
+    }
+    save_cached_meta(&root, &origin_hash, &stage1.meta).await;
+    stage1.meta
+}
+
+fn effective_negative_ttl(meta: &CachedMeta) -> u64 {
+    if meta.negative_ttl_secs > 0 {
+        meta.negative_ttl_secs
+    } else {
+        NEGATIVE_TRANSIENT_TTL_SECS
+    }
 }
 
 fn should_serve_negative_cache(meta: &CachedMeta, now: u64) -> bool {
     meta.failed
         && meta.version >= META_CACHE_VERSION
-        && now.saturating_sub(meta.fetched_at_secs) < NEGATIVE_TTL_SECS
+        && now.saturating_sub(meta.fetched_at_secs) < effective_negative_ttl(meta)
 }
 
-fn meta_to_result(meta: &CachedMeta, url_hash: &str, root: &Path) -> LinkPreviewResult {
-    let image_url = if meta.has_image && preview_image_file_exists(root, url_hash) {
+fn meta_to_result(
+    meta: &CachedMeta,
+    origin_hash: &str,
+    root: &Path,
+    image_pending: bool,
+) -> LinkPreviewResult {
+    let image_hash = meta.image_hash.as_deref().unwrap_or(origin_hash);
+    let image_url = if meta.has_image && preview_image_file_exists(root, image_hash) {
         Some(media::media_url(&format!(
-            "/link-preview/{url_hash}?v={}",
+            "/link-preview/{image_hash}?v={}",
             meta.fetched_at_secs
         )))
     } else {
@@ -1746,30 +3001,157 @@ fn meta_to_result(meta: &CachedMeta, url_hash: &str, root: &Path) -> LinkPreview
     LinkPreviewResult {
         title: meta.title.clone(),
         image_url,
+        final_url: meta.final_url.clone(),
+        image_pending,
     }
 }
 
-pub(crate) async fn load_detail_preview(app: &AppHandle, raw_text: &str) -> LinkPreviewResult {
+struct Stage2Job {
+    record_id: String,
+    origin_hash: String,
+    meta: CachedMeta,
+    resolved_url: Url,
+    candidates: Vec<String>,
+    root: PathBuf,
+    proxy: Option<String>,
+    generation: u64,
+}
+
+fn spawn_background_refresh(app: &AppHandle, url: Url, origin_hash: String, root: PathBuf) {
+    let state = app.state::<AppState>();
+    let should_refresh = {
+        let mut set = state.link_preview.detail_refreshing.lock().unwrap();
+        if set.len() < MAX_PENDING_BG_REFRESHES && !set.contains(&origin_hash) {
+            set.insert(origin_hash.clone());
+            true
+        } else {
+            false
+        }
+    };
+    if !should_refresh {
+        return;
+    }
+
+    let bg_app = app.clone();
+    let proxy = app_proxy(app);
+    let bg_sem = state.link_preview.bg_refresh_semaphore.clone();
+    let decode_sem = state.link_preview.image_decode_semaphore.clone();
+    tauri::async_runtime::spawn(async move {
+        let _guard = RefreshingGuard {
+            app: bg_app,
+            key: origin_hash.clone(),
+        };
+        let Ok(_permit) = bg_sem.acquire_owned().await else {
+            return;
+        };
+        let _ = refresh_detail_full(
+            url,
+            origin_hash,
+            root,
+            proxy,
+            Some(decode_sem),
+            FetchPolicy::default(),
+        )
+        .await;
+    });
+}
+
+fn spawn_detail_stage2(app: &AppHandle, job: Stage2Job) -> bool {
+    let state = app.state::<AppState>();
+    let (s2_tx, s2_rx) = tokio::sync::oneshot::channel::<()>();
+    if state.link_preview.detail_generation.load(Ordering::SeqCst) != job.generation {
+        return false;
+    }
+    if let Some(prev) = state
+        .link_preview
+        .detail_stage2_cancel
+        .lock()
+        .unwrap()
+        .replace(s2_tx)
+    {
+        let _ = prev.send(());
+    }
+
+    let bg_app = app.clone();
+    let decode_sem = state.link_preview.image_decode_semaphore.clone();
+    tauri::async_runtime::spawn(async move {
+        let Stage2Job {
+            record_id,
+            origin_hash,
+            mut meta,
+            resolved_url,
+            candidates,
+            root,
+            proxy,
+            generation,
+        } = job;
+        let bg_policy = FetchPolicy::default();
+        let image_outcome = tokio::select! {
+            _ = s2_rx => return,
+            res = fetch_and_store_cover_image(
+                &candidates,
+                &resolved_url,
+                &root,
+                proxy.as_deref(),
+                Some(&decode_sem),
+                &bg_policy,
+            ) => res,
+        };
+
+        if let Some(img_hash) = image_outcome {
+            meta.image_hash = Some(img_hash);
+            meta.has_image = true;
+            meta.failed = false;
+            meta.negative_ttl_secs = 0;
+        } else if meta.title.is_none() {
+            meta.failed = true;
+            meta.negative_ttl_secs = NEGATIVE_TRANSIENT_TTL_SECS;
+        }
+
+        save_cached_meta(&root, &origin_hash, &meta).await;
+
+        let runtime = &bg_app.state::<AppState>().link_preview;
+        if runtime.detail_generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        runtime.detail_stage2_cancel.lock().unwrap().take();
+
+        let result = meta_to_result(&meta, &origin_hash, &root, false);
+        emit_detail_preview_updated(
+            &bg_app,
+            LinkPreviewUpdatedEvent {
+                record_id,
+                title: result.title,
+                image_url: result.image_url,
+                final_url: result.final_url,
+            },
+        );
+    });
+    true
+}
+
+pub(crate) async fn load_detail_preview(
+    app: &AppHandle,
+    record_id: &str,
+    raw_text: &str,
+) -> LinkPreviewResult {
     let state = app.state::<AppState>();
     let enabled = state.clipboard_options.lock().unwrap().link_preview_enabled;
     if !enabled {
         return LinkPreviewResult::default();
     }
-    let Some(url) = normalize_link_url(raw_text) else {
+    let policy = FetchPolicy::default();
+    let Some(url) = prepare_preview_url(raw_text, &policy) else {
         return LinkPreviewResult::default();
     };
-    if validate_url_host(&url, FetchPolicy::default()).is_err() || has_sensitive_query_params(&url)
-    {
-        return LinkPreviewResult::default();
-    }
     let Some(root) = cache_root(app) else {
         return LinkPreviewResult::default();
     };
-    let url_hash = sha256_hex(b"link-meta\0", url.as_str());
+    let origin_hash = meta_url_hash(&url);
     let now = now_secs();
 
     let root_for_read = root.clone();
-    let hash_for_read = url_hash.clone();
+    let hash_for_read = origin_hash.clone();
     let cached = tauri::async_runtime::spawn_blocking(move || {
         read_cached_meta(&root_for_read, &hash_for_read)
     })
@@ -1783,97 +3165,140 @@ pub(crate) async fn load_detail_preview(app: &AppHandle, raw_text: &str) -> Link
             if should_serve_negative_cache(&meta, now) {
                 return LinkPreviewResult::default();
             }
-        } else if age < META_SOFT_TTL_SECS {
-            return meta_to_result(&meta, &url_hash, &root);
-        } else if age < META_HARD_TTL_SECS {
-            let result = meta_to_result(&meta, &url_hash, &root);
-            // Soft-stale: serve cached immediately and refresh quietly in background once.
-            let should_refresh = state
-                .link_preview
-                .detail_refreshing
-                .lock()
-                .unwrap()
-                .insert(url_hash.clone());
-            if should_refresh {
-                let bg_app = app.clone();
-                let bg_url = url.clone();
-                let bg_hash = url_hash.clone();
-                let bg_root = root.clone();
-                let proxy = app_proxy(app);
-                tauri::async_runtime::spawn(async move {
-                    let _ = fetch_detail_metadata_and_image(
-                        bg_url,
-                        bg_hash.clone(),
-                        bg_root,
-                        proxy,
-                        FetchPolicy::default(),
-                    )
-                    .await;
-                    bg_app
-                        .state::<AppState>()
-                        .link_preview
-                        .detail_refreshing
-                        .lock()
-                        .unwrap()
-                        .remove(&bg_hash);
-                });
-            }
+        } else if meta.version >= META_CACHE_VERSION && age < META_SOFT_TTL_SECS {
+            return meta_to_result(&meta, &origin_hash, &root, false);
+        } else if meta.version >= META_CACHE_VERSION && age < META_HARD_TTL_SECS {
+            let result = meta_to_result(&meta, &origin_hash, &root, false);
+            // Bounded soft-stale background refresh: cap pending set & serialize via Semaphore(1)
+            // so rapid scrolling through old link records never spawns a download storm.
+            spawn_background_refresh(app, url, origin_hash, root);
             return result;
         }
     }
 
-    // Single-channel detail fetch: cancel any previous in-flight detail fetch.
+    // Single-channel detail fetch: cancel any previous in-flight Stage 1 & Stage 2 tasks.
     let generation = state
         .link_preview
         .detail_generation
         .fetch_add(1, Ordering::SeqCst)
         + 1;
-    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
-    if let Some(previous) = state
+    if let Some(prev_s2) = state
         .link_preview
-        .detail_cancel
+        .detail_stage2_cancel
         .lock()
         .unwrap()
-        .replace(cancel_tx)
+        .take()
     {
-        let _ = previous.send(());
+        let _ = prev_s2.send(());
     }
+    let (s1_tx, s1_rx) = tokio::sync::oneshot::channel::<()>();
+    if let Some(prev_s1) = state
+        .link_preview
+        .detail_stage1_cancel
+        .lock()
+        .unwrap()
+        .replace(s1_tx)
+    {
+        let _ = prev_s1.send(());
+    }
+
     let proxy = app_proxy(app);
-    let task_root = root.clone();
-    let task_hash = url_hash.clone();
-    let outcome = tokio::select! {
-        _ = cancel_rx => None,
-        meta = fetch_detail_metadata_and_image(
-            url,
-            task_hash,
-            task_root,
-            proxy,
-            FetchPolicy::default(),
-        ) => Some(meta),
+    let stage1 = tokio::select! {
+        _ = s1_rx => None,
+        outcome = fetch_detail_stage1(url, &origin_hash, &root, proxy.as_deref(), &policy) => Some(outcome),
     };
     if state.link_preview.detail_generation.load(Ordering::SeqCst) != generation {
         return LinkPreviewResult::default();
     }
-    state.link_preview.detail_cancel.lock().unwrap().take();
+    state
+        .link_preview
+        .detail_stage1_cancel
+        .lock()
+        .unwrap()
+        .take();
 
-    match outcome {
-        Some(meta) => meta_to_result(&meta, &url_hash, &root),
-        None => LinkPreviewResult::default(),
+    let Some(stage1) = stage1 else {
+        return LinkPreviewResult::default();
+    };
+
+    if stage1.should_persist {
+        save_cached_meta(&root, &origin_hash, &stage1.meta).await;
     }
+
+    if let Some(ref resolved) = stage1.resolved_url {
+        if !stage1.favicon_candidates.is_empty() {
+            spawn_resolved_host_favicon_backfill(
+                app,
+                resolved,
+                stage1.favicon_candidates,
+                proxy.clone(),
+            );
+        }
+    }
+
+    // Stage 2: fetch & downsample cover image asynchronously so Title renders immediately.
+    if !stage1.reused_target_cache && !stage1.image_candidates.is_empty() {
+        if let Some(resolved_url) = stage1.resolved_url {
+            let job = Stage2Job {
+                record_id: record_id.to_string(),
+                origin_hash: origin_hash.clone(),
+                meta: stage1.meta.clone(),
+                resolved_url,
+                candidates: stage1.image_candidates,
+                root: root.clone(),
+                proxy,
+                generation,
+            };
+            if spawn_detail_stage2(app, job) {
+                return LinkPreviewResult {
+                    title: stage1.meta.title,
+                    image_url: None,
+                    final_url: stage1.meta.final_url,
+                    image_pending: true,
+                };
+            }
+        }
+    }
+
+    if stage1.meta.failed {
+        return LinkPreviewResult::default();
+    }
+    meta_to_result(&stage1.meta, &origin_hash, &root, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
 
     fn tiny_png() -> &'static [u8] {
         include_bytes!("../icons/icon.png")
     }
 
+    fn loopback_policy() -> FetchPolicy {
+        FetchPolicy {
+            allow_loopback: true,
+            oembed_override: None,
+        }
+    }
+
+    fn read_mock_http_request(stream: &mut TcpStream) -> (String, String) {
+        let mut req = [0u8; 2048];
+        let n = stream.read(&mut req).unwrap_or(0);
+        let text = String::from_utf8_lossy(&req[..n]).into_owned();
+        let path = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or("/")
+            .to_string();
+        (path, text)
+    }
+
     #[test]
     fn validates_public_ips_and_blocks_private_or_local_hosts() {
+        let policy = FetchPolicy::default();
         for blocked in [
             "http://localhost:3000/admin",
             "http://127.0.0.1:8080/secret",
@@ -1884,13 +3309,18 @@ mod tests {
             "http://169.254.169.254/latest/meta-data/",
             "http://100.64.0.1/",
             "http://printer.local/",
+            "http://nas.lan/",
+            "http://router.home.arpa/",
+            "http://portal.corp/",
+            "http://wiki.intranet/",
+            "http://mac.tail1234.ts.net/",
             "http://intranet/path",
             "https://user:pass@example.com/private",
             "ftp://example.com/file",
         ] {
             if let Ok(url) = Url::parse(blocked) {
                 assert!(
-                    validate_url_host(&url, FetchPolicy::default()).is_err(),
+                    validate_url_host(&url, &policy).is_err(),
                     "expected {blocked} to be rejected"
                 );
             }
@@ -1904,7 +3334,7 @@ mod tests {
         ] {
             let url = Url::parse(allowed).unwrap();
             assert!(
-                validate_url_host(&url, FetchPolicy::default()).is_ok(),
+                validate_url_host(&url, &policy).is_ok(),
                 "expected {allowed} to be allowed"
             );
         }
@@ -1923,10 +3353,20 @@ mod tests {
     }
 
     #[test]
-    fn filters_sensitive_query_params_and_normalizes_urls() {
-        let safe = normalize_link_url("https://example.com/post?utm_source=x&id=42#top").unwrap();
-        assert_eq!(safe.as_str(), "https://example.com/post?utm_source=x&id=42");
-        assert!(!has_sensitive_query_params(&safe));
+    fn filters_sensitive_query_params_and_strips_tracking_params_for_hashing() {
+        let policy = FetchPolicy::default();
+        let tracked = prepare_preview_url(
+            "https://example.com/post?utm_source=x&fbclid=1&id=42#top",
+            &policy,
+        )
+        .unwrap();
+        let clean = prepare_preview_url("https://example.com/post?id=42", &policy).unwrap();
+        assert_eq!(tracked.as_str(), "https://example.com/post?id=42");
+        assert_eq!(meta_url_hash(&tracked), meta_url_hash(&clean));
+        assert_eq!(
+            detail_url_hash_for_text("https://example.com/post?utm_medium=social&id=42#sec"),
+            detail_url_hash_for_text("https://example.com/post?id=42")
+        );
 
         for sensitive in [
             "https://example.com/login?token=abc123",
@@ -1940,6 +3380,7 @@ mod tests {
                 has_sensitive_query_params(&url),
                 "expected {sensitive} to be flagged as sensitive"
             );
+            assert!(prepare_preview_url(sensitive, &policy).is_none());
         }
 
         assert!(normalize_link_url("https://user:pass@example.com").is_none());
@@ -1959,13 +3400,11 @@ mod tests {
         );
         assert_eq!(canonical_favicon_host("localhost"), None);
         assert_eq!(canonical_favicon_host("192.168.1.1"), None);
-        assert_eq!(canonical_favicon_host("example.test"), None);
-        assert_eq!(canonical_favicon_host("foo.invalid"), None);
     }
 
     #[test]
-    fn parses_html_head_priority_and_skips_scripts_comments_and_svg_icons() {
-        let base = Url::parse("https://example.com/dir/page").unwrap();
+    fn parses_html_head_priority_base_href_and_multi_image_candidates() {
+        let resolved = Url::parse("https://example.com/dir/page").unwrap();
         let html = r#"
             <!doctype html>
             <html>
@@ -1975,10 +3414,12 @@ mod tests {
                 <title>Fallback &amp; Title</title>
                 <meta name="twitter:title" content="Twitter Title" />
                 <meta property="og:title" content="OG &quot;Primary&quot; Title" />
-                <meta property="og:image" content="/cards/preview.png" />
+                <meta property="og:image" content="cards/preview.png" />
+                <meta name="twitter:image" content="cards/fallback.jpg" />
+                <base href="https://cdn.example.com/assets/" />
                 <link rel="icon" type="image/svg+xml" href="/icon.svg" />
                 <link rel="apple-touch-icon" sizes="180x180" href="/apple-180.png" />
-                <link rel="icon" type="image/png" sizes="64x64" href="../icons/fav-64.png" />
+                <link rel="icon" type="image/png" sizes="64x64" href="icons/fav-64.png" />
                 <link rel="shortcut icon" href="/favicon.ico" />
               </head>
               <body>
@@ -1986,31 +3427,42 @@ mod tests {
               </body>
             </html>
         "#;
-        let parsed = parse_html_head(html, &base);
+        let parsed = parse_html_head(html, &resolved);
         assert_eq!(parsed.title.as_deref(), Some("OG \"Primary\" Title"));
         assert_eq!(
-            parsed.image_url.as_deref(),
-            Some("https://example.com/cards/preview.png")
+            parsed.image_urls,
+            vec![
+                "https://cdn.example.com/assets/cards/preview.png".to_string(),
+                "https://cdn.example.com/assets/cards/fallback.jpg".to_string(),
+            ]
         );
         assert_eq!(
             parsed.favicon_urls.first().map(String::as_str),
-            Some("https://example.com/icons/fav-64.png")
+            Some("https://cdn.example.com/assets/icons/fav-64.png")
         );
         assert!(!parsed.favicon_urls.iter().any(|u| u.ends_with(".svg")));
+        assert!(parsed.has_structured_og);
     }
 
     #[test]
-    fn prunes_cache_buckets_by_lru_and_cleans_tmp_files() {
+    fn prunes_cache_buckets_by_lru_orphans_and_cleans_tmp_files() {
         let base =
             std::env::temp_dir().join(format!("nami-link-preview-prune-{}", uuid::Uuid::new_v4()));
         let images = base.join("images");
         std::fs::create_dir_all(&images).unwrap();
         std::fs::write(images.join(".stale.tmp"), b"tmp").unwrap();
         for idx in 0..5 {
-            std::fs::write(images.join(format!("{idx:064x}.png")), tiny_png()).unwrap();
+            std::fs::write(images.join(format!("{idx:064x}.img")), tiny_png()).unwrap();
             std::thread::sleep(Duration::from_millis(5));
         }
-        let (removed, _) = prune_bucket(&images, 2, MAX_IMAGE_CACHE_BYTES);
+        let (removed, _) = prune_bucket(
+            &images,
+            2,
+            MAX_IMAGE_CACHE_BYTES,
+            Duration::ZERO,
+            None,
+            Duration::ZERO,
+        );
         assert_eq!(removed, 4); // 1 tmp + 3 oldest files
         assert_eq!(std::fs::read_dir(&images).unwrap().count(), 2);
         std::fs::remove_dir_all(base).unwrap();
@@ -2025,14 +3477,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             for _ in 0..3 {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut req = [0u8; 2048];
-                let n = stream.read(&mut req).unwrap_or(0);
-                let text = String::from_utf8_lossy(&req[..n]);
-                let path = text
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .unwrap_or("/");
+                let (path, _) = read_mock_http_request(&mut stream);
                 if path == "/card.png" || path == "/direct.png" {
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -2055,30 +3500,28 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("nami-link-preview-mock-{}", uuid::Uuid::new_v4()));
         let url = Url::parse(&format!("http://127.0.0.1:{}/post", addr.port())).unwrap();
-        let url_hash = sha256_hex(b"link-meta\0", url.as_str());
+        let url_hash = meta_url_hash(&url);
         let direct_img =
             Url::parse(&format!("http://127.0.0.1:{}/direct.png", addr.port())).unwrap();
-        let direct_hash = sha256_hex(b"link-meta\0", direct_img.as_str());
+        let direct_hash = meta_url_hash(&direct_img);
 
         let (meta, non_html_meta) = tauri::async_runtime::block_on(async {
-            let meta = fetch_detail_metadata_and_image(
+            let meta = refresh_detail_full(
                 url,
                 url_hash.clone(),
                 root.clone(),
                 None,
-                FetchPolicy {
-                    allow_loopback: true,
-                },
+                None,
+                loopback_policy(),
             )
             .await;
-            let non_html = fetch_detail_metadata_and_image(
+            let non_html = refresh_detail_full(
                 direct_img,
                 direct_hash.clone(),
                 root.clone(),
                 None,
-                FetchPolicy {
-                    allow_loopback: true,
-                },
+                None,
+                loopback_policy(),
             )
             .await;
             (meta, non_html)
@@ -2088,12 +3531,17 @@ mod tests {
         assert!(!meta.failed);
         assert_eq!(meta.title.as_deref(), Some("Mock Card Title"));
         assert!(meta.has_image);
-        assert!(preview_image_file_exists(&root, &url_hash));
+        let image_hash = meta.image_hash.as_deref().unwrap();
+        assert!(preview_image_file_exists(&root, image_hash));
         assert!(read_cached_meta(&root, &url_hash).is_some());
 
-        // Direct image URLs are non-HTML and must fail cleanly into negative cache.
+        // Direct image URLs are non-HTML and must fail cleanly into structural negative cache.
         assert!(non_html_meta.failed);
         assert!(!non_html_meta.has_image);
+        assert_eq!(
+            non_html_meta.negative_ttl_secs,
+            NEGATIVE_STRUCTURAL_TTL_SECS
+        );
         assert!(read_cached_meta(&root, &direct_hash).is_some_and(|cached| cached.failed));
 
         std::fs::remove_dir_all(root).unwrap();
@@ -2112,30 +3560,24 @@ mod tests {
             let _ = stream.write_all(resp.as_bytes());
         });
 
-        let client = http_client(None, Duration::from_secs(3)).unwrap();
+        let policy = loopback_policy();
+        let client = http_client(None, &policy).unwrap();
         let url = Url::parse(&format!("http://127.0.0.1:{}/redirect", addr.port())).unwrap();
+        let opts = RedirectOptions::html(Duration::from_secs(3), SAFARI_USER_AGENT);
         let err = tauri::async_runtime::block_on(get_following_safe_redirects(
-            &client,
-            url,
-            "text/html",
-            false,
-            FetchPolicy {
-                allow_loopback: true,
-            },
+            &client, url, &opts, &policy,
         ))
         .unwrap_err();
         server.join().unwrap();
-        assert_eq!(err, "test_loopback_only");
+        assert_eq!(err, FetchErrorKind::Blocked("test_loopback_only"));
     }
 
     #[test]
     fn allows_tun_fake_ip_dns_for_public_domains_while_blocking_private_targets() {
-        // Literal Fake-IP URLs remain rejected at URL validation time.
+        let policy = FetchPolicy::default();
         let literal_fake_ip = Url::parse("https://198.18.0.75/repo").unwrap();
-        assert!(validate_url_host(&literal_fake_ip, FetchPolicy::default()).is_err());
+        assert!(validate_url_host(&literal_fake_ip, &policy).is_err());
 
-        // Validated public domains resolving via TUN Fake-IP (198.18.0.0/15, optional fc00::/18)
-        // must pass DNS checks.
         assert!(is_dns_resolved_ips_allowed(&[IpAddr::V4(Ipv4Addr::new(
             198, 18, 0, 75
         ))]));
@@ -2147,7 +3589,6 @@ mod tests {
             IpAddr::V6("fc00::1234".parse().unwrap()),
         ]));
 
-        // Private LAN, loopback, metadata, CGNAT, and standalone ULA IPv6 remain blocked.
         for blocked in [
             vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
             vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))],
@@ -2176,7 +3617,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_meta_with_both_name_and_property_and_ignores_stale_v1_negative_cache() {
+    fn parses_meta_with_both_name_and_property_and_ignores_stale_legacy_negative_cache() {
         let base = Url::parse("https://github.com/example/repo").unwrap();
         let html = r#"<html><head>
             <meta name="image" property="og:image" content="https://opengraph.githubassets.com/card.png" />
@@ -2185,29 +3626,833 @@ mod tests {
         let parsed = parse_html_head(html, &base);
         assert_eq!(parsed.title.as_deref(), Some("Example Repo"));
         assert_eq!(
-            parsed.image_url.as_deref(),
+            parsed.image_urls.first().map(String::as_str),
             Some("https://opengraph.githubassets.com/card.png")
         );
 
         let now = now_secs();
         let legacy_failed: CachedMeta = serde_json::from_str(&format!(
-            r#"{{"title":null,"hasImage":false,"failed":true,"fetchedAtSecs":{now}}}"#
+            r#"{{"version":2,"title":null,"hasImage":false,"failed":true,"fetchedAtSecs":{now}}}"#
         ))
         .unwrap();
-        assert_eq!(legacy_failed.version, 0);
+        assert_eq!(legacy_failed.version, 2);
         assert!(!should_serve_negative_cache(&legacy_failed, now));
 
-        let current_failed = CachedMeta {
+        let transient_failed = CachedMeta {
             version: META_CACHE_VERSION,
             title: None,
+            final_url: None,
+            image_hash: None,
             has_image: false,
             failed: true,
+            negative_ttl_secs: NEGATIVE_TRANSIENT_TTL_SECS,
             fetched_at_secs: now,
         };
-        assert!(should_serve_negative_cache(&current_failed, now));
+        assert!(should_serve_negative_cache(&transient_failed, now));
         assert!(!should_serve_negative_cache(
-            &current_failed,
-            now.saturating_add(NEGATIVE_TTL_SECS)
+            &transient_failed,
+            now.saturating_add(NEGATIVE_TRANSIENT_TTL_SECS)
         ));
+    }
+
+    #[test]
+    fn redirect_validation_enforces_downgrade_loop_sensitive_query_and_exact_status_codes() {
+        let policy = FetchPolicy::default();
+        let visited = HashSet::from(["https://example.com/start".to_string()]);
+        let https_url = Url::parse("https://example.com/start").unwrap();
+        let http_url = Url::parse("http://example.com/start").unwrap();
+
+        // HTTPS -> HTTP downgrade must be blocked; HTTP -> HTTPS upgrade is allowed.
+        assert_eq!(
+            validate_redirect_step(
+                &https_url,
+                "http://example.com/insecure",
+                true,
+                &visited,
+                true,
+                &policy,
+            ),
+            Err(FetchErrorKind::Blocked("https_downgrade"))
+        );
+        assert_eq!(
+            validate_redirect_step(
+                &http_url,
+                "https://example.com/secure",
+                false,
+                &visited,
+                true,
+                &policy,
+            )
+            .unwrap()
+            .as_str(),
+            "https://example.com/secure"
+        );
+
+        // Sensitive query params blocked on HTML redirects, allowed on signed CDN image redirects.
+        assert_eq!(
+            validate_redirect_step(
+                &https_url,
+                "https://target.example.com/cb?token=secret123",
+                true,
+                &visited,
+                true,
+                &policy,
+            ),
+            Err(FetchErrorKind::Blocked("sensitive_query"))
+        );
+        assert!(validate_redirect_step(
+            &https_url,
+            "https://cdn.example.com/card.jpg?token=signedcdn",
+            true,
+            &visited,
+            false,
+            &policy,
+        )
+        .is_ok());
+
+        // Loop detection aborts immediately.
+        assert_eq!(
+            validate_redirect_step(
+                &https_url,
+                "/start#ignored-frag",
+                true,
+                &visited,
+                true,
+                &policy,
+            ),
+            Err(FetchErrorKind::Structural("redirect_loop"))
+        );
+
+        // Only 301/302/303/307/308 are followable redirects.
+        for code in [
+            StatusCode::MOVED_PERMANENTLY,
+            StatusCode::FOUND,
+            StatusCode::SEE_OTHER,
+            StatusCode::TEMPORARY_REDIRECT,
+            StatusCode::PERMANENT_REDIRECT,
+        ] {
+            assert!(is_followable_redirect(code));
+        }
+        for code in [
+            StatusCode::MULTIPLE_CHOICES,
+            StatusCode::NOT_MODIFIED,
+            StatusCode::NO_CONTENT,
+            StatusCode::OK,
+        ] {
+            assert!(!is_followable_redirect(code));
+        }
+
+        // Cross-domain final URL omits same-site redirects and strips tracking params.
+        let origin = Url::parse("https://example.com/a").unwrap();
+        let same_site = Url::parse("https://www.example.com/a").unwrap();
+        assert_eq!(cross_domain_final_url(&origin, &same_site), None);
+
+        let short = Url::parse("https://t.co/xyz").unwrap();
+        let target = Url::parse("https://github.com/org/repo?utm_source=x&tab=readme").unwrap();
+        assert_eq!(
+            cross_domain_final_url(&short, &target).as_deref(),
+            Some("https://github.com/org/repo?tab=readme")
+        );
+        let sensitive_target = Url::parse("https://github.com/login?token=abc").unwrap();
+        assert_eq!(cross_domain_final_url(&short, &sensitive_target), None);
+    }
+
+    #[test]
+    fn redirects_detect_loops_cap_hops_block_sensitive_targets_and_enforce_total_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let loop_hits = Arc::new(AtomicUsize::new(0));
+        let loop_hits_server = loop_hits.clone();
+        let sensitive_target_hits = Arc::new(AtomicUsize::new(0));
+        let sensitive_hits_server = sensitive_target_hits.clone();
+
+        let server = std::thread::spawn(move || {
+            // Serve requests until test finishes (exact count: 2 loop + 6 too-many + 1 sensitive + 1 204 + 2 slow = 12).
+            for _ in 0..12 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (path, _) = read_mock_http_request(&mut stream);
+                let resp = match path.as_str() {
+                    "/loop-a" => {
+                        loop_hits_server.fetch_add(1, Ordering::SeqCst);
+                        "HTTP/1.1 302 Found\r\nLocation: /loop-b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                    "/loop-b" => {
+                        loop_hits_server.fetch_add(1, Ordering::SeqCst);
+                        "HTTP/1.1 302 Found\r\nLocation: /loop-a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                    p if p.starts_with("/hop-") => {
+                        let idx: usize = p["/hop-".len()..].parse().unwrap_or(0);
+                        format!(
+                            "HTTP/1.1 301 Moved Permanently\r\nLocation: /hop-{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            idx + 1
+                        )
+                    }
+                    "/to-sensitive" => {
+                        "HTTP/1.1 302 Found\r\nLocation: /oauth?token=secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                    p if p.starts_with("/oauth") => {
+                        sensitive_hits_server.fetch_add(1, Ordering::SeqCst);
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+                    }
+                    "/no-content" => {
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                    "/slow-1" => {
+                        std::thread::sleep(Duration::from_millis(160));
+                        "HTTP/1.1 302 Found\r\nLocation: /slow-2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                    "/slow-2" => {
+                        std::thread::sleep(Duration::from_millis(200));
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+                    }
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string(),
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let policy = loopback_policy();
+        let client = http_client(None, &policy).unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let opts = RedirectOptions::html(Duration::from_secs(3), SAFARI_USER_AGENT);
+
+        tauri::async_runtime::block_on(async {
+            let loop_err = get_following_safe_redirects(
+                &client,
+                Url::parse(&format!("{base}/loop-a")).unwrap(),
+                &opts,
+                &policy,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(loop_err, FetchErrorKind::Structural("redirect_loop"));
+            assert_eq!(loop_hits.load(Ordering::SeqCst), 2);
+
+            let hop_err = get_following_safe_redirects(
+                &client,
+                Url::parse(&format!("{base}/hop-0")).unwrap(),
+                &opts,
+                &policy,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(hop_err, FetchErrorKind::Structural("too_many_redirects"));
+
+            let sensitive_err = get_following_safe_redirects(
+                &client,
+                Url::parse(&format!("{base}/to-sensitive")).unwrap(),
+                &opts,
+                &policy,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(sensitive_err, FetchErrorKind::Blocked("sensitive_query"));
+            assert_eq!(sensitive_target_hits.load(Ordering::SeqCst), 0);
+
+            let no_content_err = get_following_safe_redirects(
+                &client,
+                Url::parse(&format!("{base}/no-content")).unwrap(),
+                &opts,
+                &policy,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(no_content_err, FetchErrorKind::Structural("http_status"));
+
+            let tight_opts = RedirectOptions {
+                total_timeout: Duration::from_millis(240),
+                ..opts.clone()
+            };
+            let timeout_err = get_following_safe_redirects(
+                &client,
+                Url::parse(&format!("{base}/slow-1")).unwrap(),
+                &tight_opts,
+                &policy,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(timeout_err, FetchErrorKind::Transient("timeout"));
+        });
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn decompresses_gzip_truncates_decompressed_head_and_decodes_gbk_and_shift_jis() {
+        use flate2::{write::GzEncoder, Compression};
+
+        fn gzip_bytes(raw: &[u8]) -> Vec<u8> {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(raw).unwrap();
+            enc.finish().unwrap()
+        }
+
+        let (gbk_bytes, _, _) = encoding_rs::GBK
+            .encode("<html><head><title>中文GBK标题</title></head><body>ok</body></html>");
+        let gbk_gz = gzip_bytes(&gbk_bytes);
+
+        let (sjis_bytes, _, _) = encoding_rs::SHIFT_JIS.encode(
+            "<html><head><meta charset=\"shift_jis\"><title>日本語タイトル</title></head></html>",
+        );
+        let sjis_gz = gzip_bytes(&sjis_bytes);
+
+        // Highly compressible gzip bomb (> 700 KiB uncompressed) where </head> lies past 512 KiB.
+        let mut huge_html = String::from("<html><head><title>Before Cut</title><!--");
+        huge_html.push_str(&"A".repeat(700 * 1024));
+        huge_html.push_str("--><meta property=\"og:title\" content=\"Past Limit\"></head></html>");
+        let huge_gz = gzip_bytes(huge_html.as_bytes());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (path, _) = read_mock_http_request(&mut stream);
+                match path.as_str() {
+                    "/gbk" => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=gbk\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            gbk_gz.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&gbk_gz);
+                    }
+                    "/sjis" => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            sjis_gz.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&sjis_gz);
+                    }
+                    "/bomb" => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            huge_gz.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&huge_gz);
+                    }
+                    _ => {
+                        // Split `</head>` across two TCP writes to verify incremental boundary scan.
+                        let p1 = b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><head><title>Split Head</title></he";
+                        let p2 = b"ad><body><meta property=\"og:title\" content=\"Body Ignored\"></body></html>";
+                        let _ = stream.write_all(p1);
+                        let _ = stream.flush();
+                        std::thread::sleep(Duration::from_millis(10));
+                        let _ = stream.write_all(p2);
+                    }
+                }
+            }
+        });
+
+        let policy = loopback_policy();
+        let client = http_client(None, &policy).unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let opts = RedirectOptions::html(Duration::from_secs(4), SAFARI_USER_AGENT);
+
+        tauri::async_runtime::block_on(async {
+            for (path, expected_title) in [
+                ("/gbk", "中文GBK标题"),
+                ("/sjis", "日本語タイトル"),
+                ("/bomb", "Before Cut"),
+                ("/split", "Split Head"),
+            ] {
+                let url = Url::parse(&format!("{base}{path}")).unwrap();
+                let (resolved, resp) = get_following_safe_redirects(&client, url, &opts, &policy)
+                    .await
+                    .unwrap();
+                let parsed = read_and_parse_html_head(resp, &resolved, MAX_HTML_BYTES)
+                    .await
+                    .unwrap();
+                assert_eq!(parsed.title.as_deref(), Some(expected_title), "path {path}");
+            }
+        });
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn filters_interstitials_and_runs_single_conditional_fallback_for_social_ua_and_oembed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let not_found_hits = Arc::new(AtomicUsize::new(0));
+        let not_found_server = not_found_hits.clone();
+
+        let server = std::thread::spawn(move || {
+            // 2 requests for /cf-recover + 2 for /cf-blocked + 1 for /missing + 2 for /video+oembed = 7
+            for _ in 0..7 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (path, text) = read_mock_http_request(&mut stream);
+                let is_social_bot = text.contains("facebookexternalhit");
+
+                let (status, ct, body) = match path.as_str() {
+                    "/cf-recover" if !is_social_bot => (
+                        "200 OK",
+                        "text/html",
+                        "<html><head><title>Just a moment...</title></head></html>".to_string(),
+                    ),
+                    "/cf-recover" => (
+                        "200 OK",
+                        "text/html",
+                        "<html><head><meta property=\"og:title\" content=\"Recovered Article\"></head></html>".to_string(),
+                    ),
+                    "/cf-blocked" => (
+                        "200 OK",
+                        "text/html",
+                        "<html><head><title>Just a moment...</title></head></html>".to_string(),
+                    ),
+                    "/missing" => {
+                        not_found_server.fetch_add(1, Ordering::SeqCst);
+                        ("404 Not Found", "text/html", String::new())
+                    }
+                    "/video" => (
+                        "200 OK",
+                        "text/html",
+                        "<html><head></head><body>spa shell</body></html>".to_string(),
+                    ),
+                    "/oembed" => (
+                        "200 OK",
+                        "application/json",
+                        r#"{"title":"Demo OEmbed Video","thumbnail_url":"/thumb.png","html":"<iframe src=evil></iframe>"}"#.to_string(),
+                    ),
+                    _ => ("404 Not Found", "text/plain", String::new()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("nami-link-preview-fb-{}", uuid::Uuid::new_v4()));
+        let base = format!("http://127.0.0.1:{}", addr.port());
+
+        tauri::async_runtime::block_on(async {
+            // 1. Interstitial recovered via single social-preview UA fallback.
+            let url1 = Url::parse(&format!("{base}/cf-recover")).unwrap();
+            let s1 = fetch_detail_stage1(
+                url1.clone(),
+                &meta_url_hash(&url1),
+                &root,
+                None,
+                &loopback_policy(),
+            )
+            .await;
+            assert!(!s1.meta.failed);
+            assert_eq!(s1.meta.title.as_deref(), Some("Recovered Article"));
+
+            // 2. Persistent interstitial must NEVER cache "Just a moment..."; enters transient 3m negative cache.
+            let url2 = Url::parse(&format!("{base}/cf-blocked")).unwrap();
+            let s2 = fetch_detail_stage1(
+                url2.clone(),
+                &meta_url_hash(&url2),
+                &root,
+                None,
+                &loopback_policy(),
+            )
+            .await;
+            assert!(s2.meta.failed);
+            assert_eq!(s2.meta.title, None);
+            assert_eq!(s2.meta.negative_ttl_secs, NEGATIVE_TRANSIENT_TTL_SECS);
+
+            // 3. Structural 404 enters 20m negative cache with zero fallback retries.
+            let url3 = Url::parse(&format!("{base}/missing")).unwrap();
+            let s3 = fetch_detail_stage1(
+                url3.clone(),
+                &meta_url_hash(&url3),
+                &root,
+                None,
+                &loopback_policy(),
+            )
+            .await;
+            assert!(s3.meta.failed);
+            assert_eq!(s3.meta.negative_ttl_secs, NEGATIVE_STRUCTURAL_TTL_SECS);
+            assert_eq!(not_found_hits.load(Ordering::SeqCst), 1);
+
+            // 4. Official JSON oEmbed extracts only title + thumbnail_url and ignores html.
+            let url4 = Url::parse(&format!("{base}/video")).unwrap();
+            let oembed_policy = FetchPolicy {
+                allow_loopback: true,
+                oembed_override: Some(format!("{base}/oembed")),
+            };
+            let s4 = fetch_detail_stage1(
+                url4.clone(),
+                &meta_url_hash(&url4),
+                &root,
+                None,
+                &oembed_policy,
+            )
+            .await;
+            assert!(!s4.meta.failed);
+            assert_eq!(s4.meta.title.as_deref(), Some("Demo OEmbed Video"));
+            assert_eq!(s4.image_candidates, vec![format!("{base}/thumb.png")]);
+        });
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cover_image_falls_back_across_candidates_and_retries_403_with_same_origin_referer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_png = tiny_png().to_vec();
+
+        let server = std::thread::spawn(move || {
+            // 1st req: /broken.png -> 404; 2nd req: /protected.png (no referer) -> 403;
+            // 3rd req: /protected.png (with same-origin Referer) -> 200 PNG.
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (path, text) = read_mock_http_request(&mut stream);
+                let has_referer = text.lines().any(|line| {
+                    line.to_ascii_lowercase()
+                        .starts_with("referer: http://127.0.0.1/")
+                });
+                if path == "/protected.png" && has_referer {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        server_png.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&server_png);
+                } else if path == "/protected.png" {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("nami-link-preview-ref-{}", uuid::Uuid::new_v4()));
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let resolved = Url::parse(&format!("{base}/post")).unwrap();
+        let candidates = vec![
+            format!("{base}/broken.png"),
+            format!("{base}/protected.png"),
+        ];
+
+        let stored_hash = tauri::async_runtime::block_on(fetch_and_store_cover_image(
+            &candidates,
+            &resolved,
+            &root,
+            None,
+            None,
+            &loopback_policy(),
+        ));
+        server.join().unwrap();
+
+        let expected_hash = cover_image_hash(&format!("{base}/protected.png"));
+        assert_eq!(stored_hash.as_deref(), Some(expected_hash.as_str()));
+        assert!(preview_image_file_exists(&root, &expected_hash));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reuses_landing_cache_one_way_preserves_shared_images_on_delete_and_prunes_orphans() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (path, _) = read_mock_http_request(&mut stream);
+                let resp = if path == "/short" {
+                    "HTTP/1.1 302 Found\r\nLocation: /landing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 48\r\nConnection: close\r\n\r\n<html><head><title>Live Page</title></head></html>"
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("nami-link-preview-reuse-{}", uuid::Uuid::new_v4()));
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let short_url = Url::parse(&format!("{base}/short")).unwrap();
+        let landing_url = Url::parse(&format!("{base}/landing")).unwrap();
+        let short_hash = meta_url_hash(&short_url);
+        let landing_hash = meta_url_hash(&landing_url);
+        let shared_img_hash = cover_image_hash("https://cdn.example.com/shared.jpg");
+
+        // Pre-seed fresh landing cache + shared image.
+        let seeded_ts = now_secs().saturating_sub(10);
+        write_atomic_file(
+            &root.join("images"),
+            &format!("{shared_img_hash}.img"),
+            tiny_png(),
+        )
+        .unwrap();
+        write_cached_meta(
+            &root,
+            &landing_hash,
+            &CachedMeta {
+                version: META_CACHE_VERSION,
+                title: Some("Cached Landing Title".into()),
+                final_url: None,
+                image_hash: Some(shared_img_hash.clone()),
+                has_image: true,
+                failed: false,
+                negative_ttl_secs: 0,
+                fetched_at_secs: seeded_ts,
+            },
+        );
+
+        let stage1 = tauri::async_runtime::block_on(fetch_detail_stage1(
+            short_url.clone(),
+            &short_hash,
+            &root,
+            None,
+            &loopback_policy(),
+        ));
+        server.join().unwrap();
+
+        assert!(stage1.reused_target_cache);
+        assert_eq!(stage1.meta.title.as_deref(), Some("Cached Landing Title"));
+        assert_eq!(
+            stage1.meta.image_hash.as_deref(),
+            Some(shared_img_hash.as_str())
+        );
+        write_cached_meta(&root, &short_hash, &stage1.meta);
+
+        // Landing cache timestamp must remain untouched (one-way reuse, never overwritten).
+        assert_eq!(
+            read_cached_meta(&root, &landing_hash)
+                .unwrap()
+                .fetched_at_secs,
+            seeded_ts
+        );
+
+        // Deleting shortlink record removes its meta but keeps shared image while landing still references it.
+        remove_detail_cache_for_text_in(&root, short_url.as_str());
+        assert!(read_cached_meta(&root, &short_hash).is_none());
+        let _ = prune_caches_in_with_ages(&root, Duration::ZERO, Duration::ZERO);
+        assert!(preview_image_file_exists(&root, &shared_img_hash));
+
+        // Deleting the last referencing record lets orphan pruning reclaim the shared image.
+        remove_detail_cache_for_text_in(&root, landing_url.as_str());
+        let (removed, _) = prune_caches_in_with_ages(&root, Duration::ZERO, Duration::ZERO);
+        assert!(removed >= 1);
+        assert!(!preview_image_file_exists(&root, &shared_img_hash));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn direct_favicon_prefers_crisp_ico_without_fetching_homepage_and_stage1_ignores_slow_image() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let homepage_hits = Arc::new(AtomicUsize::new(0));
+        let homepage_hits_server = homepage_hits.clone();
+        let server_png = tiny_png().to_vec();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (path, _) = read_mock_http_request(&mut stream);
+                if path == "/favicon.ico" {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        server_png.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&server_png);
+                } else if path == "/" {
+                    homepage_hits_server.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                } else {
+                    let body = r#"<html><head><meta property="og:title" content="Fast Title"><meta property="og:image" content="/never-waited-in-stage1.png"></head></html>"#;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(body.as_bytes());
+                }
+            }
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("nami-link-preview-fav-{}", uuid::Uuid::new_v4()));
+        let policy = loopback_policy();
+        let client = http_client(None, &policy).unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+
+        tauri::async_runtime::block_on(async {
+            let fav = fetch_direct_favicon_from_origin(
+                &client,
+                Url::parse(&format!("{base}/")).unwrap(),
+                None,
+                &policy,
+            )
+            .await;
+            assert!(fav.is_some());
+            assert_eq!(homepage_hits.load(Ordering::SeqCst), 0);
+
+            let post = Url::parse(&format!("{base}/article")).unwrap();
+            let stage1 =
+                fetch_detail_stage1(post.clone(), &meta_url_hash(&post), &root, None, &policy)
+                    .await;
+            assert_eq!(stage1.meta.title.as_deref(), Some("Fast Title"));
+            assert_eq!(
+                stage1.image_candidates,
+                vec![format!("{base}/never-waited-in-stage1.png")]
+            );
+            assert!(!stage1.meta.has_image);
+        });
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[test]
+    fn macos_image_normalization_selects_best_ico_frame_fits_cover_box_and_encodes_jpeg() {
+        use flate2::{write::ZlibEncoder, Compression};
+
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc: u32 = 0xffff_ffff;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+                }
+            }
+            !crc
+        }
+
+        fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(12 + data.len());
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let mut crc_buf = Vec::with_capacity(4 + data.len());
+            crc_buf.extend_from_slice(kind);
+            crc_buf.extend_from_slice(data);
+            out.extend_from_slice(&crc32(&crc_buf).to_be_bytes());
+            out
+        }
+
+        fn make_rgba_png(w: u32, h: u32, alpha: u8) -> Vec<u8> {
+            let mut raw = Vec::with_capacity((h as usize) * (1 + (w as usize) * 4));
+            for y in 0..h {
+                raw.push(0); // filter type None
+                for x in 0..w {
+                    raw.push(((x * 7 + y * 3) % 256) as u8);
+                    raw.push(((x * 5 + y * 11) % 256) as u8);
+                    raw.push(((x * 13 + y * 17) % 256) as u8);
+                    raw.push(alpha);
+                }
+            }
+            let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+            z.write_all(&raw).unwrap();
+            let idat = z.finish().unwrap();
+
+            let mut ihdr = Vec::with_capacity(13);
+            ihdr.extend_from_slice(&w.to_be_bytes());
+            ihdr.extend_from_slice(&h.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+
+            let mut png = Vec::new();
+            png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+            png.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+            png.extend_from_slice(&png_chunk(b"IDAT", &idat));
+            png.extend_from_slice(&png_chunk(b"IEND", &[]));
+            png
+        }
+
+        fn build_two_frame_ico(small_png: &[u8], large_png: &[u8]) -> Vec<u8> {
+            let mut ico = Vec::new();
+            // ICONDIR: reserved=0, type=1 (ICO), count=2
+            ico.extend_from_slice(&[0, 0, 1, 0, 2, 0]);
+            let offset0 = 6u32 + 16 * 2;
+            let offset1 = offset0 + small_png.len() as u32;
+            // Entry 0: 16x16
+            ico.extend_from_slice(&[16, 16, 0, 0, 1, 0, 32, 0]);
+            ico.extend_from_slice(&(small_png.len() as u32).to_le_bytes());
+            ico.extend_from_slice(&offset0.to_le_bytes());
+            // Entry 1: 64x64
+            ico.extend_from_slice(&[64, 64, 0, 0, 1, 0, 32, 0]);
+            ico.extend_from_slice(&(large_png.len() as u32).to_le_bytes());
+            ico.extend_from_slice(&offset1.to_le_bytes());
+            ico.extend_from_slice(small_png);
+            ico.extend_from_slice(large_png);
+            ico
+        }
+
+        // 1. Multi-frame ICO (16x16 + 64x64) selects the crisp 64x64 frame.
+        let ico = build_two_frame_ico(&make_rgba_png(16, 16, 255), &make_rgba_png(64, 64, 255));
+        let fav = platform::normalize_link_preview_image(
+            &ico,
+            FAVICON_TARGET_PIXELS,
+            Some(FAVICON_TARGET_PIXELS),
+            LinkPreviewImageKind::Favicon,
+        )
+        .unwrap();
+        assert_eq!(fav.source_max_dim, 64);
+        assert_eq!((fav.width, fav.height), (64, 64));
+        assert_eq!(detect_raster_mime(&fav.bytes), Some("image/png"));
+
+        // 2. Opaque 1200x1200 square cover fits (960, 480) -> 480x480 and encodes as JPEG.
+        let square = make_rgba_png(1200, 1200, 255);
+        let cover_sq = platform::normalize_link_preview_image(
+            &square,
+            PREVIEW_IMAGE_MAX_WIDTH,
+            Some(PREVIEW_IMAGE_MAX_HEIGHT),
+            LinkPreviewImageKind::Cover,
+        )
+        .unwrap();
+        assert_eq!((cover_sq.width, cover_sq.height), (480, 480));
+        assert_eq!(detect_raster_mime(&cover_sq.bytes), Some("image/jpeg"));
+        assert!(
+            cover_sq.bytes.len() < square.len(),
+            "JPEG cover ({}) should be smaller than source PNG ({})",
+            cover_sq.bytes.len(),
+            square.len()
+        );
+
+        // 3. Opaque 800x1600 portrait cover fits (960, 480) -> 240x480 (saves 75% pixels vs 480x960).
+        let portrait = make_rgba_png(800, 1600, 255);
+        let cover_pt = platform::normalize_link_preview_image(
+            &portrait,
+            PREVIEW_IMAGE_MAX_WIDTH,
+            Some(PREVIEW_IMAGE_MAX_HEIGHT),
+            LinkPreviewImageKind::Cover,
+        )
+        .unwrap();
+        assert_eq!((cover_pt.width, cover_pt.height), (240, 480));
+        assert_eq!(detect_raster_mime(&cover_pt.bytes), Some("image/jpeg"));
+
+        // 4. Transparent cover preserves PNG alpha channel.
+        let alpha_png = make_rgba_png(128, 128, 128);
+        let cover_alpha = platform::normalize_link_preview_image(
+            &alpha_png,
+            PREVIEW_IMAGE_MAX_WIDTH,
+            Some(PREVIEW_IMAGE_MAX_HEIGHT),
+            LinkPreviewImageKind::Cover,
+        )
+        .unwrap();
+        assert_eq!(detect_raster_mime(&cover_alpha.bytes), Some("image/png"));
+
+        // 5. Tiny 1x1 tracking pixel is rejected for Cover preview.
+        let beacon = make_rgba_png(1, 1, 255);
+        assert!(platform::normalize_link_preview_image(
+            &beacon,
+            PREVIEW_IMAGE_MAX_WIDTH,
+            Some(PREVIEW_IMAGE_MAX_HEIGHT),
+            LinkPreviewImageKind::Cover,
+        )
+        .is_err());
     }
 }
