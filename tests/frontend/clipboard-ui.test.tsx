@@ -750,12 +750,13 @@ describe('clipboard text processing', () => {
       await windowState({ clipboardVisible: true, clipboardExtent: bridge.snapshot.window.clipboardWidth });
     };
     await reopen(() => { isImage = false; });
-    await waitFor(() => expect(row('image-file').querySelector('.clipboard-file-icon-stack')).toBeTruthy());
+    await waitFor(() => expect(row('image-file').querySelector('.clipboard-row-icon[data-file-icon="file"]')).toBeTruthy());
     expect(row('image-file').querySelector('.clipboard-file-thumb')).toBeNull();
     await reopen(() => { isImage = true; });
     await waitFor(() => expect(row('image-file').querySelector('.clipboard-file-thumb img')).toBeTruthy());
     await reopen(() => { missing = true; });
     await waitFor(() => expect(row('image-file').querySelector('.clipboard-file[data-missing="true"]')).toBeTruthy());
+    expect(row('image-file').querySelector('.clipboard-row-icon-missing[data-file-icon="missing"]')).toBeTruthy();
     expect(calls('clipboard_record_has_text')).toHaveLength(0);
     expect(calls('clipboard_files')).toHaveLength(4);
   });
@@ -780,7 +781,7 @@ describe('clipboard text processing', () => {
       const img = row('img-rec').querySelector<HTMLImageElement>('.clipboard-image-preview img');
       const fileThumb = row('file-img').querySelector<HTMLImageElement>('.clipboard-file-thumb img');
       expect(img?.getAttribute('src')).toContain('&h=64');
-      expect(fileThumb?.getAttribute('src')).toContain('w=128&h=64');
+      expect(fileThumb?.getAttribute('src')).toContain('w=44&h=44&fit=cover&trim=1');
     });
 
     await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, imageHeight: 140 });
@@ -789,7 +790,7 @@ describe('clipboard text processing', () => {
       const img = row('img-rec').querySelector<HTMLImageElement>('.clipboard-image-preview img');
       const fileThumb = row('file-img').querySelector<HTMLImageElement>('.clipboard-file-thumb img');
       expect(img?.getAttribute('src')).toContain('&h=140');
-      expect(fileThumb?.getAttribute('src')).toContain('w=128&h=64');
+      expect(fileThumb?.getAttribute('src')).toContain('w=44&h=44&fit=cover&trim=1');
     });
 
     // Out-of-range values fall back safely to default 64px.
@@ -2133,13 +2134,12 @@ describe('database clipboard history', () => {
     const hintRules = css
       .split('\n')
       .filter((line) => (
-        line.startsWith('.clipboard-file[data-missing=true] .clipboard-file-icon-stack ')
-        || line.startsWith('.clipboard-quick-paste-hint ')
+        line.startsWith('.clipboard-quick-paste-hint ')
         || line.startsWith('.history-row[data-quick-hint')
       ));
     const replaceRule = hintRules.find((line) => line.startsWith('.clipboard-quick-paste-hint '))!;
     const overlayRule = hintRules.find((line) => line.startsWith('.history-row[data-quick-hint=overlay]'))!;
-    expect(hintRules.length).toBeGreaterThanOrEqual(4);
+    expect(hintRules.length).toBeGreaterThanOrEqual(3);
     expect(replaceRule).not.toContain('box-shadow:');
     expect(overlayRule).toContain('box-shadow:');
     style.textContent = hintRules.join('\n');
@@ -2169,16 +2169,16 @@ describe('database clipboard history', () => {
     try {
       await mount('clipboard');
       await waitFor(() => expect(listRows()).toHaveLength(7));
-      await waitFor(() => expect(row('pinned').querySelector('.clipboard-file-icon-stack')).toBeTruthy());
+      await waitFor(() => expect(row('pinned').querySelector('.clipboard-row-icon-missing')).toBeTruthy());
       await waitFor(() => expect(row('img-file').querySelector('.clipboard-file-thumb')).toBeTruthy());
       expect(row('first').querySelector('.history-row-actions')).toBeNull();
       expect(row('first').querySelector('.history-row-heading')).toBeNull();
       expect(badge('first')).toBeNull();
       expect(row('first').dataset.quickHint).toBeUndefined();
       const firstIconBefore = row('first').querySelector<HTMLElement>('.clipboard-row-icon')!;
-      const missingFileIconBefore = row('pinned').querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
+      const missingFileIconBefore = row('pinned').querySelector<HTMLElement>('.clipboard-row-icon-missing')!;
       const imageFileThumbBefore = row('img-file').querySelector<HTMLElement>('.clipboard-file-thumb')!;
-      expect(opacityOf(missingFileIconBefore)).toBe('0.55');
+      expect(opacityOf(missingFileIconBefore)).not.toBe('0');
 
       fireEvent.keyDown(window, { key: 'Meta', code: 'MetaLeft', metaKey: true });
 
@@ -2239,7 +2239,7 @@ describe('database clipboard history', () => {
       expect(row('first').dataset.quickHint).toBeUndefined();
       expect(row('first').querySelector('.clipboard-row-icon')).toBe(firstIconBefore);
       expect(opacityOf(firstIconBefore)).not.toBe('0');
-      expect(opacityOf(missingFileIconBefore)).toBe('0.55');
+      expect(opacityOf(missingFileIconBefore)).not.toBe('0');
     } finally { style.remove(); }
   });
 
@@ -3156,60 +3156,112 @@ describe('database clipboard history', () => {
       expect(row(id).querySelectorAll('.clipboard-file')).toHaveLength(1);
     }
 
-    // 1) Single file renders 1 native icon layer
-    const singleFileStack = row('single-file').querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
-    expect(singleFileStack.dataset.fileIcon).toBe('file');
-    expect(singleFileStack.dataset.stackCount).toBe('1');
-    expect(singleFileStack.querySelector('img.clipboard-file-icon-layer[data-layer="0"]')?.getAttribute('src')).toBe(fileIcon);
+    // 1) Single file renders 1 native 22x22 icon
+    const singleFileIcon = row('single-file').querySelector<HTMLElement>('.clipboard-file-icon-single')!;
+    expect(singleFileIcon.dataset.fileIcon).toBe('file');
+    expect(singleFileIcon.querySelector('img.clipboard-file-icon-img')?.getAttribute('src')).toBe(fileIcon);
     expect(row('single-file').querySelector('.clipboard-file')?.getAttribute('title')).toBeNull();
     expect(row('single-file').querySelectorAll('[title]')).toHaveLength(0);
     expect(row('single-file').querySelector('.clipboard-file-name')?.textContent).toBe('report.pdf');
     expect(screen.queryByText('truncated path summary')).toBeNull();
 
-    // 2) Single deleted folder falls back cleanly to SVG layer when iconDataUrl is null
+    // 2) Single deleted folder renders tinted 22x22 trash icon (missing state)
     const singleFolder = row('single-folder').querySelector<HTMLElement>('.clipboard-file')!;
     expect(singleFolder.dataset.missing).toBe('true');
-    expect(singleFolder.querySelector('.clipboard-file-icon-stack')?.getAttribute('data-file-icon')).toBe('folder');
-    expect(singleFolder.querySelector('svg.clipboard-file-icon-layer[data-is-dir="true"]')).not.toBeNull();
+    expect(singleFolder.querySelector('.clipboard-row-icon-missing')?.getAttribute('data-file-icon')).toBe('missing');
+    expect(singleFolder.querySelector('.clipboard-row-icon-missing svg.clipboard-row-icon-svg')).not.toBeNull();
     expect(singleFolder.querySelector('.clipboard-file-name')?.textContent).toBe('deleted-folder');
 
-    // 3) Multiple files render 2 stacked native icon layers
-    const multiFilesStack = row('multi-files').querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
-    expect(multiFilesStack.dataset.fileIcon).toBe('files');
-    expect(multiFilesStack.dataset.stackCount).toBe('2');
-    expect(multiFilesStack.querySelectorAll('img.clipboard-file-icon-layer')).toHaveLength(2);
+    // 3) Multiple files render pure CSS count badge (no img / drop-shadow)
+    const multiFilesSlot = row('multi-files').querySelector<HTMLElement>('.clipboard-file-count-slot')!;
+    expect(multiFilesSlot.dataset.fileIcon).toBe('files');
+    expect(multiFilesSlot.dataset.fileCount).toBe('2');
+    expect(multiFilesSlot.querySelector('.clipboard-file-count-badge')?.textContent).toBe('2');
+    expect(multiFilesSlot.querySelectorAll('img')).toHaveLength(0);
     expect(row('multi-files').querySelector('.clipboard-file-name')?.textContent).toBe('alpha.txt, beta.pdf');
     expect(row('multi-files').querySelector('.clipboard-file')?.getAttribute('title')).toBeNull();
 
-    // 4) Multiple folders render 2 stacked folder icon layers
-    const multiFoldersStack = row('multi-folders').querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
-    expect(multiFoldersStack.dataset.fileIcon).toBe('folders');
-    expect(multiFoldersStack.dataset.stackCount).toBe('2');
-    expect(multiFoldersStack.querySelectorAll('img.clipboard-file-icon-layer[data-is-dir="true"]')).toHaveLength(2);
+    // 4) Multiple folders render count badge
+    const multiFoldersSlot = row('multi-folders').querySelector<HTMLElement>('.clipboard-file-count-slot')!;
+    expect(multiFoldersSlot.dataset.fileIcon).toBe('folders');
+    expect(multiFoldersSlot.dataset.fileCount).toBe('2');
+    expect(multiFoldersSlot.querySelector('.clipboard-file-count-badge')?.textContent).toBe('2');
     expect(row('multi-folders').querySelector('.clipboard-file-name')?.textContent).toBe('opencode, LenSnip');
 
-    // 5) Mixed files + folders render 3 fanned layers (folder front, file peeking top-right) + per-item missing state
+    // 5) Mixed files + folders render count badge (3) + per-item missing state
     const mixedRow = row('mixed-items').querySelector<HTMLElement>('.clipboard-file')!;
     expect(mixedRow.dataset.missing).toBe('false');
-    const mixedStack = mixedRow.querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
-    expect(mixedStack.dataset.fileIcon).toBe('mixed');
-    expect(mixedStack.dataset.stackCount).toBe('3');
-    expect(mixedStack.querySelector('img[data-layer="0"]')?.getAttribute('data-is-dir')).toBe('true');
-    expect(mixedStack.querySelector('img[data-layer="1"]')?.getAttribute('data-is-dir')).toBe('false');
+    const mixedSlot = mixedRow.querySelector<HTMLElement>('.clipboard-file-count-slot')!;
+    expect(mixedSlot.dataset.fileIcon).toBe('mixed');
+    expect(mixedSlot.dataset.fileCount).toBe('3');
+    expect(mixedSlot.querySelector('.clipboard-file-count-badge')?.textContent).toBe('3');
     expect(mixedRow.querySelector('.clipboard-file-name')?.textContent).toBe('opencode, Nami, missing.png');
     expect(within(mixedRow).getByText('missing.png').getAttribute('data-missing')).toBe('true');
     expect(within(mixedRow).getByText('opencode').getAttribute('data-missing')).toBeNull();
 
-    // 6) Mixed classification from items beyond preview slice + trailing ellipsis
-    const truncStack = row('truncated-mixed').querySelector<HTMLElement>('.clipboard-file-icon-stack')!;
-    expect(truncStack.dataset.fileIcon).toBe('mixed');
-    expect(truncStack.dataset.stackCount).toBe('3');
-    expect(truncStack.querySelector('img[data-layer="1"]')?.getAttribute('data-is-dir')).toBe('true');
+    // 6) Mixed classification from items beyond preview slice + trailing ellipsis + count badge
+    const truncSlot = row('truncated-mixed').querySelector<HTMLElement>('.clipboard-file-count-slot')!;
+    expect(truncSlot.dataset.fileIcon).toBe('mixed');
+    expect(truncSlot.dataset.fileCount).toBe('30');
+    expect(truncSlot.querySelector('.clipboard-file-count-badge')?.textContent).toBe('30');
     expect(row('truncated-mixed').querySelector('.clipboard-file-name')?.textContent).toBe('one.txt, two.txt, …');
     expect(calls('clipboard_image')).toHaveLength(0);
   });
 
-  it('renders single image files as filename with middle truncation, marks vector SVG thumbs, and falls back to native file icon on decode error', async () => {
+  it('enforces unified 22x22 icon slots across text, color, email, unpreviewable image files, and >99 multi-file badges', async () => {
+    const css = readFileSync('src/clipboard/clipboard.css', 'utf8') as string;
+    expect(css).not.toContain('drop-shadow');
+    expect(css).toContain('.clipboard-row-color-swatch { position: relative; display: block; width: 22px; height: 22px; border-radius: 6px;');
+    expect(css).toContain('.clipboard-row-icon-svg { width: 16px; height: 16px;');
+    expect(css).toContain('.clipboard-file-thumb img { width: 100%; height: 100%; display: block; object-fit: cover;');
+
+    records = [
+      { id: 'u-text', date: '2026-12-04T00:00:06Z', kind: 'text', text: 'Plain sentence', title: '', isFavorite: false, isPinned: false },
+      { id: 'u-color', date: '2026-12-04T00:00:05Z', kind: 'text', textSubtype: 'color', text: '#34C759', title: '', isFavorite: false, isPinned: false },
+      { id: 'u-gmail', date: '2026-12-04T00:00:04Z', kind: 'text', textSubtype: 'email', text: 'user@gmail.com', title: '', isFavorite: false, isPinned: false },
+      { id: 'u-icloud', date: '2026-12-04T00:00:03Z', kind: 'text', textSubtype: 'email', text: 'user@icloud.com', title: '', isFavorite: false, isPinned: false },
+      { id: 'u-corrupt-img', date: '2026-12-04T00:00:02Z', kind: 'files', text: '["/tmp/corrupt.png"]', title: '', isFavorite: false, isPinned: false },
+      { id: 'u-many-files', date: '2026-12-04T00:00:01Z', kind: 'files', text: '["/tmp/1.txt","/tmp/2.txt"]', title: '', isFavorite: false, isPinned: false },
+    ];
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_files') {
+        const { recordId } = args as { recordId: string };
+        if (recordId === 'u-corrupt-img') {
+          return {
+            entries: [{ path: '/tmp/corrupt.png', name: 'corrupt.png', exists: true, isDir: false, isImage: true, previewable: false, iconDataUrl: null }],
+            totalCount: 1,
+            hasFiles: true,
+            hasFolders: false,
+          };
+        }
+        return {
+          entries: [
+            { path: '/tmp/1.txt', name: '1.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+            { path: '/tmp/2.txt', name: '2.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+          ],
+          totalCount: 120,
+          hasFiles: true,
+          hasFolders: false,
+        };
+      }
+      return original(name, args);
+    });
+    await mount('clipboard');
+    await screen.findByText('corrupt.png');
+
+    expect(row('u-text').querySelector('.clipboard-row-icon.clipboard-row-icon-tinted svg.clipboard-row-icon-svg')).toBeTruthy();
+    expect(row('u-color').querySelector('.clipboard-row-icon .clipboard-row-color-swatch')).toBeTruthy();
+    expect(row('u-gmail').querySelector('.clipboard-row-icon-tinted.clipboard-row-icon-email img')?.getAttribute('width')).toBe('16');
+    expect(row('u-icloud').querySelector('.clipboard-row-icon-email-badge img')?.getAttribute('width')).toBe('22');
+    // Unpreviewable existing image falls back to tinted image placeholder, never trash.
+    expect(row('u-corrupt-img').querySelector('.clipboard-row-icon-tinted[data-file-icon="image-fallback"]')).toBeTruthy();
+    expect(row('u-corrupt-img').querySelector('.clipboard-row-icon-missing')).toBeNull();
+    // >99 files clamps count badge to 99+.
+    expect(row('u-many-files').querySelector('.clipboard-file-count-badge')?.textContent).toBe('99+');
+  });
+
+  it('renders single image files as 44x44 cover thumbnails with middle truncation, marks vector SVG thumbs, and falls back to tinted image placeholder on decode error', async () => {
     const fileIcon = 'data:image/png;base64,aWNvbg==';
     const longImageName = 'synthetic-long-vector-graphic-2026.svg';
     const longPdfName = '2026-Q4-Financial-Summary-Report-Final.pdf';
@@ -3227,7 +3279,6 @@ describe('database clipboard history', () => {
             totalCount: 1,
             hasFiles: true,
             hasFolders: false,
-            stackIcons: [{ isDir: false, exists: true, iconDataUrl: fileIcon }],
           };
         }
         return {
@@ -3246,7 +3297,7 @@ describe('database clipboard history', () => {
       expect(el).toBeTruthy();
       return el!;
     });
-    expect(thumb.getAttribute('src')).toBe('nami-media://localhost/image/first?w=128&h=64');
+    expect(thumb.getAttribute('src')).toBe('nami-media://localhost/image/first?w=44&h=44&fit=cover&trim=1');
     expect(row('first').querySelector('.clipboard-file-thumb')?.getAttribute('data-vector')).toBe('true');
     expect(row('first').querySelector('.clipboard-file-name')?.textContent).toBe(longImageName);
     expect(row('first').querySelector('.clipboard-row-truncate-end')?.textContent).toContain('.svg');
@@ -3255,16 +3306,15 @@ describe('database clipboard history', () => {
     expect(row('second').querySelector('.clipboard-row-truncate-end')?.textContent).toContain('.pdf');
     expect(calls('clipboard_image')).toHaveLength(0);
     fireEvent.error(thumb);
-    await waitFor(() => expect(row('first').querySelector('.clipboard-file-icon-stack[data-file-icon="file"]')).not.toBeNull());
-    expect(row('first').querySelector('.clipboard-file-icon-stack img.clipboard-file-icon-layer')?.getAttribute('src')).toBe(fileIcon);
+    await waitFor(() => expect(row('first').querySelector('.clipboard-row-icon-tinted[data-file-icon="image-fallback"]')).not.toBeNull());
+    expect(row('first').querySelector('.clipboard-row-icon-missing')).toBeNull();
     expect(row('first').querySelector('.clipboard-file-thumb')).toBeNull();
     expect(row('first').querySelector('.clipboard-file-name')?.textContent).toBe(longImageName);
     expect(row('first').querySelector('.clipboard-file')?.getAttribute('title')).toBeNull();
     expect(row('first').querySelectorAll('[title]')).toHaveLength(0);
   });
 
-  it('keeps multiple images as a single-line file summary and reuses real file icons/thumbnails in collapsed noted rows with one IPC call', async () => {
-    const fileIcon = 'data:image/png;base64,aWNvbg==';
+  it('keeps multiple images as a single-line file summary and reuses count badges/thumbnails in collapsed noted rows with one IPC call', async () => {
     records = [
       { ...records[0], id: 'first', kind: 'files', title: 'Media note', text: 'a.png\nb.png' },
       { ...records[0], id: 'noted-svg', kind: 'files', title: 'Proton logo', text: 'proton.svg' },
@@ -3279,7 +3329,6 @@ describe('database clipboard history', () => {
           totalCount: 1,
           hasFiles: true,
           hasFolders: false,
-          stackIcons: [{ isDir: false, exists: true, iconDataUrl: fileIcon }],
         };
       }
       return {
@@ -3287,19 +3336,15 @@ describe('database clipboard history', () => {
         totalCount: 2,
         hasFiles: true,
         hasFolders: false,
-        stackIcons: [
-          { isDir: false, exists: true, iconDataUrl: fileIcon },
-          { isDir: false, exists: true, iconDataUrl: fileIcon },
-        ],
       };
     });
     await mount('clipboard');
     await screen.findByText('a.png');
-    // Collapsed noted multi-file row reuses stacked file icons instead of a generic folder icon.
+    // Collapsed noted multi-file row reuses count badge instead of a generic folder icon.
     const collapsedMultiTitle = row('first').querySelector('.clipboard-record-title')!;
-    expect(collapsedMultiTitle.querySelector('.clipboard-file-icon-stack[data-file-icon="files"]')).not.toBeNull();
+    expect(collapsedMultiTitle.querySelector('.clipboard-file-count-slot[data-file-icon="files"] .clipboard-file-count-badge')?.textContent).toBe('2');
     expect(collapsedMultiTitle.querySelector('[data-icon-kind="files"]')).toBeNull();
-    // Collapsed noted single-image row reuses the borderless vector thumbnail and shares failure fallback.
+    // Collapsed noted single-image row reuses the vector thumbnail and shares failure fallback.
     const collapsedSvgTitle = row('noted-svg').querySelector('.clipboard-record-title')!;
     const collapsedSvgThumb = await waitFor(() => {
       const el = collapsedSvgTitle.querySelector<HTMLImageElement>('.clipboard-file-thumb[data-vector="true"] img');
@@ -3308,13 +3353,13 @@ describe('database clipboard history', () => {
     });
     expect(calls('clipboard_files')).toHaveLength(2);
     fireEvent.error(collapsedSvgThumb);
-    await waitFor(() => expect(collapsedSvgTitle.querySelector('.clipboard-file-icon-stack[data-file-icon="file"]')).not.toBeNull());
+    await waitFor(() => expect(collapsedSvgTitle.querySelector('.clipboard-row-icon-tinted[data-file-icon="image-fallback"]')).not.toBeNull());
     expect(row('noted-svg').querySelector('.clipboard-file-thumb')).toBeNull();
 
     fireEvent.mouseEnter(row('first'));
     expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true');
     expect(row('first').querySelectorAll('.clipboard-file')).toHaveLength(1);
-    expect(row('first').querySelector('.clipboard-record-content .clipboard-file-icon-stack[data-file-icon="files"]')).not.toBeNull();
+    expect(row('first').querySelector('.clipboard-record-content .clipboard-file-count-slot[data-file-icon="files"] .clipboard-file-count-badge')?.textContent).toBe('2');
     expect(row('first').querySelector('.clipboard-file-name')?.textContent).toBe('a.png, b.png');
     expect(calls('clipboard_image')).toHaveLength(0);
     expect(calls('clipboard_record_detail')).toHaveLength(0);
@@ -4395,12 +4440,11 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_link_favicons_prefetch')[0][1]).toEqual({ hosts: ['wallhaven.cc'] });
     expect(row('remote-a').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('favicon-loading');
     expect(row('local-url').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
-    expect(row('local-url').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
-    expect(row('local-url').querySelectorAll('.clipboard-link-svg linearGradient').length).toBeGreaterThanOrEqual(4);
-    expect(row('local-url').querySelector('.clipboard-link-svg .clipboard-link-dark-start')?.getAttribute('stop-color')).toBe('#75757A');
-    expect(row('local-url').querySelector('.clipboard-link-svg .clipboard-link-light-start')?.getAttribute('stop-color')).toBe('#A7A7AE');
+    expect(row('local-url').querySelector('.clipboard-row-icon-tinted.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
+    expect(row('local-url').querySelectorAll('.clipboard-link-svg linearGradient')).toHaveLength(0);
+    expect(row('brand-gh').querySelector('.clipboard-row-icon-tinted.clipboard-row-icon-brand .clipboard-brand-mono')).toBeTruthy();
     expect(row('lan-url').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
-    expect(row('lan-url').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
+    expect(row('lan-url').querySelector('.clipboard-row-icon-tinted.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
 
     await emit('clipboard_favicon_updated', { host: 'wallhaven.cc', ready: true });
     await waitFor(() => expect(row('remote-a').querySelector<HTMLImageElement>('.clipboard-favicon-img')?.getAttribute('src')).toBe('nami-media://localhost/favicon/wallhaven.cc'));

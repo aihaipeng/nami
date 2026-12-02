@@ -301,7 +301,7 @@ pub fn test_verify_tray_disk_usage_kvo() -> Result<(), String> {
 
 const MAX_CLIPBOARD_FOCUS_SOURCES: usize = 32;
 const APP_ICON_SIZE: usize = 40;
-const FILE_ICON_SIZE: usize = 64;
+const FILE_ICON_SIZE: usize = 44;
 const APP_ICON_CACHE_MAX_ENTRIES: usize = 128;
 const APP_ICON_POSITIVE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const APP_ICON_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
