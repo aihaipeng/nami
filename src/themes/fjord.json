@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "fjord",
+  "order": 2,
+  "name": {
+    "zh-CN": "峡湾",
+    "en": "Fjord"
+  },
+  "swatch": ["#7EC8FF", "#1B6EF3"],
+  "light": {
+    "background": "#F0F8FF",
+    "backgroundSecondary": "#CBE4FF",
+    "foreground": "#091E3A",
+    "selection": "#1B6EF3",
+    "primaryForeground": "#FFFFFF",
+    "loader": "#1461E6",
+    "card": "#EDF4FC",
+    "popover": "#F6FAFF",
+    "secondary": "#E3F0FF",
+    "accent": "#CEE4FF",
+    "border": "#BDD6F0",
+    "input": "#A3C2E3",
+    "favorite": "#C26012",
+    "success": "#0D824E",
+    "destructive": "#D62828",
+    "destructiveForeground": "#FFFFFF",
+    "shadowBase": "#091E3A",
+    "settings": {
+      "sidebar": "#E4F0FF",
+      "pageTop": "#F0F8FF",
+      "pageBottom": "#D8EBFF",
+      "card": "#F8FBFF"
+    },
+    "checkerboard": ["#F8FBFF", "#DCEAF8"]
+  },
+  "dark": {
+    "background": "#061529",
+    "backgroundSecondary": "#0D2748",
+    "foreground": "#EBF5FF",
+    "selection": "#7EC8FF",
+    "primaryForeground": "#061529",
+    "loader": "#A3DAFF",
+    "card": "#18283D",
+    "popover": "#112238",
+    "secondary": "#13243B",
+    "accent": "#1F3654",
+    "border": "#243E5E",
+    "input": "#35567D",
+    "favorite": "#FFC13B",
+    "success": "#5EC492",
+    "destructive": "#F85252",
+    "destructiveForeground": "#061529",
+    "shadowBase": "#020A14",
+    "settings": {
+      "sidebar": "#10233B",
+      "pageTop": "#0C1A2D",
+      "pageBottom": "#10233B",
+      "card": "#18283D"
+    },
+    "checkerboard": ["#0E1C2E", "#1F344D"]
+  }
+}

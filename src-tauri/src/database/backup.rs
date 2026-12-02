@@ -1121,6 +1121,7 @@ mod tests {
             .unwrap();
         src.preference_set("ui_locale", "zh-CN").unwrap();
         src.preference_set("appearance", "dark").unwrap();
+        src.preference_set("theme", "fjord").unwrap();
         src.preference_set("clipboard_image_height", "120").unwrap();
         src.preference_set("clipboard_max_text_size_mb", "8")
             .unwrap();
@@ -1163,6 +1164,7 @@ mod tests {
             .unwrap();
         dst.preference_set("ui_locale", "en").unwrap();
         dst.preference_set("appearance", "light").unwrap();
+        dst.preference_set("theme", "lunar").unwrap();
         dst.preference_set("clipboard_image_height", "48").unwrap();
         dst.preference_set("clipboard_max_text_size_mb", "2")
             .unwrap();
@@ -1181,6 +1183,7 @@ mod tests {
             dst.preference("appearance").unwrap().as_deref(),
             Some("light")
         );
+        assert_eq!(dst.preference("theme").unwrap().as_deref(), Some("lunar"));
         assert_eq!(
             dst.preference("clipboard_image_height").unwrap().as_deref(),
             Some("48")
@@ -1213,6 +1216,7 @@ mod tests {
             dst.preference("appearance").unwrap().as_deref(),
             Some("dark")
         );
+        assert_eq!(dst.preference("theme").unwrap().as_deref(), Some("fjord"));
         assert_eq!(
             dst.preference("clipboard_image_height").unwrap().as_deref(),
             Some("120")
@@ -1480,6 +1484,7 @@ mod tests {
         src.clipboard_insert(&clip_image("offlock-img", &rel_img, &png))
             .unwrap();
         src.preference_set("appearance", "dark").unwrap();
+        src.preference_set("theme", "fjord").unwrap();
 
         let snapshot_path = root.join("staging.sqlite3");
         src.snapshot_for_backup(&snapshot_path).unwrap();
@@ -1516,6 +1521,7 @@ mod tests {
             dst.preference("appearance").unwrap().as_deref(),
             Some("dark")
         );
+        assert_eq!(dst.preference("theme").unwrap().as_deref(), Some("fjord"));
 
         drop(dst);
         let _ = std::fs::remove_dir_all(root);

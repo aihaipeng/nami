@@ -55,11 +55,8 @@ unsafe fn view_is_dark(view: *const AnyObject) -> bool {
 const TRANSLATION_SURFACE_TINT_ALPHA: f64 = 0.72;
 
 fn palette_ink_rgb(dark: bool) -> (f64, f64, f64) {
-    if dark {
-        (250.0 / 255.0, 240.0 / 255.0, 1.0)
-    } else {
-        (18.0 / 255.0, 0.0, 50.0 / 255.0)
-    }
+    let [r, g, b] = nami::theme::active_theme().palette(dark).ink;
+    (r, g, b)
 }
 
 fn translation_surface_gradient_rgba(dark: bool, reduced: bool) -> ([f64; 4], [f64; 4]) {
@@ -68,17 +65,10 @@ fn translation_surface_gradient_rgba(dark: bool, reduced: bool) -> ([f64; 4], [f
     } else {
         TRANSLATION_SURFACE_TINT_ALPHA
     };
-    if dark {
-        (
-            [7.0 / 255.0, 0.0, 52.0 / 255.0, alpha],
-            [17.0 / 255.0, 0.0, 91.0 / 255.0, alpha],
-        )
-    } else {
-        (
-            [1.0, 241.0 / 255.0, 247.0 / 255.0, alpha],
-            [208.0 / 255.0, 193.0 / 255.0, 1.0, alpha],
-        )
-    }
+    let palette = nami::theme::active_theme().palette(dark);
+    let [tr, tg, tb] = palette.gradient_top;
+    let [br, bg, bb] = palette.gradient_bottom;
+    ([tr, tg, tb, alpha], [br, bg, bb, alpha])
 }
 
 unsafe fn srgb_ns_color(rgba: [f64; 4]) -> Retained<AnyObject> {
@@ -1104,6 +1094,50 @@ pub fn sync_settings_title(app: &AppHandle) {
                         objc2_foundation::NSString::from_str(divider_accessibility_label(app));
                     let _: () = objc2::msg_send![divider, setAccessibilityLabel: &*label];
                 }
+            }
+        }
+    }
+}
+
+unsafe fn refresh_translation_surfaces(ns_window: *mut AnyObject) {
+    let content: *mut AnyObject = objc2::msg_send![ns_window, contentView];
+    if content.is_null() {
+        return;
+    }
+    let subviews: *mut AnyObject = objc2::msg_send![content, subviews];
+    if subviews.is_null() {
+        return;
+    }
+    let count: usize = objc2::msg_send![subviews, count];
+    let surface_cls = <TranslationSurface as objc2::ClassType>::class();
+    for idx in 0..count {
+        let view: *mut AnyObject = objc2::msg_send![subviews, objectAtIndex: idx];
+        if view.is_null() {
+            continue;
+        }
+        let is_surface: bool = objc2::msg_send![view, isKindOfClass: surface_cls];
+        if is_surface {
+            let surface = &*view.cast::<TranslationSurface>();
+            surface.refresh_layer();
+            surface.setNeedsDisplay(true);
+        }
+    }
+}
+
+pub fn sync_theme(app: &AppHandle) {
+    let Some(window) = app.get_window("translation") else {
+        return;
+    };
+    if let Ok(ns_window) = window.ns_window() {
+        unsafe {
+            refresh_translation_surfaces(ns_window.cast::<AnyObject>());
+        }
+    }
+    if let Ok(stage) = translation_stage(&window) {
+        unsafe {
+            let divider: *mut AnyObject = objc2::msg_send![&*stage, viewWithTag: 206isize];
+            if !divider.is_null() {
+                let _: () = objc2::msg_send![divider, setNeedsDisplay: true];
             }
         }
     }

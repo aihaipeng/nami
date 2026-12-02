@@ -113,6 +113,7 @@ pub struct AppState {
     pending_window_anchor: Mutex<Option<model::PlacementAnchor>>,
     locale: Mutex<String>,
     appearance: Mutex<model::AppearanceMode>,
+    theme: Mutex<nami::theme::ThemeId>,
     shortcut_errors: Mutex<Vec<String>>,
     target: Mutex<Option<platform::Target>>,
     operation: AtomicU64,
@@ -221,6 +222,7 @@ impl Default for AppState {
             pending_window_anchor: Mutex::new(None),
             locale: Mutex::new("en".into()),
             appearance: Mutex::new(model::AppearanceMode::default()),
+            theme: Mutex::new(nami::theme::ThemeId::default()),
             shortcut_errors: Mutex::new(Vec::new()),
             target: Mutex::new(None),
             operation: AtomicU64::new(0),
@@ -570,6 +572,7 @@ fn main() {
             commands::clipboard_files,
             commands::locale_set,
             commands::appearance_set,
+            commands::theme_set,
             commands::window_position_mode_set,
             commands::launch_at_login_set,
             backup_runtime::backup_export,
@@ -635,6 +638,7 @@ fn main() {
                 let ui_locale = parse_ui_locale(database.preference("ui_locale")?.as_deref());
                 let appearance =
                     model::AppearanceMode::parse(database.preference("appearance")?.as_deref());
+                let theme = nami::theme::ThemeId::parse(database.preference("theme")?.as_deref());
                 let window_position_mode = model::WindowPositionMode::parse(
                     database.preference("window_position_mode")?.as_deref(),
                 );
@@ -684,6 +688,7 @@ fn main() {
                     database,
                     ui_locale,
                     appearance,
+                    theme,
                     window_position_mode,
                     capture,
                     preferences,
@@ -700,6 +705,7 @@ fn main() {
                     database,
                     ui_locale,
                     appearance,
+                    theme,
                     window_position_mode,
                     capture,
                     preferences,
@@ -709,7 +715,9 @@ fn main() {
                 )) => {
                     *app.state::<AppState>().locale.lock().unwrap() = ui_locale;
                     *app.state::<AppState>().appearance.lock().unwrap() = appearance;
+                    *app.state::<AppState>().theme.lock().unwrap() = theme;
                     platform::apply_app_appearance(appearance);
+                    platform::apply_app_theme(theme);
                     *app.state::<AppState>().window_position_mode.lock().unwrap() =
                         window_position_mode;
                     *app.state::<AppState>().clipboard_options.lock().unwrap() = clipboard_options;
@@ -1018,6 +1026,30 @@ mod shortcut_tests {
         assert_eq!(
             model::AppearanceMode::parse(database.preference("appearance").unwrap().as_deref()),
             model::AppearanceMode::Dark
+        );
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn theme_persists_across_reopen() {
+        let directory = std::env::temp_dir().join(format!("nami-theme-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("test.sqlite3");
+
+        let mut database = database::HistoryDatabase::open(&path).unwrap();
+        assert_eq!(
+            nami::theme::ThemeId::parse(database.preference("theme").unwrap().as_deref()),
+            nami::theme::ThemeId::default()
+        );
+        let fjord = nami::theme::ThemeId::parse_exact("fjord").unwrap();
+        database.preference_set("theme", fjord.as_str()).unwrap();
+        drop(database);
+
+        let database = database::HistoryDatabase::open(&path).unwrap();
+        assert_eq!(
+            nami::theme::ThemeId::parse(database.preference("theme").unwrap().as_deref()),
+            fjord
         );
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();

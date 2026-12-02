@@ -93,6 +93,7 @@ pub struct Snapshot {
     capabilities: platform::Capabilities,
     locale: String,
     appearance: nami::model::AppearanceMode,
+    theme: nami::theme::ThemeId,
     window_position_mode: nami::model::WindowPositionMode,
     launch_at_login: bool,
     accessibility: bool,
@@ -130,6 +131,7 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         capabilities,
         locale: state.locale.lock().unwrap().clone(),
         appearance: *state.appearance.lock().unwrap(),
+        theme: *state.theme.lock().unwrap(),
         window_position_mode: *state.window_position_mode.lock().unwrap(),
         launch_at_login: platform::launch_at_login_enabled(),
         accessibility: platform::accessibility(),
@@ -716,6 +718,39 @@ pub async fn appearance_set(
     for label in ["translation", "clipboard", "settings"] {
         if let Some(view) = app.get_webview(label) {
             view.emit("appearance_changed", mode)
+                .map_err(|_| "event_emit")?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn theme_set(
+    window: Webview,
+    app: AppHandle,
+    theme: nami::theme::ThemeId,
+) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    if *state.theme.lock().unwrap() == theme {
+        return Ok(());
+    }
+    let stored = theme.as_str().to_owned();
+    crate::clipboard_runtime::database(&app, move |database| {
+        database.preference_set("theme", &stored)
+    })
+    .await?;
+    *state.theme.lock().unwrap() = theme;
+    let sync_app = app.clone();
+    on_main(&app, move |_| {
+        platform::apply_app_theme(theme);
+        crate::windows::sync_theme(&sync_app);
+    })
+    .await?;
+    for label in ["translation", "clipboard", "settings"] {
+        if let Some(view) = app.get_webview(label) {
+            view.emit("theme_changed", theme)
                 .map_err(|_| "event_emit")?;
         }
     }

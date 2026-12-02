@@ -86,23 +86,60 @@ describe('Settings', () => {
     expect(screen.queryByRole('button', { name: /^Window Position:/i })).toBeNull();
   });
 
-  it('persists appearance via appearance_set, syncs document attribute on events, and guards on storageError', async () => {
+  it('persists theme palette and appearance mode, syncs document attributes on events, and guards on storageError', async () => {
     bridge.snapshot.appearance = 'dark';
+    bridge.snapshot.theme = 'nebula';
     const view = await mount('settings');
-    const picker = screen.getByRole('button', { name: /^Appearance:/i });
+    const picker = screen.getByRole('button', { name: /^Theme:/i });
     expect(picker.textContent).toContain('Dark');
     expect(document.documentElement.dataset.appearance).toBe('dark');
-    fireEvent.click(picker);
+    expect(document.documentElement.dataset.theme).toBe('nebula');
+
+    const swatches = screen.getByRole('radiogroup', { name: 'Color theme' });
+    const nebulaSwatch = within(swatches).getByRole('radio', { name: 'Nebula' });
+    const lunarSwatch = within(swatches).getByRole('radio', { name: 'Lunar' });
+    const fjordSwatch = within(swatches).getByRole('radio', { name: 'Fjord' });
+    expect(within(swatches).getAllByRole('radio')).toHaveLength(6);
+    expect(nebulaSwatch.getAttribute('aria-checked')).toBe('true');
+    expect(lunarSwatch.getAttribute('aria-checked')).toBe('false');
+
+    // Clicking the already-active swatch must not issue a redundant theme_set call.
+    fireEvent.click(nebulaSwatch);
+    expect(calls('theme_set')).toHaveLength(0);
+
+    fireEvent.click(lunarSwatch);
+    expect(calls('theme_set').at(-1)?.[1]).toEqual({ theme: 'lunar' });
+    expect(document.documentElement.dataset.theme).toBe('lunar');
+    expect(lunarSwatch.getAttribute('aria-checked')).toBe('true');
+
+    // Arrow key navigation within radiogroup selects and focuses the next theme.
+    fireEvent.keyDown(lunarSwatch, { key: 'ArrowRight' });
+    expect(calls('theme_set').at(-1)?.[1]).toEqual({ theme: 'fjord' });
+    expect(document.documentElement.dataset.theme).toBe('fjord');
+    expect(document.activeElement).toBe(fjordSwatch);
+
+    await emit('theme_changed', 'sakura');
+    expect(document.documentElement.dataset.theme).toBe('sakura');
+    expect(within(swatches).getByRole('radio', { name: 'Sakura' }).getAttribute('aria-checked')).toBe('true');
+
+    await emit('locale_changed', 'zh-CN');
+    expect(screen.getByText('主题')).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '星云' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '月影' })).toBeTruthy();
+    await emit('locale_changed', 'en');
+
+    fireEvent.click(screen.getByRole('button', { name: /^Theme:/i }));
     fireEvent.click(screen.getByRole('option', { name: 'Light' }));
     expect(calls('appearance_set').at(-1)?.[1]).toEqual({ mode: 'light' });
     await emit('appearance_changed', 'system');
-    expect(screen.getByRole('button', { name: /^Appearance:/i }).textContent).toContain('Follow system');
+    expect(screen.getByRole('button', { name: /^Theme:/i }).textContent).toContain('Follow system');
     expect(document.documentElement.dataset.appearance).toBe('system');
     view.unmount();
 
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
-    expect(screen.queryByRole('button', { name: /^Appearance:/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Theme:/i })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Color theme' })).toBeNull();
   });
 
   it('exports backups, previews and applies merge/replace imports, and handles errors and unsupported hosts', async () => {

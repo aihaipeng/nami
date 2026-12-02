@@ -1517,24 +1517,32 @@ static ENLARGED_PREVIEW_STAGE_VIEW: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 thread_local! {
-    static CHECKERBOARD_PATTERN_LIGHT: std::cell::RefCell<Option<Retained<AnyObject>>> =
-        const { std::cell::RefCell::new(None) };
-    static CHECKERBOARD_PATTERN_DARK: std::cell::RefCell<Option<Retained<AnyObject>>> =
-        const { std::cell::RefCell::new(None) };
+    static CHECKERBOARD_PATTERN_LIGHT: std::cell::RefCell<
+        Option<(nami::theme::ThemeId, Retained<AnyObject>)>,
+    > = const { std::cell::RefCell::new(None) };
+    static CHECKERBOARD_PATTERN_DARK: std::cell::RefCell<
+        Option<(nami::theme::ThemeId, Retained<AnyObject>)>,
+    > = const { std::cell::RefCell::new(None) };
 }
 
 unsafe fn cached_checkerboard_pattern_color(dark: bool) -> Option<Retained<AnyObject>> {
+    let theme = nami::theme::active_theme();
     let slot = if dark {
         &CHECKERBOARD_PATTERN_DARK
     } else {
         &CHECKERBOARD_PATTERN_LIGHT
     };
-    if let Some(existing) = slot.with(|cell| cell.borrow().clone()) {
+    if let Some(existing) = slot.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|(cached_theme, _)| *cached_theme == theme)
+            .map(|(_, color)| color.clone())
+    }) {
         return Some(existing);
     }
-    let created = checkerboard_pattern_color(dark)?;
+    let created = checkerboard_pattern_color(theme, dark)?;
     slot.with(|cell| {
-        *cell.borrow_mut() = Some(created.clone());
+        *cell.borrow_mut() = Some((theme, created.clone()));
     });
     Some(created)
 }
@@ -1550,11 +1558,8 @@ unsafe fn srgb_color(r: f64, g: f64, b: f64, alpha: f64) -> Retained<AnyObject> 
 }
 
 unsafe fn enlarged_preview_ink_color(dark: bool, alpha: f64) -> Retained<AnyObject> {
-    if dark {
-        srgb_color(250.0 / 255.0, 240.0 / 255.0, 1.0, alpha)
-    } else {
-        srgb_color(18.0 / 255.0, 0.0, 50.0 / 255.0, alpha)
-    }
+    let [r, g, b] = nami::theme::active_theme().palette(dark).ink;
+    srgb_color(r, g, b, alpha)
 }
 
 unsafe fn apply_enlarged_preview_appearance(
@@ -1566,11 +1571,8 @@ unsafe fn apply_enlarged_preview_appearance(
     if !content.is_null() {
         let content_layer: *mut AnyObject = msg_send![content, layer];
         if !content_layer.is_null() {
-            let bg_color = if dark {
-                srgb_color(37.0 / 255.0, 34.0 / 255.0, 54.0 / 255.0, 0.98)
-            } else {
-                srgb_color(243.0 / 255.0, 237.0 / 255.0, 242.0 / 255.0, 0.98)
-            };
+            let [r, g, b] = nami::theme::active_theme().palette(dark).surface;
+            let bg_color = srgb_color(r, g, b, 0.98);
             let border_color = enlarged_preview_ink_color(dark, if dark { 0.16 } else { 0.12 });
             let cg_bg: *const c_void = msg_send![&*bg_color, CGColor];
             let cg_border: *const c_void = msg_send![&*border_color, CGColor];
@@ -1633,7 +1635,10 @@ unsafe fn is_dark_appearance(target: Option<*mut AnyObject>) -> bool {
     best.is_some_and(|name| name.to_string().contains("Dark"))
 }
 
-unsafe fn checkerboard_pattern_color(dark: bool) -> Option<Retained<AnyObject>> {
+unsafe fn checkerboard_pattern_color(
+    theme: nami::theme::ThemeId,
+    dark: bool,
+) -> Option<Retained<AnyObject>> {
     let tile_px: usize = 32; // 16pt @ 2x -> 8pt crisp checkerboard squares
     let half_px: usize = tile_px / 2;
     let alloc: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
@@ -1655,11 +1660,8 @@ unsafe fn checkerboard_pattern_color(dark: bool) -> Option<Retained<AnyObject>> 
     if ptr.is_null() {
         return None;
     }
-    let (a, b): ([u8; 4], [u8; 4]) = if dark {
-        ([0x1a, 0x17, 0x2c, 0xff], [0x31, 0x2b, 0x4b, 0xff])
-    } else {
-        ([0xff, 0xf9, 0xfc, 0xff], [0xe4, 0xdb, 0xf3, 0xff])
-    };
+    let palette = theme.palette(dark);
+    let (a, b): ([u8; 4], [u8; 4]) = (palette.checkerboard_a, palette.checkerboard_b);
     let slice = std::slice::from_raw_parts_mut(ptr, tile_px * tile_px * 4);
     for y in 0..tile_px {
         for x in 0..tile_px {
@@ -1975,6 +1977,40 @@ pub fn apply_app_appearance(mode: nami::model::AppearanceMode) {
             a as *const AnyObject as *mut AnyObject
         });
         let _: () = msg_send![app, setAppearance: ptr];
+    }
+}
+
+pub fn apply_app_theme(theme: nami::theme::ThemeId) {
+    nami::theme::set_active_theme(theme);
+    if !is_main_thread() {
+        return;
+    }
+    let Some(window_ptr) = ENLARGED_QR_WINDOW
+        .get()
+        .and_then(|lock| lock.lock().ok())
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .filter(|state| state.visible)
+                .map(|state| state.window_ptr)
+        })
+    else {
+        return;
+    };
+    unsafe {
+        let window = window_ptr as *mut AnyObject;
+        let content: *mut AnyObject = msg_send![window, contentView];
+        if content.is_null() {
+            return;
+        }
+        let stage_ptr = ENLARGED_PREVIEW_STAGE_VIEW.load(Ordering::SeqCst);
+        let dark = is_dark_appearance(Some(content));
+        apply_enlarged_preview_appearance(
+            content,
+            stage_ptr as *mut AnyObject,
+            current_enlarged_backdrop(),
+            dark,
+        );
     }
 }
 

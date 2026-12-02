@@ -221,11 +221,8 @@ unsafe fn srgb_color(r: f64, g: f64, b: f64, alpha: f64) -> Retained<AnyObject> 
 }
 
 unsafe fn hud_ink_color(dark: bool, alpha: f64) -> Retained<AnyObject> {
-    if dark {
-        srgb_color(250.0 / 255.0, 240.0 / 255.0, 1.0, alpha)
-    } else {
-        srgb_color(18.0 / 255.0, 0.0, 50.0 / 255.0, alpha)
-    }
+    let [r, g, b] = nami::theme::active_theme().palette(dark).ink;
+    srgb_color(r, g, b, alpha)
 }
 
 unsafe fn apply_fallback_surface_appearance(
@@ -253,11 +250,8 @@ unsafe fn apply_fallback_surface_appearance(
     let _: () = msg_send![layer, setBorderWidth: 0.5_f64];
     if reduced {
         let _: () = msg_send![backdrop, setState: 2isize]; // NSVisualEffectStateInactive
-        let bg = if dark {
-            srgb_color(37.0 / 255.0, 34.0 / 255.0, 54.0 / 255.0, 0.98)
-        } else {
-            srgb_color(243.0 / 255.0, 237.0 / 255.0, 242.0 / 255.0, 0.98)
-        };
+        let [r, g, b] = nami::theme::active_theme().palette(dark).surface;
+        let bg = srgb_color(r, g, b, 0.98);
         let cg_bg: *const c_void = msg_send![&*bg, CGColor];
         let _: () = msg_send![layer, setBackgroundColor: cg_bg];
     } else {
