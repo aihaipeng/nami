@@ -4,8 +4,8 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 const TAG: isize = 301;
 pub(super) const EDGE: f64 = 8.0;
 const CORNER: f64 = 16.0;
-const LEFT: u32 = 1;
-const RIGHT: u32 = 2;
+pub(super) const LEFT: u32 = 1;
+pub(super) const RIGHT: u32 = 2;
 const BOTTOM: u32 = 4;
 const TOP: u32 = 8;
 
@@ -176,7 +176,7 @@ impl ResizeTarget {
         if direction == 0 {
             return Err("resize_target_missing".into());
         }
-        begin_translation_resize(&self.ivars().app)?;
+        begin_translation_resize_for_direction(&self.ivars().app, Some(direction))?;
         let window: *mut AnyObject = unsafe { objc2::msg_send![self, window] };
         self.ivars().drag.set(Some(Drag {
             direction,

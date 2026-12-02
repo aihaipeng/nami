@@ -5,6 +5,7 @@ import { defaultClipboardBinding, defaultTranslationShortcuts, type KeyBinding, 
 export type Locale = 'system' | 'zh-CN' | 'en';
 export type AppearanceMode = 'system' | 'light' | 'dark';
 export type WindowPositionMode = 'lastPosition' | 'center' | 'mouse' | 'cursor';
+export type ClipboardDetailSide = 'right' | 'left';
 export type Region = 'translation' | 'clipboard' | 'settings';
 export type WindowTarget = Region;
 export type TranslationScope = 'standalone' | 'clipboard';
@@ -44,6 +45,7 @@ export interface WindowState {
   standaloneTranslationVisible: boolean;
   clipboardVisible: boolean;
   clipboardDetailVisible: boolean;
+  clipboardDetailSide?: ClipboardDetailSide;
   translationPinned: boolean;
   clipboardPinned: boolean;
   clipboardWidth: number;
@@ -151,6 +153,7 @@ export const initialSnapshot: AppSnapshot = {
     standaloneTranslationVisible: true,
     clipboardVisible: false,
     clipboardDetailVisible: false,
+    clipboardDetailSide: 'right',
     translationPinned: false,
     clipboardPinned: false,
     clipboardWidth: 360,

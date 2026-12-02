@@ -62,6 +62,7 @@ struct Geometry {
     translation_width: f64,
     history_state_width: f64,
     translation_state_width: f64,
+    detail_side: ClipboardDetailSide,
     history_layer: Option<LayerSample>,
     translation_layer: Option<LayerSample>,
 }
@@ -76,11 +77,19 @@ impl Geometry {
     }
 
     fn adjacent(self) -> Result<(), String> {
-        equal(
-            self.history_x + self.history_width,
-            self.translation_x,
-            "sibling view seam",
-        )
+        if self.detail_side == ClipboardDetailSide::Left {
+            equal(
+                self.translation_x + self.translation_width,
+                self.history_x,
+                "left-detail sibling view seam",
+            )
+        } else {
+            equal(
+                self.history_x + self.history_width,
+                self.translation_x,
+                "sibling view seam",
+            )
+        }
     }
 }
 
@@ -346,6 +355,11 @@ fn geometry(app: &AppHandle) -> Result<Geometry, String> {
         translation_width: t.size.width,
         history_state_width: state.clipboard_width,
         translation_state_width: state.right_target_width(),
+        detail_side: if state.standalone_translation_visible {
+            ClipboardDetailSide::Right
+        } else {
+            state.clipboard_detail_side
+        },
         history_layer: view_layer(app, "history")?,
         translation_layer: view_layer(app, "translation")?,
     })
@@ -490,19 +504,35 @@ fn reset_standalone_size(app: &AppHandle, translation: f64, height: f64) -> Resu
     Ok(())
 }
 
-fn owner(app: &AppHandle, _history: bool) -> Result<(), String> {
+fn owner(app: &AppHandle, left_edge: bool) -> Result<(), String> {
     let geometry = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
+        let pane = if state.standalone_translation_visible {
+            NativeResizePane::Detail
+        } else if !state.clipboard_detail_visible {
+            NativeResizePane::Clipboard
+        } else {
+            let left_detail = state.clipboard_detail_side == ClipboardDetailSide::Left;
+            if left_edge == left_detail {
+                NativeResizePane::Detail
+            } else {
+                NativeResizePane::Clipboard
+            }
+        };
         state.native_resizing = true;
+        state.native_resize_pane = pane;
         StageGeometry {
             mode: StageMode::NativeResize,
             clipboard_extent: state.clipboard_extent,
+            detail_extent: state.right_extent,
             clipboard_width: state.clipboard_width,
             right_width: state.right_target_width(),
             clipboard_visible: state.clipboard_visible,
             right_visible: state.right_visible(),
             standalone_translation: state.standalone_translation_visible,
+            detail_side: state.clipboard_detail_side,
+            resize_pane: pane,
         }
     };
     let window = app.get_window("translation").ok_or("missing_test_window")?;
@@ -549,7 +579,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
     let mut cases = Vec::new();
     record_case(
         &mut cases,
-        "FinderX left outer edge: fixed history width, translation absorbs width",
+        "Maccy left outer edge: resizes clipboard list width and preserves detail width",
         |samples| {
             let baseline = on_main(app, |app| {
                 reset(app, 360.0, 700.0)?;
@@ -558,9 +588,9 @@ fn run(app: &AppHandle) -> Vec<Case> {
                 geometry(app)
             })?;
             for index in 0..80 {
-                let t = [700.0, 800.0, 920.0, 1050.0, 740.0][index % 5];
+                let h = [360.0, 440.0, 520.0, 640.0, 280.0][index % 5];
                 let pair = on_main(app, move |app| {
-                    set_native_width(app, 360.0 + t, true)?;
+                    set_native_width(app, h + 700.0, true)?;
                     let mut before = geometry(app)?;
                     before.stage = "before_callback";
                     let window = app.get_window("translation").unwrap();
@@ -577,9 +607,9 @@ fn run(app: &AppHandle) -> Vec<Case> {
                         baseline.translation_right(),
                         "translation screen right",
                     )?;
-                    equal(current.translation_width, t, "translation width")?;
+                    equal(current.translation_width, 700.0, "detail width")?;
                     equal(current.history_x, 0.0, "history left")?;
-                    equal(current.history_width, 360.0, "history width")?;
+                    equal(current.history_width, h, "history width")?;
                     current.adjacent()?;
                 }
             }
@@ -588,7 +618,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
     );
     record_case(
         &mut cases,
-        "right divider: native command locks left and preserves translation width",
+        "middle divider: keeps total width fixed and splits between list and detail",
         |samples| {
             let baseline = on_main(app, |app| {
                 reset(app, 360.0, 700.0)?;
@@ -602,7 +632,17 @@ fn run(app: &AppHandle) -> Vec<Case> {
                 })?;
                 samples.push(current);
                 equal(current.window_left, baseline.window_left, "window left")?;
-                equal(current.translation_width, 700.0, "translation width")?;
+                equal(
+                    current.window_width,
+                    baseline.window_width,
+                    "divider preserves total width",
+                )?;
+                equal(current.history_width, h, "history width")?;
+                equal(
+                    current.translation_width,
+                    baseline.window_width - h,
+                    "detail absorbs remaining width",
+                )?;
                 equal(
                     current.history_width,
                     current.history_state_width,
@@ -627,11 +667,11 @@ fn run(app: &AppHandle) -> Vec<Case> {
                 anchor_right_on_screen(app)
             })?;
             for index in 0..40 {
-                let t = [740.0, 800.0, 920.0, 700.0][index % 4];
+                let h = [400.0, 460.0, 520.0, 360.0][index % 4];
                 let (baseline, current) = on_main(app, move |app| {
                     owner(app, true)?;
                     let baseline = geometry(app)?;
-                    set_native_width(app, baseline.history_width + t, true)?;
+                    set_native_width(app, h + baseline.translation_width, true)?;
                     let window = app.get_window("translation").unwrap();
                     track_translation_resize(app, &window)?;
                     Ok((baseline, geometry(app)?))
@@ -641,6 +681,11 @@ fn run(app: &AppHandle) -> Vec<Case> {
                     current.window_right,
                     baseline.window_right,
                     "left resize window right anchor",
+                )?;
+                equal(
+                    current.translation_width,
+                    baseline.translation_width,
+                    "left outer resize preserves detail width",
                 )?;
                 current.adjacent()?;
                 let (baseline, current) = on_main(app, |app| {
@@ -660,9 +705,15 @@ fn run(app: &AppHandle) -> Vec<Case> {
                     "divider left anchor",
                 )?;
                 equal(
+                    current.window_width,
+                    baseline.window_width,
+                    "divider total width after alternating",
+                )?;
+                equal(current.history_width, 360.0, "divider target list width")?;
+                equal(
                     current.translation_width,
-                    baseline.translation_width,
-                    "translation width after alternating",
+                    baseline.window_width - 360.0,
+                    "divider complementary detail width",
                 )?;
                 current.adjacent()?;
             }
@@ -938,9 +989,9 @@ fn run(app: &AppHandle) -> Vec<Case> {
         record_case(
             &mut cases,
             if detail_visible {
-                "FinderX outer edge sweep with detail preserves clipboard width"
+                "Maccy outer left edge sweep with detail resizes clipboard width and preserves detail"
             } else {
-                "FinderX clipboard-only outer edge sweep clamps clipboard width"
+                "Maccy clipboard-only outer edge sweep clamps clipboard width"
             },
             |samples| {
                 let baseline = on_main(app, move |app| {
@@ -959,7 +1010,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
                 })?;
                 for index in 0..80 {
                     let width = if detail_visible {
-                        [1060.0, 1160.0, 1280.0, 1410.0][index % 4]
+                        [980.0, 1060.0, 1200.0, 1380.0][index % 4]
                     } else {
                         [280.0, 360.0, 500.0, 720.0][index % 4]
                     };
@@ -974,17 +1025,14 @@ fn run(app: &AppHandle) -> Vec<Case> {
                         baseline.window_right,
                         "outer sweep fixed right",
                     )?;
+                    let expected_history = if detail_visible { width - 700.0 } else { width };
                     equal(
                         current.history_width,
-                        if detail_visible { 360.0 } else { width },
+                        expected_history,
                         "outer sweep clipboard width",
                     )?;
                     if detail_visible {
-                        equal(
-                            current.translation_width,
-                            width - 360.0,
-                            "outer sweep detail width",
-                        )?;
+                        equal(current.translation_width, 700.0, "outer sweep detail width")?;
                     }
                     current.adjacent()?;
                 }
@@ -992,6 +1040,136 @@ fn run(app: &AppHandle) -> Vec<Case> {
             },
         );
     }
+    record_case(
+        &mut cases,
+        "left-side detail placement near right screen edge keeps list stationary and parks on hide",
+        |samples| {
+            let (before, opened, closed, parked_left) = on_main(app, |app| {
+                reset(app, 360.0, 480.0)?;
+                {
+                    let state = app.state::<AppState>();
+                    let mut windows = state.windows.lock().unwrap();
+                    windows.clipboard_detail_visible = false;
+                    windows.right_extent = 0.0;
+                    windows.preferred_clipboard_detail_width = Some(480.0);
+                }
+                layout_translation(app, false)?;
+                anchor_right_on_screen(app)?;
+                sync_predicted_detail_side(app);
+                let before = geometry(app)?;
+                if before.detail_side != ClipboardDetailSide::Left {
+                    return Err(format!(
+                        "expected predicted Left detail side near right edge, got {:?}",
+                        before.detail_side
+                    ));
+                }
+                {
+                    let state = app.state::<AppState>();
+                    state.windows.lock().unwrap().toggle_clipboard_details();
+                }
+                layout_translation(app, false)?;
+                let opened = geometry(app)?;
+                {
+                    let state = app.state::<AppState>();
+                    state.windows.lock().unwrap().toggle_clipboard_details();
+                }
+                layout_translation(app, false)?;
+                let closed = geometry(app)?;
+                // Re-open on left, then dismiss to verify hidden NSWindow parks back at list X.
+                {
+                    let state = app.state::<AppState>();
+                    state.windows.lock().unwrap().toggle_clipboard_details();
+                }
+                layout_translation(app, false)?;
+                {
+                    let state = app.state::<AppState>();
+                    state.windows.lock().unwrap().dismiss();
+                }
+                layout_translation(app, false)?;
+                let window = app.get_window("translation").ok_or("missing_test_window")?;
+                let parked_left = native_translation_frame(&window)?.origin.x;
+                reset(app, 360.0, 700.0)?;
+                Ok((before, opened, closed, parked_left))
+            })?;
+            samples.extend([before, opened, closed]);
+            if opened.detail_side != ClipboardDetailSide::Left {
+                return Err(format!(
+                    "expected Left side on open, got {:?}",
+                    opened.detail_side
+                ));
+            }
+            equal(opened.translation_x, 0.0, "left detail x")?;
+            equal(opened.translation_width, 480.0, "left detail width")?;
+            equal(opened.history_x, 480.0, "list shifted inside window")?;
+            equal(
+                opened.window_left + opened.history_x,
+                before.window_left,
+                "list screen left stayed stationary on left open",
+            )?;
+            opened.adjacent()?;
+            equal(
+                closed.window_left,
+                before.window_left,
+                "list screen left stayed stationary on left close",
+            )?;
+            equal(closed.window_width, 360.0, "closed window width")?;
+            equal(
+                parked_left,
+                before.window_left,
+                "hidden window parked back at list left",
+            )?;
+            Ok(())
+        },
+    );
+    record_case(
+        &mut cases,
+        "saved_window_sizes persists and restores all five dimensions in NSUserDefaults",
+        |_samples| {
+            on_main(app, |_app| {
+                platform::save_history_width(412.0);
+                platform::save_clipboard_detail_width(544.0);
+                platform::save_clipboard_height(688.0);
+                platform::save_translation_width(820.0);
+                platform::save_translation_height(512.0);
+                let restored = platform::saved_window_sizes();
+                equal(
+                    restored.clipboard_width.unwrap_or_default(),
+                    412.0,
+                    "saved clipboard_width",
+                )?;
+                equal(
+                    restored.clipboard_detail_width.unwrap_or_default(),
+                    544.0,
+                    "saved clipboard_detail_width",
+                )?;
+                equal(
+                    restored.clipboard_height.unwrap_or_default(),
+                    688.0,
+                    "saved clipboard_height",
+                )?;
+                equal(
+                    restored.translation_width.unwrap_or_default(),
+                    820.0,
+                    "saved translation_width",
+                )?;
+                equal(
+                    restored.translation_height.unwrap_or_default(),
+                    512.0,
+                    "saved translation_height",
+                )?;
+                platform::save_history_width(crate::model::CLIPBOARD_DEFAULT_WIDTH);
+                platform::save_clipboard_detail_width(crate::model::CLIPBOARD_DETAIL_DEFAULT_WIDTH);
+                platform::save_clipboard_height(crate::model::CLIPBOARD_DEFAULT_HEIGHT);
+                platform::save_translation_width(
+                    crate::model::STANDALONE_TRANSLATION_DEFAULT_WIDTH,
+                );
+                platform::save_translation_height(
+                    crate::model::STANDALONE_TRANSLATION_DEFAULT_HEIGHT,
+                );
+                Ok(())
+            })
+        },
+    );
     cases
 }
 
@@ -1001,9 +1179,9 @@ fn run_visible_paced(app: &AppHandle) -> Vec<Case> {
         record_case(
             &mut cases,
             if detail_visible {
-                "visible paced FinderX native outer resize with detail"
+                "visible paced Maccy native outer resize with detail"
             } else {
-                "visible paced FinderX clipboard-only native outer resize"
+                "visible paced Maccy clipboard-only native outer resize"
             },
             |samples| {
                 let baseline = on_main(app, move |app| {
@@ -1024,7 +1202,7 @@ fn run_visible_paced(app: &AppHandle) -> Vec<Case> {
                 for index in 0..60 {
                     let phase = index as f64 * std::f64::consts::TAU / 59.0;
                     let width = if detail_visible {
-                        (1240.0 + 160.0 * phase.sin()).round()
+                        (1140.0 + 160.0 * phase.sin()).round()
                     } else {
                         (440.0 + 160.0 * phase.sin()).round()
                     };
@@ -1048,7 +1226,7 @@ fn run_visible_paced(app: &AppHandle) -> Vec<Case> {
                             "paced fixed window right",
                         )?;
                         presented.adjacent()?;
-                        let expected_history = if detail_visible { 360.0 } else { width };
+                        let expected_history = if detail_visible { width - 700.0 } else { width };
                         equal(
                             presented.history_width,
                             expected_history,
@@ -1068,11 +1246,7 @@ fn run_visible_paced(app: &AppHandle) -> Vec<Case> {
                                 .translation_layer
                                 .and_then(|layer| layer.presentation)
                                 .ok_or("detail presentation unavailable")?;
-                            equal(
-                                translation.width,
-                                width - 360.0,
-                                "paced detail presentation width",
-                            )?;
+                            equal(translation.width, 700.0, "paced detail presentation width")?;
                             equal(
                                 presented.window_left + translation.x + translation.width,
                                 baseline.window_right,
@@ -1899,7 +2073,11 @@ fn run_resize_hit_targets(app: &AppHandle) -> DomCase {
                 let after = geometry(app)?;
                 equal(after.window_right,before.window_right,"grab band preserves opposite edge")?;
                 equal(after.window_width,before.window_width-48.0,"grab band drag changes width")?;
-                if mode == 0 { equal(after.history_width,before.history_width,"grab band preserves clipboard width")?; after.adjacent()?; }
+                if mode == 0 {
+                    equal(after.history_width,before.history_width-48.0,"left grab band resizes clipboard list width")?;
+                    equal(after.translation_width,before.translation_width,"left grab band preserves detail width")?;
+                    after.adjacent()?;
+                }
                 if mode == 1 { equal(after.history_width,after.window_width,"clipboard-only grab band uses full width")?; }
                 let stage=translation_stage(&window)?;
                 unsafe {
