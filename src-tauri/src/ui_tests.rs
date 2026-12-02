@@ -9346,7 +9346,7 @@ return {ready:image&&!status&&!index&&!ocr&&!translate,image,status,index,ocr,tr
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"window.__kindIpc={done:false};(async()=>{try { const invoke=window.__TAURI_INTERNALS__.invoke;const blank=await invoke('clipboard_record_has_text',{recordId:'kind-image-blank'}),image=await invoke('clipboard_record_has_text',{recordId:'kind-image-text'});let blankTranslateRejected=false,retiredOcrRejected=false,excludedSubtypesRejected=true;try{await invoke('clipboard_record_process',{recordId:'kind-image-blank',action:'translate'});}catch(error){blankTranslateRejected=error==='ocr_no_text';}try{await invoke('clipboard_record_process',{recordId:'kind-image-text',action:'ocr'});}catch(error){retiredOcrRejected=error==='invalid_argument';}for(const id of ['kind-link','kind-email','kind-color']){try{await invoke('clipboard_record_process',{recordId:id,action:'translate'});excludedSubtypesRejected=false;}catch(error){if(error!=='invalid_argument')excludedSubtypesRejected=false;}}const emailRowSvg=!!document.querySelector('.history-row[data-record-id="kind-email"] .clipboard-row-icon-email .clipboard-email-svg');const linkRowSvg=!!document.querySelector('.history-row[data-record-id="kind-link"] .clipboard-row-icon-link .clipboard-link-svg');window.__kindIpc={done:true,blank,image,blankTranslateRejected,retiredOcrRejected,excludedSubtypesRejected,emailRowSvg,linkRowSvg};}catch(error){window.__kindIpc={done:true,error:String(error)};}})();return true;"#,
+            r#"window.__kindIpc={done:false};(async()=>{try { const invoke=window.__TAURI_INTERNALS__.invoke;const blank=await invoke('clipboard_record_has_text',{recordId:'kind-image-blank'}),image=await invoke('clipboard_record_has_text',{recordId:'kind-image-text'});let blankTranslateRejected=false,retiredOcrRejected=false,excludedSubtypesRejected=true;try{await invoke('clipboard_record_process',{recordId:'kind-image-blank',action:'translate'});}catch(error){blankTranslateRejected=error==='ocr_no_text';}try{await invoke('clipboard_record_process',{recordId:'kind-image-text',action:'ocr'});}catch(error){retiredOcrRejected=error==='invalid_argument';}for(const id of ['kind-link','kind-email','kind-color']){try{await invoke('clipboard_record_process',{recordId:id,action:'translate'});excludedSubtypesRejected=false;}catch(error){if(error!=='invalid_argument')excludedSubtypesRejected=false;}}const emailImg=document.querySelector('.history-row[data-record-id="kind-email"] .clipboard-row-icon-email img.clipboard-email-img');const emailRowImg=!!emailImg&&emailImg.complete&&emailImg.naturalWidth>0;const linkRowSvg=!!document.querySelector('.history-row[data-record-id="kind-link"] .clipboard-row-icon-link .clipboard-link-svg');window.__kindIpc={done:true,blank,image,blankTranslateRejected,retiredOcrRejected,excludedSubtypesRejected,emailRowImg,linkRowSvg};}catch(error){window.__kindIpc={done:true,error:String(error)};}})();return true;"#,
         )?;
         let ipc = wait_records(
             app,
@@ -9367,7 +9367,7 @@ return {ready:image&&!status&&!index&&!ocr&&!translate,image,status,index,ocr,tr
             || ipc["blankTranslateRejected"] != true
             || ipc["retiredOcrRejected"] != true
             || ipc["excludedSubtypesRejected"] != true
-            || ipc["emailRowSvg"] != true
+            || ipc["emailRowImg"] != true
             || ipc["linkRowSvg"] != true
             || !probe_only
             || app

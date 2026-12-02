@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <defs>
+    <linearGradient id="nami-qqmail-bg" x1="2.5" y1="22.5" x2="21.5" y2="1.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5E00"/>
+      <stop offset="52%" stop-color="#FFC800"/>
+      <stop offset="100%" stop-color="#C8EB17"/>
+    </linearGradient>
+  </defs>
+  <rect width="24" height="24" rx="6" fill="url(#nami-qqmail-bg)"/>
+  <rect x="4.65" y="7.15" width="14.7" height="9.7" rx="1.65" fill="none" stroke="#FFFFFF" stroke-width="1.85" stroke-linejoin="round"/>
+  <path fill="none" d="M5.2 7.8L12 12.45L18.8 7.8" stroke="#FFFFFF" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
