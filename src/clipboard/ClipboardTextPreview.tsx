@@ -9,7 +9,6 @@ import {
   mediaFaviconUrl,
   requestFavicon,
   useFaviconStatus,
-  type FaviconProvider,
 } from './linkPreview';
 import { extractTruncatedLinkDisplay, type TruncatedLinkDisplay } from './textClassify';
 import type { ClipboardTextSubtype } from './useClipboard';
@@ -94,6 +93,29 @@ export function collapseSingleLine(text: string): string {
   return text.replace(/[\r\n]+/g, ' ');
 }
 
+let sharedIconObserver: IntersectionObserver | null = null;
+let sharedIconObserverCtor: typeof IntersectionObserver | null = null;
+const iconVisibilityCallbacks = new WeakMap<Element, () => void>();
+
+function getSharedIconObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === 'undefined') return null;
+  if (sharedIconObserver && sharedIconObserverCtor === IntersectionObserver) {
+    return sharedIconObserver;
+  }
+  sharedIconObserver?.disconnect();
+  sharedIconObserverCtor = IntersectionObserver;
+  sharedIconObserver = new IntersectionObserver((entries, observer) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const onVisible = iconVisibilityCallbacks.get(entry.target);
+      observer.unobserve(entry.target);
+      iconVisibilityCallbacks.delete(entry.target);
+      onVisible?.();
+    }
+  });
+  return sharedIconObserver;
+}
+
 function useIconVisible(enabled: boolean) {
   const ref = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
@@ -103,18 +125,19 @@ function useIconVisible(enabled: boolean) {
       setVisible(false);
       return;
     }
-    if (typeof IntersectionObserver === 'undefined') {
+    const observer = getSharedIconObserver();
+    if (!observer) {
       setVisible(true);
       return;
     }
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        setVisible(true);
-        observer.disconnect();
-      }
-    });
-    if (ref.current) observer.observe(ref.current);
-    return () => observer.disconnect();
+    const element = ref.current;
+    if (!element) return;
+    iconVisibilityCallbacks.set(element, () => setVisible(true));
+    observer.observe(element);
+    return () => {
+      iconVisibilityCallbacks.delete(element);
+      observer.unobserve(element);
+    };
   }, [enabled]);
 
   return { ref, visible };
@@ -126,20 +149,18 @@ const LinkRowIcon = memo(function LinkRowIcon({
   native,
   active,
   linkPreviewEnabled,
-  faviconProvider,
 }: {
   rawHost: string | null;
   httpPreviewable?: boolean;
   native: boolean;
   active: boolean;
   linkPreviewEnabled: boolean;
-  faviconProvider: FaviconProvider;
 }) {
   const canonicalHost = useMemo(
     () => (httpPreviewable && rawHost ? canonicalFaviconHost(rawHost) : null),
     [httpPreviewable, rawHost],
   );
-  const allowVisual = httpPreviewable && linkPreviewEnabled && faviconProvider !== 'none';
+  const allowVisual = httpPreviewable && linkPreviewEnabled;
   const builtinBrand = allowVisual ? resolveBuiltinBrand(canonicalHost) : null;
   const shouldFetchRemote = allowVisual && !builtinBrand && native && active && canonicalHost !== null;
   const { ref, visible } = useIconVisible(shouldFetchRemote);
@@ -290,7 +311,6 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
   native = false,
   active = true,
   linkPreviewEnabled = true,
-  faviconProvider = 'direct',
 }: {
   kind: 'text' | 'image' | 'files';
   match?: RecognizedText;
@@ -300,7 +320,6 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
   native?: boolean;
   active?: boolean;
   linkPreviewEnabled?: boolean;
-  faviconProvider?: FaviconProvider;
 }) {
   if (kind === 'image') {
     return (
@@ -341,7 +360,6 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
         native={native}
         active={active}
         linkPreviewEnabled={linkPreviewEnabled}
-        faviconProvider={faviconProvider}
       />
     );
   }
@@ -375,7 +393,6 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   native = false,
   active = true,
   linkPreviewEnabled = true,
-  faviconProvider = 'direct',
   'data-tauri-drag-region': dragRegion,
 }: {
   text: string;
@@ -387,7 +404,6 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   native?: boolean;
   active?: boolean;
   linkPreviewEnabled?: boolean;
-  faviconProvider?: FaviconProvider;
   'data-tauri-drag-region'?: string;
 }) {
   const listDisplay = useMemo(
@@ -415,7 +431,6 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
           native={native}
           active={active}
           linkPreviewEnabled={linkPreviewEnabled}
-          faviconProvider={faviconProvider}
         />
         <span className={`${className} clipboard-row-entry-text`} data-content-kind={effectiveKind}>
           {renderListTextContent(text, listDisplay)}

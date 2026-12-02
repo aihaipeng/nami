@@ -1,12 +1,32 @@
 import { useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
-export type FaviconProvider = 'direct' | 'duckduckgo' | 'google' | 'none';
 export type FaviconStatus = 'idle' | 'loading' | 'ready' | 'missing';
 
 export interface LinkPreviewData {
   title: string | null;
   imageUrl: string | null;
+  finalUrl?: string | null;
+  imagePending?: boolean;
+}
+
+export interface LinkPreviewUpdatedPayload {
+  recordId: string;
+  title: string | null;
+  imageUrl: string | null;
+  finalUrl?: string | null;
+}
+
+export function normalizeLinkPreviewData(
+  raw: Partial<LinkPreviewData> | null | undefined,
+  imagePending = false,
+): LinkPreviewData {
+  return {
+    title: typeof raw?.title === 'string' && raw.title.trim() ? raw.title.trim() : null,
+    imageUrl: typeof raw?.imageUrl === 'string' && raw.imageUrl ? raw.imageUrl : null,
+    finalUrl: typeof raw?.finalUrl === 'string' && raw.finalUrl.trim() ? raw.finalUrl.trim() : null,
+    imagePending,
+  };
 }
 
 interface FaviconPrefetchResult {

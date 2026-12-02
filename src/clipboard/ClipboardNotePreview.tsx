@@ -10,7 +10,6 @@ import {
   collapseSingleLine,
   resolveListTextDisplay,
 } from './ClipboardTextPreview';
-import type { FaviconProvider } from './linkPreview';
 import { TEXT_SUMMARY_MAX_CHARS } from './openTarget';
 import type { ClipboardRecord } from './useClipboard';
 
@@ -71,7 +70,6 @@ export function ClipboardNotePreview({
   native,
   active = true,
   linkPreviewEnabled = true,
-  faviconProvider = 'direct',
   media,
   t,
 }: {
@@ -80,7 +78,6 @@ export function ClipboardNotePreview({
   native: boolean;
   active?: boolean;
   linkPreviewEnabled?: boolean;
-  faviconProvider?: FaviconProvider;
   media?: ReactNode;
   t?: Translate;
 }) {
@@ -147,7 +144,6 @@ export function ClipboardNotePreview({
           native={native}
           active={active}
           linkPreviewEnabled={linkPreviewEnabled}
-          faviconProvider={faviconProvider}
         />
         <span className="clipboard-row-entry-text">{collapseSingleLine(record.title ?? '')}</span>
       </span>
