@@ -832,6 +832,7 @@ pub async fn clipboard_link_preview_set(
         state.link_preview.reset_favicon_state();
     } else {
         state.link_preview.on_clipboard_hidden();
+        crate::link_preview::clear_http_clients();
     }
     publish_controls(&app, &state);
     Ok(())
@@ -930,6 +931,7 @@ pub async fn records_image_height_set(
 pub(crate) struct StorageUsageSnapshot {
     pub bytes: u64,
     pub breakdown: ClipboardStorageBreakdown,
+    pub cache_bytes: u64,
 }
 
 #[derive(Serialize)]
@@ -937,6 +939,7 @@ pub(crate) struct StorageUsageSnapshot {
 pub(crate) struct StorageInfo {
     bytes: u64,
     breakdown: ClipboardStorageBreakdown,
+    cache_bytes: u64,
     limit: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_age_days: Option<u32>,
@@ -977,19 +980,57 @@ fn image_bytes(root: &Path) -> Result<u64, String> {
     Ok(bytes)
 }
 
+impl StorageInfo {
+    fn from_parts(usage: StorageUsageSnapshot, policy: HistoryPolicy) -> Self {
+        Self {
+            bytes: usage.bytes,
+            breakdown: usage.breakdown,
+            cache_bytes: usage.cache_bytes,
+            limit: policy.limit,
+            max_age_days: policy.max_age_days,
+            max_storage_mb: policy.max_storage_mb,
+            auto_cleanup_interval_hours: policy.auto_cleanup_interval_hours,
+        }
+    }
+}
+
+async fn build_storage_usage(
+    app: &AppHandle,
+    mut breakdown: ClipboardStorageBreakdown,
+) -> Result<StorageUsageSnapshot, String> {
+    let root = image_root(app)?;
+    let app_for_cache = app.clone();
+    let (media, cache_bytes) = tauri::async_runtime::spawn_blocking(move || {
+        Ok::<_, String>((
+            image_bytes(&root)?,
+            crate::media::app_cache_bytes(&app_for_cache),
+        ))
+    })
+    .await
+    .map_err(|_| "storage_worker")??;
+    breakdown.image.bytes = breakdown.image.bytes.saturating_add(media);
+    Ok(StorageUsageSnapshot {
+        bytes: breakdown.total_bytes().saturating_add(cache_bytes),
+        breakdown,
+        cache_bytes,
+    })
+}
+
 pub(crate) async fn storage_usage_snapshot(
     app: &AppHandle,
 ) -> Result<StorageUsageSnapshot, String> {
-    let mut breakdown = database(app, |db| db.clipboard_storage_breakdown()).await?;
-    let root = image_root(app)?;
-    let media = tauri::async_runtime::spawn_blocking(move || image_bytes(&root))
-        .await
-        .map_err(|_| "storage_worker")??;
-    breakdown.image.bytes = breakdown.image.bytes.saturating_add(media);
-    Ok(StorageUsageSnapshot {
-        bytes: breakdown.total_bytes(),
-        breakdown,
-    })
+    let breakdown = database(app, |db| db.clipboard_storage_breakdown()).await?;
+    build_storage_usage(app, breakdown).await
+}
+
+async fn publish_storage_usage(app: &AppHandle, usage: StorageUsageSnapshot) {
+    let state = app.state::<AppState>();
+    let revision = state.clipboard_revision.load(Ordering::SeqCst);
+    *state.tray_storage_snapshot.lock().unwrap() = Some(usage);
+    state.tray_disk_revision.store(revision, Ordering::SeqCst);
+    let _ = app.emit("records_storage_changed", usage);
+    let sync_app = app.clone();
+    let _ = on_main(app, move |_| crate::tray_menu::sync(&sync_app)).await;
 }
 
 #[tauri::command]
@@ -1002,38 +1043,42 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
     } else {
         None
     };
-    if let Some(usage) = cached {
-        let policy = database(&app, |db| db.clipboard_history_policy()).await?;
-        return Ok(StorageInfo {
-            bytes: usage.bytes,
-            breakdown: usage.breakdown,
-            limit: policy.limit,
-            max_age_days: policy.max_age_days,
-            max_storage_mb: policy.max_storage_mb,
-            auto_cleanup_interval_hours: policy.auto_cleanup_interval_hours,
-        });
+    if let Some(mut usage) = cached {
+        let app_for_cache = app.clone();
+        let (policy, cache_bytes) = tokio::join!(
+            database(&app, |db| db.clipboard_history_policy()),
+            async move {
+                tauri::async_runtime::spawn_blocking(move || {
+                    crate::media::app_cache_bytes(&app_for_cache)
+                })
+                .await
+                .unwrap_or(usage.cache_bytes)
+            }
+        );
+        let policy = policy?;
+        let cache_changed = cache_bytes != usage.cache_bytes;
+        usage.cache_bytes = cache_bytes;
+        usage.bytes = usage.breakdown.total_bytes().saturating_add(cache_bytes);
+        if cache_changed && state.clipboard_revision.load(Ordering::SeqCst) == current_rev {
+            *state.tray_storage_snapshot.lock().unwrap() = Some(usage);
+            let sync_app = app.clone();
+            let _ = on_main(&app, move |_| crate::tray_menu::sync(&sync_app)).await;
+        }
+        return Ok(StorageInfo::from_parts(usage, policy));
     }
     let generation = state
         .tray_disk_refresh_generation
         .fetch_add(1, Ordering::SeqCst)
         + 1;
     let revision = state.clipboard_revision.load(Ordering::SeqCst);
-    let (mut breakdown, policy) = database(&app, move |db| {
+    let (breakdown, policy) = database(&app, move |db| {
         Ok((
             db.clipboard_storage_breakdown()?,
             db.clipboard_history_policy()?,
         ))
     })
     .await?;
-    let root = image_root(&app)?;
-    let media = tauri::async_runtime::spawn_blocking(move || image_bytes(&root))
-        .await
-        .map_err(|_| "storage_worker")??;
-    breakdown.image.bytes = breakdown.image.bytes.saturating_add(media);
-    let usage = StorageUsageSnapshot {
-        bytes: breakdown.total_bytes(),
-        breakdown,
-    };
+    let usage = build_storage_usage(&app, breakdown).await?;
     if state.tray_disk_refresh_generation.load(Ordering::SeqCst) == generation
         && state.clipboard_revision.load(Ordering::SeqCst) == revision
     {
@@ -1042,14 +1087,7 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
         let sync_app = app.clone();
         let _ = on_main(&app, move |_| crate::tray_menu::sync(&sync_app)).await;
     }
-    Ok(StorageInfo {
-        bytes: usage.bytes,
-        breakdown: usage.breakdown,
-        limit: policy.limit,
-        max_age_days: policy.max_age_days,
-        max_storage_mb: policy.max_storage_mb,
-        auto_cleanup_interval_hours: policy.auto_cleanup_interval_hours,
-    })
+    Ok(StorageInfo::from_parts(usage, policy))
 }
 
 #[derive(Serialize)]
@@ -1057,6 +1095,7 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
 pub(crate) struct CleanupResult {
     removed: usize,
     reclaimed_bytes: u64,
+    cache_cleared: bool,
     media_cleanup_failed: bool,
 }
 
@@ -1069,10 +1108,20 @@ pub async fn records_cleanup_preview(
     authorize(&window, &["settings"])?;
     let _task_guard = crate::StorageTaskGuard::new(&app);
     let root = image_root(&app).ok();
-    database(&app, move |db| {
+    let mut preview = database(&app, move |db| {
         db.records_cleanup_preview_with_media(policy, root.as_deref())
     })
-    .await
+    .await?;
+    if policy.is_none() {
+        let app_for_cache = app.clone();
+        let cache_bytes = tauri::async_runtime::spawn_blocking(move || {
+            crate::media::app_cache_bytes(&app_for_cache)
+        })
+        .await
+        .unwrap_or(0);
+        preview.cache_bytes = Some(cache_bytes);
+    }
+    Ok(preview)
 }
 
 #[tauri::command]
@@ -1081,17 +1130,26 @@ pub async fn records_cleanup_apply(
     app: AppHandle,
     policy: Option<HistoryPolicy>,
     categories: Option<u8>,
+    clear_cache: Option<bool>,
     token: String,
 ) -> Result<CleanupResult, String> {
     authorize(&window, &["settings"])?;
-    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    let categories = categories.unwrap_or(0);
+    let clear_cache = clear_cache.unwrap_or(false);
+    if (policy.is_some() && (categories != 0 || clear_cache))
+        || (policy.is_none() && categories == 0 && !clear_cache)
+    {
+        return Err("invalid_argument".into());
+    }
+    if (policy.is_some() || categories > 0)
+        && (token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
         return Err("invalid_argument".into());
     }
     let _task_guard = crate::StorageTaskGuard::new(&app);
-    let categories = categories.unwrap_or(0);
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let result = cleanup_locked(&app, policy, categories, Some(token), true).await?;
+    let result = cleanup_locked(&app, policy, categories, clear_cache, Some(token), true).await?;
     if let Some(policy) = policy {
         state.clipboard_options.lock().unwrap().history_policy = policy;
         *state.last_heavy_retention_sweep.lock().unwrap() = None;
@@ -1104,9 +1162,25 @@ async fn cleanup_locked(
     app: &AppHandle,
     policy: Option<HistoryPolicy>,
     categories: u8,
+    clear_cache: bool,
     token: Option<String>,
     notify: bool,
 ) -> Result<CleanupResult, String> {
+    if policy.is_none() && categories == 0 && clear_cache {
+        let cleared_bytes = crate::media::clear_all_app_caches(app).await;
+        if let Ok(after_usage) = storage_usage_snapshot(app).await {
+            publish_storage_usage(app, after_usage).await;
+        } else {
+            crate::tray_menu::refresh_disk_usage(app, 100);
+        }
+        return Ok(CleanupResult {
+            removed: 0,
+            reclaimed_bytes: cleared_bytes,
+            cache_cleared: true,
+            media_cleanup_failed: false,
+        });
+    }
+
     let before_bytes = if notify {
         storage_usage_snapshot(app)
             .await
@@ -1127,18 +1201,25 @@ async fn cleanup_locked(
     })
     .await?;
     // The transaction is committed. Notify records even if the filesystem is temporarily inaccessible.
-    if !images.is_empty() {
-        app.state::<AppState>().verified_image_cache.clear();
-    }
-    if removed_files {
-        crate::media::remove_file_thumbs(app);
-    }
-    if notify && removed > 0 {
-        let root = crate::link_preview::cache_root(app);
-        app.state::<AppState>()
-            .link_preview
-            .clear_all_caches(root.as_deref());
-    }
+    let cleared_cache_bytes = if clear_cache {
+        crate::media::clear_all_app_caches(app).await
+    } else {
+        if !images.is_empty() {
+            app.state::<AppState>().verified_image_cache.clear();
+        }
+        if removed_files {
+            crate::media::remove_file_thumbs(app);
+        }
+        if notify && removed > 0 {
+            let root = crate::link_preview::cache_root(app);
+            let _ = app
+                .state::<AppState>()
+                .link_preview
+                .clear_all_caches(root.as_deref());
+            crate::link_preview::emit_cache_cleared(app);
+        }
+        0
+    };
     if notify && removed > 0 {
         let _ = changed_immediate(app);
     }
@@ -1149,25 +1230,15 @@ async fn cleanup_locked(
     } else {
         false
     };
-    let mut reclaimed_bytes = 0u64;
-    if removed > 0 || !images.is_empty() {
+    let mut reclaimed_bytes = cleared_cache_bytes;
+    if removed > 0 || !images.is_empty() || clear_cache {
         if let Ok(after_usage) = storage_usage_snapshot(app).await {
             if let Some(before) = before_bytes {
-                reclaimed_bytes = before.saturating_sub(after_usage.bytes);
+                reclaimed_bytes = before
+                    .saturating_sub(after_usage.bytes)
+                    .max(cleared_cache_bytes);
             }
-            let state = app.state::<AppState>();
-            let revision = state.clipboard_revision.load(Ordering::SeqCst);
-            *state.tray_storage_snapshot.lock().unwrap() = Some(after_usage);
-            state.tray_disk_revision.store(revision, Ordering::SeqCst);
-            let _ = app.emit(
-                "records_storage_changed",
-                serde_json::json!({
-                    "bytes": after_usage.bytes,
-                    "breakdown": after_usage.breakdown,
-                }),
-            );
-            let sync_app = app.clone();
-            let _ = on_main(app, move |_| crate::tray_menu::sync(&sync_app)).await;
+            publish_storage_usage(app, after_usage).await;
         } else {
             crate::tray_menu::refresh_disk_usage(app, 100);
         }
@@ -1175,6 +1246,7 @@ async fn cleanup_locked(
     Ok(CleanupResult {
         removed,
         reclaimed_bytes,
+        cache_cleared: clear_cache,
         media_cleanup_failed,
     })
 }
@@ -1264,7 +1336,7 @@ pub(crate) async fn enforce_history_live_capture_locked(app: &AppHandle) {
     } else {
         policy
     };
-    match cleanup_locked(app, Some(effective_policy), 0, None, false).await {
+    match cleanup_locked(app, Some(effective_policy), 0, false, None, false).await {
         Ok(result) if result.media_cleanup_failed => {
             eprintln!("Nami clipboard maintenance: clipboard_cleanup_failed")
         }
@@ -1287,7 +1359,7 @@ pub(crate) async fn enforce_history(app: &AppHandle, notify: bool) {
     {
         return;
     }
-    match cleanup_locked(app, Some(policy), 0, None, notify).await {
+    match cleanup_locked(app, Some(policy), 0, false, None, notify).await {
         Ok(result) if result.media_cleanup_failed => {
             eprintln!("Nami clipboard maintenance: clipboard_cleanup_failed")
         }

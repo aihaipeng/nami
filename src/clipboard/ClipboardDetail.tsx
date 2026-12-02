@@ -69,6 +69,16 @@ export interface ClipboardDetailData extends ClipboardRecord {
 }
 
 const QR_PREVIEW_DWELL_MS = 150;
+const MAX_DETAIL_CACHE_ENTRIES = 32;
+const MAX_DETAIL_CACHE_BYTES = 8 * 1024 * 1024;
+
+function estimateDetailCacheBytes(record: ClipboardDetailData): number {
+  let total = (record.text.length + (record.ocrText?.length ?? 0) + (record.title?.length ?? 0)) * 2;
+  for (const file of record.files) {
+    total += (file.path.length + file.name.length + (file.iconDataUrl?.length ?? 0)) * 2;
+  }
+  return total;
+}
 
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes.toLocaleString('en')} B`;
@@ -136,6 +146,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [linkPreview, setLinkPreview] = useState<{ key: string; data: LinkPreviewData } | null>(null);
   const [linkPreviewLoading, setLinkPreviewLoading] = useState(false);
   const [linkPreviewImageFailed, setLinkPreviewImageFailed] = useState(false);
+  const [linkPreviewCacheEpoch, setLinkPreviewCacheEpoch] = useState(0);
   const linkPreviewEnabled = snapshot.clipboardControls.linkPreviewEnabled !== false;
   const operation = useRef(0);
   const processing = useRef(false);
@@ -145,7 +156,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const returnFocusAction = useRef<'note' | 'delete' | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const pinned = useRef<HTMLDivElement>(null);
-  const detailCacheRef = useRef(new Map<string, ClipboardDetailData>());
+  const detailCacheRef = useRef(new Map<string, { record: ClipboardDetailData; bytes: number }>());
+  const detailCacheBytesRef = useRef(0);
   const paletteCacheRef = useRef(new Map<string, string[]>());
   const speechLanguageCacheRef = useRef(new Map<string, { len: number; sample: string; language: string | null }>());
   const retainedActionsRef = useRef<{
@@ -156,20 +168,34 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     showTranslate: boolean;
   } | null>(null);
   const paletteTimerRef = useRef<number | null>(null);
+  const clearDetailCache = () => {
+    detailCacheRef.current.clear();
+    detailCacheBytesRef.current = 0;
+  };
+  const deleteDetailCache = (recordId: string) => {
+    const existing = detailCacheRef.current.get(recordId);
+    if (!existing) return;
+    detailCacheRef.current.delete(recordId);
+    detailCacheBytesRef.current = Math.max(0, detailCacheBytesRef.current - existing.bytes);
+  };
   const cachePut = (record: ClipboardDetailData) => {
     const cache = detailCacheRef.current;
-    cache.delete(record.id);
-    cache.set(record.id, record);
-    if (cache.size > 32) {
+    deleteDetailCache(record.id);
+    const bytes = estimateDetailCacheBytes(record);
+    if (bytes > MAX_DETAIL_CACHE_BYTES) return;
+    cache.set(record.id, { record, bytes });
+    detailCacheBytesRef.current += bytes;
+    while (cache.size > MAX_DETAIL_CACHE_ENTRIES || detailCacheBytesRef.current > MAX_DETAIL_CACHE_BYTES) {
       const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
+      if (oldest === undefined) break;
+      deleteDetailCache(oldest);
     }
   };
   useEffect(() => {
     setEditing(null);
     if (!active) {
       returnFocusAction.current = null;
-      detailCacheRef.current.clear();
+      clearDetailCache();
       paletteCacheRef.current.clear();
       speechLanguageCacheRef.current.clear();
       clearDetailLinkPreviewCache();
@@ -180,7 +206,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     }
   }, [active, snapshot.window.recordsSession]);
   useEffect(() => {
-    detailCacheRef.current.clear();
+    clearDetailCache();
     paletteCacheRef.current.clear();
     speechLanguageCacheRef.current.clear();
     clearDetailLinkPreviewCache();
@@ -189,6 +215,24 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     setLinkPreviewLoading(false);
     setLinkPreviewImageFailed(false);
   }, [snapshot.window.recordsSession]);
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    const subscription = listen('clipboard_cache_cleared', () => {
+      if (disposed) return;
+      clearDetailCache();
+      paletteCacheRef.current.clear();
+      clearDetailLinkPreviewCache();
+      setLinkPreview(null);
+      setLinkPreviewLoading(false);
+      setLinkPreviewImageFailed(false);
+      setLinkPreviewCacheEpoch((value) => value + 1);
+    });
+    return () => {
+      disposed = true;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [native]);
   useEffect(() => {
     if (!linkPreviewEnabled) {
       clearDetailLinkPreviewCache();
@@ -225,7 +269,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     subFailed.current = false;
     const subscription = listen('clipboard_changed', () => {
       if (!disposed) {
-        detailCacheRef.current.clear();
+        clearDetailCache();
         void loadDetailRef.current?.(true);
       }
     });
@@ -273,14 +317,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         }
       } catch (error) {
         if (!disposed && current === request) {
-          detailCacheRef.current.delete(id);
+          deleteDetailCache(id);
           setDetail(null);
           setFailed((error instanceof Error ? error.message : error) === 'not_found' ? 'unavailable' : 'retry');
         }
       } finally { if (!disposed && current === request) setLoading(false); }
     };
     loadDetailRef.current = load;
-    const cached = attempt === 0 && !subFailed.current ? detailCacheRef.current.get(id) : undefined;
+    const cached = attempt === 0 && !subFailed.current ? detailCacheRef.current.get(id)?.record : undefined;
     const ready = changedListenerReady.current ?? Promise.resolve();
     if (cached) {
       setDetail(cached);
@@ -292,7 +336,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     }
     return () => { disposed = true; if (loadDetailRef.current === load) loadDetailRef.current = null; ++operation.current; };
   }, [id, active, native, snapshot.window.recordsSession, attempt]);
-  const cachedForId = active && native && id && attempt === 0 && !subFailed.current ? detailCacheRef.current.get(id) ?? null : null;
+  const cachedForId = active && native && id && attempt === 0 && !subFailed.current ? detailCacheRef.current.get(id)?.record ?? null : null;
   const shown = active && !failed ? (detail?.id === id ? detail : cachedForId ?? detail) : null;
   const current = shown?.id === id ? shown : null;
   const singleImage = shown?.kind === 'image' || shown?.kind === 'files' && isSingleImage(shown.files);
@@ -710,7 +754,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const showToolbarSpeak = switchingCold ? Boolean(retainedActions?.showSpeak) : canSpeakDetail;
   const showToolbarTranslate = switchingCold ? Boolean(retainedActions?.showTranslate) : Boolean(canTranslate);
   const linkPreviewKey = active && native && linkPreviewEnabled && isHttpLinkRecord && current && !translateActive
-    ? `${current.id}:${current.text}`
+    ? `${linkPreviewCacheEpoch}:${current.id}:${current.text}`
     : null;
   const activeLinkPreviewTargetRef = useRef<{
     key: string;

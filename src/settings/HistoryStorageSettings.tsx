@@ -9,6 +9,7 @@ import {
   FolderOpen,
   FolderSync,
   Image,
+  Layers,
   RotateCcw,
 } from 'lucide-react';
 import type { MessageKey, Translate } from '../shared/i18n';
@@ -31,9 +32,10 @@ type Policy = {
 };
 type CategoryUsage = { bytes: number; count: number };
 type StorageBreakdown = { text: CategoryUsage; image: CategoryUsage; files: CategoryUsage };
-type Storage = Policy & { bytes: number; breakdown?: StorageBreakdown };
-type StorageUpdatePayload = number | { bytes: number; breakdown?: StorageBreakdown };
-type Preview = { count: number; token: string; categories?: [number, number, number] };
+type StorageUpdate = { bytes: number; breakdown?: StorageBreakdown; cacheBytes?: number };
+type Storage = Policy & StorageUpdate;
+type StorageUpdatePayload = number | StorageUpdate;
+type Preview = { count: number; token: string; categories?: [number, number, number]; cacheBytes?: number };
 type StorageLocationInfo = {
   dataDir: string;
   defaultDataDir: string;
@@ -43,8 +45,39 @@ type StorageLocationInfo = {
 type CleanupApplyResult = {
   removed: number;
   reclaimedBytes?: number;
+  cacheCleared?: boolean;
   mediaCleanupFailed: boolean;
 };
+
+function mergeStorageUpdate(base: Storage, update: StorageUpdate): Storage {
+  return {
+    ...base,
+    bytes: update.bytes,
+    ...(update.breakdown ? { breakdown: update.breakdown } : {}),
+    ...(update.cacheBytes !== undefined ? { cacheBytes: update.cacheBytes } : {}),
+  };
+}
+
+function formatManualCleanupToast(
+  result: CleanupApplyResult,
+  locale: string,
+  number: Intl.NumberFormat,
+  t: Translate,
+): string | null {
+  const reclaimed = storageSize(result.reclaimedBytes ?? 0, locale);
+  if (result.removed > 0 && result.cacheCleared) {
+    const key = result.removed === 1 ? 'storageManualCleanedOneWithCache' : 'storageManualCleanedWithCache';
+    return t(key).replace('{count}', number.format(result.removed)).replace('{size}', reclaimed);
+  }
+  if (result.removed > 0) {
+    const key = result.removed === 1 ? 'storageManualCleanedOne' : 'storageManualCleaned';
+    return t(key).replace('{count}', number.format(result.removed)).replace('{size}', reclaimed);
+  }
+  if (result.cacheCleared) {
+    return t('storageManualCleanedCache').replace('{size}', reclaimed);
+  }
+  return null;
+}
 
 const categories = ['clipboardCleanupOrdinary', 'clipboardCleanupFavorites', 'clipboardCleanupPinned'] as const;
 const breakdownKinds = [
@@ -113,12 +146,13 @@ export function HistoryStorageSettings({
   const [draftRevision, setDraftRevision] = useState(0);
   const [cleanup, setCleanup] = useState<(Preview & { policy: Policy | null })>();
   const [mask, setMask] = useState(0);
+  const [clearCache, setClearCache] = useState(false);
   const pending = useRef(false);
   const mounted = useRef(false);
   const toastSequence = useRef(0);
   const storageRequestSeq = useRef(0);
   const latestStorageEventSeq = useRef(0);
-  const latestStorageEvent = useRef<{ bytes: number; breakdown?: StorageBreakdown } | null>(null);
+  const latestStorageEvent = useRef<StorageUpdate | null>(null);
   const policyAutoSaveTimer = useRef<number | null>(null);
   const manualCleanupButton = useRef<HTMLButtonElement>(null);
   const clickingManualCleanup = useRef(false);
@@ -166,7 +200,8 @@ export function HistoryStorageSettings({
   const number = new Intl.NumberFormat(locale);
   const storageHelp = t('clipboardStorageUsedHelp');
   const breakdown = storage?.breakdown;
-  const breakdownTotal = breakdown ? breakdown.text.bytes + breakdown.image.bytes + breakdown.files.bytes : 0;
+  const cacheBytes = storage?.cacheBytes ?? 0;
+  const breakdownTotal = breakdown ? breakdown.text.bytes + breakdown.image.bytes + breakdown.files.bytes + cacheBytes : 0;
 
   useEffect(() => {
     mounted.current = true;
@@ -195,11 +230,8 @@ export function HistoryStorageSettings({
       (value) => {
         if (!current || !value || requestSeq !== storageRequestSeq.current) return;
         const newerEvent = latestStorageEventSeq.current > eventSeqAtStart ? latestStorageEvent.current : null;
-        setStorage({
-          ...value,
-          ...(newerEvent ? { bytes: newerEvent.bytes, ...(newerEvent.breakdown ? { breakdown: newerEvent.breakdown } : {}) } : {}),
-          autoCleanupIntervalHours: value.autoCleanupIntervalHours ?? 1,
-        });
+        const hydrated: Storage = { ...value, autoCleanupIntervalHours: value.autoCleanupIntervalHours ?? 1 };
+        setStorage(newerEvent ? mergeStorageUpdate(hydrated, newerEvent) : hydrated);
         setStorageError(false);
       },
       () => { if (current && requestSeq === storageRequestSeq.current) setStorageError(true); },
@@ -223,16 +255,16 @@ export function HistoryStorageSettings({
     let remove: (() => void) | undefined;
     void listen<StorageUpdatePayload>('records_storage_changed', ({ payload }) => {
       if (disposed) return;
-      const update = typeof payload === 'number'
+      const update: StorageUpdate = typeof payload === 'number'
         ? { bytes: payload }
-        : { bytes: payload.bytes, ...(payload.breakdown ? { breakdown: payload.breakdown } : {}) };
+        : {
+          bytes: payload.bytes,
+          ...(payload.breakdown ? { breakdown: payload.breakdown } : {}),
+          ...(payload.cacheBytes !== undefined ? { cacheBytes: payload.cacheBytes } : {}),
+        };
       latestStorageEventSeq.current += 1;
       latestStorageEvent.current = update;
-      setStorage((previous) => previous && {
-        ...previous,
-        bytes: update.bytes,
-        ...(update.breakdown ? { breakdown: update.breakdown } : {}),
-      });
+      setStorage((previous) => previous && mergeStorageUpdate(previous, update));
     }).then((unlisten) => { if (disposed) unlisten(); else remove = unlisten; }).catch(() => {});
     return () => { disposed = true; remove?.(); };
   }, [available]);
@@ -266,8 +298,13 @@ export function HistoryStorageSettings({
     }
   }
 
-  async function apply({ policy, token }: Preview & { policy: Policy | null }, selected?: number) {
-    const result = await invoke<CleanupApplyResult>('records_cleanup_apply', { policy, token, ...(selected === undefined ? {} : { categories: selected }) });
+  async function apply({ policy, token }: Preview & { policy: Policy | null }, selected?: number, shouldClearCache = false) {
+    const result = await invoke<CleanupApplyResult>('records_cleanup_apply', {
+      policy,
+      token,
+      ...(selected === undefined ? {} : { categories: selected }),
+      ...(shouldClearCache ? { clearCache: true } : {}),
+    });
     if (result.mediaCleanupFailed) {
       storageTasks.setCleanupFeedback({ message: 'clipboardCleanupMediaFailed', error: true });
     }
@@ -276,19 +313,16 @@ export function HistoryStorageSettings({
       setStorage((previous) => previous && {
         bytes: previous.bytes,
         ...(previous.breakdown ? { breakdown: previous.breakdown } : {}),
+        ...(previous.cacheBytes !== undefined ? { cacheBytes: previous.cacheBytes } : {}),
         ...policy,
       });
       setLimitDraft(null);
       setAgeDraft(null);
       setStorageLimitDraft(null);
       setIntervalDraft(null);
-    } else if (result.removed > 0) {
-      const reclaimed = storageSize(result.reclaimedBytes ?? 0, locale);
-      showToast(
-        (result.removed === 1 ? t('storageManualCleanedOne') : t('storageManualCleaned'))
-          .replace('{count}', number.format(result.removed))
-          .replace('{size}', reclaimed),
-      );
+    } else {
+      const toastText = formatManualCleanupToast(result, locale, number, t);
+      if (toastText) showToast(toastText);
     }
     reload();
   }
@@ -316,6 +350,7 @@ export function HistoryStorageSettings({
         await apply(candidate);
       } else if (mounted.current) {
         setMask(0);
+        setClearCache(false);
         setCleanup(candidate);
         if (policy) outcome = 'blocked';
       }
@@ -379,6 +414,7 @@ export function HistoryStorageSettings({
       setStorageLimitDraft(null);
       setIntervalDraft(null);
     }
+    setClearCache(false);
     setCleanup(undefined);
     if (!hadPolicy && hasValidPolicyChange && !hasInvalidDraft) {
       setDraftRevision((v) => v + 1);
@@ -386,12 +422,13 @@ export function HistoryStorageSettings({
   }
 
   function confirm() {
-    if (!cleanup || (!cleanup.policy && !mask)) return;
+    if (!cleanup || (!cleanup.policy && !mask && !clearCache)) return;
     const hadPolicy = Boolean(cleanup.policy);
     void perform('apply', async () => {
-      try { await apply(cleanup, cleanup.policy ? undefined : mask); }
+      try { await apply(cleanup, cleanup.policy ? undefined : mask, cleanup.policy ? false : clearCache); }
       finally {
         if (mounted.current) {
+          setClearCache(false);
           setCleanup(undefined);
           if (!hadPolicy && hasValidPolicyChange && !hasInvalidDraft) {
             setDraftRevision((v) => v + 1);
@@ -528,6 +565,7 @@ export function HistoryStorageSettings({
               if (!bytes) return null;
               return <span key={key} className="storage-usage-segment" data-kind={key} style={{ width: `${(bytes / breakdownTotal) * 100}%` }} />;
             })}
+            {breakdownTotal > 0 && cacheBytes > 0 && <span key="cache" className="storage-usage-segment" data-kind="cache" style={{ width: `${(cacheBytes / breakdownTotal) * 100}%` }} />}
           </div>
         </div>
         {breakdownKinds.map(({ key, label, icon: Icon }) => {
@@ -542,6 +580,14 @@ export function HistoryStorageSettings({
             </div>
           </div>;
         })}
+        <div className="settings-field storage-usage-row" data-storage-kind="cache">
+          <span className="storage-usage-dot" data-kind="cache" aria-hidden="true" />
+          <Layers className="clipboard-setting-icon" aria-hidden="true" />
+          <span className="settings-field-content">{t('storageCache')}</span>
+          <div className="storage-usage-meta">
+            <span className="storage-usage-size">{storage ? storageSize(cacheBytes, locale) : '—'}</span>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -705,12 +751,17 @@ export function HistoryStorageSettings({
               onChange={(event) => { event.currentTarget.focus({ preventScroll: true }); setMask((current) => current ^ (1 << index)); }} />
             <span>{t(categories[index])}</span><span className="clipboard-cleanup-count">{number.format(count)}</span>
           </label>)}
+          <label className="clipboard-cleanup-category" key="cache">
+            <input type="checkbox" className="settings-checkbox" checked={clearCache} disabled={!cleanup.cacheBytes}
+              onChange={(event) => { event.currentTarget.focus({ preventScroll: true }); setClearCache(event.target.checked); }} />
+            <span>{t('storageCache')}</span><span className="clipboard-cleanup-count">{storageSize(cleanup.cacheBytes ?? 0, locale)}</span>
+          </label>
         </fieldset>}
         <div className="settings-dialog-actions">
           <button type="button" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy || undefined} onClick={close}>
             {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
           </button>
-          <button type="submit" className="settings-action clipboard-confirm-action" aria-keyshortcuts={!cleanup.policy ? 'Enter' : undefined} disabled={!cleanup.policy && !mask} aria-disabled={busy || undefined}>
+          <button type="submit" className="settings-action clipboard-confirm-action" aria-keyshortcuts={!cleanup.policy ? 'Enter' : undefined} disabled={!cleanup.policy && !mask && !clearCache} aria-disabled={busy || undefined}>
             {t(cleanup.policy ? 'clipboardCleanupApply' : 'clipboardCleanupClear')}{!cleanup.policy && <span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span>}
           </button>
         </div>

@@ -3202,6 +3202,17 @@ fn file_icon_cache() -> &'static Mutex<FileIconCache> {
     CACHE.get_or_init(|| Mutex::new(FileIconCache::default()))
 }
 
+pub(crate) fn clear_icon_caches() {
+    if let Ok(mut app_icons) = app_icon_cache().lock() {
+        app_icons.entries.clear();
+    }
+    if let Ok(mut file_icons) = file_icon_cache().lock() {
+        file_icons.entries.clear();
+        file_icons.order.clear();
+        file_icons.by_ext.clear();
+    }
+}
+
 fn file_icon_cache_key(path: &str, exists: bool, is_dir: bool) -> FileIconCacheKey {
     let (len, mtime_secs, mtime_nanos) = if exists {
         std::fs::metadata(path)

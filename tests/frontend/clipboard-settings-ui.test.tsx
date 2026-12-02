@@ -819,7 +819,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const confirm = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Clean Up' });
     const checkbox = (name: RegExp) => within(dialog).getByRole<HTMLInputElement>('checkbox', { name });
     const options = within(dialog).getAllByRole<HTMLInputElement>('checkbox');
-    expect(options).toHaveLength(3);
+    expect(options).toHaveLength(4);
     expect(options.every((item) => !item.checked)).toBe(true);
     expect(dialog.querySelector('p')).toBeNull();
     expect(dialog.hasAttribute('aria-describedby')).toBe(false);
@@ -868,7 +868,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog.querySelector('p')).toBeNull();
     const boxes = within(dialog).getAllByRole<HTMLInputElement>('checkbox');
-    expect(boxes).toHaveLength(3);
+    expect(boxes).toHaveLength(4);
     expect(boxes.every((item) => item.disabled)).toBe(true);
     expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Clean Up' }).disabled).toBe(true);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -2010,5 +2010,127 @@ describe('clipboard privacy, retention and behavior', () => {
     await act(async () => { rejectApply('clipboard_cleanup_failed'); });
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     expect(await screen.findByRole('alert')).toBeTruthy();
+  });
+
+  it('displays cache row and 4th usage bar segment and updates live on records_storage_changed', async () => {
+    await openStorageSettings();
+    const invoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'records_storage_info') {
+        return {
+          bytes: 16_000,
+          cacheBytes: 12_000,
+          limit: 500,
+          autoCleanupIntervalHours: 1,
+          breakdown: {
+            text: { bytes: 1_500, count: 12 },
+            image: { bytes: 2_000, count: 2 },
+            files: { bytes: 500, count: 1 },
+          },
+        };
+      }
+      return invoke(name, args);
+    });
+
+    // Reload storage page by toggling tabs so the new mock response hydrates.
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+
+    const usageRegion = await screen.findByRole('region', { name: 'Storage Usage' });
+    await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('16 KB'));
+    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(4);
+    expect(usageRegion.querySelector('.storage-usage-segment[data-kind="cache"]')).toBeTruthy();
+    const cacheRow = usageRegion.querySelector('.storage-usage-row[data-storage-kind="cache"]')!;
+    expect(cacheRow).toBeTruthy();
+    expect(cacheRow.querySelector('.storage-usage-count')).toBeNull();
+    expect(cacheRow.querySelector('.storage-usage-size')?.textContent).toBe('12 KB');
+
+    // Live storage event with cleared cacheBytes updates total and removes the 4th segment.
+    await emit('records_storage_changed', {
+      bytes: 4_000,
+      cacheBytes: 0,
+      breakdown: {
+        text: { bytes: 1_500, count: 12 },
+        image: { bytes: 2_000, count: 2 },
+        files: { bytes: 500, count: 1 },
+      },
+    });
+    await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
+    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
+    expect(cacheRow.querySelector('.storage-usage-size')?.textContent).toBe('0 B');
+  });
+
+  it('supports cache-only cleanup, combined record+cache cleanup, and disables 0 B cache checkbox in Manual Cleanup', async () => {
+    await openStorageSettings();
+    let previewCacheBytes = 0;
+    let applyResponse: { removed: number; reclaimedBytes: number; cacheCleared: boolean; mediaCleanupFailed: boolean } = {
+      removed: 0,
+      reclaimedBytes: 12_400_000,
+      cacheCleared: true,
+      mediaCleanupFailed: false,
+    };
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'records_cleanup_preview') {
+        return { count: 3, token: 'c'.repeat(64), categories: [2, 1, 0], cacheBytes: previewCacheBytes };
+      }
+      if (name === 'records_cleanup_apply') {
+        return applyResponse;
+      }
+      return baseInvoke(name, args);
+    });
+
+    // 1. 0 B cache disables the Cache checkbox.
+    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
+    let dialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
+    const disabledCacheBox = within(dialog).getByRole<HTMLInputElement>('checkbox', { name: /^Cache/ });
+    expect(disabledCacheBox.disabled).toBe(true);
+    expect(within(dialog).getByText('0 B')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: /Cancel/ }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    // 2. Cache-only cleanup sends categories: 0 and clearCache: true and shows cache-only toast.
+    previewCacheBytes = 12_400_000;
+    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
+    dialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
+    const cacheBox = within(dialog).getByRole<HTMLInputElement>('checkbox', { name: /^Cache/ });
+    expect(cacheBox.disabled).toBe(false);
+    expect(within(dialog).getByText('12.4 MB')).toBeTruthy();
+    const cleanBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: /Clean Up/ });
+    expect(cleanBtn.disabled).toBe(true);
+    fireEvent.click(cacheBox);
+    expect(cleanBtn.disabled).toBe(false);
+    fireEvent.click(cleanBtn);
+
+    await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
+    expect(calls('records_cleanup_apply')[0][1]).toEqual({
+      policy: null,
+      categories: 0,
+      clearCache: true,
+      token: 'c'.repeat(64),
+    });
+    await waitFor(() => expect(document.querySelector('.storage-toast')?.textContent).toBe('Cleared cache, freed ~12.4 MB'));
+
+    // 3. Combined Ordinary + Cache cleanup sends both categories and clearCache: true with combined toast.
+    applyResponse = {
+      removed: 2,
+      reclaimedBytes: 14_000_000,
+      cacheCleared: true,
+      mediaCleanupFailed: false,
+    };
+    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
+    dialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^Ordinary/ }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^Cache/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Clean Up/ }));
+
+    await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(2));
+    expect(calls('records_cleanup_apply')[1][1]).toEqual({
+      policy: null,
+      categories: 1,
+      clearCache: true,
+      token: 'c'.repeat(64),
+    });
+    await waitFor(() => expect(document.querySelector('.storage-toast')?.textContent).toBe('Cleaned up 2 items and cache, freed ~14 MB'));
   });
 });

@@ -3469,3 +3469,154 @@ it('displays localized mainstream email provider names in Type metadata and fall
   rerenderDetail('third', 'zh-CN');
   await waitFor(() => expect(typeMeta()).toBe('邮箱'));
 });
+
+it('refetches active link preview on clipboard_cache_cleared', async () => {
+  const sampleDate = '2026-12-02T16:00:00Z';
+  let previewCalls = 0;
+  const original = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_link_preview_get') {
+      previewCalls += 1;
+      return {
+        title: `Wiki Title #${previewCalls}`,
+        imageUrl: `nami-media://localhost/link-preview/abc?v=${previewCalls}`,
+      };
+    }
+    return original(name, args);
+  });
+
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'link',
+    text: 'https://zh.wikipedia.org/wiki/Rust',
+    characterCount: 34,
+    date: sampleDate,
+  };
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('translation');
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  await waitFor(() => expect(previewCalls).toBe(1));
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Wiki Title #1'));
+
+  await emit('clipboard_cache_cleared', null);
+  await waitFor(() => expect(previewCalls).toBe(2));
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Wiki Title #2'));
+});
+
+it('enforces the 8 MiB detail session cache budget across large text records', async () => {
+  const sampleDate = '2026-12-02T16:00:00Z';
+  const bigA = `AAA ${'a'.repeat(3_000_000)}`;
+  const bigB = `BBB ${'b'.repeat(3_000_000)}`;
+  const template = first();
+  records = [
+    { ...template, id: 'big-a', kind: 'text', textSubtype: undefined, text: bigA, characterCount: bigA.length, date: sampleDate },
+    { ...template, id: 'big-b', kind: 'text', textSubtype: undefined, text: bigB, characterCount: bigB.length, date: sampleDate },
+  ];
+
+  const detailCalls: string[] = [];
+  let resolveSecondA!: (value: ClipboardDetailData) => void;
+  fetchDetail = (id) => {
+    detailCalls.push(id);
+    if (id === 'big-a' && detailCalls.filter((item) => item === 'big-a').length >= 2) {
+      return new Promise((resolve) => { resolveSecondA = resolve; });
+    }
+    return Promise.resolve(structuredClone(records.find((record) => record.id === id)!));
+  };
+
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  bridge.snapshot.window.clipboardDetailId = 'big-a';
+  const rendered = render(
+    <ClipboardDetail
+      snapshot={bridge.snapshot}
+      native
+      t={translator('en')}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={vi.fn()}
+    />,
+  );
+  const detail = rendered.container.querySelector('section.clipboard-detail')!;
+  const rerenderId = (clipboardDetailId: string) => rendered.rerender(
+    <ClipboardDetail
+      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId } }}
+      native
+      t={translator('en')}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={vi.fn()}
+    />,
+  );
+
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent?.startsWith('AAA')).toBe(true));
+
+  // Loading big-b (~6 MiB UTF-16) evicts big-a (~6 MiB UTF-16) because combined size exceeds the 8 MiB cap.
+  rerenderId('big-b');
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent?.startsWith('BBB')).toBe(true));
+
+  // Returning to big-a must be a cold load (no warm cache hit), so data-switching stays true until fetch resolves.
+  rerenderId('big-a');
+  await waitFor(() => expect(detailCalls.filter((id) => id === 'big-a').length).toBe(2));
+  expect(detail.getAttribute('data-switching')).toBe('true');
+
+  await act(async () => {
+    resolveSecondA(structuredClone(records[0]));
+  });
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent?.startsWith('AAA')).toBe(true));
+});
+
+it('caps overlong single-paragraph plain text previews at 10 KB without truncating Note edits, smart JSON formatting, or chunked multi-line previews, and strips U+FFFC in list rows', async () => {
+  const sampleDate = '2026-12-02T16:30:00Z';
+  const longLine = `PREFIX-${'z'.repeat(12_500)}-TAIL`;
+  const bigJson = JSON.stringify({ items: Array.from({ length: 400 }, (_, i) => ({ id: i, label: `row-${i}-payload-value` })) });
+  const largeMultiLine = Array.from({ length: 260 }, (_, i) => `Section ${i}\tColB\t${'x'.repeat(70)}`).join('\n');
+
+  records = [
+    { ...first(), id: 'long-line', kind: 'text', text: longLine, characterCount: longLine.length, date: sampleDate },
+    { ...first(), id: 'big-json', kind: 'text', text: bigJson, characterCount: bigJson.length, date: sampleDate },
+    { ...first(), id: 'big-multi', kind: 'text', text: largeMultiLine, characterCount: largeMultiLine.length, date: sampleDate },
+    { ...first(), id: 'fffc-row', kind: 'text', text: 'Inline\uFFFC\uFFFC中文', characterCount: 10, date: sampleDate },
+  ];
+
+  bridge.snapshot = {
+    ...bridge.snapshot,
+    window: {
+      ...bridge.snapshot.window,
+      clipboardVisible: true,
+      clipboardDetailVisible: true,
+      clipboardDetailId: 'long-line',
+      rightExtent: bridge.snapshot.window.clipboardDetailWidth,
+    },
+  };
+  await mount('translation');
+
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  // 1) Overlong single-paragraph plain text is capped at 10,000 bytes in detail preview with zero feedback banner.
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent?.length).toBe(10_000));
+  expect(detail.querySelector('.record-feedback')).toBeNull();
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe(longLine.length.toLocaleString('en'));
+
+  // Note editor still opens with the full, untruncated original text.
+  fireEvent.click(within(detail).getByRole('button', { name: 'Note' }));
+  const contentBox = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Content' });
+  expect(contentBox.value).toBe(longLine);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+  // 2) Single-line 15+ KB JSON still parses and formats cleanly in default Format mode.
+  await windowState({ clipboardDetailId: 'big-json' });
+  await within(detail).findByRole('group', { name: 'JSON' });
+  await waitFor(() => expect(detail.querySelectorAll('.clipboard-detail-chunk').length).toBeGreaterThan(1));
+  expect(detail.querySelector('.clipboard-detail-text')?.textContent).toContain('"label": "row-399-payload-value"');
+
+  // 3) Large multi-line plain text renders via content-visibility chunks without dropping trailing lines.
+  await windowState({ clipboardDetailId: 'big-multi' });
+  await waitFor(() => expect(detail.querySelectorAll('.clipboard-detail-chunk').length).toBeGreaterThan(1));
+  expect(detail.querySelector('.clipboard-detail-text')?.textContent).toContain('Section 259\tColB');
+
+  // 4) List row strips U+FFFC scalars to prevent CoreText truncation hangs while keeping detail text intact.
+  expect(row('fffc-row').textContent).toContain('Inline中文');
+  expect(row('fffc-row').textContent).not.toContain('\uFFFC');
+});
