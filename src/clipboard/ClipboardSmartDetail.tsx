@@ -340,26 +340,17 @@ export function ClipboardDecodedCard({ decoded, t }: {
   </div>;
 }
 
-export function resolveImageDataDimensions(
-  imageData: SmartImageData,
-  dimensions: { width: number; height: number } | null,
-): { width: number; height: number } | null {
-  return imageData.intrinsicDimensions ?? dimensions;
-}
-
 export function ClipboardImageDataPreview({
   imageData,
   src,
   canEnlarge = false,
   onEnlarge,
-  onDimensions,
   t,
 }: {
   imageData: SmartImageData;
   src: string;
   canEnlarge?: boolean;
   onEnlarge?: (img: HTMLImageElement | null) => Promise<boolean>;
-  onDimensions?: (dims: { width: number; height: number } | null) => void;
   t: Translate;
 }) {
   const [failed, setFailed] = useState(false);
@@ -371,15 +362,7 @@ export function ClipboardImageDataPreview({
     className="clipboard-smart-image-img"
     src={src}
     alt={`${imageData.format} ${t('clipboardImagePreview')}`}
-    onLoad={(event) => {
-      if (imageData.intrinsicDimensions) return;
-      const { naturalWidth, naturalHeight } = event.currentTarget;
-      onDimensions?.(naturalWidth > 0 && naturalHeight > 0 ? { width: naturalWidth, height: naturalHeight } : null);
-    }}
-    onError={() => {
-      setFailed(true);
-      onDimensions?.(null);
-    }}
+    onError={() => { setFailed(true); }}
   />;
   return <div className="clipboard-smart-card clipboard-smart-image-card" data-tauri-drag-region="false">
     {failed

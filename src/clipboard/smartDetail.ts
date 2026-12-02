@@ -4,7 +4,6 @@ import {
   type RecognizedText,
   type TextRecognitionResult,
 } from './contentRecognition';
-import { decodeUtf8Base64, parseSvgIntrinsicDimensions } from './imageDataExport';
 import {
   computeNextCronRuns,
   describeCron,
@@ -100,8 +99,6 @@ export interface SmartImageData {
   sourceKind: 'svg' | 'data-uri';
   format: string;
   extension: SmartImageExtension;
-  intrinsicDimensions: { width: number; height: number } | null;
-  estimatedBytes: number;
 }
 
 export type SmartDetailMatch =
@@ -138,34 +135,8 @@ function hasAnyWhitespace(text: string): boolean {
   return false;
 }
 
-const NON_ASCII_RE = /[^\x00-\x7f]/;
 const WHITESPACE_RE = /\s/;
 const STANDARD_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-
-function utf8ByteLength(input: string): number {
-  if (!NON_ASCII_RE.test(input)) return input.length;
-  let bytes = 0;
-  const len = input.length;
-  for (let i = 0; i < len; i += 1) {
-    const code = input.charCodeAt(i);
-    if (code <= 0x7f) {
-      bytes += 1;
-    } else if (code <= 0x7ff) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
-      const next = input.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
 
 function isHexCharCode(code: number): boolean {
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
@@ -1018,26 +989,6 @@ const IMAGE_FORMATS: Record<string, { label: string; extension: SmartImageExtens
   ico: { label: 'ICO', extension: 'ico' },
 };
 
-function roundDimensions(dims: { width: number; height: number } | null): { width: number; height: number } | null {
-  return dims ? { width: Math.round(dims.width), height: Math.round(dims.height) } : null;
-}
-
-function resolveBase64SvgDimensions(cleanBase64: string): { width: number; height: number } | null {
-  // Opening <svg ...> tag is almost always in the first 3 KiB; decode only a bounded multiple-of-4 prefix first.
-  const headLen = Math.min(cleanBase64.length, 4096) & ~3;
-  if (headLen >= 4) {
-    const headText = decodeUtf8Base64(cleanBase64.slice(0, headLen));
-    if (headText) {
-      const parsed = parseSvgIntrinsicDimensions(headText);
-      if (parsed || headText.includes('>') || headLen === cleanBase64.length) {
-        return roundDimensions(parsed);
-      }
-    }
-  }
-  const fullText = decodeUtf8Base64(cleanBase64);
-  return fullText ? roundDimensions(parseSvgIntrinsicDimensions(fullText)) : null;
-}
-
 function validateStandardBase64(input: string): { clean: string; hasWhitespace: boolean } | null {
   const hasWhitespace = WHITESPACE_RE.test(input);
   const clean = hasWhitespace ? input.replace(/\s+/g, '') : input;
@@ -1099,7 +1050,7 @@ type ParsedImageData =
     clean: string;
     hasWhitespace: boolean;
   }
-  | { kind: 'data-svg'; decoded: string; svg: string; openEnd: number }
+  | { kind: 'data-svg'; svg: string; openEnd: number }
   | { kind: 'inline-svg'; svg: string; openEnd: number };
 
 function parseImageDataDescriptor(trimmed: string): ParsedImageData | null {
@@ -1141,7 +1092,7 @@ function parseImageDataDescriptor(trimmed: string): ParsedImageData | null {
       // Allow unencoded inline SVG inside data:image/svg+xml,...
     }
     const envelope = parseInlineSvgEnvelope(decoded);
-    return envelope ? { kind: 'data-svg', decoded, ...envelope } : null;
+    return envelope ? { kind: 'data-svg', ...envelope } : null;
   }
 
   const envelope = parseInlineSvgEnvelope(trimmed);
@@ -1154,27 +1105,19 @@ export function parseSmartImageData(trimmed: string): SmartImageData | null {
   if (!parsed) return null;
 
   if (parsed.kind === 'base64') {
-    const padding = parsed.clean.endsWith('==') ? 2 : parsed.clean.endsWith('=') ? 1 : 0;
-    const estimatedBytes = Math.max(0, Math.floor((parsed.clean.length * 3) / 4) - padding);
-    const intrinsicDimensions = parsed.extension === 'svg' ? resolveBase64SvgDimensions(parsed.clean) : null;
     return {
       kind: 'imageData',
       sourceKind: 'data-uri',
       format: parsed.format,
       extension: parsed.extension,
-      intrinsicDimensions,
-      estimatedBytes,
     };
   }
 
-  const openTag = parsed.svg.slice(0, parsed.openEnd + 1);
   return {
     kind: 'imageData',
     sourceKind: parsed.kind === 'data-svg' ? 'data-uri' : 'svg',
     format: 'SVG',
     extension: 'svg',
-    intrinsicDimensions: roundDimensions(parseSvgIntrinsicDimensions(openTag)),
-    estimatedBytes: utf8ByteLength(parsed.kind === 'data-svg' ? parsed.decoded : trimmed),
   };
 }
 
