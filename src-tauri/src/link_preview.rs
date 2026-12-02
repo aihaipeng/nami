@@ -33,7 +33,7 @@ const INITIAL_BODY_CAP: usize = 8 * 1024;
 const MAX_PREALLOC_BODY_CAP: usize = 256 * 1024;
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 const MAX_PORTABLE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
-const FAVICON_TARGET_PIXELS: u32 = 64;
+const FAVICON_TARGET_PIXELS: u32 = 44;
 const DIRECT_FAVICON_CRISP_MIN_DIM: u32 = 32;
 const FALLBACK_ICON_COVER_MIN_DIM: u32 = 120;
 const MAX_PRIMARY_COVER_CANDIDATES: usize = 3;
@@ -4884,7 +4884,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fav.source_max_dim, 64);
-        assert_eq!((fav.width, fav.height), (64, 64));
+        assert_eq!(
+            (fav.width, fav.height),
+            (FAVICON_TARGET_PIXELS, FAVICON_TARGET_PIXELS)
+        );
         assert_eq!(detect_raster_mime(&fav.bytes), Some("image/png"));
 
         // 2. Opaque 1200x1200 square cover fits (960, 480) -> 480x480 and encodes as JPEG.

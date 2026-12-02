@@ -578,9 +578,6 @@ pub fn file_preview_summary_with_targets(
         entries.push(entry);
     }
 
-    let first_is_dir = entries[0].is_dir;
-    let mut late_opposite: Option<FileIconTarget> = None;
-
     if total_count > preview_len && !(has_files && has_folders) {
         let rest = &paths[preview_len..];
         let mut probed: [Option<usize>; 2] = [None, None];
@@ -590,29 +587,11 @@ pub fn file_preview_summary_with_targets(
             let metadata = open_target::is_safe_local_file_path(file)
                 .then(|| std::fs::metadata(file).ok())
                 .flatten();
-            let exists = metadata.is_some();
-            let is_dir =
-                metadata.map_or_else(|| known_dir_set.contains(path), |meta| meta.is_dir());
-            (exists, is_dir)
+            metadata.map_or_else(|| known_dir_set.contains(path), |meta| meta.is_dir())
         };
-        let record_probe = |path: &str,
-                            exists: bool,
-                            is_dir: bool,
-                            has_files: &mut bool,
-                            has_folders: &mut bool,
-                            late_opposite: &mut Option<FileIconTarget>| {
-            if is_dir {
-                *has_folders = true;
-            } else {
-                *has_files = true;
-            }
-            if late_opposite.is_none() && is_dir != first_is_dir {
-                *late_opposite = Some(FileIconTarget {
-                    path: path.to_owned(),
-                    exists,
-                    is_dir,
-                });
-            }
+        let mark_probed = |is_dir: bool, files: &mut bool, folders: &mut bool| {
+            *folders |= is_dir;
+            *files |= !is_dir;
         };
 
         if !has_folders {
@@ -623,15 +602,7 @@ pub fn file_preview_summary_with_targets(
             {
                 probed[probe_count] = Some(idx);
                 probe_count += 1;
-                let (exists, is_dir) = inspect(path);
-                record_probe(
-                    path,
-                    exists,
-                    is_dir,
-                    &mut has_files,
-                    &mut has_folders,
-                    &mut late_opposite,
-                );
+                mark_probed(inspect(path), &mut has_files, &mut has_folders);
             }
         }
         if !has_files {
@@ -641,15 +612,7 @@ pub fn file_preview_summary_with_targets(
             }) {
                 probed[probe_count] = Some(idx);
                 probe_count += 1;
-                let (exists, is_dir) = inspect(path);
-                record_probe(
-                    path,
-                    exists,
-                    is_dir,
-                    &mut has_files,
-                    &mut has_folders,
-                    &mut late_opposite,
-                );
+                mark_probed(inspect(path), &mut has_files, &mut has_folders);
             }
         }
 
@@ -663,15 +626,7 @@ pub fn file_preview_summary_with_targets(
                     break;
                 }
                 stats += 1;
-                let (exists, is_dir) = inspect(path);
-                record_probe(
-                    path,
-                    exists,
-                    is_dir,
-                    &mut has_files,
-                    &mut has_folders,
-                    &mut late_opposite,
-                );
+                mark_probed(inspect(path), &mut has_files, &mut has_folders);
                 if has_files && has_folders {
                     break;
                 }
@@ -679,36 +634,17 @@ pub fn file_preview_summary_with_targets(
         }
     }
 
-    let entry_target = |entry: &FileEntry| FileIconTarget {
-        path: entry.path.clone(),
-        exists: entry.exists,
-        is_dir: entry.is_dir,
-    };
-    let mut stack_targets = Vec::with_capacity(entries.len().min(3));
-    stack_targets.push(entry_target(&entries[0]));
-    if entries.len() == 2 {
-        stack_targets.push(entry_target(&entries[1]));
-    } else if entries.len() >= 3 {
-        if has_files && has_folders {
-            if let Some(opp_idx) = entries
-                .iter()
-                .enumerate()
-                .skip(1)
-                .find_map(|(idx, entry)| (entry.is_dir != first_is_dir).then_some(idx))
-            {
-                stack_targets.push(entry_target(&entries[opp_idx]));
-                let third_idx = if opp_idx == 1 { 2 } else { 1 };
-                stack_targets.push(entry_target(&entries[third_idx]));
-            } else if let Some(opp) = late_opposite {
-                stack_targets.push(opp);
-                stack_targets.push(entry_target(&entries[1]));
-            } else {
-                stack_targets.push(entry_target(&entries[1]));
-                stack_targets.push(entry_target(&entries[2]));
-            }
-        } else {
-            stack_targets.push(entry_target(&entries[1]));
-            stack_targets.push(entry_target(&entries[2]));
+    let mut stack_targets = Vec::with_capacity(1);
+    if total_count == 1 {
+        let single = &entries[0];
+        let single_previewable_image =
+            !single.is_dir && single.is_image && single.previewable != Some(false);
+        if single.exists && !single_previewable_image {
+            stack_targets.push(FileIconTarget {
+                path: single.path.clone(),
+                exists: single.exists,
+                is_dir: single.is_dir,
+            });
         }
     }
 
@@ -2078,21 +2014,57 @@ mod file_display_tests {
         std::fs::create_dir_all(&dir_a).unwrap();
         std::fs::create_dir_all(&dir_b).unwrap();
 
-        let single_file =
-            file_preview_summary(&serde_json::to_string(&vec![&file_a]).unwrap()).unwrap();
+        let (single_file, single_file_targets) =
+            file_preview_summary_with_targets(&serde_json::to_string(&vec![&file_a]).unwrap(), &[])
+                .unwrap();
         assert_eq!(single_file.total_count, 1);
         assert_eq!(single_file.entries.len(), 1);
         assert!(single_file.has_files && !single_file.has_folders);
+        assert_eq!(single_file_targets.len(), 1);
+        assert!(!single_file_targets[0].is_dir);
 
-        let single_folder =
-            file_preview_summary(&serde_json::to_string(&vec![&dir_a]).unwrap()).unwrap();
+        let (single_folder, single_folder_targets) =
+            file_preview_summary_with_targets(&serde_json::to_string(&vec![&dir_a]).unwrap(), &[])
+                .unwrap();
         assert_eq!(single_folder.total_count, 1);
         assert!(!single_folder.has_files && single_folder.has_folders);
+        assert_eq!(single_folder_targets.len(), 1);
+        assert!(single_folder_targets[0].is_dir);
 
-        let multi_files =
-            file_preview_summary(&serde_json::to_string(&vec![&file_a, &file_b]).unwrap()).unwrap();
+        let image_file = root.join("photo.png");
+        std::fs::write(&image_file, b"\x89PNG\r\n\x1a\n").unwrap();
+        let (_, single_image_targets) = file_preview_summary_with_targets(
+            &serde_json::to_string(&vec![&image_file]).unwrap(),
+            &[],
+        )
+        .unwrap();
+        assert!(
+            single_image_targets.is_empty(),
+            "single previewable image file must skip NSWorkspace icon extraction"
+        );
+
+        let missing_file = root.join("gone.txt");
+        let (_, missing_targets) = file_preview_summary_with_targets(
+            &serde_json::to_string(&vec![&missing_file]).unwrap(),
+            &[],
+        )
+        .unwrap();
+        assert!(
+            missing_targets.is_empty(),
+            "missing file uses built-in trash icon without NSWorkspace extraction"
+        );
+
+        let (multi_files, multi_targets) = file_preview_summary_with_targets(
+            &serde_json::to_string(&vec![&file_a, &file_b]).unwrap(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(multi_files.total_count, 2);
         assert!(multi_files.has_files && !multi_files.has_folders);
+        assert!(
+            multi_targets.is_empty(),
+            "multi-file records render count badge without NSWorkspace icon extraction"
+        );
 
         let multi_folders =
             file_preview_summary(&serde_json::to_string(&vec![&dir_a, &dir_b]).unwrap()).unwrap();
@@ -2117,11 +2089,7 @@ mod file_display_tests {
         assert_eq!(with_known.total_count, PREVIEW_FILE_LIMIT + 1);
         assert_eq!(with_known.entries.len(), PREVIEW_FILE_LIMIT);
         assert!(with_known.has_files && with_known.has_folders);
-        assert_eq!(known_targets.len(), 3);
-        assert!(!known_targets[0].is_dir);
-        assert!(known_targets[1].is_dir);
-        assert_eq!(known_targets[1].path, late_dir_str);
-        assert!(!known_targets[2].is_dir);
+        assert!(known_targets.is_empty());
 
         // Legacy fallback with empty known_dirs still detects the late folder on disk.
         let without_known = file_preview_summary_with_dirs(&mixed_json, &[]).unwrap();

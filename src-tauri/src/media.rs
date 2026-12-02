@@ -13,6 +13,14 @@ const MIN_PREVIEW_PIXELS: u32 = 128;
 const MIN_PREVIEW_HEIGHT: u32 = 32;
 const MAX_PREVIEW_PIXELS: u32 = 2048;
 const DEFAULT_PREVIEW_PIXELS: u32 = 1024;
+const MIN_ICON_COVER_PIXELS: u32 = 32;
+const MAX_ICON_COVER_PIXELS: u32 = 96;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImagePreviewFit {
+    Contain,
+    Cover { trim_transparent: bool },
+}
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 const MAX_THUMB_CACHE_FILES: usize = 256;
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
@@ -124,17 +132,30 @@ fn fit_box_max_pixels(orig_w: u32, orig_h: u32, max_w: u32, max_h: Option<u32>) 
 }
 
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-fn cache_dim_suffix(max_w: u32, max_h: Option<u32>) -> String {
-    match max_h {
-        Some(h) => format!("{max_w}x{h}"),
-        None => max_w.to_string(),
+fn cache_dim_suffix(max_w: u32, max_h: Option<u32>, fit: ImagePreviewFit) -> String {
+    match fit {
+        ImagePreviewFit::Cover {
+            trim_transparent: true,
+        } => format!("sq{max_w}_trim"),
+        ImagePreviewFit::Cover {
+            trim_transparent: false,
+        } => format!("sq{max_w}"),
+        ImagePreviewFit::Contain => match max_h {
+            Some(h) => format!("{max_w}x{h}"),
+            None => max_w.to_string(),
+        },
     }
 }
 
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-fn stored_image_cache_key(relative: &str, max_w: u32, max_h: Option<u32>) -> Option<String> {
+fn stored_image_cache_key(
+    relative: &str,
+    max_w: u32,
+    max_h: Option<u32>,
+    fit: ImagePreviewFit,
+) -> Option<String> {
     let hash = extract_stored_image_hash(relative)?;
-    let dims = cache_dim_suffix(max_w, max_h);
+    let dims = cache_dim_suffix(max_w, max_h, fit);
     Some(format!("img_{hash}_{dims}.png"))
 }
 
@@ -144,6 +165,7 @@ fn file_image_cache_key(
     metadata: &std::fs::Metadata,
     max_w: u32,
     max_h: Option<u32>,
+    fit: ImagePreviewFit,
 ) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"file-thumb\0");
@@ -157,7 +179,7 @@ fn file_image_cache_key(
         }
     }
     let hash = format!("{:x}", hasher.finalize());
-    let dims = cache_dim_suffix(max_w, max_h);
+    let dims = cache_dim_suffix(max_w, max_h, fit);
     format!("file_{hash}_{dims}.png")
 }
 
@@ -648,16 +670,34 @@ fn is_detail_image_request_stale(app: &AppHandle, record_id: &str) -> bool {
     is_detail_image_request_stale_for_state(&windows, record_id)
 }
 
+fn valid_image_preview_dimensions(
+    max_pixels: u32,
+    max_height: Option<u32>,
+    fit: ImagePreviewFit,
+    detail_only: bool,
+) -> bool {
+    match fit {
+        ImagePreviewFit::Cover { .. } => {
+            !detail_only
+                && (MIN_ICON_COVER_PIXELS..=MAX_ICON_COVER_PIXELS).contains(&max_pixels)
+                && max_height.is_none_or(|h| h == max_pixels)
+        }
+        ImagePreviewFit::Contain => {
+            (MIN_PREVIEW_PIXELS..=MAX_PREVIEW_PIXELS).contains(&max_pixels)
+                && max_height.is_none_or(|h| (MIN_PREVIEW_HEIGHT..=MAX_PREVIEW_PIXELS).contains(&h))
+        }
+    }
+}
+
 pub(crate) async fn load_image_preview_payload(
     app: &AppHandle,
     record_id: String,
     max_pixels: u32,
     max_height: Option<u32>,
+    fit: ImagePreviewFit,
     detail_only: bool,
 ) -> Result<PreviewPayload, String> {
-    if !(MIN_PREVIEW_PIXELS..=MAX_PREVIEW_PIXELS).contains(&max_pixels)
-        || max_height.is_some_and(|h| !(MIN_PREVIEW_HEIGHT..=MAX_PREVIEW_PIXELS).contains(&h))
-    {
+    if !valid_image_preview_dimensions(max_pixels, max_height, fit, detail_only) {
         return Err("invalid_argument".into());
     }
     if detail_only && is_detail_image_request_stale(app, &record_id) {
@@ -682,6 +722,7 @@ pub(crate) async fn load_image_preview_payload(
             source,
             max_pixels,
             max_height,
+            fit,
         )
     })
     .await
@@ -694,9 +735,16 @@ pub(crate) async fn load_image_preview(
     max_pixels: u32,
     max_height: Option<u32>,
 ) -> Result<Vec<u8>, String> {
-    load_image_preview_payload(app, record_id, max_pixels, max_height, false)
-        .await
-        .map(|payload| payload.bytes)
+    load_image_preview_payload(
+        app,
+        record_id,
+        max_pixels,
+        max_height,
+        ImagePreviewFit::Contain,
+        false,
+    )
+    .await
+    .map(|payload| payload.bytes)
 }
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
@@ -720,19 +768,48 @@ fn load_preview_payload_with_cache(
     source: PreviewSource,
     max_pixels: u32,
     max_height: Option<u32>,
+    fit: ImagePreviewFit,
 ) -> Result<PreviewPayload, String> {
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     {
-        let target_pixels_for_path = |path: &Path| match max_height {
-            Some(max_h) => match platform::image_dimensions_from_path(path) {
-                Ok((w, h)) => fit_box_max_pixels(w, h, max_pixels, Some(max_h)),
-                Err(_) => max_pixels,
-            },
-            None => max_pixels,
+        let render_and_cache = |path: &Path,
+                                cache_key: Option<&str>,
+                                known_dims: Option<(u32, u32)>|
+         -> Result<PreviewPayload, String> {
+            let preview = match fit {
+                ImagePreviewFit::Cover { trim_transparent } => {
+                    platform::clipboard_square_icon_thumb_from_path(
+                        path,
+                        max_pixels,
+                        trim_transparent,
+                    )
+                }
+                ImagePreviewFit::Contain => {
+                    let effective = match max_height {
+                        Some(max_h) => match known_dims
+                            .or_else(|| platform::image_dimensions_from_path(path).ok())
+                        {
+                            Some((w, h)) => fit_box_max_pixels(w, h, max_pixels, Some(max_h)),
+                            None => max_pixels,
+                        },
+                        None => max_pixels,
+                    };
+                    platform::clipboard_image_preview_encoded_from_path(path, effective)
+                }
+            }
+            .map_err(str::to_owned)?;
+            if let (Some(dir), Some(key)) = (cache_dir, cache_key) {
+                write_cached_preview(dir, key, &preview.bytes, preview.mime);
+            }
+            Ok(PreviewPayload {
+                bytes: preview.bytes,
+                mime: preview.mime,
+                is_svg: false,
+            })
         };
         match source {
             PreviewSource::StoredImage { relative } => {
-                let cache_key = stored_image_cache_key(&relative, max_pixels, max_height);
+                let cache_key = stored_image_cache_key(&relative, max_pixels, max_height, fit);
                 if let (Some(dir), Some(key)) = (cache_dir, cache_key.as_deref()) {
                     if let Some((bytes, mime)) = read_cached_preview(dir, key) {
                         return Ok(PreviewPayload {
@@ -748,17 +825,7 @@ fn load_preview_payload_with_cache(
                     Some(path) => path,
                     None => nami::clipboard::verified_image_path(root, &relative)?,
                 };
-                let effective = target_pixels_for_path(&path);
-                let preview = platform::clipboard_image_preview_encoded_from_path(&path, effective)
-                    .map_err(str::to_owned)?;
-                if let (Some(dir), Some(key)) = (cache_dir, cache_key.as_deref()) {
-                    write_cached_preview(dir, key, &preview.bytes, preview.mime);
-                }
-                Ok(PreviewPayload {
-                    bytes: preview.bytes,
-                    mime: preview.mime,
-                    is_svg: false,
-                })
+                render_and_cache(&path, cache_key.as_deref(), None)
             }
             PreviewSource::LocalFile { path } => {
                 if !nami::clipboard::open_target::is_safe_local_file_path(&path) {
@@ -775,7 +842,7 @@ fn load_preview_payload_with_cache(
                 if metadata.len() > MAX_IMAGE_BYTES as u64 {
                     return Err("clipboard_image_limit".into());
                 }
-                let cache_key = file_image_cache_key(&path, &metadata, max_pixels, max_height);
+                let cache_key = file_image_cache_key(&path, &metadata, max_pixels, max_height, fit);
                 if let Some(dir) = cache_dir {
                     if let Some((bytes, mime)) = read_cached_preview(dir, &cache_key) {
                         return Ok(PreviewPayload {
@@ -789,26 +856,13 @@ fn load_preview_payload_with_cache(
                 if u64::from(w) * u64::from(h) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS {
                     return Err("clipboard_image_limit".into());
                 }
-                let effective = match max_height {
-                    Some(max_h) => fit_box_max_pixels(w, h, max_pixels, Some(max_h)),
-                    None => max_pixels,
-                };
-                let preview = platform::clipboard_image_preview_encoded_from_path(&path, effective)
-                    .map_err(str::to_owned)?;
-                if let Some(dir) = cache_dir {
-                    write_cached_preview(dir, &cache_key, &preview.bytes, preview.mime);
-                }
-                Ok(PreviewPayload {
-                    bytes: preview.bytes,
-                    mime: preview.mime,
-                    is_svg: false,
-                })
+                render_and_cache(&path, Some(&cache_key), Some((w, h)))
             }
         }
     }
     #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
     {
-        let _ = (verified_cache, cache_dir, max_pixels);
+        let _ = (verified_cache, cache_dir, max_pixels, fit);
         match source {
             PreviewSource::StoredImage { relative } => {
                 let bytes = nami::clipboard::read_image(root, &relative)?;
@@ -849,6 +903,7 @@ fn load_preview_with_cache(
         source,
         max_pixels,
         max_height,
+        ImagePreviewFit::Contain,
     )
     .map(|payload| payload.bytes)
 }
@@ -871,7 +926,8 @@ fn load_preview_with_renderer(
     };
     match source {
         PreviewSource::StoredImage { relative } => {
-            let cache_key = stored_image_cache_key(&relative, max_pixels, max_height);
+            let cache_key =
+                stored_image_cache_key(&relative, max_pixels, max_height, ImagePreviewFit::Contain);
             if let (Some(dir), Some(key)) = (cache_dir, cache_key.as_deref()) {
                 if let Some(cached) = read_cached_png(dir, key) {
                     return Ok(cached);
@@ -894,7 +950,13 @@ fn load_preview_with_renderer(
             if metadata.len() > MAX_IMAGE_BYTES as u64 {
                 return Err("clipboard_image_limit".into());
             }
-            let cache_key = file_image_cache_key(&path, &metadata, max_pixels, max_height);
+            let cache_key = file_image_cache_key(
+                &path,
+                &metadata,
+                max_pixels,
+                max_height,
+                ImagePreviewFit::Contain,
+            );
             if let Some(dir) = cache_dir {
                 if let Some(cached) = read_cached_png(dir, &cache_key) {
                     return Ok(cached);
@@ -1003,6 +1065,7 @@ enum MediaRoute {
         record_id: String,
         max_pixels: u32,
         max_height: Option<u32>,
+        fit: ImagePreviewFit,
         detail_only: bool,
     },
     Icon {
@@ -1057,6 +1120,8 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
         let mut max_pixels = DEFAULT_PREVIEW_PIXELS;
         let mut max_height = None;
         let mut detail_only = false;
+        let mut fit_cover = false;
+        let mut trim_transparent = false;
         if let Some(query) = uri.query() {
             for pair in query.split('&') {
                 if pair.is_empty() {
@@ -1070,6 +1135,12 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
                         "v" => {
                             let _ = value.parse::<u64>().map_err(|_| 400u16)?;
                         }
+                        "fit" if value == "cover" => fit_cover = true,
+                        "fit" if value == "contain" => fit_cover = false,
+                        "fit" => return Err(400),
+                        "trim" if value == "1" => trim_transparent = true,
+                        "trim" if value == "0" => trim_transparent = false,
+                        "trim" => return Err(400),
                         "scope" if value == "detail" => detail_only = true,
                         "scope" => return Err(400),
                         _ => {}
@@ -1077,15 +1148,22 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
                 }
             }
         }
-        if !(MIN_PREVIEW_PIXELS..=MAX_PREVIEW_PIXELS).contains(&max_pixels)
-            || max_height.is_some_and(|h| !(MIN_PREVIEW_HEIGHT..=MAX_PREVIEW_PIXELS).contains(&h))
-        {
+        if trim_transparent && !fit_cover {
+            return Err(400);
+        }
+        let fit = if fit_cover {
+            ImagePreviewFit::Cover { trim_transparent }
+        } else {
+            ImagePreviewFit::Contain
+        };
+        if !valid_image_preview_dimensions(max_pixels, max_height, fit, detail_only) {
             return Err(400);
         }
         return Ok(MediaRoute::Image {
             record_id,
             max_pixels,
             max_height,
+            fit,
             detail_only,
         });
     }
@@ -1205,12 +1283,14 @@ pub(crate) fn handle_uri_scheme_request(
                 record_id,
                 max_pixels,
                 max_height,
+                fit,
                 detail_only,
             } => match load_image_preview_payload(
                 &app,
                 record_id,
                 max_pixels,
                 max_height,
+                fit,
                 detail_only,
             )
             .await
@@ -1289,6 +1369,23 @@ mod tests {
                 record_id: "rec-123".into(),
                 max_pixels: 768,
                 max_height: Some(128),
+                fit: ImagePreviewFit::Contain,
+                detail_only: false,
+            })
+        );
+        let icon_cover_uri: tauri::http::Uri =
+            "nami-media://localhost/image/rec-123?w=44&h=44&v=12345&fit=cover&trim=1"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            parse_media_route(&icon_cover_uri),
+            Ok(MediaRoute::Image {
+                record_id: "rec-123".into(),
+                max_pixels: 44,
+                max_height: Some(44),
+                fit: ImagePreviewFit::Cover {
+                    trim_transparent: true,
+                },
                 detail_only: false,
             })
         );
@@ -1302,6 +1399,7 @@ mod tests {
                 record_id: "rec-123".into(),
                 max_pixels: 1024,
                 max_height: Some(480),
+                fit: ImagePreviewFit::Contain,
                 detail_only: true,
             })
         );
@@ -1312,6 +1410,7 @@ mod tests {
                 record_id: "rec 1".into(),
                 max_pixels: DEFAULT_PREVIEW_PIXELS,
                 max_height: None,
+                fit: ImagePreviewFit::Contain,
                 detail_only: false,
             })
         );
@@ -1347,6 +1446,13 @@ mod tests {
             "nami-media://localhost/image/rec-1?w=768&h=31",
             "nami-media://localhost/image/rec-1?w=768&h=2049",
             "nami-media://localhost/image/rec-1?w=768&scope=invalid",
+            "nami-media://localhost/image/rec-1?w=44&h=44&fit=invalid",
+            "nami-media://localhost/image/rec-1?w=44&h=44&fit=cover&trim=2",
+            "nami-media://localhost/image/rec-1?w=128&trim=1",
+            "nami-media://localhost/image/rec-1?w=44&h=64&fit=cover",
+            "nami-media://localhost/image/rec-1?w=24&h=24&fit=cover",
+            "nami-media://localhost/image/rec-1?w=128&h=128&fit=cover",
+            "nami-media://localhost/image/rec-1?w=44&h=44&fit=cover&scope=detail",
             "nami-media://localhost/image/..%2Fsecret?w=512",
             "nami-media://localhost/image/..",
             "nami-media://localhost/icon/0",
@@ -1390,6 +1496,7 @@ mod tests {
                 record_id: "a".into(),
                 max_pixels: 512,
                 max_height: Some(128),
+                fit: ImagePreviewFit::Contain,
                 detail_only: false,
             }
         ));
@@ -1399,6 +1506,7 @@ mod tests {
                 record_id: "a".into(),
                 max_pixels: 512,
                 max_height: None,
+                fit: ImagePreviewFit::Contain,
                 detail_only: true,
             }
         ));
@@ -1410,6 +1518,30 @@ mod tests {
         assert_eq!(fit_box_max_pixels(1000, 2000, 768, Some(128)), 128);
         assert_eq!(fit_box_max_pixels(2400, 300, 768, Some(128)), 768);
         assert_eq!(fit_box_max_pixels(1920, 1080, 1536, None), 1536);
+        assert_eq!(
+            cache_dim_suffix(
+                44,
+                Some(44),
+                ImagePreviewFit::Cover {
+                    trim_transparent: true
+                }
+            ),
+            "sq44_trim"
+        );
+        assert_eq!(
+            cache_dim_suffix(
+                44,
+                Some(44),
+                ImagePreviewFit::Cover {
+                    trim_transparent: false
+                }
+            ),
+            "sq44"
+        );
+        assert_eq!(
+            cache_dim_suffix(128, Some(64), ImagePreviewFit::Contain),
+            "128x64"
+        );
     }
 
     #[test]
@@ -1504,7 +1636,8 @@ mod tests {
         assert_eq!(render_calls, 1);
 
         remove_thumbs_for_image_paths_in(&cache, std::slice::from_ref(&relative));
-        let cache_key = stored_image_cache_key(&relative, 512, None).unwrap();
+        let cache_key =
+            stored_image_cache_key(&relative, 512, None, ImagePreviewFit::Contain).unwrap();
         assert!(!cache.join(cache_key).exists());
 
         let local = base.join("local.png");
@@ -1799,6 +1932,7 @@ mod tests {
                 record_id: "rec-42".into(),
                 max_pixels: 512,
                 max_height: Some(64),
+                fit: ImagePreviewFit::Contain,
                 detail_only: false,
             })
         );
@@ -1826,6 +1960,7 @@ mod tests {
             },
             512,
             None,
+            ImagePreviewFit::Contain,
         )
         .unwrap();
         assert_eq!(payload.mime, "image/svg+xml; charset=utf-8");
@@ -1848,6 +1983,7 @@ mod tests {
                 PreviewSource::LocalFile { path: fake_svg },
                 512,
                 None,
+                ImagePreviewFit::Contain,
             )
             .unwrap_err(),
             "clipboard_image_invalid"
@@ -1864,14 +2000,63 @@ mod tests {
             &base,
             None,
             None,
-            PreviewSource::LocalFile { path: jpg_path },
+            PreviewSource::LocalFile {
+                path: jpg_path.clone(),
+            },
             512,
             None,
+            ImagePreviewFit::Contain,
         )
         .unwrap();
         assert!(!jpg_payload.is_svg);
         assert_eq!(jpg_payload.mime, "image/jpeg");
         assert!(jpg_payload.bytes.starts_with(JPEG_SIGNATURE));
+
+        // Square 44x44 cover icon mode uses isolated sq44_trim disk cache key and emits compact square JPEG on macOS.
+        let cache = base.join("thumbs");
+        let sq_payload = load_preview_payload_with_cache(
+            &base,
+            Some(&cache),
+            None,
+            PreviewSource::LocalFile {
+                path: jpg_path.clone(),
+            },
+            44,
+            Some(44),
+            ImagePreviewFit::Cover {
+                trim_transparent: true,
+            },
+        )
+        .unwrap();
+        assert!(!sq_payload.is_svg);
+        assert_eq!(sq_payload.mime, "image/jpeg");
+        #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+        {
+            assert_eq!(
+                platform::image_dimensions(&sq_payload.bytes).unwrap(),
+                (44, 44)
+            );
+            let sq_cached = load_preview_payload_with_cache(
+                &base,
+                Some(&cache),
+                None,
+                PreviewSource::LocalFile { path: jpg_path },
+                44,
+                Some(44),
+                ImagePreviewFit::Cover {
+                    trim_transparent: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(sq_cached.bytes, sq_payload.bytes);
+            assert!(std::fs::read_dir(&cache)
+                .unwrap()
+                .flatten()
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with("_sq44_trim.jpg")));
+        }
 
         // Transparent PNG preserves alpha by encoding as image/png and caches as .png.
         let alpha_png_bytes: &[u8] = &[
@@ -1884,7 +2069,6 @@ mod tests {
         ];
         let alpha_path = base.join("alpha.png");
         std::fs::write(&alpha_path, alpha_png_bytes).unwrap();
-        let cache = base.join("thumbs");
         let alpha_payload = load_preview_payload_with_cache(
             &base,
             Some(&cache),
@@ -1894,6 +2078,7 @@ mod tests {
             },
             512,
             Some(480),
+            ImagePreviewFit::Contain,
         )
         .unwrap();
         assert!(!alpha_payload.is_svg);
@@ -1906,6 +2091,7 @@ mod tests {
             PreviewSource::LocalFile { path: alpha_path },
             512,
             Some(480),
+            ImagePreviewFit::Contain,
         )
         .unwrap();
         assert_eq!(alpha_cached.mime, "image/png");

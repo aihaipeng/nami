@@ -251,6 +251,15 @@ pub fn clipboard_image_preview_encoded_from_path(
 }
 
 #[allow(dead_code)]
+pub fn clipboard_square_icon_thumb_from_path(
+    _: &std::path::Path,
+    _: u32,
+    _: bool,
+) -> Result<super::EncodedPreviewImage, &'static str> {
+    Err(UNAVAILABLE)
+}
+
+#[allow(dead_code)]
 pub fn normalize_link_preview_image(
     _: &[u8],
     _: u32,

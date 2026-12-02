@@ -1,6 +1,6 @@
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { File, Folder, Image } from 'lucide-react';
+import { File, Folder, Image, Trash2 } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { DEFAULT_CLIPBOARD_IMAGE_HEIGHT } from '../shared/clipboardShortcuts';
 import { translator, type Translate } from '../shared/i18n';
@@ -28,7 +28,7 @@ export type FilesIconKind = 'file' | 'folder' | 'files' | 'folders' | 'mixed';
 type FilesPreviewResponse = FilesPreviewPayload | FileEntry[];
 export const IMAGE_HIBERNATE_MS = 20_000;
 
-const MAX_SESSION_MEDIA_CACHE = 256;
+const MAX_SESSION_MEDIA_CACHE = 128;
 const filesPreviewCache = new Map<string, FilesPreviewPayload>();
 const warmImageUrls = new Map<string, string>();
 
@@ -57,40 +57,17 @@ export function resolveFilesIconKind(
   return hasFolders ? 'folders' : 'files';
 }
 
-function resolveStackIcons(payload: FilesPreviewPayload): FilesPreviewIcon[] {
+function resolveSingleFileIcon(payload: FilesPreviewPayload): FilesPreviewIcon | null {
   if (payload.stackIcons && payload.stackIcons.length > 0) {
-    return payload.stackIcons.slice(0, 3);
+    return payload.stackIcons[0];
   }
-  const { entries } = payload;
-  if (entries.length === 0) return [];
-  const toIcon = (entry: FileEntry): FilesPreviewIcon => ({
+  const entry = payload.entries[0];
+  if (!entry) return null;
+  return {
     isDir: entry.isDir,
     exists: entry.exists,
     iconDataUrl: entry.iconDataUrl,
-  });
-  const total = Math.max(payload.totalCount, entries.length);
-  if (total === 1) return [toIcon(entries[0])];
-  if (total === 2 && entries.length >= 2) return [toIcon(entries[0]), toIcon(entries[1])];
-
-  const first = entries[0];
-  const hasFiles = payload.hasFiles || entries.some((entry) => !entry.isDir);
-  const hasFolders = payload.hasFolders || entries.some((entry) => entry.isDir);
-  const icons: FilesPreviewIcon[] = [toIcon(first)];
-  if (hasFiles && hasFolders) {
-    const oppIndex = entries.findIndex((entry, index) => index > 0 && entry.isDir !== first.isDir);
-    if (oppIndex > 0) {
-      icons.push(toIcon(entries[oppIndex]));
-      const thirdIndex = oppIndex === 1 ? 2 : 1;
-      if (entries[thirdIndex]) icons.push(toIcon(entries[thirdIndex]));
-    } else {
-      icons.push({ isDir: !first.isDir, exists: true, iconDataUrl: null });
-      if (entries[1]) icons.push(toIcon(entries[1]));
-    }
-  } else {
-    if (entries[1]) icons.push(toIcon(entries[1]));
-    if (entries[2]) icons.push(toIcon(entries[2]));
-  }
-  return icons.slice(0, 3);
+  };
 }
 
 function putBounded<V>(map: Map<string, V>, key: string, value: V) {
@@ -114,6 +91,7 @@ export function mediaImageUrl(
   maxHeight?: number,
   version?: string | number | null,
   detailScope = false,
+  iconCover = false,
 ) {
   const base = typeof window !== 'undefined'
     && window.location.protocol === 'http:'
@@ -123,7 +101,8 @@ export function mediaImageUrl(
   const height = maxHeight ? `&h=${maxHeight}` : '';
   const rev = version !== undefined && version !== null && /^\d+$/.test(String(version)) ? `&v=${version}` : '';
   const scope = detailScope ? '&scope=detail' : '';
-  return `${base}/image/${encodeURIComponent(recordId)}?w=${maxPixels}${height}${rev}${scope}`;
+  const cover = iconCover ? '&fit=cover&trim=1' : '';
+  return `${base}/image/${encodeURIComponent(recordId)}?w=${maxPixels}${height}${rev}${scope}${cover}`;
 }
 
 let sharedMediaObserver: IntersectionObserver | null = null;
@@ -454,7 +433,7 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
 
   const fallbackNode = fallback !== undefined
     ? fallback
-    : <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span>;
+    : <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><span className="clipboard-row-icon clipboard-row-icon-tinted"><Image className="clipboard-row-icon-svg" /></span></span>;
 
   return <span ref={element} className="clipboard-image-preview" data-overview-stage={overviewStage ? 'true' : undefined} data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={boxDimensions ? 'true' : undefined} data-vector={vector ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={boxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallbackNode : <span className="clipboard-media-placeholder" data-intrinsic={placeholderHasIntrinsic ? 'true' : undefined} style={placeholderStyle}>{mediaActive && visible && loadDelayMs <= 0 ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
 }
@@ -465,79 +444,60 @@ export function FileIcon({ entry }: { entry: FileEntry }) {
   return entry.iconDataUrl && !failed ? <img src={entry.iconDataUrl} decoding="async" alt="" onError={() => setFailed(true)} /> : entry.isDir ? <Folder aria-hidden="true" /> : <File aria-hidden="true" />;
 }
 
-function FallbackLayerIcon({ isDir, layer }: { isDir: boolean; layer: number }) {
-  const id = useId();
-  const docFront = `${id}-doc`;
-  const docFold = `${id}-fold`;
-  const folderTab = `${id}-tab`;
-  const folderFront = `${id}-folder`;
-  return <svg
-    className="clipboard-file-icon-layer"
-    data-layer={layer}
-    data-is-dir={isDir}
-    viewBox="0 0 24 24"
-    fill="none"
-    aria-hidden="true"
-  >
-    <defs>
-      <linearGradient id={docFront} x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#FFFFFF" />
-        <stop offset="100%" stopColor="#EFF3F7" />
-      </linearGradient>
-      <linearGradient id={docFold} x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stopColor="#E4EAF2" />
-        <stop offset="100%" stopColor="#CBD5E1" />
-      </linearGradient>
-      <linearGradient id={folderTab} x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#4DB5FF" />
-        <stop offset="100%" stopColor="#2B8EE8" />
-      </linearGradient>
-      <linearGradient id={folderFront} x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#82D4FF" />
-        <stop offset="52%" stopColor="#4DB4FC" />
-        <stop offset="100%" stopColor="#3296F0" />
-      </linearGradient>
-    </defs>
-    {isDir ? <>
-      <path d="M 3.8 4.4 H 8.7 C 9.55 4.4 10.15 4.8 10.7 5.5 L 11.25 6.2 C 11.55 6.55 11.95 6.75 12.45 6.75 H 20.2 A 2 2 0 0 1 22.2 8.75 V 18.2 A 2 2 0 0 1 20.2 20.2 H 3.8 A 2 2 0 0 1 1.8 18.2 V 6.4 A 2 2 0 0 1 3.8 4.4 Z" fill={`url(#${folderTab})`} />
-      <rect x="1.8" y="7.7" width="20.4" height="12.5" rx="2" fill={`url(#${folderFront})`} stroke="rgba(18, 92, 168, 0.3)" strokeWidth="0.7" />
-      <path d="M 3.3 8.45 H 20.7" stroke="#D2EEFF" strokeOpacity="0.82" strokeWidth="0.8" strokeLinecap="round" />
-    </> : <>
-      <path d="M 6.2 2.2 H 14.5 L 19.4 7.1 V 19.8 A 1.9 1.9 0 0 1 17.5 21.7 H 6.2 A 1.9 1.9 0 0 1 4.3 19.8 V 4.1 A 1.9 1.9 0 0 1 6.2 2.2 Z" fill={`url(#${docFront})`} stroke="rgba(71, 85, 105, 0.32)" strokeWidth="0.7" />
-      <path d="M 14.5 2.2 V 5.7 A 1.4 1.4 0 0 0 15.9 7.1 H 19.4 Z" fill={`url(#${docFold})`} stroke="rgba(71, 85, 105, 0.22)" strokeWidth="0.55" strokeLinejoin="round" />
-    </>}
-  </svg>;
-}
-
-function StackLayerIcon({ item, layer }: { item: FilesPreviewIcon; layer: number }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => { setFailed(false); }, [item.iconDataUrl]);
-  if (item.iconDataUrl && !failed) {
-    return <img
-      className="clipboard-file-icon-layer"
-      data-layer={layer}
-      data-is-dir={item.isDir}
-      src={item.iconDataUrl}
-      decoding="async"
-      alt=""
-      onError={() => setFailed(true)}
-    />;
-  }
-  return <FallbackLayerIcon isDir={item.isDir} layer={layer} />;
-}
-
-export function FilesIconStack({ kind, icons, missing = false }: { kind: FilesIconKind; icons: FilesPreviewIcon[]; missing?: boolean }) {
-  const layers = icons.slice(0, 3);
-  const paintOrder = layers.map((item, layer) => ({ item, layer })).reverse();
-  return <span
-    className="clipboard-file-icon-stack"
-    data-file-icon={kind}
-    data-stack-count={layers.length}
-    data-missing={missing || undefined}
-    aria-hidden="true"
-  >
-    {paintOrder.map(({ item, layer }) => <StackLayerIcon key={`${layer}:${item.isDir}:${item.iconDataUrl ?? 'fallback'}`} item={item} layer={layer} />)}
+function ImageFallbackBadge() {
+  return <span className="clipboard-row-icon clipboard-row-icon-tinted" data-file-icon="image-fallback" data-icon-kind="image" aria-hidden="true">
+    <Image className="clipboard-row-icon-svg" />
   </span>;
+}
+
+function MissingFileBadge() {
+  return <span className="clipboard-row-icon clipboard-row-icon-tinted clipboard-row-icon-missing" data-file-icon="missing" data-icon-kind="missing" aria-hidden="true">
+    <Trash2 className="clipboard-row-icon-svg" />
+  </span>;
+}
+
+function MultiFileCountBadge({ kind, count }: { kind: FilesIconKind; count: number }) {
+  const label = count > 99 ? '99+' : String(count);
+  return <span className="clipboard-row-icon clipboard-file-count-slot" data-file-icon={kind} data-file-count={count} aria-hidden="true">
+    <span className="clipboard-file-count-badge">{label}</span>
+  </span>;
+}
+
+function SingleFileRowIcon({ icon, isDir }: { icon: FilesPreviewIcon | null; isDir: boolean }) {
+  const [failed, setFailed] = useState(false);
+  const url = icon?.iconDataUrl ?? null;
+  useEffect(() => { setFailed(false); }, [url]);
+  if (url && !failed) {
+    return <span className="clipboard-row-icon clipboard-file-icon-single" data-file-icon={isDir ? 'folder' : 'file'} aria-hidden="true">
+      <img
+        className="clipboard-file-icon-img"
+        data-is-dir={isDir}
+        src={url}
+        decoding="async"
+        draggable={false}
+        alt=""
+        onError={() => setFailed(true)}
+      />
+    </span>;
+  }
+  return <span className="clipboard-row-icon clipboard-row-icon-tinted" data-file-icon={isDir ? 'folder' : 'file'} aria-hidden="true">
+    {isDir ? <Folder className="clipboard-row-icon-svg" /> : <File className="clipboard-row-icon-svg" />}
+  </span>;
+}
+
+export function FileRowIcon({ payload, allMissing }: { payload: FilesPreviewPayload; allMissing: boolean }) {
+  if (allMissing) return <MissingFileBadge />;
+  const resolvedTotal = Math.max(payload.totalCount, payload.entries.length);
+  const kind = resolveFilesIconKind(payload);
+  if (resolvedTotal >= 2) {
+    return <MultiFileCountBadge kind={kind} count={resolvedTotal} />;
+  }
+  const single = payload.entries[0];
+  if (single && single.exists && !single.isDir && single.isImage && single.previewable === false) {
+    return <ImageFallbackBadge />;
+  }
+  const icon = resolveSingleFileIcon(payload);
+  return <SingleFileRowIcon icon={icon} isDir={single ? single.isDir : kind === 'folder'} />;
 }
 
 function renderSingleFileName(name: string): ReactNode {
@@ -550,6 +510,11 @@ function renderSingleFileName(name: string): ReactNode {
       <span className="clipboard-row-truncate-end">{parts[1]}</span>
     </span>
   );
+}
+
+function isAllMissingFiles(entries: FileEntry[], totalCount: number): boolean {
+  const resolvedTotal = Math.max(totalCount, entries.length);
+  return resolvedTotal === entries.length && entries.every((entry) => !entry.exists);
 }
 
 export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons }: {
@@ -569,13 +534,12 @@ export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons
     stackIcons,
   };
   const kind = resolveFilesIconKind(payload);
-  const icons = resolveStackIcons(payload);
-  const allMissing = resolvedTotal === entries.length && entries.every((entry) => !entry.exists);
+  const allMissing = isAllMissingFiles(entries, resolvedTotal);
   const single = resolvedTotal === 1 ? entries[0] : null;
   const hasMore = resolvedTotal > entries.length;
   return <span className="clipboard-files" data-file-kind={kind}>
     <span className="clipboard-file" data-missing={allMissing}>
-      <FilesIconStack kind={kind} icons={icons} />
+      <FileRowIcon payload={payload} allMissing={allMissing} />
       <span className="clipboard-file-name">
         {single
           ? <span className="clipboard-file-name-item" data-missing={!single.exists || undefined}>{renderSingleFileName(single.name)}</span>
@@ -606,7 +570,6 @@ function SingleImageFileThumb({
   visible,
   externalFailed = false,
   onError,
-  fallback,
 }: {
   recordId: string;
   version?: number;
@@ -616,7 +579,6 @@ function SingleImageFileThumb({
   visible: boolean;
   externalFailed?: boolean;
   onError?: () => void;
-  fallback: ReactNode;
 }) {
   const [mediaActive, setMediaActive] = useState(active);
   const mediaActiveRef = useRef(mediaActive);
@@ -631,7 +593,7 @@ function SingleImageFileThumb({
     return () => window.clearTimeout(timer);
   }, [active, mediaActive]);
 
-  const cacheKey = version !== undefined ? `${recordId}:file-thumb:${version}` : `${recordId}:file-thumb`;
+  const cacheKey = version !== undefined ? `${recordId}:file-thumb-sq44:${version}` : `${recordId}:file-thumb-sq44`;
   const [src, setSrc] = useState<string | null>(() => (native && active ? warmImageUrls.get(cacheKey) ?? null : null));
   const [localFailed, setLocalFailed] = useState(false);
 
@@ -650,14 +612,14 @@ function SingleImageFileThumb({
 
   useEffect(() => {
     if (!native || !mediaActive || !visible) return;
-    const next = mediaImageUrl(recordId, 128, 64, version);
+    const next = mediaImageUrl(recordId, 44, 44, version, false, true);
     setLocalFailed(false);
     setSrc((current) => (current === next ? current : next));
   }, [native, mediaActive, visible, recordId, version]);
 
   const failed = localFailed || externalFailed;
-  if (!native || failed) return <>{fallback}</>;
-  if (!src) return <span className="clipboard-row-icon clipboard-row-icon-loading" aria-hidden="true" />;
+  if (!native || failed) return <ImageFallbackBadge />;
+  if (!src) return <span className="clipboard-row-icon clipboard-file-thumb-pending" aria-hidden="true" />;
   return <span className="clipboard-file-thumb" data-vector={vector ? 'true' : undefined} aria-hidden="true">
     <img
       src={src}
@@ -678,7 +640,6 @@ function SingleImageFileThumb({
 function SingleImageFileRow({
   recordId,
   entry,
-  icons,
   native,
   active,
   visible,
@@ -687,7 +648,6 @@ function SingleImageFileRow({
 }: {
   recordId: string;
   entry: FileEntry;
-  icons: FilesPreviewIcon[];
   native: boolean;
   active: boolean;
   visible: boolean;
@@ -705,7 +665,6 @@ function SingleImageFileRow({
         visible={visible}
         externalFailed={thumbFailed}
         onError={onThumbError}
-        fallback={<FilesIconStack kind="file" icons={icons} />}
       />
       <span className="clipboard-file-name">
         <span className="clipboard-file-name-item" data-missing={!entry.exists || undefined}>
@@ -801,7 +760,6 @@ export function FilesPreviewIconSlot({
   fallback: ReactNode;
 }) {
   if (!preview || preview.entries.length === 0) return <>{fallback}</>;
-  const icons = resolveStackIcons(preview);
   const singleImageEntry = preview.totalCount === 1 && isSingleImage(preview.entries) ? preview.entries[0] : null;
   if (singleImageEntry) {
     return <SingleImageFileThumb
@@ -813,12 +771,9 @@ export function FilesPreviewIconSlot({
       visible={visible}
       externalFailed={thumbFailed}
       onError={onThumbError}
-      fallback={<FilesIconStack kind="file" icons={icons} />}
     />;
   }
-  const resolvedTotal = Math.max(preview.totalCount, preview.entries.length);
-  const allMissing = resolvedTotal === preview.entries.length && preview.entries.every((entry) => !entry.exists);
-  return <FilesIconStack kind={resolveFilesIconKind(preview)} icons={icons} missing={allMissing} />;
+  return <FileRowIcon payload={preview} allMissing={isAllMissingFiles(preview.entries, preview.totalCount)} />;
 }
 
 export function FilesPreviewContent({
@@ -843,7 +798,7 @@ export function FilesPreviewContent({
   t?: Translate;
 }) {
   if (failed) {
-    return <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><File /></span>;
+    return <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><span className="clipboard-row-icon clipboard-row-icon-tinted"><File className="clipboard-row-icon-svg" /></span></span>;
   }
   if (!preview) {
     return <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span>;
@@ -853,7 +808,6 @@ export function FilesPreviewContent({
     ? <SingleImageFileRow
       recordId={recordId}
       entry={singleImageEntry}
-      icons={resolveStackIcons(preview)}
       native={native}
       active={active}
       visible={visible}
