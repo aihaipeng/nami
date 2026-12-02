@@ -15,14 +15,34 @@ export function normalizeTextOpenTargetKind(kind: unknown): TextOpenTargetKind |
   return kind === 'file' || kind === 'link' || kind === 'email' ? kind : null;
 }
 
+function stripMatchingQuotes(value: string): string {
+  if (value.length >= 2) {
+    const first = value[0];
+    const last = value[value.length - 1];
+    if ((first === '"' && last === '"') || (first === '\'' && last === '\'')) {
+      const inner = value.slice(1, -1);
+      if (!inner.includes(first)) return inner.trim();
+    }
+  }
+  return value;
+}
+
 export function mayHaveTextOpenTarget(summary: string): boolean {
   const summaryLen = [...summary].length;
   const { leading, trimmed } = trimClassifyNoiseBounds(summary);
   if (!trimmed) return summaryLen >= TEXT_SUMMARY_MAX_CHARS;
   if (OPEN_TARGET_CONTROL_RE.test(trimmed)) return false;
-  if ((!trimmed.startsWith('//') && trimmed.startsWith('/')) || /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\')) {
+  const unquoted = stripMatchingQuotes(trimmed);
+  if (
+    (!unquoted.startsWith('//') && unquoted.startsWith('/'))
+    || unquoted.startsWith('~/')
+    || unquoted.startsWith('~\\')
+    || /^[A-Za-z]:[\\/]/.test(unquoted)
+    || /^\\\\\?\\[A-Za-z]:\\/.test(unquoted)
+  ) {
     return true;
   }
+  if (unquoted.startsWith('\\\\')) return false;
   if (/[\s\\]/.test(trimmed)) return false;
   if (summaryLen >= TEXT_SUMMARY_MAX_CHARS) {
     if (leading.length > 0) return true;

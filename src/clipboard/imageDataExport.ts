@@ -111,6 +111,39 @@ export interface PreparedSmartImage {
   vector: boolean;
 }
 
+export function rasterizeVectorImageForEnlarge(
+  sourceImg: HTMLImageElement,
+  naturalWidth?: number | null,
+  naturalHeight?: number | null,
+): PreparedSmartImage {
+  const nw = naturalWidth && naturalWidth > 0
+    ? naturalWidth
+    : (sourceImg.naturalWidth > 0 ? sourceImg.naturalWidth : 300);
+  const nh = naturalHeight && naturalHeight > 0
+    ? naturalHeight
+    : (sourceImg.naturalHeight > 0 ? sourceImg.naturalHeight : 300);
+  const dpr = Math.min(3, Math.max(2, window.devicePixelRatio || 2));
+  const { width, height } = computeVectorRasterSize(nw, nh, 360, dpr, MAX_SVG_RASTER_PX);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('canvas_unavailable');
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(sourceImg, 0, 0, width, height);
+  const pngUrl = canvas.toDataURL('image/png');
+  const prefix = 'data:image/png;base64,';
+  if (!pngUrl.startsWith(prefix) || pngUrl.length <= prefix.length) {
+    throw new Error('canvas_encode_failed');
+  }
+  return {
+    imageBase64: pngUrl.slice(prefix.length),
+    naturalWidth: Math.max(1, Math.round(nw)),
+    naturalHeight: Math.max(1, Math.round(nh)),
+    vector: true,
+  };
+}
+
 export async function prepareSmartImageForEnlarge(
   imageData: SmartImageData,
   renderedImg: HTMLImageElement | null,
@@ -143,22 +176,5 @@ export async function prepareSmartImageForEnlarge(
   }
   if (!sourceImg) throw new Error('svg_raster_failed');
 
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('canvas_unavailable');
-  ctx.clearRect(0, 0, width, height);
-  ctx.drawImage(sourceImg, 0, 0, width, height);
-  const pngUrl = canvas.toDataURL('image/png');
-  const prefix = 'data:image/png;base64,';
-  if (!pngUrl.startsWith(prefix) || pngUrl.length <= prefix.length) {
-    throw new Error('canvas_encode_failed');
-  }
-  return {
-    imageBase64: pngUrl.slice(prefix.length),
-    naturalWidth: Math.max(1, Math.round(nw)),
-    naturalHeight: Math.max(1, Math.round(nh)),
-    vector: true,
-  };
+  return rasterizeVectorImageForEnlarge(sourceImg, nw, nh);
 }

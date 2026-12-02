@@ -150,7 +150,7 @@ pub use speech::*;
 mod image_metadata;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 pub use image_metadata::image_dimensions_from_path;
-pub use image_metadata::{image_dimensions, image_dimensions_from_file};
+pub use image_metadata::{image_dimensions, image_dimensions_from_file, svg_dimensions_from_bytes};
 mod ocr;
 #[cfg(all(
     feature = "ui-tests",

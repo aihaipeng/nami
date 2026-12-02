@@ -698,7 +698,7 @@ describe('clipboard text processing', () => {
     expect(menuItems('first')).toContain('Translate');
   });
 
-  it('omits OCR and Translate actions for all file records including single image files while rendering single-line thumbnail + ~ path', async () => {
+  it('omits OCR and Translate actions for all file records including single image files while rendering single-line borderless thumbnail + filename', async () => {
     records = ['image-file', 'blank-file', 'document-file', 'multiple-files'].map((id) => ({ ...records[0], id, kind: 'files' }));
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -713,8 +713,8 @@ describe('clipboard text processing', () => {
     await waitFor(() => expect(row('image-file').querySelector('.clipboard-file-thumb img')).toBeTruthy());
     expect(row('image-file').querySelector('.clipboard-image-preview')).toBeNull();
     expect(row('image-file').querySelector('.clipboard-files')?.getAttribute('data-file-kind')).toBe('image-file');
-    expect(row('image-file').querySelector('.clipboard-file-path-dir')?.textContent).toBe('~/Desktop/Screenshots');
-    expect(row('image-file').querySelector('.clipboard-file-path-tail')?.textContent).toBe('/IMG_01.png');
+    expect(row('image-file').querySelector('.clipboard-file-name')?.textContent).toBe('IMG_01.png');
+    expect(row('image-file').querySelector('.clipboard-file-path-dir')).toBeNull();
     expect(row('image-file').querySelector('.clipboard-file')?.getAttribute('title')).toBe('/Users/apple/Desktop/Screenshots/IMG_01.png');
     for (const id of ['image-file', 'blank-file', 'document-file', 'multiple-files']) {
       expect(within(row(id)).queryByRole('button', { name: 'Translate' })).toBeNull();
@@ -3200,11 +3200,35 @@ describe('database clipboard history', () => {
     expect(calls('clipboard_image')).toHaveLength(0);
   });
 
-  it('renders a single existing image file as thumbnail + ~ path and falls back to file icon when decoding fails', async () => {
-    records = [{ ...records[0], kind: 'files' }];
+  it('renders single image files as filename with middle truncation, marks vector SVG thumbs, and falls back to native file icon on decode error', async () => {
+    const fileIcon = 'data:image/png;base64,aWNvbg==';
+    const longImageName = 'synthetic-long-vector-graphic-2026.svg';
+    const longPdfName = '2026-Q4-Financial-Summary-Report-Final.pdf';
+    records = [
+      { ...records[0], id: 'first', kind: 'files', text: longImageName },
+      { ...records[0], id: 'second', kind: 'files', text: longPdfName },
+    ];
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'clipboard_files') return [{ path: '/Users/demo/Pictures/image.png', name: 'image.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }];
+      if (name === 'clipboard_files') {
+        const { recordId } = args as { recordId: string };
+        if (recordId === 'first') {
+          return {
+            entries: [{ path: `/Users/demo/Pictures/${longImageName}`, name: longImageName, exists: true, isDir: false, isImage: true, iconDataUrl: null }],
+            totalCount: 1,
+            hasFiles: true,
+            hasFolders: false,
+            stackIcons: [{ isDir: false, exists: true, iconDataUrl: fileIcon }],
+          };
+        }
+        return {
+          entries: [{ path: `/Users/demo/Documents/${longPdfName}`, name: longPdfName, exists: true, isDir: false, isImage: false, iconDataUrl: null }],
+          totalCount: 1,
+          hasFiles: true,
+          hasFolders: false,
+          stackIcons: [{ isDir: false, exists: true, iconDataUrl: fileIcon }],
+        };
+      }
       return original(name, args);
     });
     await mount('clipboard');
@@ -3214,25 +3238,73 @@ describe('database clipboard history', () => {
       return el!;
     });
     expect(thumb.getAttribute('src')).toBe('nami-media://localhost/image/first?w=128&h=64');
-    expect(row('first').querySelector('.clipboard-file-path-dir')?.textContent).toBe('~/Pictures');
-    expect(row('first').querySelector('.clipboard-file-path-tail')?.textContent).toBe('/image.png');
+    expect(row('first').querySelector('.clipboard-file-thumb')?.getAttribute('data-vector')).toBe('true');
+    expect(row('first').querySelector('.clipboard-file-name')?.textContent).toBe(longImageName);
+    expect(row('first').querySelector('.clipboard-row-truncate-end')?.textContent).toContain('.svg');
+    expect(row('first').querySelector('.clipboard-file-path-dir')).toBeNull();
+    expect(row('second').querySelector('.clipboard-file-name')?.textContent).toBe(longPdfName);
+    expect(row('second').querySelector('.clipboard-row-truncate-end')?.textContent).toContain('.pdf');
     expect(calls('clipboard_image')).toHaveLength(0);
     fireEvent.error(thumb);
     await waitFor(() => expect(row('first').querySelector('.clipboard-file-icon-stack[data-file-icon="file"]')).not.toBeNull());
+    expect(row('first').querySelector('.clipboard-file-icon-stack img.clipboard-file-icon-layer')?.getAttribute('src')).toBe(fileIcon);
     expect(row('first').querySelector('.clipboard-file-thumb')).toBeNull();
-    expect(row('first').querySelector('.clipboard-file')?.getAttribute('title')).toBe('/Users/demo/Pictures/image.png');
+    expect(row('first').querySelector('.clipboard-file-name')?.textContent).toBe(longImageName);
+    expect(row('first').querySelector('.clipboard-file')?.getAttribute('title')).toBe(`/Users/demo/Pictures/${longImageName}`);
   });
 
-  it('keeps multiple images as a single-line file summary and shares the same media renderer with titled records', async () => {
-    records = [{ ...records[0], kind: 'files', title: 'Media note' }];
+  it('keeps multiple images as a single-line file summary and reuses real file icons/thumbnails in collapsed noted rows with one IPC call', async () => {
+    const fileIcon = 'data:image/png;base64,aWNvbg==';
+    records = [
+      { ...records[0], id: 'first', kind: 'files', title: 'Media note', text: 'a.png\nb.png' },
+      { ...records[0], id: 'noted-svg', kind: 'files', title: 'Proton logo', text: 'proton.svg' },
+    ];
     const original = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => name === 'clipboard_files' ? ['a.png', 'b.png'].map((name) => ({ path: `/synthetic/${name}`, name, exists: true, isDir: false, isImage: true, iconDataUrl: null })) : original(name, args));
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name !== 'clipboard_files') return original(name, args);
+      const { recordId } = args as { recordId: string };
+      if (recordId === 'noted-svg') {
+        return {
+          entries: [{ path: '/synthetic/proton.svg', name: 'proton.svg', exists: true, isDir: false, isImage: true, iconDataUrl: null }],
+          totalCount: 1,
+          hasFiles: true,
+          hasFolders: false,
+          stackIcons: [{ isDir: false, exists: true, iconDataUrl: fileIcon }],
+        };
+      }
+      return {
+        entries: ['a.png', 'b.png'].map((entryName) => ({ path: `/synthetic/${entryName}`, name: entryName, exists: true, isDir: false, isImage: true, iconDataUrl: null })),
+        totalCount: 2,
+        hasFiles: true,
+        hasFolders: false,
+        stackIcons: [
+          { isDir: false, exists: true, iconDataUrl: fileIcon },
+          { isDir: false, exists: true, iconDataUrl: fileIcon },
+        ],
+      };
+    });
     await mount('clipboard');
     await screen.findByText('a.png');
+    // Collapsed noted multi-file row reuses stacked file icons instead of a generic folder icon.
+    const collapsedMultiTitle = row('first').querySelector('.clipboard-record-title')!;
+    expect(collapsedMultiTitle.querySelector('.clipboard-file-icon-stack[data-file-icon="files"]')).not.toBeNull();
+    expect(collapsedMultiTitle.querySelector('[data-icon-kind="files"]')).toBeNull();
+    // Collapsed noted single-image row reuses the borderless vector thumbnail and shares failure fallback.
+    const collapsedSvgTitle = row('noted-svg').querySelector('.clipboard-record-title')!;
+    const collapsedSvgThumb = await waitFor(() => {
+      const el = collapsedSvgTitle.querySelector<HTMLImageElement>('.clipboard-file-thumb[data-vector="true"] img');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(calls('clipboard_files')).toHaveLength(2);
+    fireEvent.error(collapsedSvgThumb);
+    await waitFor(() => expect(collapsedSvgTitle.querySelector('.clipboard-file-icon-stack[data-file-icon="file"]')).not.toBeNull());
+    expect(row('noted-svg').querySelector('.clipboard-file-thumb')).toBeNull();
+
     fireEvent.mouseEnter(row('first'));
     expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true');
     expect(row('first').querySelectorAll('.clipboard-file')).toHaveLength(1);
-    expect(row('first').querySelector('.clipboard-file-icon-stack[data-file-icon="files"]')).not.toBeNull();
+    expect(row('first').querySelector('.clipboard-record-content .clipboard-file-icon-stack[data-file-icon="files"]')).not.toBeNull();
     expect(row('first').querySelector('.clipboard-file-name')?.textContent).toBe('a.png, b.png');
     expect(calls('clipboard_image')).toHaveLength(0);
     expect(calls('clipboard_record_detail')).toHaveLength(0);

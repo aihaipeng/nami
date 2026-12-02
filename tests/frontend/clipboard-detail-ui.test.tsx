@@ -945,7 +945,7 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   expect(getComputedStyle(codeBlock!).overflowY).not.toBe('auto');
 });
 
-it('shows unified file+path cards with path copy buttons and compact single-image path copy before reveal', async () => {
+it('shows unified two-row file+path cards for regular files, single images, and multiple files', async () => {
   const original = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name, args) => {
     if (name === 'clipboard_open_target') return 'file';
@@ -978,21 +978,24 @@ it('shows unified file+path cards with path copy buttons and compact single-imag
   fireEvent.click(revealReport);
   await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', execute: true, fileIndex: 0 }));
 
-  // Local single image keeps the preview and compact path card without the "Path" label, with copy before reveal.
+  // Local single image keeps the preview and uses the same unified two-row file+path card (name + reveal on head, path + copy on path row).
   record.kind = 'image';
   record.text = '';
-  record.files = [{ path: '/Users/apple/Pictures/photo.png', name: 'photo.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }];
+  record.files = [{ path: '/Users/apple/Pictures/photo.png', name: 'photo.png', exists: true, isDir: false, isImage: true, iconDataUrl: 'data:image/png;base64,aWNvbg==' }];
   await emit('clipboard_changed', 2);
   const revealImgBtn = await within(pane()).findByRole('button', { name: 'Show in Finder: photo.png' });
-  expect(pane().querySelector('img')).toBeTruthy();
+  expect(pane().querySelector('.clipboard-image-preview img')).toBeTruthy();
   expect(within(pane()).queryByText('Path')).toBeNull();
-  const compactRow = pane().querySelector<HTMLElement>('.clipboard-smart-files .clipboard-smart-file-path')!;
-  expect(compactRow.querySelector('svg[data-icon="file-path"]')).not.toBeNull();
-  expect(within(compactRow).getByText('/Users/apple/Pictures/photo.png')).toBeTruthy();
+  const imageFileCard = pane().querySelector<HTMLElement>('.clipboard-smart-file-item')!;
+  expect(imageFileCard.querySelector('.clipboard-file > img')?.getAttribute('src')).toBe('data:image/png;base64,aWNvbg==');
+  expect(within(imageFileCard).getByText('photo.png')).toBeTruthy();
+  expect(imageFileCard.querySelector('.clipboard-smart-file-head')?.contains(revealImgBtn)).toBe(true);
+  const imagePathRow = imageFileCard.querySelector<HTMLElement>('.clipboard-smart-file-path')!;
+  expect(imagePathRow.querySelector('svg[data-icon="file-path"]')).not.toBeNull();
+  expect(within(imagePathRow).getByText('/Users/apple/Pictures/photo.png')).toBeTruthy();
   expect(within(pane()).queryByRole('button', { name: 'Show in Finder' })).toBeNull();
-  const compactButtons = within(compactRow).getAllByRole('button');
-  expect(compactButtons.map((button) => button.getAttribute('aria-label'))).toEqual(['Copy photo.png', 'Show in Finder: photo.png']);
-  fireEvent.click(compactButtons[0]);
+  const copyImgPathBtn = within(imagePathRow).getByRole('button', { name: 'Copy photo.png' });
+  fireEvent.click(copyImgPathBtn);
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '/Users/apple/Pictures/photo.png' }));
   const beforeImageReveal = calls('clipboard_open_target').length;
   fireEvent.click(revealImgBtn);
@@ -3777,4 +3780,209 @@ it('gates link preview cover fade-in on image decode, labels the detail scrollba
     clientHeight.mockRestore();
     scrollHeight.mockRestore();
   }
+});
+
+it('previews plain-text local image paths with versioned media URL, falls back cleanly on error, and degrades unpreviewable single image files to ClipboardFilesCard', async () => {
+  const containerImagePath = '/Users/demo/Library/Containers/com.example.chat/Data/Documents/temp/2026-12/synthetic_local_photo.jpg';
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    text: containerImagePath,
+    width: 1200,
+    height: 900,
+    size: 245_760,
+    characterCount: containerImagePath.length,
+    openTargetKind: 'file',
+    localImage: {
+      path: containerImagePath,
+      name: 'synthetic_local_photo.jpg',
+      format: 'raster',
+      mtimeMs: 1733221100000,
+    },
+  };
+  records[2] = {
+    ...first(),
+    id: 'second',
+    kind: 'files',
+    text: JSON.stringify(['/tmp/broken-or-huge.png']),
+    size: 70 * 1024 * 1024,
+    width: null,
+    height: null,
+    characterCount: null,
+    files: [{
+      path: '/tmp/broken-or-huge.png',
+      name: 'broken-or-huge.png',
+      exists: true,
+      isDir: false,
+      isImage: true,
+      previewable: false,
+      iconDataUrl: null,
+    }],
+  };
+
+  bridge.snapshot.capabilities.nativeChrome = true;
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('translation');
+
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const img = await waitFor(() => {
+    const el = detail.querySelector<HTMLImageElement>('.clipboard-image-preview img');
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  expect(img.getAttribute('src')).toMatch(/^nami-media:\/\/localhost\/image\/first\?w=\d+&v=1733221100000$/);
+  expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(containerImagePath);
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toBe('1200 × 900 · 240 KB');
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
+
+  // Clicking the local text image opens native enlarged preview via clipboard_image_enlarge.
+  fireEvent.click(within(detail).getByRole('button', { name: 'Enlarge' }));
+  await waitFor(() => expect(calls('clipboard_image_enlarge')).toHaveLength(1));
+  expect(calls('clipboard_image_enlarge')[0][1]).toEqual({ recordId: 'first' });
+
+  // If the file disappears or permission is revoked during load, the preview collapses silently without broken placeholders or toast captions.
+  fireEvent.error(img);
+  await waitFor(() => expect(detail.querySelector('.clipboard-image-preview')).toBeNull());
+  expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(containerImagePath);
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
+  expect(detail.querySelector('.record-feedback')).toBeNull();
+
+  // Single image file marked previewable=false renders ClipboardFilesCard instead of a broken image placeholder.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-files')).toBeTruthy());
+  expect(detail.querySelector('.clipboard-image-preview')).toBeNull();
+  expect(detail.textContent).toContain('broken-or-huge.png');
+});
+
+it('falls back to ClipboardFilesCard on single image file load error and matches Windows/quoted local paths without UNC', async () => {
+  const { mayHaveTextOpenTarget } = await import('../../src/clipboard/openTarget');
+  expect(mayHaveTextOpenTarget('"C:\\Users\\Alice\\Pictures\\shot.jpg"')).toBe(true);
+  expect(mayHaveTextOpenTarget('~/Pictures/shot.png')).toBe(true);
+  expect(mayHaveTextOpenTarget('\\\\?\\C:\\Long\\Path\\img.png')).toBe(true);
+  expect(mayHaveTextOpenTarget('\\\\server\\share\\photo.jpg')).toBe(false);
+
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: JSON.stringify(['/tmp/ephemeral.jpg']),
+    size: 4096,
+    width: 640,
+    height: 480,
+    characterCount: null,
+    files: [{
+      path: '/tmp/ephemeral.jpg',
+      name: 'ephemeral.jpg',
+      exists: true,
+      isDir: false,
+      isImage: true,
+      previewable: true,
+      mtimeMs: 1733221199999,
+      iconDataUrl: null,
+    }],
+  };
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('translation');
+
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const img = await waitFor(() => {
+    const el = detail.querySelector<HTMLImageElement>('.clipboard-image-preview img');
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  expect(img.getAttribute('src')).toContain('&v=1733221199999');
+  fireEvent.error(img);
+  await waitFor(() => expect(detail.querySelector('.clipboard-image-preview')).toBeNull());
+  expect(detail.querySelector('.clipboard-smart-files')).toBeTruthy();
+  expect(detail.textContent).toContain('ephemeral.jpg');
+});
+
+it('scales small local SVG previews up cleanly on pure glass without frames while preserving original intrinsic size metadata', async () => {
+  const { resolveDetailDisplayDimensions } = await import('../../src/clipboard/ClipboardMedia');
+  expect(resolveDetailDisplayDimensions(24, 24, true)).toEqual({ width: 128, height: 128 });
+  expect(resolveDetailDisplayDimensions(32, 16, true)).toEqual({ width: 128, height: 64 });
+  expect(resolveDetailDisplayDimensions(320, 180, true)).toEqual({ width: 320, height: 180 });
+  expect(resolveDetailDisplayDimensions(24, 24, false)).toEqual({ width: 24, height: 24 });
+
+  const svgFilePath = '/synthetic/assets/proton.svg';
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: JSON.stringify([svgFilePath]),
+    width: 24,
+    height: 24,
+    size: 1120,
+    characterCount: null,
+    files: [{
+      path: svgFilePath,
+      name: 'proton.svg',
+      exists: true,
+      isDir: false,
+      isImage: true,
+      previewable: true,
+      mtimeMs: 1733221200000,
+      iconDataUrl: 'data:image/png;base64,aWNvbg==',
+    }],
+  };
+  records[2] = {
+    ...first(),
+    id: 'second',
+    kind: 'text',
+    text: '/synthetic/assets/gmail.svg',
+    width: 24,
+    height: 24,
+    size: 1024,
+    characterCount: 27,
+    openTargetKind: 'file',
+    localImage: {
+      path: '/synthetic/assets/gmail.svg',
+      name: 'gmail.svg',
+      format: 'svg',
+      mtimeMs: 1733221200001,
+    },
+  };
+
+  bridge.snapshot.capabilities.nativeChrome = true;
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('translation');
+
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const trigger = await waitFor(() => {
+    const el = detail.querySelector<HTMLButtonElement>('.clipboard-image-trigger');
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  expect(trigger.dataset.vector).toBe('true');
+  expect(trigger.style.width).toBe('min(100%, 128px)');
+  expect(trigger.style.aspectRatio).toBe('24 / 24');
+  expect(trigger.querySelector('img')?.getAttribute('data-vector')).toBe('true');
+  // Footer retains original intrinsic SVG dimensions, and standard two-row file card renders below preview.
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toBe('24 × 24 · 1.1 KB');
+  const fileCard = detail.querySelector<HTMLElement>('.clipboard-smart-file-item')!;
+  expect(fileCard).toBeTruthy();
+  expect(within(fileCard).getByText('proton.svg')).toBeTruthy();
+  expect(within(fileCard).getByText(svgFilePath)).toBeTruthy();
+
+  // Plain-text local SVG path inherits the same upscaled borderless vector preview.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+  const textSvgTrigger = await waitFor(() => {
+    const el = detail.querySelector<HTMLButtonElement>('.clipboard-image-trigger[data-vector="true"]');
+    expect(el && detail.textContent?.includes('gmail.svg')).toBeTruthy();
+    return el!;
+  });
+  expect(textSvgTrigger.style.width).toBe('min(100%, 128px)');
+  expect(textSvgTrigger.style.aspectRatio).toBe('24 / 24');
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toBe('24 × 24 · 1 KB');
 });
