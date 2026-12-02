@@ -48,7 +48,7 @@ export function useRecordBrowser(session: number | undefined, active: boolean, l
     const stateChanged = reset || changedQuery || old.favoritesOnly !== favoritesOnly || old.filterKey !== filterKey || old.active !== active;
     if (!stateChanged && previousContent.current === version && !restoring.current) return;
     if (reset || changedQuery) { positions.current.clear(); anchor.current = null; restoring.current = null; }
-    if (reset) { setQuery(''); setFavoritesOnly(false); }
+    if (reset) setQuery('');
     if (active && (reset || changedQuery || old.favoritesOnly !== favoritesOnly || old.filterKey !== filterKey || !old.active)) {
       const saved = reset || changedQuery ? undefined : positions.current.get(`${filterKey ?? ''}:${favoritesOnly}`);
       restoring.current = saved ?? { top: 0 };

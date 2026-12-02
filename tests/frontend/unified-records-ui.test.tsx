@@ -621,14 +621,14 @@ describe('unified records workspace', () => {
     await waitFor(() => expect(within(panel()).getByText('1 record')).toBeTruthy());
   });
 
-  it('resets clipboard search and filters on session change', async () => {
+  it('clears clipboard search while retaining the selected filter on session change', async () => {
     await mount('translation');
     fireEvent.change(search(), { target: { value: 'text' } });
     selectFilter('favorites');
     expect(search().value).toBe('text');
     await windowState({ recordsSession: 1 });
     expect(search().value).toBe('');
-    expect(filterTrigger().dataset.filter).toBe('all');
+    expect(filterTrigger().dataset.filter).toBe('favorites');
   });
 
   it('restores each filter scroll position and resets it when the search changes', async () => {
