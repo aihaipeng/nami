@@ -1,6 +1,7 @@
 export const PREVIEW_MAX_PARAGRAPH_BYTES = 10_000;
 export const LARGE_DETAIL_CHUNK_MIN_CHARS = 16_000;
 export const LARGE_DETAIL_CHUNK_LINES = 80;
+export const LIST_TITLE_MAX_SCALARS = 256;
 export const LIST_MIDDLE_TRUNCATE_MIN_UNITS = 28;
 export const LIST_MIDDLE_TRUNCATE_MAX_TAIL_UNITS = 14;
 
@@ -62,17 +63,122 @@ export function stripUnsafeTitleScalars(text: string): string {
   return text.includes('\uFFFC') ? text.replaceAll('\uFFFC', '') : text;
 }
 
+function isListWhitespaceCode(code: number): boolean {
+  return (
+    code === 0x20
+    || (code >= 0x09 && code <= 0x0d)
+    || code === 0x85
+    || code === 0xa0
+    || code === 0x1680
+    || (code >= 0x2000 && code <= 0x200a)
+    || code === 0x2028
+    || code === 0x2029
+    || code === 0x202f
+    || code === 0x205f
+    || code === 0x3000
+    || code === 0xfeff
+  );
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function decodeSurrogatePair(high: number, low: number): number {
+  return ((high - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+}
+
+function isCleanListTitle(text: string, maxScalars: number): boolean {
+  const len = text.length;
+  if (len > maxScalars) return false;
+  let prevSpace = true; // rejects leading space
+  for (let i = 0; i < len; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0x20) {
+      if (prevSpace) return false;
+      prevSpace = true;
+    } else if (code === 0xfffc || isListWhitespaceCode(code)) {
+      return false;
+    } else {
+      prevSpace = false;
+    }
+  }
+  return !prevSpace;
+}
+
 /**
- * Formats a clipboard list-row title to match Maccy `HistoryItem.generateTitle()`
- * + `ListItemTitleView` `.lineLimit(1)`: strips U+FFFC, trims surrounding
- * whitespace/newlines, and keeps only the first non-empty line rather than
- * concatenating subsequent lines with spaces.
+ * Formats a clipboard list-row title into a high-density single line:
+ * strips U+FFFC, trims surrounding whitespace, and collapses all line breaks,
+ * indentation, and whitespace runs into a single ASCII space (bounded to
+ * `maxScalars` Unicode scalars). Clean single-line strings return verbatim
+ * with zero allocations.
  */
-export function formatListTitle(text: string): string {
-  const trimmed = stripUnsafeTitleScalars(text).trim();
-  if (!trimmed) return '';
-  const breakIdx = trimmed.search(/[\r\n\u0085\u2028\u2029]/);
-  return breakIdx === -1 ? trimmed : trimmed.slice(0, breakIdx).trimEnd();
+export function formatListTitle(text: string, maxScalars = LIST_TITLE_MAX_SCALARS): string {
+  const len = text.length;
+  if (len === 0 || maxScalars <= 0) return '';
+  if (isCleanListTitle(text, maxScalars)) return text;
+
+  let out = '';
+  let scalars = 0;
+  let pendingSpace = false;
+  let segStart = -1;
+  let i = 0;
+
+  while (i < len && scalars < maxScalars) {
+    const code = text.charCodeAt(i);
+    if (code === 0xfffc) {
+      if (segStart !== -1) {
+        out += text.slice(segStart, i);
+        segStart = -1;
+      }
+      i += 1;
+      continue;
+    }
+    if (isListWhitespaceCode(code)) {
+      // Keep a single interior ASCII space inside the current slice to minimize concatenations.
+      if (
+        code === 0x20
+        && segStart !== -1
+        && scalars + 1 < maxScalars
+        && i + 1 < len
+      ) {
+        const nextCode = text.charCodeAt(i + 1);
+        if (nextCode !== 0xfffc && !isListWhitespaceCode(nextCode)) {
+          i += 1;
+          scalars += 1;
+          continue;
+        }
+      }
+      if (segStart !== -1) {
+        out += text.slice(segStart, i);
+        segStart = -1;
+      }
+      if (scalars > 0) pendingSpace = true;
+      i += 1;
+      continue;
+    }
+
+    if (pendingSpace) {
+      if (scalars + 1 >= maxScalars) break;
+      out += ' ';
+      scalars += 1;
+      pendingSpace = false;
+    }
+
+    if (segStart === -1) segStart = i;
+    const step = isHighSurrogate(code) && i + 1 < len && isLowSurrogate(text.charCodeAt(i + 1)) ? 2 : 1;
+    i += step;
+    scalars += 1;
+  }
+
+  if (segStart !== -1) {
+    out += text.slice(segStart, i);
+  }
+  return out;
 }
 
 function codePointDisplayUnits(cp: number): number {
@@ -94,36 +200,59 @@ function codePointDisplayUnits(cp: number): number {
 /**
  * Splits a single-line title into `[head, tail]` on a valid Unicode scalar
  * boundary for pure-CSS middle truncation (mirroring Maccy `.truncationMode(.middle)`),
- * preserving `head + tail === text` with zero DOM measurement overhead.
+ * preserving `head + tail === text` with zero intermediate array or DOM overhead.
  */
 export function splitMiddleTruncate(
   text: string,
   maxTailUnits = LIST_MIDDLE_TRUNCATE_MAX_TAIL_UNITS,
 ): [string, string] | null {
+  const len = text.length;
   // Each code point adds at most 2 display units, so short strings can never reach the threshold.
-  if (text.length * 2 < LIST_MIDDLE_TRUNCATE_MIN_UNITS) return null;
-  const scalars = Array.from(text);
-  const units = new Array<number>(scalars.length);
+  if (len * 2 < LIST_MIDDLE_TRUNCATE_MIN_UNITS) return null;
+
   let totalUnits = 0;
-  for (let i = 0; i < scalars.length; i += 1) {
-    const unit = codePointDisplayUnits(scalars[i].codePointAt(0) ?? 0);
-    units[i] = unit;
-    totalUnits += unit;
+  let scalarCount = 0;
+  for (let i = 0; i < len; ) {
+    const code = text.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    if (isHighSurrogate(code) && i + 1 < len) {
+      const next = text.charCodeAt(i + 1);
+      if (isLowSurrogate(next)) {
+        cp = decodeSurrogatePair(code, next);
+        step = 2;
+      }
+    }
+    totalUnits += codePointDisplayUnits(cp);
+    scalarCount += 1;
+    i += step;
   }
-  if (totalUnits < LIST_MIDDLE_TRUNCATE_MIN_UNITS) {
+  if (totalUnits < LIST_MIDDLE_TRUNCATE_MIN_UNITS || scalarCount < 2) {
     return null;
   }
+
   const targetTailUnits = Math.min(Math.floor(totalUnits * 0.42), maxTailUnits);
   let tailUnits = 0;
-  let splitIdx = scalars.length;
-  while (splitIdx > 1 && tailUnits < targetTailUnits) {
-    splitIdx -= 1;
-    tailUnits += units[splitIdx];
+  let splitOffset = len;
+  let tailScalars = 0;
+  while (splitOffset > 0 && tailScalars < scalarCount - 1 && tailUnits < targetTailUnits) {
+    let prev = splitOffset - 1;
+    let cp = text.charCodeAt(prev);
+    if (isLowSurrogate(cp) && prev > 0) {
+      const high = text.charCodeAt(prev - 1);
+      if (isHighSurrogate(high)) {
+        cp = decodeSurrogatePair(high, cp);
+        prev -= 1;
+      }
+    }
+    splitOffset = prev;
+    tailScalars += 1;
+    tailUnits += codePointDisplayUnits(cp);
   }
-  if (splitIdx <= 0 || splitIdx >= scalars.length) {
+  if (splitOffset <= 0 || splitOffset >= len) {
     return null;
   }
-  return [scalars.slice(0, splitIdx).join(''), scalars.slice(splitIdx).join('')];
+  return [text.slice(0, splitOffset), text.slice(splitOffset)];
 }
 
 /**

@@ -4323,11 +4323,18 @@ describe('clipboard open target', () => {
     expect(plainPreview.dataset.contentKind).toBeUndefined();
     expect(plainEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('text');
     expect(plainEntry.querySelector('.clipboard-row-icon .lucide-type')).toBeTruthy();
-    expect(plainPreview.textContent).toBe('First line');
+    expect(plainPreview.textContent).toBe('First line Second line');
   });
 
-  it('renders Maccy-aligned first-line middle-truncated titles and keeps mixed prose docs as plain text', async () => {
+  it('folds multiline JSON and docs into dense single lines, middle-truncates complete titles, and end-truncates 256-char summaries without extra spans', async () => {
     const longTitle = 'Nami Rich Text Preview Max Threshold Test (256 KB)';
+    const formattedJson = [
+      '{',
+      '    "model": "gpt-4o",',
+      '    "temperature": 0.7,',
+      '    "stream": true',
+      '}',
+    ].join('\n');
     const mixedDoc = [
       longTitle,
       '用于测试 Nami 详情页渲染富文本 HTML 在最大预览阈值下的性能、内存与排版表现。',
@@ -4336,23 +4343,40 @@ describe('clipboard open target', () => {
       'export function benchmarkSection1(input: string) {',
       '  return input.length;',
       '}',
+      '补充更多正文以确保总字符数稳定超过二百五十六个 Unicode 标量从而命中后端截断摘要路径。',
     ].join('\n');
     records = [
+      { id: 'single-long', kind: 'text', text: longTitle, date: '2026-11-24T00:07:00Z', isFavorite: false, isPinned: false },
+      { id: 'multiline-json', kind: 'text', text: formattedJson, date: '2026-11-24T00:06:00Z', isFavorite: false, isPinned: false },
       { id: 'mixed-doc', kind: 'text', text: mixedDoc, date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
     ];
     await mount('clipboard');
-    await waitFor(() => expect(listRows()).toHaveLength(1));
+    await waitFor(() => expect(listRows()).toHaveLength(3));
 
+    // Complete single-line long title retains pure-CSS middle truncation.
+    const singlePreview = row('single-long').querySelector<HTMLElement>('.history-text-preview')!;
+    const start = singlePreview.querySelector<HTMLElement>('.clipboard-row-truncate-start');
+    const end = singlePreview.querySelector<HTMLElement>('.clipboard-row-truncate-end');
+    expect(start?.textContent).toBeTruthy();
+    expect(end?.textContent).toBeTruthy();
+    expect(`${start!.textContent}${end!.textContent}`).toBe(longTitle);
+
+    // Multiline formatted JSON folds indentation and line breaks so the row is never just `{`.
+    const jsonEntry = row('multiline-json').querySelector<HTMLElement>('.clipboard-row-entry')!;
+    const jsonPreview = row('multiline-json').querySelector<HTMLElement>('.history-text-preview')!;
+    expect(jsonPreview.dataset.contentKind).toBe('json');
+    expect(jsonEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('json');
+    expect(jsonPreview.textContent).toBe('{ "model": "gpt-4o", "temperature": 0.7, "stream": true }');
+
+    // Truncated >= 256-scalar multiline doc keeps plain text icon, folds subsequent lines,
+    // and uses native single-node end ellipsis (no 3-span middle-truncate wrapper).
     const entry = row('mixed-doc').querySelector<HTMLElement>('.clipboard-row-entry')!;
     const preview = row('mixed-doc').querySelector<HTMLElement>('.history-text-preview')!;
     expect(preview.dataset.contentKind).toBeUndefined();
     expect(entry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('text');
-    expect(preview.textContent).toBe(longTitle);
-    const start = preview.querySelector<HTMLElement>('.clipboard-row-truncate-start');
-    const end = preview.querySelector<HTMLElement>('.clipboard-row-truncate-end');
-    expect(start?.textContent).toBeTruthy();
-    expect(end?.textContent).toBeTruthy();
-    expect(`${start!.textContent}${end!.textContent}`).toBe(longTitle);
+    expect(preview.textContent).toContain(longTitle);
+    expect(preview.textContent).toContain('用于测试 Nami 详情页渲染富文本 HTML');
+    expect(preview.querySelector('.clipboard-row-middle-truncate')).toBeNull();
   });
 
   it('batches remote favicon prefetch for public hosts, updates on event, skips private hosts, and respects settings', async () => {

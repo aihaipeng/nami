@@ -10,7 +10,6 @@ import { isWindowHoverSuppressed, subscribeWindowMove } from '../shared/windowMo
 import { RecordToolbar } from '../shared/RecordToolbar';
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
 import { useRecordBrowser } from '../shared/useRecordBrowser';
-import { historyPreview } from '../shared/recordPreview';
 import { cn } from '../lib/utils';
 import { useClipboard, type ClipboardKind, type ClipboardRecord } from './useClipboard';
 import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
@@ -142,7 +141,7 @@ const ClipboardRow = memo(function ClipboardRow({
         ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} mediaActive={active} linkPreviewEnabled={linkPreviewEnabled} imageHeight={imageHeight} t={t} />
         : record.kind !== 'text'
           ? <ClipboardMedia record={record} native={native} active={active} maxDisplayHeight={imageHeight} t={t} />
-          : <ClipboardTextPreview layout="list" text={historyPreview(record.text)} textSubtype={record.textSubtype} summaryTruncated={hasAtLeastUnicodeScalars(record.text, TEXT_SUMMARY_MAX_CHARS)} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} className="history-preview history-text-preview" />}
+          : <ClipboardTextPreview layout="list" text={record.text} textSubtype={record.textSubtype} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} className="history-preview history-text-preview" />}
     </button>
     {quickHint !== undefined && <span className="clipboard-quick-paste-hint" aria-hidden="true">{quickHint}</span>}
   </article>;

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { hasAtLeastUnicodeScalars } from './previewText';
 import {
   parseClipboardEmailTrimmed,
   parseClipboardLinkTrimmed,
@@ -28,9 +29,9 @@ function stripMatchingQuotes(value: string): string {
 }
 
 export function mayHaveTextOpenTarget(summary: string): boolean {
-  const summaryLen = [...summary].length;
+  const truncated = hasAtLeastUnicodeScalars(summary, TEXT_SUMMARY_MAX_CHARS);
   const { leading, trimmed } = trimClassifyNoiseBounds(summary);
-  if (!trimmed) return summaryLen >= TEXT_SUMMARY_MAX_CHARS;
+  if (!trimmed) return truncated;
   if (OPEN_TARGET_CONTROL_RE.test(trimmed)) return false;
   const unquoted = stripMatchingQuotes(trimmed);
   if (
@@ -44,7 +45,7 @@ export function mayHaveTextOpenTarget(summary: string): boolean {
   }
   if (unquoted.startsWith('\\\\')) return false;
   if (/[\s\\]/.test(trimmed)) return false;
-  if (summaryLen >= TEXT_SUMMARY_MAX_CHARS) {
+  if (truncated) {
     if (leading.length > 0) return true;
     const lower = trimmed.toLowerCase();
     return TRUNCATED_TARGET_PREFIXES.some((prefix) => lower.startsWith(prefix))
