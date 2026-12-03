@@ -543,4 +543,20 @@ describe('translation engine settings', () => {
     expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('葡萄牙语（巴西）');
     expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('英语');
   });
+
+  it('syncs runtime provider languages split from the heavy static catalog', async () => {
+    const { setRuntimeProviderLanguages, resetRuntimeProviderLanguages } = await import('../../src/shared/runtimeLanguages');
+    const { providerLanguages, supportsLanguage } = await import('../../src/shared/languages');
+    try {
+      setRuntimeProviderLanguages('apple', [
+        { code: 'en', name: 'English', source: true, target: true },
+        { code: 'ja', name: 'Japanese', source: true, target: true },
+      ]);
+      expect(supportsLanguage('apple', 'target', 'ja')).toBe(true);
+      expect(supportsLanguage('apple', 'target', 'fr')).toBe(false);
+      expect(providerLanguages('apple', 'target', 'en').map((item) => item.code)).toEqual(['en', 'ja']);
+    } finally {
+      resetRuntimeProviderLanguages();
+    }
+  });
 });

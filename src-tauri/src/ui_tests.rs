@@ -7343,7 +7343,12 @@ fn run_records_open(app: &AppHandle) -> DomCase {
             false,
             OpeningFocus::Search,
         )?;
+        let (first_backing, first_surfaces, first_cgimages) =
+            wait_webview_backing_layers(app, "clipboard")?;
         first["prewarmed"] = prewarm.into();
+        first["backingLayers"] = first_backing.into();
+        first["caiosurfaceLayers"] = first_surfaces.into();
+        first["cgimageLayers"] = first_cgimages.into();
         samples.push(first);
         samples.push(wait_records(app, r#"
 const p=document.querySelector('.clipboard-panel'),input=p.querySelector('.history-search input');
@@ -12364,6 +12369,867 @@ return true;
     }
 }
 
+fn log_ui_test_phase(phase: &str) {
+    if let Ok(path) = std::env::var("NAMI_UI_TEST_PHASE_LOG") {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{{\"phase\":\"{phase}\"}}");
+        }
+    }
+}
+
+fn percentile_ms(values: &[f64], percentile: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let idx = (((sorted.len() - 1) as f64) * percentile).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+fn count_layer_backings(
+    layer: *mut AnyObject,
+    total_backing: &mut usize,
+    caiosurface_count: &mut usize,
+    cgimage_count: &mut usize,
+) {
+    if layer.is_null() {
+        return;
+    }
+    unsafe {
+        unsafe extern "C" {
+            fn CFGetTypeID(cf: *const std::ffi::c_void) -> usize;
+            fn CFCopyTypeIDDescription(type_id: usize) -> *const std::ffi::c_void;
+            fn CFStringGetCStringPtr(
+                the_string: *const std::ffi::c_void,
+                encoding: u32,
+            ) -> *const std::ffi::c_char;
+            fn CFStringGetCString(
+                the_string: *const std::ffi::c_void,
+                buffer: *mut std::ffi::c_char,
+                buffer_size: isize,
+                encoding: u32,
+            ) -> u8;
+            fn CFRelease(cf: *const std::ffi::c_void);
+        }
+        const UTF8: u32 = 0x0800_0100;
+        let contents: *mut AnyObject = objc2::msg_send![layer, contents];
+        if !contents.is_null() {
+            let bounds: objc2_foundation::NSRect = objc2::msg_send![layer, bounds];
+            if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
+                *total_backing += 1;
+                let desc = CFCopyTypeIDDescription(CFGetTypeID(contents.cast()));
+                if !desc.is_null() {
+                    let direct = CFStringGetCStringPtr(desc, UTF8);
+                    let mut buf = [0i8; 64];
+                    let ptr = if !direct.is_null() {
+                        direct
+                    } else if CFStringGetCString(desc, buf.as_mut_ptr(), buf.len() as isize, UTF8)
+                        != 0
+                    {
+                        buf.as_ptr()
+                    } else {
+                        std::ptr::null()
+                    };
+                    if !ptr.is_null() {
+                        if let Ok(name) = std::ffi::CStr::from_ptr(ptr).to_str() {
+                            if name == "CAIOSurface" {
+                                *caiosurface_count += 1;
+                            } else if name == "CGImage" {
+                                *cgimage_count += 1;
+                            }
+                        }
+                    }
+                    CFRelease(desc);
+                }
+            }
+        }
+        let sublayers: *mut AnyObject = objc2::msg_send![layer, sublayers];
+        if !sublayers.is_null() {
+            let count: usize = objc2::msg_send![sublayers, count];
+            for idx in 0..count {
+                let sub: *mut AnyObject = objc2::msg_send![sublayers, objectAtIndex: idx];
+                count_layer_backings(sub, total_backing, caiosurface_count, cgimage_count);
+            }
+        }
+    }
+}
+
+unsafe fn count_webview_backing_layers(wk: *mut AnyObject) -> (usize, usize, usize) {
+    if wk.is_null() {
+        return (0, 0, 0);
+    }
+    let layer: *mut AnyObject = objc2::msg_send![wk, layer];
+    let mut total_backing = 0usize;
+    let mut caiosurface_count = 0usize;
+    let mut cgimage_count = 0usize;
+    count_layer_backings(
+        layer,
+        &mut total_backing,
+        &mut caiosurface_count,
+        &mut cgimage_count,
+    );
+    (total_backing, caiosurface_count, cgimage_count)
+}
+
+fn wait_webview_backing_layers(
+    app: &AppHandle,
+    label: &str,
+) -> Result<(usize, usize, usize), String> {
+    let owned_label = label.to_owned();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let label_for_main = owned_label.clone();
+        let counts = on_main(app, move |app| {
+            let view = app
+                .get_webview(&label_for_main)
+                .ok_or_else(|| format!("missing_webview:{label_for_main}"))?;
+            let (tx, rx) = mpsc::sync_channel(1);
+            view.with_webview(move |webview| unsafe {
+                let wk = webview.inner().cast::<AnyObject>();
+                let _ = tx.send(count_webview_backing_layers(wk));
+            })
+            .map_err(|_| format!("inspect_backing:{label_for_main}"))?;
+            rx.try_recv()
+                .map_err(|_| format!("inspect_backing_deferred:{label_for_main}"))
+        })?;
+        if counts.0 > 0 {
+            return Ok(counts);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "webview '{owned_label}' rendered blank (0 backing layers with CAIOSurface/CGImage)"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn run_memory_reclaim(app: &AppHandle) -> DomCase {
+    let mut samples = Vec::new();
+    let mut original_database = None;
+    let root = std::env::temp_dir().join(format!("nami-reclaim-ui-{}", uuid::Uuid::new_v4()));
+    let mut stored_image_path: Option<std::path::PathBuf> = None;
+    let result = (|| {
+        if app.config().identifier != "dev.local.nami.ui-tests" {
+            return Err("memory-reclaim requires an isolated test application identity".into());
+        }
+        std::fs::create_dir_all(&root).map_err(|_| "fixture")?;
+        let local_jpg = root.join("ReclaimPreview.jpg");
+        std::fs::write(
+            &local_jpg,
+            include_bytes!("../../tests/fixtures/clipboard-preview.jpg"),
+        )
+        .map_err(|_| "fixture")?;
+        let wide_bytes = include_bytes!("../../tests/fixtures/clipboard-wide.png");
+        let image_root = crate::clipboard_runtime::image_root(app)?;
+        let (wide_rel, _) =
+            nami::clipboard::store_image_with_status(&image_root, wide_bytes, "png")
+                .map_err(|_| "fixture")?;
+        stored_image_path = Some(image_root.join(&wide_rel));
+
+        let mut database =
+            crate::database::HistoryDatabase::open(std::path::Path::new(":memory:"))?;
+        database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+            id: "reclaim-image".into(),
+            kind: "image".into(),
+            text: String::new(),
+            date: "2099-01-01T00:05:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(wide_rel),
+            fingerprint: nami::clipboard::fingerprint("image", wide_bytes),
+        })?;
+        let file_text = serde_json::to_string(&[&local_jpg]).map_err(|_| "fixture")?;
+        database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+            id: "reclaim-file-image".into(),
+            kind: "files".into(),
+            fingerprint: nami::clipboard::fingerprint("files", file_text.as_bytes()),
+            text: file_text,
+            date: "2099-01-01T00:04:59Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+        })?;
+        let json_text = r#"{"reclaim_token":"reclaim-json-token","nested":{"count":42,"items":["alpha","beta","gamma"]}}"#.to_owned();
+        database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+            id: "reclaim-json".into(),
+            kind: "text".into(),
+            fingerprint: nami::clipboard::fingerprint("text", json_text.as_bytes()),
+            text: json_text,
+            date: "2099-01-01T00:04:58Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+        })?;
+        for index in 0..149 {
+            let text = if index % 5 == 0 {
+                format!(
+                    "Synthetic reclaim text {index}\nline 2 for virtualized scroll\nhttps://example.com/item/{index}"
+                )
+            } else {
+                format!("Synthetic reclaim text {index} payload for scroll and cache verification")
+            };
+            let mins = 4 - (index / 60);
+            let secs = 57 - (index % 58);
+            database.clipboard_insert(&nami::clipboard::ClipboardRecord {
+                id: format!("reclaim-text-{index}"),
+                kind: "text".into(),
+                fingerprint: nami::clipboard::fingerprint("text", text.as_bytes()),
+                text,
+                date: format!("2099-01-01T00:{mins:02}:{secs:02}Z"),
+                is_favorite: index % 17 == 0,
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+            })?;
+        }
+        original_database = Some(
+            app.state::<AppState>()
+                .database
+                .lock()
+                .unwrap()
+                .replace(database),
+        );
+        app.state::<AppState>()
+            .windows
+            .lock()
+            .unwrap()
+            .records_session += 1;
+        crate::clipboard_runtime::changed(app)?;
+
+        log_ui_test_phase("boot_ready");
+        records_mode(app, "clipboard")?;
+        wait_records(
+            app,
+            "const p=document.querySelector('.clipboard-panel');return {ready:p?.querySelector('.history-record-count')?.textContent==='152 records'&&p.querySelectorAll('.history-row:not([hidden])').length>0};",
+        )?;
+
+        // Stage 1: Continuous 10x Settings open & close.
+        let mut settings_open_ms = Vec::with_capacity(10);
+        let mut settings_close_ms = Vec::with_capacity(10);
+        let mut settings_backing = (0usize, 0usize, 0usize);
+        for round in 1..=10 {
+            log_ui_test_phase(&format!("settings_open_{round}"));
+            let open_started = std::time::Instant::now();
+            on_main(app, |app| resume_navigation(app, "settings"))?;
+            wait_view_dom(
+                app,
+                "settings",
+                "const nav=document.querySelectorAll('.settings-sidebar nav button');return {ready:nav.length>=4&&!!document.querySelector('.settings-content')&&document.fonts.status==='loaded',tabs:nav.length};",
+            )?;
+            settings_open_ms.push(open_started.elapsed().as_secs_f64() * 1000.0);
+            if round == 1 {
+                on_main(app, |app| {
+                    let inspect = |label: &str| -> Result<(usize, usize, bool, i32, i32), String> {
+                        let view = app.get_webview(label).ok_or("missing_webview")?;
+                        let (tx, rx) = mpsc::sync_channel(1);
+                        view.with_webview(move |webview| unsafe {
+                            let wk = webview.inner().cast::<AnyObject>();
+                            let cfg: *mut AnyObject = objc2::msg_send![wk, configuration];
+                            let pool: *mut AnyObject = objc2::msg_send![cfg, processPool];
+                            let store: *mut AnyObject = objc2::msg_send![cfg, websiteDataStore];
+                            let persistent: bool = objc2::msg_send![store, isPersistent];
+                            let wc_pid: i32 = if objc2::msg_send![
+                                wk,
+                                respondsToSelector: objc2::sel!(_webProcessIdentifier)
+                            ] {
+                                objc2::msg_send![wk, _webProcessIdentifier]
+                            } else {
+                                0
+                            };
+                            let gpu_pid: i32 = if objc2::msg_send![
+                                wk,
+                                respondsToSelector: objc2::sel!(_gpuProcessIdentifier)
+                            ] {
+                                objc2::msg_send![wk, _gpuProcessIdentifier]
+                            } else {
+                                0
+                            };
+                            let _ = tx.send((
+                                pool as usize,
+                                store as usize,
+                                persistent,
+                                wc_pid,
+                                gpu_pid,
+                            ));
+                        })
+                        .map_err(|_| "inspect_webview")?;
+                        rx.try_recv().map_err(|_| "inspect_webview_deferred".into())
+                    };
+                    let (t_pool, t_store, t_pers, t_wc, t_gpu) = inspect("translation")?;
+                    let (c_pool, c_store, c_pers, c_wc, c_gpu) = inspect("clipboard")?;
+                    let (s_pool, s_store, s_pers, s_wc, s_gpu) = inspect("settings")?;
+                    if t_pers || c_pers || s_pers {
+                        return Err("expected nonPersistentDataStore for all webviews".into());
+                    }
+                    if t_gpu <= 0 || t_gpu != c_gpu || t_gpu != s_gpu {
+                        return Err(format!(
+                            "expected single shared GPU process across webviews: {t_gpu}/{c_gpu}/{s_gpu}"
+                        ));
+                    }
+                    if t_wc <= 0 || t_wc != c_wc || t_wc != s_wc {
+                        return Err(format!(
+                            "expected single shared WebContent PID across translation/clipboard/settings: {t_wc}/{c_wc}/{s_wc}"
+                        ));
+                    }
+                    if t_pool == 0 || t_pool != c_pool || t_pool != s_pool {
+                        return Err(format!(
+                            "expected shared WKProcessPool across translation/clipboard/settings: {t_pool:#x}/{c_pool:#x}/{s_pool:#x}"
+                        ));
+                    }
+                    if t_store == 0 || t_store != c_store || t_store != s_store {
+                        return Err(format!(
+                            "expected shared WKWebsiteDataStore across translation/clipboard/settings: {t_store:#x}/{c_store:#x}/{s_store:#x}"
+                        ));
+                    }
+                    Ok(())
+                })?;
+                settings_backing = wait_webview_backing_layers(app, "settings")?;
+            }
+
+            log_ui_test_phase(&format!("settings_close_{round}"));
+            let close_started = std::time::Instant::now();
+            on_main(app, request_settings_close)?;
+            let mut destroyed = false;
+            for _ in 0..200 {
+                let gone = on_main(app, |app| {
+                    let destroying = app
+                        .state::<AppState>()
+                        .settings_destroying
+                        .load(std::sync::atomic::Ordering::SeqCst);
+                    Ok(app.get_window("settings").is_none() && !destroying)
+                })?;
+                if gone {
+                    destroyed = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            if !destroyed {
+                return Err(format!("settings window did not close on round {round}"));
+            }
+            settings_close_ms.push(close_started.elapsed().as_secs_f64() * 1000.0);
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        log_ui_test_phase("settings_after_10x");
+        std::thread::sleep(Duration::from_millis(1200));
+        samples.push(serde_json::json!({
+            "phase": "settings-10x",
+            "rounds": 10,
+            "openMs": settings_open_ms,
+            "closeMs": settings_close_ms,
+            "openP50Ms": percentile_ms(&settings_open_ms, 0.50),
+            "openP95Ms": percentile_ms(&settings_open_ms, 0.95),
+            "closeP50Ms": percentile_ms(&settings_close_ms, 0.50),
+            "closeP95Ms": percentile_ms(&settings_close_ms, 0.95),
+            "settingsBacking": {
+                "total": settings_backing.0,
+                "caiosurface": settings_backing.1,
+                "cgimage": settings_backing.2,
+            },
+        }));
+
+        // Stage 2a: Window summon latency (5 hide -> show cycles).
+        log_ui_test_phase("interactive_perf");
+        on_main(app, |app| hide(app, "clipboard"))?;
+        std::thread::sleep(Duration::from_millis(150));
+        let mut summon_ms = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            on_main(app, |app| resume_navigation(app, "clipboard"))?;
+            let ready = wait_records(
+                app,
+                r#"const p=document.querySelector('.clipboard-panel'),rows=[...p?.querySelectorAll('.history-row:not([hidden])')??[]];return {ready:!!p&&rows.length>0&&p.querySelector('.history-record-count')?.textContent==='152 records',rows:rows.length};"#,
+            )?;
+            if ready["rows"].as_u64().unwrap_or(0) == 0 {
+                return Err("blank clipboard list on summon".into());
+            }
+            summon_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+            on_main(app, |app| hide(app, "clipboard"))?;
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        // Stage 2b: 90-frame virtualized list scroll smoothness in real WKWebView.
+        on_main(app, |app| resume_navigation(app, "clipboard"))?;
+        wait_records(
+            app,
+            "return {ready:!!document.querySelector('.clipboard-panel .history-list')};",
+        )?;
+        let clipboard_backing = wait_webview_backing_layers(app, "clipboard")?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"
+window.__scrollBench={done:false,deltas:[],mountedAtMid:0,maxScrollTop:0};
+const list=document.querySelector('.clipboard-panel .history-list');
+list.scrollTop=0;
+let step=0, prev=null;
+function tick(now){
+  if(prev!==null)window.__scrollBench.deltas.push(now-prev);
+  prev=now;
+  if(step<45){
+    list.scrollTop+=36;
+    if(step===44){
+      window.__scrollBench.maxScrollTop=list.scrollTop;
+      window.__scrollBench.mountedAtMid=document.querySelectorAll('.clipboard-panel .history-row:not([hidden])').length;
+    }
+  } else if(step<90){
+    list.scrollTop=Math.max(0,list.scrollTop-36);
+  }
+  step+=1;
+  if(step<=90){
+    requestAnimationFrame(tick);
+  } else {
+    list.scrollTop=0;
+    window.__scrollBench.done=true;
+  }
+}
+requestAnimationFrame(tick);
+return true;
+"#,
+        )?;
+        let scroll_bench = wait_records(
+            app,
+            r#"
+const b=window.__scrollBench;
+if(!b?.done)return {ready:false};
+const sorted=[...b.deltas].sort((a,c)=>a-c);
+const p50=sorted[Math.round((sorted.length-1)*0.5)]??0;
+const p95=sorted[Math.round((sorted.length-1)*0.95)]??0;
+const max=sorted.at(-1)??0;
+const mean=b.deltas.reduce((s,v)=>s+v,0)/(b.deltas.length||1);
+const dropped=b.deltas.filter(v=>v>25).length;
+return {ready:true,frames:b.deltas.length,p50Ms:p50,p95Ms:p95,maxMs:max,meanMs:mean,fps:mean>0?1000/mean:0,droppedOver25Ms:dropped,maxScrollTop:b.maxScrollTop,mountedAtMid:b.mountedAtMid};
+"#,
+        )?;
+
+        // Stage 2c: 20x detail switches (image <-> json <-> file-image <-> text).
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            "document.querySelector('.clipboard-panel .records-details')?.click();return true;",
+        )?;
+        wait_dom(
+            app,
+            "return {ready:!!document.querySelector('.clipboard-detail')};",
+        )?;
+        wait_motion(app)?;
+        let detail_backing = wait_webview_backing_layers(app, "translation")?;
+        let mut text_switch_ms = Vec::new();
+        let mut image_switch_ms = Vec::new();
+        let targets = [
+            ("reclaim-image", true, ""),
+            ("reclaim-json", false, "reclaim-json-token"),
+            ("reclaim-file-image", true, ""),
+            ("reclaim-text-0", false, "Synthetic reclaim text 0"),
+        ];
+        let mut move_tick = 1usize;
+        for _ in 0..5 {
+            for (record_id, is_image, expected_text) in targets {
+                move_tick += 1;
+                let started = std::time::Instant::now();
+                evaluate_view_dom(
+                    app,
+                    "clipboard",
+                    &format!(
+                        r#"const row=document.querySelector('.clipboard-panel [data-record-id="{record_id}"]');if(!row)throw Error('missing row {record_id}');const r=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('mousemove',{{bubbles:true,clientX:r.left+4+({move_tick}%7),clientY:r.top+4}}));return true;"#
+                    ),
+                )?;
+                if is_image {
+                    wait_dom(
+                        app,
+                        r#"const img=document.querySelector('.clipboard-detail .clipboard-image-preview img');return {ready:!!img&&img.complete&&img.naturalWidth>0&&img.getBoundingClientRect().width>20,w:img?.naturalWidth??0,h:img?.naturalHeight??0};"#,
+                    )?;
+                    image_switch_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+                } else {
+                    wait_dom(
+                        app,
+                        &format!(
+                            r#"const text=document.querySelector('.clipboard-detail')?.textContent??'';return {{ready:text.includes({:?})}};"#,
+                            expected_text
+                        ),
+                    )?;
+                    text_switch_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+        }
+
+        // Stage 2d: Standalone Translation summon & input check.
+        let trans_started = std::time::Instant::now();
+        on_main(app, |app| resume_navigation(app, "translation"))?;
+        wait_dom(
+            app,
+            r#"const input=document.querySelector('.source-input');return {ready:!!document.querySelector('.translation-panel:not([hidden])')&&!!input&&!input.disabled&&!!document.querySelector('.source-bar-controls .language-picker')&&document.fonts.status==='loaded'};"#,
+        )?;
+        let translation_open_ms = trans_started.elapsed().as_secs_f64() * 1000.0;
+        let standalone_translation_backing = wait_webview_backing_layers(app, "translation")?;
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"
+const input=document.querySelector('.source-input');
+const proto=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')||Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+proto.set.call(input,'Hello Nami reclaim check');
+input.dispatchEvent(new Event('input',{bubbles:true}));
+return {value:input.value};
+"#,
+        )?;
+        wait_dom(
+            app,
+            "return {ready:document.querySelector('.source-input')?.value==='Hello Nami reclaim check'};",
+        )?;
+
+        samples.push(serde_json::json!({
+            "phase": "interactive-perf",
+            "summonMs": summon_ms,
+            "summonP50Ms": percentile_ms(&summon_ms, 0.50),
+            "summonP95Ms": percentile_ms(&summon_ms, 0.95),
+            "scroll": scroll_bench,
+            "detailTextSwitchP50Ms": percentile_ms(&text_switch_ms, 0.50),
+            "detailTextSwitchP95Ms": percentile_ms(&text_switch_ms, 0.95),
+            "detailImageSwitchP50Ms": percentile_ms(&image_switch_ms, 0.50),
+            "detailImageSwitchP95Ms": percentile_ms(&image_switch_ms, 0.95),
+            "translationOpenMs": translation_open_ms,
+            "backingLayers": {
+                "clipboard": {"total": clipboard_backing.0, "caiosurface": clipboard_backing.1, "cgimage": clipboard_backing.2},
+                "detailPane": {"total": detail_backing.0, "caiosurface": detail_backing.1, "cgimage": detail_backing.2},
+                "standaloneTranslation": {"total": standalone_translation_backing.0, "caiosurface": standalone_translation_backing.1, "cgimage": standalone_translation_backing.2},
+            },
+        }));
+
+        // Return to Clipboard with detail showing reclaim-image to establish warm active baseline.
+        on_main(app, |app| resume_navigation(app, "clipboard"))?;
+        wait_records(
+            app,
+            "const p=document.querySelector('.clipboard-panel');return {ready:!!p&&p.getClientRects().length>0&&!p.closest('[hidden]')&&!!p.querySelector('[data-record-id=\"reclaim-image\"]')};",
+        )?;
+        if !app
+            .state::<AppState>()
+            .windows
+            .lock()
+            .unwrap()
+            .clipboard_detail_visible
+        {
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                "document.querySelector('.clipboard-panel .records-details')?.click();return true;",
+            )?;
+        }
+        wait_dom(
+            app,
+            "return {ready:!!document.querySelector('.clipboard-detail')};",
+        )?;
+        wait_motion(app)?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"const row=document.querySelector('.clipboard-panel [data-record-id="reclaim-image"]'),r=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+2,clientY:r.top+2}));row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+12,clientY:r.top+8}));return true;"#,
+        )?;
+        wait_dom(
+            app,
+            r#"const img=document.querySelector('.clipboard-detail .clipboard-image-preview img');return {ready:!!img&&img.complete&&img.naturalWidth>0};"#,
+        )?;
+        log_ui_test_phase("active_warm");
+        std::thread::sleep(Duration::from_millis(1500));
+
+        // Stage 3: Hide main window and wait past the 20-second idle reclaim timer.
+        on_main(app, |app| hide(app, "clipboard"))?;
+        if app
+            .state::<AppState>()
+            .windows
+            .lock()
+            .unwrap()
+            .any_visible()
+        {
+            return Err("main window remained visible after hide".into());
+        }
+        log_ui_test_phase("hidden_0s");
+        std::thread::sleep(Duration::from_secs(3));
+        log_ui_test_phase("hidden_3s");
+        std::thread::sleep(Duration::from_secs(15));
+        log_ui_test_phase("hidden_18s");
+        std::thread::sleep(Duration::from_secs(5));
+        log_ui_test_phase("hidden_23s");
+        std::thread::sleep(Duration::from_millis(1500));
+
+        // Stage 4: Reopen after 20s reclaim and verify list, search, detail, images, and translation.
+        log_ui_test_phase("reopen_after_20s");
+        let reopen_started = std::time::Instant::now();
+        on_main(app, |app| resume_navigation(app, "clipboard"))?;
+        let reopened_list = wait_records(
+            app,
+            r#"const p=document.querySelector('.clipboard-panel'),rows=[...p?.querySelectorAll('.history-row:not([hidden])')??[]];return {ready:!!p&&rows.length>0&&p.querySelector('.history-record-count')?.textContent==='152 records',rows:rows.length,count:p?.querySelector('.history-record-count')?.textContent};"#,
+        )?;
+        let reopen_after_20s_ms = reopen_started.elapsed().as_secs_f64() * 1000.0;
+        let post_reclaim_clipboard_backing = wait_webview_backing_layers(app, "clipboard")?;
+
+        // Verify search works after 20s reclaim.
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"
+const input=document.querySelector('.clipboard-panel input[type=search], .clipboard-panel .history-search input');
+const proto=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+proto.set.call(input,'reclaim-json-token');
+input.dispatchEvent(new Event('input',{bubbles:true}));
+return true;
+"#,
+        )?;
+        wait_records(
+            app,
+            r#"const rows=[...document.querySelectorAll('.clipboard-panel .history-row:not([hidden])')];return {ready:rows.length===1&&rows[0].dataset.recordId==='reclaim-json'};"#,
+        )?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"
+const input=document.querySelector('.clipboard-panel input[type=search], .clipboard-panel .history-search input');
+const proto=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+proto.set.call(input,'');
+input.dispatchEvent(new Event('input',{bubbles:true}));
+return true;
+"#,
+        )?;
+        wait_records(
+            app,
+            r#"return {ready:document.querySelector('.clipboard-panel .history-record-count')?.textContent==='152 records'&&!!document.querySelector('.clipboard-panel [data-record-id="reclaim-json"]')&&!!document.querySelector('.clipboard-panel [data-record-id="reclaim-image"]')};"#,
+        )?;
+
+        // Verify detail & private PNG image reload cleanly after WKWebsiteDataTypeMemoryCache purge.
+        if !app
+            .state::<AppState>()
+            .windows
+            .lock()
+            .unwrap()
+            .clipboard_detail_visible
+        {
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                "document.querySelector('.clipboard-panel .records-details')?.click();return true;",
+            )?;
+        }
+        wait_dom(
+            app,
+            "return {ready:!!document.querySelector('.clipboard-detail')};",
+        )?;
+        wait_motion(app)?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"const row=document.querySelector('.clipboard-panel [data-record-id="reclaim-json"]'),r=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+2,clientY:r.top+2}));row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+12,clientY:r.top+8}));return true;"#,
+        )?;
+        wait_dom(
+            app,
+            r#"return {ready:(document.querySelector('.clipboard-detail')?.textContent??'').includes('reclaim-json-token')};"#,
+        )?;
+
+        let img_reload_started = std::time::Instant::now();
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"const row=document.querySelector('.clipboard-panel [data-record-id="reclaim-image"]'),r=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+2,clientY:r.top+2}));row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+14,clientY:r.top+8}));return true;"#,
+        )?;
+        let reloaded_png = wait_dom(
+            app,
+            r#"const img=document.querySelector('.clipboard-detail .clipboard-image-preview img');return {ready:!!img&&img.complete&&img.naturalWidth>0&&img.getBoundingClientRect().width>20,naturalWidth:img?.naturalWidth??0,naturalHeight:img?.naturalHeight??0};"#,
+        )?;
+        let image_reload_after_20s_ms = img_reload_started.elapsed().as_secs_f64() * 1000.0;
+
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"const row=document.querySelector('.clipboard-panel [data-record-id="reclaim-file-image"]'),r=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+2,clientY:r.top+2}));row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+16,clientY:r.top+8}));return true;"#,
+        )?;
+        let reloaded_jpg = wait_dom(
+            app,
+            r#"const img=document.querySelector('.clipboard-detail .clipboard-image-preview[data-overview-stage="true"] img');return {ready:!!img&&img.complete&&img.naturalWidth>0&&img.getBoundingClientRect().width>20,naturalWidth:img?.naturalWidth??0,naturalHeight:img?.naturalHeight??0};"#,
+        )?;
+
+        // Verify standalone Translation window works cleanly after 20s reclaim.
+        on_main(app, |app| resume_navigation(app, "translation"))?;
+        wait_dom(
+            app,
+            r#"const input=document.querySelector('.source-input');return {ready:!!document.querySelector('.translation-panel:not([hidden])')&&!!input&&!input.disabled&&!!document.querySelector('.source-bar-controls .language-picker')};"#,
+        )?;
+        evaluate_view_dom(
+            app,
+            "translation",
+            r#"
+const input=document.querySelector('.source-input');
+const proto=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')||Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+proto.set.call(input,'Post reclaim translation ok');
+input.dispatchEvent(new Event('input',{bubbles:true}));
+return {value:input.value};
+"#,
+        )?;
+        wait_dom(
+            app,
+            "return {ready:document.querySelector('.source-input')?.value==='Post reclaim translation ok'};",
+        )?;
+        let post_reclaim_translation_backing = wait_webview_backing_layers(app, "translation")?;
+
+        // Stage 5: SIGKILL the single shared WebContent process and verify both translation and
+        // clipboard WebViews self-heal via on_web_content_process_terminate and restore IPC.
+        log_ui_test_phase("crash_recovery");
+        let crash_started = std::time::Instant::now();
+        let wc_pid = on_main(app, |app| {
+            let view = app
+                .get_webview("translation")
+                .ok_or("missing_translation")?;
+            let (tx, rx) = mpsc::sync_channel(1);
+            view.with_webview(move |webview| unsafe {
+                let wk = webview.inner().cast::<AnyObject>();
+                let pid: i32 = if objc2::msg_send![
+                    wk,
+                    respondsToSelector: objc2::sel!(_webProcessIdentifier)
+                ] {
+                    objc2::msg_send![wk, _webProcessIdentifier]
+                } else {
+                    0
+                };
+                let _ = tx.send(pid);
+            })
+            .map_err(|_| "read_web_content_pid")?;
+            rx.try_recv()
+                .map_err(|_| "read_web_content_pid_deferred".into())
+        })?;
+        if wc_pid <= 0 {
+            return Err(format!(
+                "invalid WebContent PID before crash test: {wc_pid}"
+            ));
+        }
+        let status = std::process::Command::new("/bin/kill")
+            .args(["-9", &wc_pid.to_string()])
+            .status()
+            .map_err(|error| format!("failed to SIGKILL WebContent {wc_pid}: {error}"))?;
+        if !status.success() {
+            return Err(format!("kill -9 {wc_pid} exited with {status}"));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        // Wait for translation WebView to reload cleanly (old draft is cleared on fresh reload).
+        let mut translation_reloaded = false;
+        let mut last_translation_err = String::new();
+        for _ in 0..80 {
+            match evaluate_view_dom(
+                app,
+                "translation",
+                r#"const input=document.querySelector('.source-input');return {ready:!!document.querySelector('.translation-panel:not([hidden])')&&!!input&&!input.disabled&&input.value===''&&!!document.querySelector('.source-bar-controls .language-picker'),href:location.href,html:(document.body?.innerHTML??'').slice(0,180)};"#,
+            ) {
+                Ok(value) if value["ready"] == true => {
+                    translation_reloaded = true;
+                    break;
+                }
+                Ok(value) => last_translation_err = value.to_string(),
+                Err(error) => last_translation_err = error,
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !translation_reloaded {
+            return Err(format!(
+                "translation WebView failed to recover after WebContent SIGKILL ({wc_pid}): {last_translation_err}"
+            ));
+        }
+        // Switch back to clipboard and verify child clipboard WebView also self-healed & restored IPC.
+        on_main(app, |app| resume_navigation(app, "clipboard"))?;
+        let mut recovered_clipboard = serde_json::Value::Null;
+        let mut last_clipboard_err = String::new();
+        for _ in 0..80 {
+            match evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"const p=document.querySelector('.clipboard-panel'),rows=[...p?.querySelectorAll('.history-row:not([hidden])')??[]];return {ready:!!p&&rows.length>0&&p.querySelector('.history-record-count')?.textContent==='152 records',rows:rows.length,href:location.href,html:(document.body?.innerHTML??'').slice(0,180)};"#,
+            ) {
+                Ok(value) if value["ready"] == true => {
+                    recovered_clipboard = value;
+                    break;
+                }
+                Ok(value) => last_clipboard_err = value.to_string(),
+                Err(error) => last_clipboard_err = error,
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if recovered_clipboard["ready"] != true {
+            return Err(format!(
+                "clipboard WebView failed to recover after WebContent SIGKILL ({wc_pid}): {last_clipboard_err}"
+            ));
+        }
+        // Confirm both views share a single fresh WebContent PID after crash recovery.
+        let (new_t_wc, new_c_wc) = on_main(app, |app| {
+            let pid_of = |label: &str| -> Result<i32, String> {
+                let view = app.get_webview(label).ok_or("missing_webview")?;
+                let (tx, rx) = mpsc::sync_channel(1);
+                view.with_webview(move |webview| unsafe {
+                    let wk = webview.inner().cast::<AnyObject>();
+                    let pid: i32 = objc2::msg_send![wk, _webProcessIdentifier];
+                    let _ = tx.send(pid);
+                })
+                .map_err(|_| "read_recovered_pid")?;
+                rx.try_recv()
+                    .map_err(|_| "read_recovered_pid_deferred".into())
+            };
+            Ok((pid_of("translation")?, pid_of("clipboard")?))
+        })?;
+        if new_t_wc <= 0 || new_t_wc == wc_pid || new_t_wc != new_c_wc {
+            return Err(format!(
+                "expected single fresh shared WebContent PID after crash recovery (old={wc_pid}, translation={new_t_wc}, clipboard={new_c_wc})"
+            ));
+        }
+        let crash_recovery_clipboard_backing = wait_webview_backing_layers(app, "clipboard")?;
+        on_main(app, |app| resume_navigation(app, "translation"))?;
+        wait_dom(
+            app,
+            "return {ready:!!document.querySelector('.translation-panel:not([hidden]) .source-input')};",
+        )?;
+        let crash_recovery_translation_backing = wait_webview_backing_layers(app, "translation")?;
+        let crash_recovery_ms = crash_started.elapsed().as_secs_f64() * 1000.0;
+        log_ui_test_phase("done");
+
+        samples.push(serde_json::json!({
+            "phase": "post-20s-reclaim-recovery",
+            "reopenAfter20sMs": reopen_after_20s_ms,
+            "reopenedList": reopened_list,
+            "imageReloadAfter20sMs": image_reload_after_20s_ms,
+            "reloadedPng": reloaded_png,
+            "reloadedJpg": reloaded_jpg,
+            "translationRecovered": true,
+            "crashRecoveryMs": crash_recovery_ms,
+            "crashRecoveredClipboard": recovered_clipboard,
+            "backingLayers": {
+                "postReclaimClipboard": {"total": post_reclaim_clipboard_backing.0, "caiosurface": post_reclaim_clipboard_backing.1, "cgimage": post_reclaim_clipboard_backing.2},
+                "postReclaimTranslation": {"total": post_reclaim_translation_backing.0, "caiosurface": post_reclaim_translation_backing.1, "cgimage": post_reclaim_translation_backing.2},
+                "crashRecoveryClipboard": {"total": crash_recovery_clipboard_backing.0, "caiosurface": crash_recovery_clipboard_backing.1, "cgimage": crash_recovery_clipboard_backing.2},
+                "crashRecoveryTranslation": {"total": crash_recovery_translation_backing.0, "caiosurface": crash_recovery_translation_backing.1, "cgimage": crash_recovery_translation_backing.2},
+            },
+        }));
+        Ok(())
+    })();
+    if let Some(path) = stored_image_path {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    if let Some(database) = original_database {
+        *app.state::<AppState>().database.lock().unwrap() = database;
+        let _ = crate::clipboard_runtime::changed(app);
+    }
+    DomCase {
+        name: "idle 20s memory reclaim, 10x settings lifecycle, and interactive performance",
+        passed: result.is_ok(),
+        error: result.err(),
+        samples,
+    }
+}
+
 pub fn start(app: &AppHandle) -> Result<(), String> {
     let identity = app.config().identifier.as_str();
     let fresh_denial = identity == "dev.local.nami.ui-tests.denial"
@@ -12406,6 +13272,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
             "records-pointer",
             "selection-open",
             "cross-app",
+            "memory-reclaim",
         ]
         .contains(&case.as_str())
         {
@@ -12415,6 +13282,8 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         std::thread::spawn(move || {
             let result = if case == "selection-open" {
                 run_selection_open(&app)
+            } else if case == "memory-reclaim" {
+                run_memory_reclaim(&app)
             } else if case == "cross-app" {
                 run_cross_app(&app)
             } else if case == "records-open" {

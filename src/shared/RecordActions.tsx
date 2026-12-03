@@ -1,13 +1,13 @@
 // Adapted from EcoPaste ClipboardQuickActions; modified for Nami. See licenses/EcoPaste.txt.
 import type { ViewProps } from '../App';
-import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { CircleCheck, ClipboardPaste, ExternalLink, Eye, FolderOpen, Send, Undo2 } from 'lucide-react';
-import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { useActionDone } from './useActionDone';
+import { useReducedMotion } from './useReducedMotion';
 
 type ActionOutcome = boolean | void | Promise<boolean | void>;
-const DETAIL_ACTION_EASE = [0.22, 1, 0.36, 1] as const;
+const DELETE_EXIT_MS = 160;
 
 export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onPreview, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
   favorite: boolean; pinned: boolean; deleteLabel: string;
@@ -24,9 +24,50 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     if (wasTranslateActive.current && !translateActive) clear('translate');
     wasTranslateActive.current = translateActive;
   }, [translateActive, clear]);
+  const [detailMounted, setDetailMounted] = useState(false);
+  useEffect(() => {
+    if (detailMode) setDetailMounted(true);
+  }, [detailMode]);
   const reduceMotion = useReducedMotion();
   const protectedRecord = !allowMarkedDelete && (favorite || pinned);
   const animatedDelete = !retainDelete && !allowMarkedDelete;
+  const [deleteState, setDeleteState] = useState<{
+    recordId: string | undefined;
+    presence: 'visible' | 'exiting' | 'gone';
+    entered: boolean;
+  }>(() => ({
+    recordId,
+    presence: !animatedDelete || protectedRecord ? 'gone' : 'visible',
+    entered: false,
+  }));
+  let deletePresence = deleteState.presence;
+  let deleteEntered = deleteState.entered;
+  if (deleteState.recordId !== recordId) {
+    deletePresence = !animatedDelete || protectedRecord ? 'gone' : 'visible';
+    deleteEntered = false;
+    setDeleteState({ recordId, presence: deletePresence, entered: false });
+  } else if (animatedDelete) {
+    if (!protectedRecord && deleteState.presence !== 'visible') {
+      deletePresence = 'visible';
+      deleteEntered = !reduceMotion;
+      setDeleteState({ recordId, presence: 'visible', entered: !reduceMotion });
+    } else if (protectedRecord && deleteState.presence === 'visible') {
+      deletePresence = reduceMotion ? 'gone' : 'exiting';
+      deleteEntered = false;
+      setDeleteState({ recordId, presence: deletePresence, entered: false });
+    }
+  } else if (deleteState.presence !== 'gone') {
+    deletePresence = 'gone';
+    deleteEntered = false;
+    setDeleteState({ recordId, presence: 'gone', entered: false });
+  }
+  useEffect(() => {
+    if (deletePresence !== 'exiting') return;
+    const timer = window.setTimeout(() => {
+      setDeleteState((current) => (current.presence === 'exiting' ? { ...current, presence: 'gone', entered: false } : current));
+    }, DELETE_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [deletePresence]);
   const translateAction = onTranslate ? [{
     id: 'translate',
     key: detailMode && translateActive ? 'translate-back' : 'translate',
@@ -87,22 +128,31 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();
   }}>
     {detailMode
-      ? <AnimatePresence initial={false}>
-        {leadingActions.map((action) => (
-          <AnimatedDetailAction key={'key' in action ? action.key : action.id} actionId={action.id} reduceMotion={reduceMotion}>
-            {renderButton(action)}
-          </AnimatedDetailAction>
-        ))}
-      </AnimatePresence>
+      ? leadingActions.map((action) => (
+        <AnimatedDetailAction key={'key' in action ? action.key : action.id} actionId={action.id} reduceMotion={!(detailMounted && !reduceMotion)}>
+          {renderButton(action)}
+        </AnimatedDetailAction>
+      ))
       : leadingActions.map((action) => <span key={action.id} className="history-action" data-action={action.id}>{renderButton(action)}</span>)}
     {trailingButtons}
-    {animatedDelete && <AnimatePresence initial={false}>
-      {!protectedRecord && <motion.span key="delete" className="history-action" data-action="delete"
-        initial={reduceMotion ? false : { opacity: 0, scale: 0.9, x: 4 }}
-        animate={{ opacity: 1, scale: 1, x: 0 }}
-        exit={reduceMotion ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: 0.9, x: 4 }}
-        transition={{ duration: reduceMotion ? 0 : 0.16, ease: 'easeOut' }}>{renderButton({ id: 'delete', label: deleteLabel, icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } })}</motion.span>}
-    </AnimatePresence>}
+    {animatedDelete && deletePresence !== 'gone' && <span
+      key="delete"
+      className="history-action"
+      data-action="delete"
+      data-animated={deletePresence === 'visible' && deleteEntered ? 'true' : undefined}
+      data-exiting={deletePresence === 'exiting' ? 'true' : undefined}
+      aria-hidden={deletePresence === 'exiting' || undefined}>
+      <ActionButton
+        className="icon-button history-delete"
+        aria-label={deleteLabel}
+        tabIndex={deletePresence === 'exiting' ? -1 : tabIndex}
+        disabled={!native || protectedRecord || deleteBusy || deletePresence === 'exiting'}
+        aria-hidden={deletePresence === 'exiting' ? true : undefined}
+        inert={deletePresence === 'exiting' || undefined}
+        onClick={deletePresence === 'exiting' ? undefined : () => { void onUpdate('delete'); }}>
+        <HistoryIcon name="trash" />
+      </ActionButton>
+    </span>}
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
 }
@@ -116,22 +166,14 @@ export function AnimatedDetailAction({
   reduceMotion: boolean | null;
   children: ReactNode;
 }) {
-  const present = useIsPresent();
-  return <motion.span
+  return <span
     className="history-action"
     data-action={actionId}
-    aria-hidden={!present || undefined}
-    initial={reduceMotion ? false : { opacity: 0, scale: 0.88, x: 6 }}
-    animate={{ opacity: 1, scale: 1, x: 0 }}
-    exit={reduceMotion
-      ? { opacity: 0, transition: { duration: 0 } }
-      : { opacity: 0, scale: 0.88, x: 6, transition: { duration: 0.12, ease: 'easeOut' } }}
-    transition={{ duration: reduceMotion ? 0 : 0.16, ease: DETAIL_ACTION_EASE }}>
+    data-animated={reduceMotion ? undefined : 'true'}>
     {children}
-  </motion.span>;
+  </span>;
 }
 
 function ActionButton(props: ComponentProps<'button'>) {
-  const present = useIsPresent();
-  return <button {...props} disabled={props.disabled || !present} aria-hidden={!present} inert={!present} tabIndex={present ? props.tabIndex : -1} onClick={present ? props.onClick : undefined} />;
+  return <button {...props} />;
 }

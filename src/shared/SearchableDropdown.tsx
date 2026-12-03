@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { FloatingPanel, restorePanelFocus } from './FloatingPanel';
-import { normalizeSearchText } from './languages';
+import { normalizeSearchText } from './runtimeLanguages';
 import type { Translate } from './i18n';
 
 export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', align = 'start', swallowOutside = false, open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, disabled = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName, selectFocusTarget, showTooltip = true }: {

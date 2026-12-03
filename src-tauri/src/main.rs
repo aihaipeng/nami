@@ -103,6 +103,10 @@ pub struct AppState {
     settings_close_generation: AtomicU64,
     settings_destroying: AtomicBool,
     settings_reopen_pending: AtomicBool,
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    hide_reclaim_generation: AtomicU64,
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    hide_reclaim_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     clipboard_recording_types: Mutex<RecordingTypes>,
     clipboard_shortcut: Mutex<ClipboardShortcut>,
     clipboard_version: AtomicI64,
@@ -208,6 +212,10 @@ impl Default for AppState {
             settings_close_generation: AtomicU64::new(0),
             settings_destroying: AtomicBool::new(false),
             settings_reopen_pending: AtomicBool::new(false),
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            hide_reclaim_generation: AtomicU64::new(0),
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            hide_reclaim_task: Mutex::new(None),
             clipboard_recording_types: Mutex::new(RecordingTypes::default()),
             clipboard_shortcut: Mutex::new(ClipboardShortcut {
                 binding: Some(shortcuts::clipboard_binding()),
@@ -503,6 +511,67 @@ fn main() {
         )
     } else {
         builder
+    };
+    #[cfg(target_os = "macos")]
+    let builder = {
+        const MAX_RELOADS_PER_WINDOW: usize = 3;
+        const RELOAD_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
+        let reload_history: std::sync::Arc<Mutex<Vec<(String, std::time::Instant)>>> =
+            std::sync::Arc::new(Mutex::new(Vec::new()));
+        builder.on_web_content_process_terminate(move |webview| {
+            let label = webview.label().to_owned();
+            if label == "settings"
+                && webview
+                    .app_handle()
+                    .state::<AppState>()
+                    .settings_destroying
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return;
+            }
+            let now = std::time::Instant::now();
+            let allow_reload = {
+                let mut history = nami::lock_or_recover(&reload_history);
+                history.retain(|(_, ts)| now.saturating_duration_since(*ts) < RELOAD_WINDOW);
+                let recent = history.iter().filter(|(name, _)| name == &label).count();
+                if recent < MAX_RELOADS_PER_WINDOW {
+                    history.push((label.clone(), now));
+                    true
+                } else {
+                    false
+                }
+            };
+            if allow_reload {
+                // `webViewWebContentProcessDidTerminate:` fires synchronously on the macOS main
+                // thread, and with page/back-forward cache disabled `[WKWebView reload]` leaves
+                // custom-scheme (`tauri://`) views stuck on `about:blank` after termination.
+                // Hop off the main thread and explicitly navigate back to the app URL so WebKit
+                // boots a fresh WebContent process and reloads the UI cleanly.
+                let webview = webview.clone();
+                tauri::async_runtime::spawn(async move {
+                    let target_url = webview
+                        .url()
+                        .ok()
+                        .filter(|url| url.scheme() != "about")
+                        .or_else(|| {
+                            webview
+                                .app_handle()
+                                .config()
+                                .build
+                                .dev_url
+                                .as_ref()
+                                .filter(|_| cfg!(dev))
+                                .cloned()
+                        })
+                        .or_else(|| tauri::Url::parse("tauri://localhost/index.html").ok());
+                    if let Some(url) = target_url {
+                        let _ = webview.navigate(url);
+                    } else {
+                        let _ = webview.reload();
+                    }
+                });
+            }
+        })
     };
     builder
         .invoke_handler(tauri::generate_handler![
