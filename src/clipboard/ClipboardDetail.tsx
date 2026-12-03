@@ -974,9 +974,34 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const copiedTimeLabel = current ? formatCopiedTime(current.date) : null;
   const toolbarModeKey = current?.id ?? '';
   const toolbarMode = current?.kind === 'image' && hasOcrText
-    ? <div key={`${toolbarModeKey}:image`} className="clipboard-detail-mode" role="group" aria-label={t('clipboardImageViewMode')} data-tauri-drag-region="false">
-      <button key="image" type="button" data-tab="image" aria-pressed={!showingImageText} onClick={() => setImageViewMode('image')}>{t('clipboardImage')}</button>
-      <button key="text" type="button" data-tab="text" aria-pressed={showingImageText} onClick={() => setImageViewMode('text')}>{t('text')}</button>
+    ? <div
+      key={`${toolbarModeKey}:image`}
+      className="clipboard-detail-mode"
+      role="tablist"
+      aria-label={t('clipboardImageViewMode')}
+      aria-orientation="horizontal"
+      data-tauri-drag-region="false"
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        const modes = ['image', 'text'] as const;
+        const focusedTab = (document.activeElement as HTMLElement | null)?.dataset.tab;
+        const activeMode = showingImageText ? 'text' : 'image';
+        const currentIndex = Math.max(0, modes.indexOf(focusedTab === 'image' || focusedTab === 'text' ? focusedTab : activeMode));
+        let nextIndex = -1;
+        if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % modes.length;
+        else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + modes.length) % modes.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = modes.length - 1;
+        if (nextIndex < 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const nextMode = modes[nextIndex];
+        setImageViewMode(nextMode);
+        event.currentTarget.querySelector<HTMLButtonElement>(`[data-tab="${nextMode}"]`)?.focus({ preventScroll: true });
+      }}
+    >
+      <button key="image" type="button" role="tab" data-tab="image" aria-selected={!showingImageText} tabIndex={!showingImageText ? 0 : -1} onClick={() => setImageViewMode('image')}>{t('clipboardImage')}</button>
+      <button key="text" type="button" role="tab" data-tab="text" aria-selected={showingImageText} tabIndex={showingImageText ? 0 : -1} onClick={() => setImageViewMode('text')}>{t('text')}</button>
     </div>
     : null;
   const ocrCharacterCount = useMemo(
@@ -1043,14 +1068,35 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   </> : null;
   return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete} className="history-panel clipboard-detail" data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
     const target = event.target;
-    if (target instanceof Element
-      && target.closest('button:not([aria-haspopup=dialog])')
-      && !target.closest('.clipboard-editor-layer, .clipboard-delete-confirm, [role=dialog], [role=menu]')) {
-      event.preventDefault();
-      if (panel.current && document.activeElement !== panel.current) {
-        panel.current.focus({ preventScroll: true });
-      }
+    if (!(target instanceof Element)) return;
+    if (target.closest('.clipboard-editor-layer, .clipboard-delete-confirm, [role=dialog], [role=menu], [role=listbox]')) return;
+    if (target.closest('button, [role="tab"], [role="button"], [role="scrollbar"], a[href], input, textarea, select, [contenteditable="true"], [tabindex]:not([tabindex="-1"])')) return;
+    if (panel.current && document.activeElement !== panel.current) {
+      panel.current.focus({ preventScroll: true });
     }
+  }} onKeyDown={(event) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const target = event.target;
+    if ((event.key === ' ' || event.code === 'Space')
+      && target instanceof Element
+      && target.closest('.clipboard-image-trigger, .clipboard-smart-image-trigger, [role="tab"]')) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key !== 'PageDown' && event.key !== 'PageUp' && event.key !== 'Home' && event.key !== 'End') return;
+    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="tab"], [role="tablist"], [role="dialog"], [role="menu"], [role="listbox"], [role="scrollbar"]')) return;
+    const scroller = panel.current?.querySelector<HTMLElement>('.history-list');
+    if (!scroller) return;
+    const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    if (maxTop <= 0) return;
+    event.preventDefault();
+    const pageStep = Math.max(40, scroller.clientHeight);
+    const nextTop = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? maxTop
+        : Math.max(0, Math.min(maxTop, scroller.scrollTop + (event.key === 'PageDown' ? pageStep : -pageStep)));
+    scroller.scrollTo({ top: nextTop });
   }}>
     {translateActive ? <ClipboardDetailTranslate
       t={t}

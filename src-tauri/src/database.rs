@@ -342,6 +342,31 @@ impl HistoryDatabase {
         self.connection
             .execute("VACUUM INTO ?1", [target_str])
             .map_err(storage_error)?;
+        #[cfg(unix)]
+        let file = std::fs::File::open(target).map_err(|_| "storage_unavailable".to_owned())?;
+        #[cfg(not(unix))]
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(target)
+            .map_err(|_| "storage_unavailable".to_owned())?;
+        file.sync_all()
+            .map_err(|_| "storage_unavailable".to_owned())?;
+        Ok(())
+    }
+
+    pub fn quick_check(&self) -> Result<(), String> {
+        let mut stmt = self
+            .connection
+            .prepare("PRAGMA quick_check")
+            .map_err(storage_error)?;
+        let mut rows = stmt.query([]).map_err(storage_error)?;
+        let Some(first) = rows.next().map_err(storage_error)? else {
+            return Err("storage_corrupt".into());
+        };
+        let status: String = first.get(0).map_err(storage_error)?;
+        if !status.eq_ignore_ascii_case("ok") || rows.next().map_err(storage_error)?.is_some() {
+            return Err("storage_corrupt".into());
+        }
         Ok(())
     }
 }
@@ -649,5 +674,34 @@ mod tests {
                 "file-md"
             ]
         );
+    }
+
+    #[test]
+    fn quick_check_passes_on_valid_db_and_rejects_integrity_violation() {
+        let fixture = Fixture::new();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            db.clipboard_insert(&crate::clipboard::ClipboardRecord {
+                id: "valid-row".into(),
+                kind: "text".into(),
+                text: "Hello".into(),
+                date: "2026-12-04T00:00:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+                fingerprint: crate::clipboard::fingerprint("text", b"Hello"),
+            })
+            .unwrap();
+            db.quick_check().unwrap();
+            db.connection
+                .execute_batch(
+                    "PRAGMA ignore_check_constraints = ON;
+                     UPDATE clipboard_records SET text_subtype = 'invalid_subtype' WHERE id = 'valid-row';",
+                )
+                .unwrap();
+        }
+        let reopened = HistoryDatabase::open(&fixture.0).unwrap();
+        assert_eq!(reopened.quick_check().unwrap_err(), "storage_corrupt");
     }
 }

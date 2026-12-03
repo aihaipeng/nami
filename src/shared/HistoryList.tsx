@@ -455,6 +455,26 @@ export function HistoryList<T = never>({
     }
   }} onTouchMove={showScrollbar} onKeyDownCapture={(event) => {
     if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.nativeEvent.isComposing && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'].includes(event.key)) showScrollbar();
+  }} onKeyDown={(event) => {
+    if (!scrollOnly || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key !== 'PageDown' && event.key !== 'PageUp' && event.key !== 'Home' && event.key !== 'End') return;
+    const target = event.target;
+    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="tab"], [role="tablist"], [role="dialog"], [role="menu"], [role="listbox"], [role="scrollbar"]')) return;
+    const scroller = list.current;
+    if (!scroller) return;
+    const liveHeight = scroller.clientHeight || scrollRef.current.height;
+    const liveContent = scroller.scrollHeight || scrollRef.current.content;
+    const liveMax = Math.max(0, liveContent - liveHeight);
+    if (liveMax <= 0) return;
+    showScrollbar();
+    event.preventDefault();
+    const pageStep = Math.max(40, liveHeight);
+    const nextTop = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? liveMax
+        : Math.max(0, Math.min(liveMax, scroller.scrollTop + (event.key === 'PageDown' ? pageStep : -pageStep)));
+    scroller.scrollTo({ top: nextTop });
   }}>
     <div ref={frame} id={layout.overflow ? listId : undefined} className={`history-list-frame${layout.overflow ? ' history-list' : ''}`} data-overflow={layout.overflow} onScroll={handleScroll}>
       <div ref={pinnedList} className={`history-pinned${pinnedCount ? '' : ' empty'}`} data-overflow={layout.overflow} role={pinnedCount ? 'region' : undefined} aria-label={pinnedCount ? pinnedLabel : undefined}>{pinned}</div>

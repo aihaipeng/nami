@@ -214,10 +214,34 @@ export function ClipboardDetailTranslate({
   return <>
     <ActivityBeam label={t('working')} active={active && (translating || busy)} delay={0} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
-      <div key={recordId ?? ''} className="clipboard-detail-mode clipboard-translate-tabs" role="group" aria-label={t('translateViewTabs')} data-tauri-drag-region="false">
-        <button key="primary" type="button" data-tab="primary" aria-pressed={currentTab === 'primary'} aria-description={primaryLabel} onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
-        <button key="secondary" type="button" data-tab="secondary" aria-pressed={currentTab === 'secondary'} aria-description={secondaryLabel} onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>
-        <button key="source" type="button" data-tab="source" aria-pressed={currentTab === 'source'} aria-description={sourceDisplayLabel} onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
+      <div
+        key={recordId ?? ''}
+        className="clipboard-detail-mode clipboard-translate-tabs"
+        role="tablist"
+        aria-label={t('translateViewTabs')}
+        aria-orientation="horizontal"
+        data-tauri-drag-region="false"
+        onKeyDown={(event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          const tabs: readonly TranslationTab[] = ['primary', 'secondary', 'source'];
+          const focusedTab = (document.activeElement as HTMLElement | null)?.dataset.tab as TranslationTab | undefined;
+          const currentIndex = Math.max(0, tabs.indexOf(focusedTab && tabs.includes(focusedTab) ? focusedTab : currentTab));
+          let nextIndex = -1;
+          if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
+          else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+          else if (event.key === 'Home') nextIndex = 0;
+          else if (event.key === 'End') nextIndex = tabs.length - 1;
+          if (nextIndex < 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const nextTab = tabs[nextIndex];
+          selectTab(nextTab);
+          event.currentTarget.querySelector<HTMLButtonElement>(`[data-tab="${nextTab}"]`)?.focus({ preventScroll: true });
+        }}
+      >
+        <button key="primary" type="button" role="tab" data-tab="primary" aria-selected={currentTab === 'primary'} tabIndex={currentTab === 'primary' ? 0 : -1} aria-description={primaryLabel} onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
+        <button key="secondary" type="button" role="tab" data-tab="secondary" aria-selected={currentTab === 'secondary'} tabIndex={currentTab === 'secondary' ? 0 : -1} aria-description={secondaryLabel} onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>
+        <button key="source" type="button" role="tab" data-tab="source" aria-selected={currentTab === 'source'} tabIndex={currentTab === 'source' ? 0 : -1} aria-description={sourceDisplayLabel} onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
       </div>
       <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
         <AnimatePresence key={recordId ?? ''} initial={false}>

@@ -6332,7 +6332,7 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
         press(17, CMD, "t", "t")?;
         samples.push(wait_dom(app, r#"
 const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),source=pane?.querySelector('[data-tab=source]');
-if(source&&source.getAttribute('aria-pressed')!=='true'){source.click();return {ready:false};}
+if(source&&source.getAttribute('aria-selected')!=='true'){source.click();return {ready:false};}
 return {ready:pane?.querySelector('.clipboard-detail-text')?.textContent==='Synthetic shortcut smoke keep',action:'Translate'};
 "#)?);
         if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version {
@@ -7361,17 +7361,17 @@ window.addEventListener('keydown',event=>{
         post_records_key(app, 48, 0, "\t", "\t", false)?;
         samples.push(wait_records(app, r#"
 const p=document.querySelector('.clipboard-panel'),first=p.querySelector('.history-row:not([hidden]) .history-row-select'),k=window.__recordsNavigationKey;
-return {ready:document.hasFocus()&&k?.key==='Tab'&&!k.shift&&k.trusted&&k.blocked&&document.activeElement===first&&p.querySelector('.history-filter-trigger')?.dataset.filter==='all',phase:'Unbound native Tab leaves focus and category unchanged'};
+return {ready:document.hasFocus()&&k?.key==='Tab'&&!k.shift&&k.trusted&&!k.blocked&&document.activeElement!==first&&p.contains(document.activeElement)&&p.querySelector('.history-filter-trigger')?.dataset.filter==='all',phase:'Native Tab moves focus out of first row without switching category'};
+"#)?);
+        post_records_key(app, 48, 1 << 17, "\u{19}", "\t", false)?;
+        samples.push(wait_records(app, r#"
+const p=document.querySelector('.clipboard-panel'),first=p.querySelector('.history-row:not([hidden]) .history-row-select'),k=window.__recordsNavigationKey;
+return {ready:document.hasFocus()&&k?.key==='Tab'&&k.shift&&k.trusted&&!k.blocked&&document.activeElement===first,phase:'Native Shift-Tab returns focus to the active record'};
 "#)?);
         post_records_key(app, 125, 0, "\u{f701}", "\u{f701}", false)?;
         samples.push(wait_records(app, r#"
 const p=document.querySelector('.clipboard-panel'),rows=[...p.querySelectorAll('.history-row:not([hidden])')];
-return {ready:rows.length>1&&document.activeElement===rows[1].querySelector('.history-row-select')&&rows[1].hasAttribute('data-record-target'),phase:'ArrowDown after Tab advances exactly one record'};
-"#)?);
-        post_records_key(app, 48, 1 << 17, "\u{19}", "\t", false)?;
-        samples.push(wait_records(app, r#"
-const rows=[...document.querySelectorAll('.clipboard-panel .history-row:not([hidden])')],k=window.__recordsNavigationKey;
-return {ready:k?.key==='Tab'&&k.shift&&k.trusted&&k.blocked&&document.activeElement===rows[1]?.querySelector('.history-row-select'),phase:'Unbound native Shift-Tab stays on the current record'};
+return {ready:rows.length>1&&document.activeElement===rows[1].querySelector('.history-row-select')&&rows[1].hasAttribute('data-record-target'),phase:'ArrowDown after Tab round-trip advances exactly one record'};
 "#)?);
         post_records_key(app, 109, 1 << 17, "\u{f70d}", "\u{f70d}", false)?;
         samples.push(wait_records(app, r#"
@@ -9399,8 +9399,8 @@ return {{ready:true,textMenuId:{record_id:?},textMenu:items}};
                 std::fs::write(&local_tall_bmp, bmp).map_err(|e| e.to_string())?;
             }
             let text_jpg_str = text_jpg.to_string_lossy().into_owned();
-            let local_wide_json =
-                serde_json::to_string(&[text_jpg_str.clone()]).map_err(|e| e.to_string())?;
+            let local_wide_json = serde_json::to_string(std::slice::from_ref(&text_jpg_str))
+                .map_err(|e| e.to_string())?;
             let local_tall_json =
                 serde_json::to_string(&[local_tall_bmp.to_string_lossy().into_owned()])
                     .map_err(|e| e.to_string())?;
@@ -10186,7 +10186,7 @@ return {ready:headerless&&textFav&&imageFav,headerless,textFav,imageFav};
         let translated = wait_dom(
             app,
             &format!(
-                r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),source=pane?.querySelector('[data-tab=source]');if(source&&source.getAttribute('aria-pressed')!=='true'){{source.click();return {{ready:false}};}}const value=pane?.querySelector('.clipboard-detail-text')?.textContent;return {{ready:value==={},length:value?.length}};"#,
+                r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),source=pane?.querySelector('[data-tab=source]');if(source&&source.getAttribute('aria-selected')!=='true'){{source.click();return {{ready:false}};}}const value=pane?.querySelector('.clipboard-detail-text')?.textContent;return {{ready:value==={},length:value?.length}};"#,
                 serde_json::to_string(&full_text).unwrap()
             ),
         )?;
@@ -10469,7 +10469,7 @@ return true;
 const pane=document.querySelector('.clipboard-detail');
 const preview=pane?.querySelector('.clipboard-image-preview');
 const tabs=[...(pane?.querySelectorAll('.clipboard-detail-mode button')??[])];
-return {ready:!!preview&&tabs.map(b=>b.dataset.tab).join(',')==='image,text'&&tabs[0]?.getAttribute('aria-pressed')==='true'&&!pane?.querySelector('[data-action=ocr]')&&!pane?.querySelector('[data-action=copy]')&&!pane?.querySelector('[data-action=translate]'),tabs:tabs.map(b=>b.textContent)};
+return {ready:!!preview&&tabs.map(b=>b.dataset.tab).join(',')==='image,text'&&tabs[0]?.getAttribute('aria-selected')==='true'&&!pane?.querySelector('[data-action=ocr]')&&!pane?.querySelector('[data-action=copy]')&&!pane?.querySelector('[data-action=translate]'),tabs:tabs.map(b=>b.textContent)};
 "#,
         )?;
         evaluate_view_dom(
@@ -10553,7 +10553,7 @@ const trigger=pane?.querySelector('.clipboard-image-trigger');
 const copy=pane?.querySelector('[data-action=copy] button');
 const paste=pane?.querySelector('[data-action=paste] button');
 const imgTab=pane?.querySelector('.clipboard-detail-mode [data-tab=image]');
-return {ready:!!preview&&!!trigger&&!copy&&!paste&&imgTab?.getAttribute('aria-pressed')==='true'};
+return {ready:!!preview&&!!trigger&&!copy&&!paste&&imgTab?.getAttribute('aria-selected')==='true'};
 "#,
         )?;
         samples.push(serde_json::json!({"imageTabsReady":image_tabs_ready,"ocrDetail":ocr_detail,"copiedOcr":copied_ocr,"returnedPreview":returned_preview}));
@@ -11134,7 +11134,7 @@ return {ready:document.hasFocus()&&document.activeElement===search,focused:docum
 const pane=document.querySelector('.clipboard-detail');
 const textTab=pane?.querySelector('.clipboard-detail-mode [data-tab=text]');
 if(!pane||!textTab)return {ready:false};
-if(textTab.getAttribute('aria-pressed')!=='true'){
+if(textTab.getAttribute('aria-selected')!=='true'){
   if(pane.querySelector('[data-action="translate"]'))return {ready:false,unexpectedImageTranslate:true};
   textTab.click();
   return {ready:false};
@@ -11164,7 +11164,7 @@ return {ready:dispatched&&retry,translationAttempted:dispatched,hasRetry:retry};
             r#"
 const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');
 const tab=pane?.querySelector('[data-tab=source]');
-if(tab&&tab.getAttribute('aria-pressed')!=='true'){tab.click();return {ready:false};}
+if(tab&&tab.getAttribute('aria-selected')!=='true'){tab.click();return {ready:false};}
 const source=pane?.querySelector('.clipboard-detail-text')?.textContent;
 return {ready:source==='HELLO NAMI',cachedTranslationSource:source,translationAttempted:true};
 "#,
@@ -11953,7 +11953,7 @@ return {attachedCopyShortcutUnhandled:true};
         // silent Paste without target, then Copy.
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),src=pane?.querySelector('[data-tab="source"]');if(src&&src.getAttribute('aria-pressed')!=='true'){src.click();return {ready:false};}const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')??[])].map(el=>el.dataset.action);const paste=pane?.querySelector('[data-action="paste"] button');return {ready:!!paste&&!paste.disabled&&actions.join(',')==='copy,paste,translate,language,engine',actions};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),src=pane?.querySelector('[data-tab="source"]');if(src&&src.getAttribute('aria-selected')!=='true'){src.click();return {ready:false};}const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')??[])].map(el=>el.dataset.action);const paste=pane?.querySelector('[data-action="paste"] button');return {ready:!!paste&&!paste.disabled&&actions.join(',')==='copy,paste,translate,language,engine',actions};"#,
         )?);
         // Native resize/move notifications arrive asynchronously in WebKit; wait for them to settle
         // past WINDOW_MOVE_SETTLE_MS before dispatching synthetic mouseover without pointermove.
@@ -12072,7 +12072,7 @@ return true;
         )?;
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.querySelector('[data-tab="source"]')?.getAttribute('aria-pressed')==='true'&&pane.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate first',restoredTranslateOnReturn:true};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.querySelector('[data-tab="source"]')?.getAttribute('aria-selected')==='true'&&pane.querySelector('.clipboard-detail-text')?.textContent==='Synthetic clipboard translate first',restoredTranslateOnReturn:true};"#,
         )?);
         let revision_after_hover_roundtrip = app
             .state::<AppState>()
@@ -12092,7 +12092,7 @@ return true;
         )?;
         wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.querySelector('[data-tab="source"]')?.getAttribute('aria-pressed')==='true'&&!!document.querySelector('.language-popover')};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.querySelector('[data-tab="source"]')?.getAttribute('aria-selected')==='true'&&!!document.querySelector('.language-popover')};"#,
         )?;
         let revision_before_retranslate = app
             .state::<AppState>()
@@ -12109,7 +12109,7 @@ return true;
         )?;
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.querySelector('[data-tab="primary"]')?.getAttribute('aria-pressed')==='true'&&!document.querySelector('.language-popover')&&!!pane.querySelector('[role=alert]'),listReclickRetranslated:true};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');return {ready:!!pane&&pane.querySelector('[data-tab="primary"]')?.getAttribute('aria-selected')==='true'&&!document.querySelector('.language-popover')&&!!pane.querySelector('[role=alert]'),listReclickRetranslated:true};"#,
         )?);
         let revision_after_retranslate = app
             .state::<AppState>()
@@ -12242,7 +12242,7 @@ return true;
         )?;
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail');const tabs=[...(pane?.querySelectorAll('.clipboard-detail-mode button')??[])];return {ready:!!pane?.querySelector('.clipboard-image-preview')&&tabs.map(b=>b.dataset.tab).join(',')==='image,text'&&tabs[0]?.getAttribute('aria-pressed')==='true'&&!pane?.querySelector('[data-action=copy]')&&!pane?.querySelector('[data-action=translate]'),imageDetailTabs:tabs.map(b=>b.textContent)};"#,
+            r#"const pane=document.querySelector('.clipboard-detail');const tabs=[...(pane?.querySelectorAll('.clipboard-detail-mode button')??[])];return {ready:!!pane?.querySelector('.clipboard-image-preview')&&tabs.map(b=>b.dataset.tab).join(',')==='image,text'&&tabs[0]?.getAttribute('aria-selected')==='true'&&!pane?.querySelector('[data-action=copy]')&&!pane?.querySelector('[data-action=translate]'),imageDetailTabs:tabs.map(b=>b.textContent)};"#,
         )?);
         evaluate_dom(
             app,
@@ -12258,7 +12258,7 @@ return true;
         )?;
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),back=pane?.querySelector('[data-action="translate"] button'),tabs=[...(pane?.querySelectorAll('.clipboard-translate-tabs button')??[])].map(b=>b.dataset.tab);return {ready:!!pane&&!!back&&!back.disabled&&tabs.join(',')==='primary,secondary,source'&&pane.querySelector('[data-tab=primary]')?.getAttribute('aria-pressed')==='true',imageTranslateTabs:tabs};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),back=pane?.querySelector('[data-action="translate"] button'),tabs=[...(pane?.querySelectorAll('.clipboard-translate-tabs button')??[])].map(b=>b.dataset.tab);return {ready:!!pane&&!!back&&!back.disabled&&tabs.join(',')==='primary,secondary,source'&&pane.querySelector('[data-tab=primary]')?.getAttribute('aria-selected')==='true',imageTranslateTabs:tabs};"#,
         )?);
         evaluate_dom(
             app,
@@ -12266,7 +12266,7 @@ return true;
         )?;
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail');return {ready:!!pane&&pane.dataset.translateView!=='true'&&pane.querySelector('.clipboard-detail-text')?.textContent==='HELLO NAMI'&&pane.querySelector('.clipboard-detail-mode [data-tab=text]')?.getAttribute('aria-pressed')==='true',returnedToImageTextTab:true};"#,
+            r#"const pane=document.querySelector('.clipboard-detail');return {ready:!!pane&&pane.dataset.translateView!=='true'&&pane.querySelector('.clipboard-detail-text')?.textContent==='HELLO NAMI'&&pane.querySelector('.clipboard-detail-mode [data-tab=text]')?.getAttribute('aria-selected')==='true',returnedToImageTextTab:true};"#,
         )?);
         if img_created {
             let _ = std::fs::remove_file(root.join(&img_path));

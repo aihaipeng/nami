@@ -828,7 +828,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     const styles = readFileSync('src/styles.css', 'utf8');
     const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
     // M4: destructive alert color, horizontal wrapping error actions, no clipboard.css padding bleed.
-    expect(styles).toMatch(/\.translation-status \[role=alert\]\s*\{[^}]*color:\s*hsl\(var\(--destructive\)\)/);
+    expect(styles).toMatch(/\.translation-status \[role=alert\]\s*\{[^}]*color:\s*hsl\(var\(--destructive-text\)\)/);
     expect(styles).toMatch(/\.translation-detail \.translation-status\s*\{[^}]*padding:\s*0/);
     expect(styles).toMatch(/\.translation-error-actions\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap/);
     expect(clipboardCss).toMatch(/\.clipboard-detail \.clipboard-translate-result \.translation-status\s*\{/);
