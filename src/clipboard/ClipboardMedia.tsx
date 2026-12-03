@@ -1,14 +1,25 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { File, Folder, Image } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { DEFAULT_CLIPBOARD_IMAGE_HEIGHT } from '../shared/clipboardShortcuts';
 import { translator, type Translate } from '../shared/i18n';
+import { splitMiddleTruncate, stripUnsafeTitleScalars } from './previewText';
 import type { ClipboardRecord } from './useClipboard';
 
 const fallbackTranslate = translator('en');
 
-export interface FileEntry { path: string; name: string; exists: boolean; isDir: boolean; isImage: boolean; iconDataUrl: string | null }
+export interface FileEntry {
+  path: string;
+  name: string;
+  exists: boolean;
+  isDir: boolean;
+  isImage: boolean;
+  previewable?: boolean;
+  accessDenied?: boolean;
+  mtimeMs?: number;
+  iconDataUrl: string | null;
+}
 export interface FilesPreviewIcon { isDir: boolean; exists: boolean; iconDataUrl: string | null }
 export interface FilesPreviewPayload { entries: FileEntry[]; totalCount: number; hasFiles: boolean; hasFolders: boolean; stackIcons?: FilesPreviewIcon[] }
 export type FilesIconKind = 'file' | 'folder' | 'files' | 'folders' | 'mixed';
@@ -94,14 +105,15 @@ export function clearMediaSessionCache() {
   warmImageUrls.clear();
 }
 
-export function mediaImageUrl(recordId: string, maxPixels: number, maxHeight?: number) {
+export function mediaImageUrl(recordId: string, maxPixels: number, maxHeight?: number, version?: string | number | null) {
   const base = typeof window !== 'undefined'
     && window.location.protocol === 'http:'
     && window.location.hostname.endsWith('.localhost')
     ? 'http://nami-media.localhost'
     : 'nami-media://localhost';
   const height = maxHeight ? `&h=${maxHeight}` : '';
-  return `${base}/image/${encodeURIComponent(recordId)}?w=${maxPixels}${height}`;
+  const rev = version !== undefined && version !== null && /^\d+$/.test(String(version)) ? `&v=${version}` : '';
+  return `${base}/image/${encodeURIComponent(recordId)}?w=${maxPixels}${height}${rev}`;
 }
 
 let sharedMediaObserver: IntersectionObserver | null = null;
@@ -222,16 +234,50 @@ function previewHeightLimit(maxDisplayHeight?: number) {
   return Math.min(2048, Math.max(32, Math.ceil(maxDisplayHeight * scale)));
 }
 
-export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, intrinsicWidth, intrinsicHeight, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onEnlarge, enlargeLabel, t = fallbackTranslate }: {
+export const MIN_VECTOR_DETAIL_EDGE = 128;
+
+export function isSvgFilePath(path: string): boolean {
+  return /\.svg$/i.test(path);
+}
+
+export function resolveDetailDisplayDimensions(
+  intrinsicWidth: number | null | undefined,
+  intrinsicHeight: number | null | undefined,
+  vector: boolean,
+): { width: number; height: number } | null {
+  if (
+    typeof intrinsicWidth !== 'number' || intrinsicWidth <= 0
+    || typeof intrinsicHeight !== 'number' || intrinsicHeight <= 0
+  ) {
+    return null;
+  }
+  if (!vector) {
+    return { width: intrinsicWidth, height: intrinsicHeight };
+  }
+  const longest = Math.max(intrinsicWidth, intrinsicHeight);
+  if (longest >= MIN_VECTOR_DETAIL_EDGE) {
+    return { width: intrinsicWidth, height: intrinsicHeight };
+  }
+  const scale = MIN_VECTOR_DETAIL_EDGE / longest;
+  return {
+    width: Math.max(1, Math.round(intrinsicWidth * scale)),
+    height: Math.max(1, Math.round(intrinsicHeight * scale)),
+  };
+}
+
+export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, intrinsicWidth, intrinsicHeight, vector = false, cacheBust, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onImageError, onEnlarge, enlargeLabel, t = fallbackTranslate }: {
   recordId: string;
   native: boolean;
   active?: boolean;
   maxDisplayHeight?: number;
   intrinsicWidth?: number | null;
   intrinsicHeight?: number | null;
+  vector?: boolean;
+  cacheBust?: string | number | null;
   hibernateMs?: number;
   fallback?: ReactNode;
   onImageLoad?: (img: HTMLImageElement) => void;
+  onImageError?: () => void;
   onEnlarge?: () => Promise<boolean> | void;
   enlargeLabel?: string;
   t?: Translate;
@@ -250,7 +296,8 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   const { element, visible } = useVisible(native && mediaActive, true);
   const [maxPixels, setMaxPixels] = useState(previewPixelLimit);
   const [maxHeight, setMaxHeight] = useState(() => previewHeightLimit(maxDisplayHeight));
-  const cacheKey = `${recordId}:${maxHeight ?? 0}`;
+  const versionKey = cacheBust !== undefined && cacheBust !== null ? String(cacheBust) : '';
+  const cacheKey = versionKey ? `${recordId}:${maxHeight ?? 0}:${versionKey}` : `${recordId}:${maxHeight ?? 0}`;
   const warmUrl = native && mediaActive ? warmImageUrls.get(cacheKey) ?? null : null;
   const [imageState, setImageState] = useState<{ key: string; src: string; loaded: boolean } | null>(() => (
     warmUrl ? { key: cacheKey, src: warmUrl, loaded: true } : null
@@ -271,6 +318,8 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
   cacheKeyRef.current = cacheKey;
   const onImageLoadRef = useRef(onImageLoad);
   onImageLoadRef.current = onImageLoad;
+  const onImageErrorRef = useRef(onImageError);
+  onImageErrorRef.current = onImageError;
   const prevCacheKeyRef = useRef(cacheKey);
   const reportedLoadRef = useRef<string | null>(null);
 
@@ -315,7 +364,7 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
 
   useEffect(() => {
     if (!native || !mediaActive || !visible) return;
-    const next = mediaImageUrl(recordId, maxPixels, maxHeight);
+    const next = mediaImageUrl(recordId, maxPixels, maxHeight, cacheBust);
     setFailedKey((current) => (current === cacheKey ? null : current));
     const current = activeStateRef.current;
     if (current?.key === cacheKey && current.src === next) return;
@@ -323,7 +372,7 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     const nextState = { key: cacheKey, src: next, loaded: nextLoaded };
     activeStateRef.current = nextState;
     setImageState(nextState);
-  }, [native, mediaActive, visible, recordId, cacheKey, maxPixels, maxHeight]);
+  }, [native, mediaActive, visible, recordId, cacheKey, maxPixels, maxHeight, cacheBust]);
 
   useLayoutEffect(() => {
     if (prevCacheKeyRef.current !== cacheKey) {
@@ -335,11 +384,12 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     markLoaded(img, cacheKey, src);
   }, [src, cacheKey]);
 
-  const hasIntrinsicDimensions = !maxDisplayHeight
-    && typeof intrinsicWidth === 'number' && intrinsicWidth > 0
-    && typeof intrinsicHeight === 'number' && intrinsicHeight > 0;
+  const displayDimensions = !maxDisplayHeight
+    ? resolveDetailDisplayDimensions(intrinsicWidth, intrinsicHeight, vector)
+    : null;
+  const hasIntrinsicDimensions = displayDimensions !== null;
   const intrinsicBoxStyle: CSSProperties | undefined = hasIntrinsicDimensions
-    ? { width: `min(100%, ${intrinsicWidth}px)`, aspectRatio: `${intrinsicWidth} / ${intrinsicHeight}` }
+    ? { width: `min(100%, ${displayDimensions.width}px)`, aspectRatio: `${intrinsicWidth} / ${intrinsicHeight}` }
     : undefined;
   const imagePending = Boolean(src && !loaded);
 
@@ -347,9 +397,10 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     ? <img
       ref={imgRef}
       src={src}
-      width={hasIntrinsicDimensions ? intrinsicWidth : undefined}
-      height={hasIntrinsicDimensions ? intrinsicHeight : undefined}
+      width={hasIntrinsicDimensions ? displayDimensions.width : undefined}
+      height={hasIntrinsicDimensions ? displayDimensions.height : undefined}
       data-intrinsic={hasIntrinsicDimensions && !onEnlarge ? 'true' : undefined}
+      data-vector={vector ? 'true' : undefined}
       data-loading={imagePending && !onEnlarge ? 'true' : undefined}
       style={!onEnlarge ? intrinsicBoxStyle : undefined}
       crossOrigin={onImageLoad ? 'anonymous' : undefined}
@@ -363,11 +414,16 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
         activeStateRef.current = null;
         setImageState(null);
         setFailedKey(cacheKey);
+        onImageErrorRef.current?.();
       }}
     />
     : null;
 
-  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={intrinsicBoxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallback ?? <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span> : <span className="clipboard-media-placeholder" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} style={intrinsicBoxStyle}>{mediaActive && visible ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
+  const fallbackNode = fallback !== undefined
+    ? fallback
+    : <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><Image /></span>;
+
+  return <span ref={element} className="clipboard-image-preview" data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} data-vector={vector ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={intrinsicBoxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallbackNode : <span className="clipboard-media-placeholder" data-intrinsic={hasIntrinsicDimensions ? 'true' : undefined} style={intrinsicBoxStyle}>{mediaActive && visible ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
 }
 
 export function FileIcon({ entry }: { entry: FileEntry }) {
@@ -437,17 +493,30 @@ function StackLayerIcon({ item, layer }: { item: FilesPreviewIcon; layer: number
   return <FallbackLayerIcon isDir={item.isDir} layer={layer} />;
 }
 
-export function FilesIconStack({ kind, icons }: { kind: FilesIconKind; icons: FilesPreviewIcon[] }) {
+export function FilesIconStack({ kind, icons, missing = false }: { kind: FilesIconKind; icons: FilesPreviewIcon[]; missing?: boolean }) {
   const layers = icons.slice(0, 3);
   const paintOrder = layers.map((item, layer) => ({ item, layer })).reverse();
   return <span
     className="clipboard-file-icon-stack"
     data-file-icon={kind}
     data-stack-count={layers.length}
+    data-missing={missing || undefined}
     aria-hidden="true"
   >
     {paintOrder.map(({ item, layer }) => <StackLayerIcon key={`${layer}:${item.isDir}:${item.iconDataUrl ?? 'fallback'}`} item={item} layer={layer} />)}
   </span>;
+}
+
+function renderSingleFileName(name: string): ReactNode {
+  const clean = stripUnsafeTitleScalars(name);
+  const parts = splitMiddleTruncate(clean);
+  if (!parts) return clean;
+  return (
+    <span className="clipboard-row-middle-truncate">
+      <span className="clipboard-row-truncate-start">{parts[0]}</span>
+      <span className="clipboard-row-truncate-end">{parts[1]}</span>
+    </span>
+  );
 }
 
 export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons }: {
@@ -475,11 +544,15 @@ export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons
     <span className="clipboard-file" title={single?.path} data-missing={allMissing}>
       <FilesIconStack kind={kind} icons={icons} />
       <span className="clipboard-file-name">
-        {entries.map((entry, index) => <Fragment key={`${index}:${entry.path}`}>
-          {index > 0 && ', '}
-          <span className="clipboard-file-name-item" data-missing={!entry.exists || undefined}>{entry.name}</span>
-        </Fragment>)}
-        {hasMore && ', …'}
+        {single
+          ? <span className="clipboard-file-name-item" data-missing={!single.exists || undefined}>{renderSingleFileName(single.name)}</span>
+          : <>
+            {entries.map((entry, index) => <Fragment key={`${index}:${entry.path}`}>
+              {index > 0 && ', '}
+              <span className="clipboard-file-name-item" data-missing={!entry.exists || undefined}>{entry.name}</span>
+            </Fragment>)}
+            {hasMore && ', …'}
+          </>}
       </span>
     </span>
   </span>;
@@ -488,40 +561,28 @@ export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons
 type MediaProps = { record: ClipboardRecord; native: boolean; active: boolean; maxDisplayHeight?: number; t?: Translate };
 
 export function isSingleImage(entries: FileEntry[]) {
-  return entries.length === 1 && entries[0].exists && !entries[0].isDir && entries[0].isImage;
-}
-
-export function abbreviateHomePath(rawPath: string): string {
-  const macMatch = /^\/Users\/[^/]+(\/.*)?$/.exec(rawPath);
-  if (macMatch) return macMatch[1] ? `~${macMatch[1]}` : '~';
-  const linuxMatch = /^\/home\/[^/]+(\/.*)?$/.exec(rawPath);
-  if (linuxMatch) return linuxMatch[1] ? `~${linuxMatch[1]}` : '~';
-  const winMatch = /^[A-Za-z]:\\Users\\[^\\]+(\\.*)?$/.exec(rawPath);
-  if (winMatch) return winMatch[1] ? `~${winMatch[1]}` : '~';
-  return rawPath;
-}
-
-export function splitMiddleEllipsisPath(rawPath: string): { dir: string; tail: string } {
-  const display = abbreviateHomePath(rawPath);
-  const lastSlash = Math.max(display.lastIndexOf('/'), display.lastIndexOf('\\'));
-  if (lastSlash <= 0) return { dir: '', tail: display };
-  return {
-    dir: display.slice(0, lastSlash),
-    tail: display.slice(lastSlash),
-  };
+  return entries.length === 1 && entries[0].exists && !entries[0].isDir && entries[0].isImage && entries[0].previewable !== false;
 }
 
 function SingleImageFileThumb({
   recordId,
+  version,
+  vector = false,
   native,
   active,
   visible,
+  externalFailed = false,
+  onError,
   fallback,
 }: {
   recordId: string;
+  version?: number;
+  vector?: boolean;
   native: boolean;
   active: boolean;
   visible: boolean;
+  externalFailed?: boolean;
+  onError?: () => void;
   fallback: ReactNode;
 }) {
   const [mediaActive, setMediaActive] = useState(active);
@@ -537,40 +598,46 @@ function SingleImageFileThumb({
     return () => window.clearTimeout(timer);
   }, [active, mediaActive]);
 
-  const cacheKey = `${recordId}:file-thumb`;
+  const cacheKey = version !== undefined ? `${recordId}:file-thumb:${version}` : `${recordId}:file-thumb`;
   const [src, setSrc] = useState<string | null>(() => (native && active ? warmImageUrls.get(cacheKey) ?? null : null));
-  const [failed, setFailed] = useState(false);
+  const [localFailed, setLocalFailed] = useState(false);
 
   useEffect(() => {
     setSrc(native && mediaActiveRef.current ? warmImageUrls.get(cacheKey) ?? null : null);
-    setFailed(false);
+    setLocalFailed(false);
   }, [recordId, cacheKey, native]);
 
   useEffect(() => {
     if (!mediaActive) {
       warmImageUrls.delete(cacheKey);
       setSrc(null);
-      setFailed(false);
+      setLocalFailed(false);
     }
   }, [mediaActive, cacheKey]);
 
   useEffect(() => {
     if (!native || !mediaActive || !visible) return;
-    const next = mediaImageUrl(recordId, 128, 64);
-    setFailed(false);
+    const next = mediaImageUrl(recordId, 128, 64, version);
+    setLocalFailed(false);
     setSrc((current) => (current === next ? current : next));
-  }, [native, mediaActive, visible, recordId]);
+  }, [native, mediaActive, visible, recordId, version]);
 
+  const failed = localFailed || externalFailed;
   if (!native || failed) return <>{fallback}</>;
   if (!src) return <span className="clipboard-row-icon clipboard-row-icon-loading" aria-hidden="true" />;
-  return <span className="clipboard-file-thumb" aria-hidden="true">
+  return <span className="clipboard-file-thumb" data-vector={vector ? 'true' : undefined} aria-hidden="true">
     <img
       src={src}
       alt=""
       decoding="async"
       draggable={false}
       onLoad={() => { putBounded(warmImageUrls, cacheKey, src); }}
-      onError={() => { warmImageUrls.delete(cacheKey); setSrc(null); setFailed(true); }}
+      onError={() => {
+        warmImageUrls.delete(cacheKey);
+        setSrc(null);
+        setLocalFailed(true);
+        onError?.();
+      }}
     />
   </span>;
 }
@@ -582,6 +649,8 @@ function SingleImageFileRow({
   native,
   active,
   visible,
+  thumbFailed = false,
+  onThumbError,
 }: {
   recordId: string;
   entry: FileEntry;
@@ -589,32 +658,53 @@ function SingleImageFileRow({
   native: boolean;
   active: boolean;
   visible: boolean;
+  thumbFailed?: boolean;
+  onThumbError?: () => void;
 }) {
-  const { dir, tail } = splitMiddleEllipsisPath(entry.path);
   return <span className="clipboard-files" data-file-kind="image-file">
     <span className="clipboard-file" title={entry.path} data-missing={!entry.exists}>
       <SingleImageFileThumb
         recordId={recordId}
+        version={entry.mtimeMs}
+        vector={isSvgFilePath(entry.path)}
         native={native}
         active={active}
         visible={visible}
+        externalFailed={thumbFailed}
+        onError={onThumbError}
         fallback={<FilesIconStack kind="file" icons={icons} />}
       />
-      <span className="clipboard-file-name clipboard-file-path-line">
-        {dir && <span className="clipboard-file-path-dir">{dir}</span>}
-        <span className="clipboard-file-path-tail" data-has-dir={dir ? 'true' : undefined}>{tail}</span>
+      <span className="clipboard-file-name">
+        <span className="clipboard-file-name-item" data-missing={!entry.exists || undefined}>
+          {renderSingleFileName(entry.name)}
+        </span>
       </span>
     </span>
   </span>;
 }
 
-function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaProps) {
-  const { element, visible } = useVisible(native && active);
+export function useFilesPreview(record: ClipboardRecord, native: boolean, active: boolean, enabled = true) {
+  const { element, visible } = useVisible(enabled && native && active);
   const cacheKey = `${record.id}:${record.text}`;
-  const [preview, setPreview] = useState<FilesPreviewPayload | null>(() => (native ? filesPreviewCache.get(cacheKey) ?? null : null));
+  const [preview, setPreview] = useState<FilesPreviewPayload | null>(() => (enabled && native ? filesPreviewCache.get(cacheKey) ?? null : null));
   const [failed, setFailed] = useState(false);
+  const [thumbFailedKey, setThumbFailedKey] = useState<string | null>(null);
   const staleAfterInactive = useRef(false);
+  const singleThumbKey = preview && preview.totalCount === 1 && isSingleImage(preview.entries)
+    ? `${record.id}:${preview.entries[0].path}:${preview.entries[0].mtimeMs ?? ''}`
+    : null;
+  const thumbFailed = Boolean(singleThumbKey && thumbFailedKey === singleThumbKey);
+  const markThumbFailed = useCallback(() => {
+    if (singleThumbKey) setThumbFailedKey(singleThumbKey);
+  }, [singleThumbKey]);
+
   useEffect(() => {
+    if (!enabled) {
+      setPreview(null);
+      setFailed(false);
+      setThumbFailedKey(null);
+      return;
+    }
     if (!active) {
       staleAfterInactive.current = true;
       setFailed(false);
@@ -623,6 +713,7 @@ function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaPr
       const timer = window.setTimeout(() => {
         filesPreviewCache.delete(cacheKey);
         setPreview(null);
+        setThumbFailedKey(null);
       }, IMAGE_HIBERNATE_MS);
       return () => window.clearTimeout(timer);
     }
@@ -646,26 +737,114 @@ function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaPr
       staleAfterInactive.current = false;
       putBounded(filesPreviewCache, cacheKey, next);
       setPreview(next);
+      setThumbFailedKey(null);
     }).catch(() => {
       if (disposed) return;
       if (!cached) setFailed(true);
     });
     return () => { disposed = true; };
-  }, [native, visible, active, record.id, cacheKey]);
-  const singleImageEntry = preview && preview.totalCount === 1 && isSingleImage(preview.entries) ? preview.entries[0] : null;
-  const content = !preview
-    ? <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span>
-    : singleImageEntry
-      ? <SingleImageFileRow
-        recordId={record.id}
-        entry={singleImageEntry}
-        icons={resolveStackIcons(preview)}
-        native={native}
-        active={active}
-        visible={visible}
-      />
-      : <FileList entries={preview.entries} totalCount={preview.totalCount} hasFiles={preview.hasFiles} hasFolders={preview.hasFolders} stackIcons={preview.stackIcons} />;
-  return <span ref={element} className="clipboard-media">{failed ? <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><File /></span> : content}</span>;
+  }, [enabled, native, visible, active, record.id, cacheKey]);
+
+  return { element, visible, preview, failed, thumbFailed, markThumbFailed };
+}
+
+export function FilesPreviewIconSlot({
+  recordId,
+  preview,
+  native,
+  active,
+  visible,
+  thumbFailed = false,
+  onThumbError,
+  fallback,
+}: {
+  recordId: string;
+  preview: FilesPreviewPayload | null;
+  native: boolean;
+  active: boolean;
+  visible: boolean;
+  thumbFailed?: boolean;
+  onThumbError?: () => void;
+  fallback: ReactNode;
+}) {
+  if (!preview || preview.entries.length === 0) return <>{fallback}</>;
+  const icons = resolveStackIcons(preview);
+  const singleImageEntry = preview.totalCount === 1 && isSingleImage(preview.entries) ? preview.entries[0] : null;
+  if (singleImageEntry) {
+    return <SingleImageFileThumb
+      recordId={recordId}
+      version={singleImageEntry.mtimeMs}
+      vector={isSvgFilePath(singleImageEntry.path)}
+      native={native}
+      active={active}
+      visible={visible}
+      externalFailed={thumbFailed}
+      onError={onThumbError}
+      fallback={<FilesIconStack kind="file" icons={icons} />}
+    />;
+  }
+  const resolvedTotal = Math.max(preview.totalCount, preview.entries.length);
+  const allMissing = resolvedTotal === preview.entries.length && preview.entries.every((entry) => !entry.exists);
+  return <FilesIconStack kind={resolveFilesIconKind(preview)} icons={icons} missing={allMissing} />;
+}
+
+export function FilesPreviewContent({
+  recordId,
+  preview,
+  failed,
+  native,
+  active,
+  visible,
+  thumbFailed = false,
+  onThumbError,
+  t = fallbackTranslate,
+}: {
+  recordId: string;
+  preview: FilesPreviewPayload | null;
+  failed: boolean;
+  native: boolean;
+  active: boolean;
+  visible: boolean;
+  thumbFailed?: boolean;
+  onThumbError?: () => void;
+  t?: Translate;
+}) {
+  if (failed) {
+    return <span className="clipboard-media-placeholder" role="img" aria-label={t('filesUnavailableAria')}><File /></span>;
+  }
+  if (!preview) {
+    return <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span>;
+  }
+  const singleImageEntry = preview.totalCount === 1 && isSingleImage(preview.entries) ? preview.entries[0] : null;
+  return singleImageEntry
+    ? <SingleImageFileRow
+      recordId={recordId}
+      entry={singleImageEntry}
+      icons={resolveStackIcons(preview)}
+      native={native}
+      active={active}
+      visible={visible}
+      thumbFailed={thumbFailed}
+      onThumbError={onThumbError}
+    />
+    : <FileList entries={preview.entries} totalCount={preview.totalCount} hasFiles={preview.hasFiles} hasFolders={preview.hasFolders} stackIcons={preview.stackIcons} />;
+}
+
+function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaProps) {
+  const { element, visible, preview, failed, thumbFailed, markThumbFailed } = useFilesPreview(record, native, active);
+  return <span ref={element} className="clipboard-media">
+    <FilesPreviewContent
+      recordId={record.id}
+      preview={preview}
+      failed={failed}
+      native={native}
+      active={active}
+      visible={visible}
+      thumbFailed={thumbFailed}
+      onThumbError={markThumbFailed}
+      t={t}
+    />
+  </span>;
 }
 
 export function ClipboardMedia(props: MediaProps) {

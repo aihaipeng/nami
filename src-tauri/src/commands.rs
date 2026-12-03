@@ -2259,12 +2259,7 @@ pub async fn clipboard_record_detail(
         } else {
             None
         };
-        let single_existing_image = detail.kind == "files"
-            && matches!(
-                detail.files.as_slice(),
-                [entry] if entry.exists && !entry.is_dir && entry.is_image
-            );
-        if detail.kind == "files" && !single_existing_image {
+        if !detail.files.is_empty() {
             const PER_FILE_ICON_LIMIT: usize = 48;
             for (index, entry) in detail.files.iter_mut().enumerate() {
                 entry.icon_data_url = if index < PER_FILE_ICON_LIMIT {
@@ -3249,25 +3244,18 @@ pub async fn clipboard_files(
             nami::clipboard::file_preview_summary_with_targets(&record.text, &directory_paths)?;
         let updated_dirs =
             nami::clipboard::merge_observed_directory_paths(&directory_paths, &summary.entries);
-        let single_existing_image = summary.total_count == 1
-            && matches!(
-                summary.entries.as_slice(),
-                [entry] if entry.exists && !entry.is_dir && entry.is_image
-            );
-        if !single_existing_image {
-            summary.stack_icons = targets
-                .into_iter()
-                .map(|target| nami::clipboard::FilesPreviewIcon {
-                    is_dir: target.is_dir,
-                    exists: target.exists,
-                    icon_data_url: platform::file_icon_data_url(
-                        &target.path,
-                        target.exists,
-                        target.is_dir,
-                    ),
-                })
-                .collect();
-        }
+        summary.stack_icons = targets
+            .into_iter()
+            .map(|target| nami::clipboard::FilesPreviewIcon {
+                is_dir: target.is_dir,
+                exists: target.exists,
+                icon_data_url: platform::file_icon_data_url(
+                    &target.path,
+                    target.exists,
+                    target.is_dir,
+                ),
+            })
+            .collect();
         Ok::<_, String>((summary, updated_dirs))
     })
     .await

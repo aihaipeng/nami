@@ -179,9 +179,8 @@ function FilePathIcon({ className }: { className?: string }) {
   </svg>;
 }
 
-export function ClipboardFilesCard({ entries, compact = false, canCopy, onCopy, onReveal, revealLabel, t }: {
+export function ClipboardFilesCard({ entries, canCopy, onCopy, onReveal, revealLabel, t }: {
   entries: ReadonlyArray<FileEntry>;
-  compact?: boolean;
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
   onReveal?: (index: number) => boolean | void | Promise<boolean | void>;
@@ -190,36 +189,6 @@ export function ClipboardFilesCard({ entries, compact = false, canCopy, onCopy, 
 }) {
   const { copied, copyValue, runAction } = useCopiedKey();
   if (entries.length === 0) return null;
-  if (compact && entries.length === 1) {
-    const single = entries[0];
-    const revealDone = copied === 'reveal-0';
-    return <div className="clipboard-smart-card clipboard-smart-files" data-tauri-drag-region="false">
-      <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-file-path" data-missing={!single.exists || undefined}>
-        <FilePathIcon className="clipboard-smart-file-path-icon" />
-        {single.exists
-          ? <code className="clipboard-smart-value clipboard-smart-value-wrap" title={single.path}>{single.path}</code>
-          : <span className="clipboard-smart-value clipboard-smart-value-plain clipboard-smart-value-wrap clipboard-smart-value-missing">{t('clipboardFilePathUnavailable')}</span>}
-        <span className="clipboard-smart-actions">
-          <SmartCopyButton
-            active={copied === 'file-0'}
-            disabled={!canCopy || !single.exists}
-            label={`${t('copy')} ${single.name}`}
-            onClick={() => { void copyValue('file-0', single.path, onCopy); }}
-          />
-          {onReveal && <button
-            type="button"
-            className={`icon-button clipboard-smart-icon-button${revealDone ? ' record-copied' : ''}`}
-            data-action="reveal-file"
-            aria-label={`${revealLabel}: ${single.name}`}
-            disabled={!single.exists}
-            onClick={() => { void runAction('reveal-0', () => onReveal(0)); }}
-          >
-            {revealDone ? <CircleCheck className="copy-success" aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
-          </button>}
-        </span>
-      </div>
-    </div>;
-  }
   return <div className="clipboard-smart-files-list" data-tauri-drag-region="false">
     {entries.map((entry, index) => {
       const key = `file-${index}`;

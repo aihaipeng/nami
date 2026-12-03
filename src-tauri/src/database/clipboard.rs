@@ -1796,6 +1796,7 @@ impl HistoryDatabase {
             width: None,
             height: None,
             size: None,
+            local_image: None,
             files: Vec::new(),
         })
     }

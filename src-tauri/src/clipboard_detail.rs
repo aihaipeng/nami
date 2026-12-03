@@ -152,6 +152,73 @@ pub(crate) fn enrich(
     )
 }
 
+struct ProbedLocalImage {
+    format: &'static str,
+    width: Option<u32>,
+    height: Option<u32>,
+    size: u64,
+    mtime_ms: Option<u64>,
+}
+
+fn probe_local_image(path: &Path, metadata: &std::fs::Metadata) -> Option<ProbedLocalImage> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if !metadata.is_file() || metadata.len() == 0 {
+        return None;
+    }
+    let size = metadata.len();
+    let mtime_ms = clipboard::file_mtime_ms(metadata);
+
+    if clipboard::is_svg_path(path) {
+        if size > clipboard::MAX_SVG_PREVIEW_BYTES as u64 {
+            return None;
+        }
+        let file = std::fs::File::open(path).ok()?;
+        let mut head = Vec::with_capacity((size as usize).min(64 * 1024));
+        file.take(64 * 1024).read_to_end(&mut head).ok()?;
+        if !clipboard::is_likely_svg(&head) {
+            return None;
+        }
+        let dims = platform::svg_dimensions_from_bytes(&head);
+        return Some(ProbedLocalImage {
+            format: "svg",
+            width: dims.map(|(w, _)| w),
+            height: dims.map(|(_, h)| h),
+            size,
+            mtime_ms,
+        });
+    }
+
+    let has_raster_ext = clipboard::is_raster_image_path(path);
+    let has_no_ext = path.extension().is_none();
+    if (!has_raster_ext && !has_no_ext) || size > clipboard::MAX_IMAGE_BYTES as u64 {
+        return None;
+    }
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut magic = [0u8; 32];
+    let count = file.read(&mut magic).ok()?;
+    let magic = &magic[..count];
+    if has_no_ext && clipboard::detect_raster_image_extension(magic).is_none() {
+        return None;
+    }
+    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    clipboard::detect_web_raster_mime(magic)?;
+    file.seek(SeekFrom::Start(0)).ok()?;
+
+    let (width, height) = platform::image_dimensions_from_file(&file).ok()?;
+    if u64::from(width) * u64::from(height) > clipboard::MAX_LOCAL_IMAGE_PIXELS {
+        return None;
+    }
+    Some(ProbedLocalImage {
+        format: "raster",
+        width: Some(width),
+        height: Some(height),
+        size,
+        mtime_ms,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enrich_with_options(
     mut detail: ClipboardDetail,
@@ -190,26 +257,75 @@ pub(crate) fn enrich_with_options(
             detail.files = clipboard::all_file_entries_with_dirs(&detail.text, directory_paths)?;
             if measure_files {
                 detail.size = detail.files.iter().try_fold(0u64, |total, entry| {
-                    let metadata = std::fs::metadata(&entry.path).ok()?;
+                    let path = Path::new(&entry.path);
+                    if !open_target::is_safe_local_file_path(path) {
+                        return None;
+                    }
+                    let metadata = std::fs::metadata(path).ok()?;
                     metadata.is_file().then_some(())?;
                     total.checked_add(metadata.len())
                 });
             }
-            match detail.files.as_slice() {
-                [entry] if entry.exists && entry.is_image => {
-                    clipboard::open_file_preview(Path::new(&entry.path))
-                        .ok()
-                        .map(|file| (file, None))
+            if let [entry] = detail.files.as_mut_slice() {
+                let path = Path::new(&entry.path);
+                if entry.exists
+                    && !entry.is_dir
+                    && open_target::is_safe_local_file_path(path)
+                    && (entry.is_image || path.extension().is_none())
+                {
+                    if let Ok(metadata) = std::fs::metadata(path) {
+                        if let Some(probed) = probe_local_image(path, &metadata) {
+                            entry.is_image = true;
+                            entry.previewable = Some(true);
+                            entry.mtime_ms = probed.mtime_ms;
+                            detail.width = probed.width;
+                            detail.height = probed.height;
+                        } else if entry.is_image {
+                            entry.previewable = Some(false);
+                        }
+                    } else if entry.is_image {
+                        entry.previewable = Some(false);
+                    }
+                } else if entry.is_image && (!entry.exists || entry.is_dir) {
+                    entry.previewable = Some(false);
                 }
-                _ => None,
             }
+            None
         }
         "text" => {
-            if resolve_open_target {
-                let kind = match open_target::resolve("text", &detail.text, None) {
-                    Ok(Some(open_target::OpenTarget::File(path))) => {
-                        path.exists().then_some("file")
+            if let Some(path) = open_target::resolve_local_file_path(&detail.text) {
+                match std::fs::metadata(&path) {
+                    Ok(metadata) => {
+                        if resolve_open_target {
+                            detail.open_target_kind = Some(Some("file"));
+                        }
+                        if metadata.is_file() {
+                            if let Some(probed) = probe_local_image(&path, &metadata) {
+                                let name = path
+                                    .file_name()
+                                    .and_then(|value| value.to_str())
+                                    .unwrap_or_else(|| path.to_str().unwrap_or_default())
+                                    .to_owned();
+                                detail.width = probed.width;
+                                detail.height = probed.height;
+                                detail.size = Some(probed.size);
+                                detail.local_image = Some(clipboard::LocalImagePreview {
+                                    path: path.to_string_lossy().into_owned(),
+                                    name,
+                                    format: probed.format,
+                                    mtime_ms: probed.mtime_ms,
+                                });
+                            }
+                        }
                     }
+                    Err(_) => {
+                        if resolve_open_target {
+                            detail.open_target_kind = Some(None);
+                        }
+                    }
+                }
+            } else if resolve_open_target {
+                let kind = match open_target::resolve("text", &detail.text, None) {
                     Ok(Some(target)) => Some(target.kind()),
                     _ => None,
                 };
@@ -247,12 +363,7 @@ mod tests {
     use nami::{clipboard::ClipboardRecord, database::HistoryDatabase};
 
     const WIDE_PNG: &[u8] = include_bytes!("../../tests/fixtures/clipboard-wide.png");
-    const WIDE_DIMENSIONS: (Option<u32>, Option<u32>) =
-        if cfg!(all(target_os = "macos", not(feature = "portable-ui"))) {
-            (Some(2048), Some(256))
-        } else {
-            (None, None)
-        };
+    const WIDE_DIMENSIONS: (Option<u32>, Option<u32>) = (Some(2048), Some(256));
 
     fn detail(kind: &str, text: &str) -> ClipboardDetail {
         let mut database = HistoryDatabase::open(Path::new(":memory:")).unwrap();
@@ -541,6 +652,153 @@ mod tests {
             (after_tamper.width, after_tamper.height, after_tamper.size),
             (None, None, None)
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn text_local_image_paths_and_svg_files_enrich_across_platforms_and_mark_unpreviewable_files() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-detail-text-image-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        // 1. Plain-text local raster path (including surrounding quotes) enriches even when resolve_open_target=false (Windows/portable).
+        let jpg_path = root.join("synthetic_local_photo.jpg");
+        let jpg_bytes = include_bytes!("../../tests/fixtures/clipboard-wide.jpg");
+        std::fs::write(&jpg_path, jpg_bytes).unwrap();
+        let quoted_text = format!("\"{}\"", jpg_path.to_string_lossy());
+        let portable_text = enrich_with_options(
+            detail("text", &quoted_text),
+            &root,
+            false,
+            None,
+            &[],
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(portable_text.open_target_kind, None);
+        assert_eq!((portable_text.width, portable_text.height), WIDE_DIMENSIONS);
+        assert_eq!(portable_text.size, Some(jpg_bytes.len() as u64));
+        let local = portable_text
+            .local_image
+            .expect("expected local_image preview");
+        assert_eq!(local.format, "raster");
+        assert_eq!(local.name, "synthetic_local_photo.jpg");
+        assert_eq!(local.path, jpg_path.to_string_lossy());
+        assert!(local.mtime_ms.is_some());
+
+        let native_text = enrich_with_options(
+            detail("text", &jpg_path.to_string_lossy()),
+            &root,
+            false,
+            None,
+            &[],
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(native_text.open_target_kind, Some(Some("file")));
+        assert!(native_text.local_image.is_some());
+
+        // 2. Extensionless file containing valid PNG bytes is detected by magic bytes.
+        let extless = root.join("cache_blob_001");
+        std::fs::write(&extless, WIDE_PNG).unwrap();
+        let extless_detail = enrich_with_options(
+            detail("text", &extless.to_string_lossy()),
+            &root,
+            false,
+            None,
+            &[],
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            extless_detail.local_image.as_ref().map(|v| v.format),
+            Some("raster")
+        );
+        assert_eq!(
+            (extless_detail.width, extless_detail.height),
+            WIDE_DIMENSIONS
+        );
+
+        // 3. Local SVG file enriches for both kind="text" and kind="files".
+        let svg_path = root.join("diagram.svg");
+        let svg_bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" fill="#0ea5e9"/></svg>"##;
+        std::fs::write(&svg_path, svg_bytes).unwrap();
+        let svg_text_detail = enrich_with_options(
+            detail("text", &svg_path.to_string_lossy()),
+            &root,
+            false,
+            None,
+            &[],
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            svg_text_detail.local_image.as_ref().map(|v| v.format),
+            Some("svg")
+        );
+        assert_eq!(
+            (svg_text_detail.width, svg_text_detail.height),
+            (Some(320), Some(180))
+        );
+        assert_eq!(svg_text_detail.size, Some(svg_bytes.len() as u64));
+
+        let svg_file_detail = files_detail(&root, &[&svg_path], true);
+        assert_eq!(svg_file_detail.files[0].previewable, Some(true));
+        assert_eq!(
+            (svg_file_detail.width, svg_file_detail.height),
+            (Some(320), Some(180))
+        );
+
+        // 4. Pixel bomb and invalid image files mark previewable=Some(false) and never populate text local_image.
+        let bomb_path = root.join("bomb.png");
+        std::fs::write(
+            &bomb_path,
+            include_bytes!("../../tests/fixtures/clipboard-oversized.png"),
+        )
+        .unwrap();
+        let bomb_text = enrich_with_options(
+            detail("text", &bomb_path.to_string_lossy()),
+            &root,
+            false,
+            None,
+            &[],
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(bomb_text.open_target_kind, Some(Some("file")));
+        assert!(bomb_text.local_image.is_none());
+        assert_eq!(
+            (bomb_text.width, bomb_text.height, bomb_text.size),
+            (None, None, None)
+        );
+
+        let bomb_file = files_detail(&root, &[&bomb_path], true);
+        assert_eq!(bomb_file.files[0].previewable, Some(false));
+        assert_eq!((bomb_file.width, bomb_file.height), (None, None));
+
+        // 5. Ordinary non-image text file never triggers local_image preview.
+        let txt_path = root.join("notes.txt");
+        std::fs::write(&txt_path, b"plain text").unwrap();
+        let txt_detail = enrich_with_options(
+            detail("text", &txt_path.to_string_lossy()),
+            &root,
+            false,
+            None,
+            &[],
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(txt_detail.open_target_kind, Some(Some("file")));
+        assert!(txt_detail.local_image.is_none());
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

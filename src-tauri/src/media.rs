@@ -1,5 +1,6 @@
 use crate::{clipboard_runtime, platform, AppState};
 use nami::clipboard::{ClipboardPage, MAX_IMAGE_BYTES};
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -12,10 +13,30 @@ const MIN_PREVIEW_PIXELS: u32 = 128;
 const MIN_PREVIEW_HEIGHT: u32 = 32;
 const MAX_PREVIEW_PIXELS: u32 = 2048;
 const DEFAULT_PREVIEW_PIXELS: u32 = 1024;
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 const MAX_THUMB_CACHE_FILES: usize = 256;
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 const MAX_THUMB_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+const PORTABLE_THUMB_PASSTHROUGH_MAX_BYTES: usize = 16 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const SVG_PREVIEW_CSP: &str =
+    "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'";
+
+static IMAGE_PREVIEW_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
+    std::sync::OnceLock::new();
+
+fn image_preview_semaphore() -> &'static tokio::sync::Semaphore {
+    IMAGE_PREVIEW_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(4))
+}
+
+#[derive(Debug)]
+pub(crate) struct PreviewPayload {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) mime: &'static str,
+    pub(crate) is_svg: bool,
+}
 
 pub(crate) fn media_url(path: &str) -> String {
     #[cfg(target_os = "windows")]
@@ -59,6 +80,7 @@ fn thumb_cache_dir(app: &AppHandle) -> Option<PathBuf> {
         .map(|root| root.join("clipboard-thumbs"))
 }
 
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 fn ensure_thumb_dir(directory: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(directory)?;
     #[cfg(unix)]
@@ -83,6 +105,7 @@ fn extract_stored_image_hash(relative: &str) -> Option<&str> {
     }
 }
 
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 fn fit_box_max_pixels(orig_w: u32, orig_h: u32, max_w: u32, max_h: Option<u32>) -> u32 {
     let Some(max_h) = max_h else {
         return max_w;
@@ -98,6 +121,7 @@ fn fit_box_max_pixels(orig_w: u32, orig_h: u32, max_w: u32, max_h: Option<u32>) 
     target_w.max(target_h).clamp(1, max_w)
 }
 
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 fn cache_dim_suffix(max_w: u32, max_h: Option<u32>) -> String {
     match max_h {
         Some(h) => format!("{max_w}x{h}"),
@@ -105,12 +129,14 @@ fn cache_dim_suffix(max_w: u32, max_h: Option<u32>) -> String {
     }
 }
 
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 fn stored_image_cache_key(relative: &str, max_w: u32, max_h: Option<u32>) -> Option<String> {
     let hash = extract_stored_image_hash(relative)?;
     let dims = cache_dim_suffix(max_w, max_h);
     Some(format!("img_{hash}_{dims}.png"))
 }
 
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 fn file_image_cache_key(
     path: &Path,
     metadata: &std::fs::Metadata,
@@ -133,6 +159,7 @@ fn file_image_cache_key(
     format!("file_{hash}_{dims}.png")
 }
 
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 fn read_cached_png(directory: &Path, key: &str) -> Option<Vec<u8>> {
     let path = directory.join(key);
     let metadata = std::fs::symlink_metadata(&path).ok()?;
@@ -143,10 +170,14 @@ fn read_cached_png(directory: &Path, key: &str) -> Option<Vec<u8>> {
     bytes.starts_with(PNG_SIGNATURE).then_some(bytes)
 }
 
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 const THUMB_PRUNE_INTERVAL: usize = 16;
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 const THUMB_PRUNE_LARGE_WRITE_BYTES: usize = 1024 * 1024;
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 static THUMB_CACHE_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 fn write_cached_png(directory: &Path, key: &str, bytes: &[u8]) {
     if !bytes.starts_with(PNG_SIGNATURE) || bytes.len() > MAX_IMAGE_BYTES {
         return;
@@ -172,6 +203,7 @@ fn write_cached_png(directory: &Path, key: &str, bytes: &[u8]) {
     }
 }
 
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 fn prune_thumb_cache(directory: &Path, max_files: usize, max_bytes: u64) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
@@ -506,10 +538,34 @@ async fn resolve_preview_source(
             if !path.is_absolute() || paths[0].contains('\0') {
                 return Err("storage_corrupt".into());
             }
+            if !nami::clipboard::open_target::is_safe_local_file_path(&path) {
+                return Err("invalid_argument".into());
+            }
+            Ok(PreviewSource::LocalFile { path })
+        }
+        "text" => {
+            let path = nami::clipboard::open_target::resolve_local_file_path(&record.text)
+                .ok_or("invalid_argument")?;
             Ok(PreviewSource::LocalFile { path })
         }
         _ => Err("invalid_argument".into()),
     }
+}
+
+fn try_load_local_svg(path: &Path) -> Result<Option<PreviewPayload>, String> {
+    if !nami::clipboard::is_svg_path(path) {
+        return Ok(None);
+    }
+    let bytes =
+        nami::clipboard::read_file_preview_bounded(path, nami::clipboard::MAX_SVG_PREVIEW_BYTES)?;
+    if !nami::clipboard::is_likely_svg(&bytes) {
+        return Err("clipboard_image_invalid".into());
+    }
+    Ok(Some(PreviewPayload {
+        bytes,
+        mime: "image/svg+xml; charset=utf-8",
+        is_svg: true,
+    }))
 }
 
 pub(crate) async fn load_enlarged_image(
@@ -519,13 +575,21 @@ pub(crate) async fn load_enlarged_image(
 ) -> Result<platform::DecodedEnlargedImage, String> {
     let root = clipboard_runtime::image_root(app)?;
     let source = resolve_preview_source(app, record_id).await?;
+    let _permit = image_preview_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "storage_worker")?;
     tauri::async_runtime::spawn_blocking(move || match source {
         PreviewSource::StoredImage { relative } => {
             let path = nami::clipboard::verified_image_path(&root, &relative)?;
             platform::clipboard_image_enlarge_from_path(&path, max_pixels).map_err(str::to_owned)
         }
         PreviewSource::LocalFile { path } => {
-            let metadata = std::fs::metadata(&path).map_err(|_| "clipboard_file_missing")?;
+            if !nami::clipboard::open_target::is_safe_local_file_path(&path) {
+                return Err("invalid_argument".into());
+            }
+            let metadata = std::fs::metadata(&path)
+                .map_err(|err| nami::clipboard::map_local_file_io_error(&err))?;
             if !metadata.is_file() {
                 return Err("invalid_argument".into());
             }
@@ -539,12 +603,12 @@ pub(crate) async fn load_enlarged_image(
     .map_err(|_| "storage_worker")?
 }
 
-pub(crate) async fn load_image_preview(
+pub(crate) async fn load_image_preview_payload(
     app: &AppHandle,
     record_id: String,
     max_pixels: u32,
     max_height: Option<u32>,
-) -> Result<Vec<u8>, String> {
+) -> Result<PreviewPayload, String> {
     if !(MIN_PREVIEW_PIXELS..=MAX_PREVIEW_PIXELS).contains(&max_pixels)
         || max_height.is_some_and(|h| !(MIN_PREVIEW_HEIGHT..=MAX_PREVIEW_PIXELS).contains(&h))
     {
@@ -554,8 +618,12 @@ pub(crate) async fn load_image_preview(
     let cache_dir = thumb_cache_dir(app);
     let verified_cache = app.state::<AppState>().verified_image_cache.clone();
     let source = resolve_preview_source(app, record_id).await?;
+    let _permit = image_preview_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "storage_worker")?;
     tauri::async_runtime::spawn_blocking(move || {
-        load_preview_with_cache(
+        load_preview_payload_with_cache(
             &root,
             cache_dir.as_deref(),
             Some(&verified_cache),
@@ -568,14 +636,39 @@ pub(crate) async fn load_image_preview(
     .map_err(|_| "storage_worker")?
 }
 
-fn load_preview_with_cache(
+pub(crate) async fn load_image_preview(
+    app: &AppHandle,
+    record_id: String,
+    max_pixels: u32,
+    max_height: Option<u32>,
+) -> Result<Vec<u8>, String> {
+    load_image_preview_payload(app, record_id, max_pixels, max_height)
+        .await
+        .map(|payload| payload.bytes)
+}
+
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+fn passthrough_web_raster(bytes: Vec<u8>) -> Result<PreviewPayload, String> {
+    let mime = nami::clipboard::detect_web_raster_mime(&bytes).ok_or("clipboard_image_invalid")?;
+    let (w, h) = platform::image_dimensions(&bytes)?;
+    if u64::from(w) * u64::from(h) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS {
+        return Err("clipboard_image_limit".into());
+    }
+    Ok(PreviewPayload {
+        bytes,
+        mime,
+        is_svg: false,
+    })
+}
+
+fn load_preview_payload_with_cache(
     root: &Path,
     cache_dir: Option<&Path>,
     verified_cache: Option<&crate::clipboard_detail::VerifiedImageCache>,
     source: PreviewSource,
     max_pixels: u32,
     max_height: Option<u32>,
-) -> Result<Vec<u8>, String> {
+) -> Result<PreviewPayload, String> {
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     {
         let target_pixels_for_path = |path: &Path| match max_height {
@@ -590,7 +683,11 @@ fn load_preview_with_cache(
                 let cache_key = stored_image_cache_key(&relative, max_pixels, max_height);
                 if let (Some(dir), Some(key)) = (cache_dir, cache_key.as_deref()) {
                     if let Some(cached) = read_cached_png(dir, key) {
-                        return Ok(cached);
+                        return Ok(PreviewPayload {
+                            bytes: cached,
+                            mime: "image/png",
+                            is_svg: false,
+                        });
                     }
                 }
                 let path = match verified_cache
@@ -605,11 +702,21 @@ fn load_preview_with_cache(
                 if let (Some(dir), Some(key)) = (cache_dir, cache_key.as_deref()) {
                     write_cached_png(dir, key, &preview);
                 }
-                Ok(preview)
+                Ok(PreviewPayload {
+                    bytes: preview,
+                    mime: "image/png",
+                    is_svg: false,
+                })
             }
             PreviewSource::LocalFile { path } => {
-                const MAX_LOCAL_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
-                let metadata = std::fs::metadata(&path).map_err(|_| "clipboard_file_missing")?;
+                if !nami::clipboard::open_target::is_safe_local_file_path(&path) {
+                    return Err("invalid_argument".into());
+                }
+                if let Some(svg) = try_load_local_svg(&path)? {
+                    return Ok(svg);
+                }
+                let metadata = std::fs::metadata(&path)
+                    .map_err(|err| nami::clipboard::map_local_file_io_error(&err))?;
                 if !metadata.is_file() {
                     return Err("invalid_argument".into());
                 }
@@ -619,11 +726,15 @@ fn load_preview_with_cache(
                 let cache_key = file_image_cache_key(&path, &metadata, max_pixels, max_height);
                 if let Some(dir) = cache_dir {
                     if let Some(cached) = read_cached_png(dir, &cache_key) {
-                        return Ok(cached);
+                        return Ok(PreviewPayload {
+                            bytes: cached,
+                            mime: "image/png",
+                            is_svg: false,
+                        });
                     }
                 }
                 let (w, h) = platform::image_dimensions_from_path(&path)?;
-                if u64::from(w) * u64::from(h) > MAX_LOCAL_IMAGE_PIXELS {
+                if u64::from(w) * u64::from(h) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS {
                     return Err("clipboard_image_limit".into());
                 }
                 let effective = match max_height {
@@ -635,25 +746,62 @@ fn load_preview_with_cache(
                 if let Some(dir) = cache_dir {
                     write_cached_png(dir, &cache_key, &preview);
                 }
-                Ok(preview)
+                Ok(PreviewPayload {
+                    bytes: preview,
+                    mime: "image/png",
+                    is_svg: false,
+                })
             }
         }
     }
     #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
     {
-        let _ = verified_cache;
-        load_preview_with_renderer(
-            root,
-            cache_dir,
-            source,
-            max_pixels,
-            max_height,
-            platform::clipboard_image_preview,
-        )
+        let _ = (verified_cache, cache_dir, max_pixels);
+        match source {
+            PreviewSource::StoredImage { relative } => {
+                let bytes = nami::clipboard::read_image(root, &relative)?;
+                passthrough_web_raster(bytes)
+            }
+            PreviewSource::LocalFile { path } => {
+                if !nami::clipboard::open_target::is_safe_local_file_path(&path) {
+                    return Err("invalid_argument".into());
+                }
+                if let Some(svg) = try_load_local_svg(&path)? {
+                    return Ok(svg);
+                }
+                let limit = if max_height.is_some() {
+                    PORTABLE_THUMB_PASSTHROUGH_MAX_BYTES
+                } else {
+                    MAX_IMAGE_BYTES
+                };
+                let bytes = nami::clipboard::read_file_preview_bounded(&path, limit)?;
+                passthrough_web_raster(bytes)
+            }
+        }
     }
 }
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui", test))]
+#[cfg(all(target_os = "macos", not(feature = "portable-ui"), test))]
+fn load_preview_with_cache(
+    root: &Path,
+    cache_dir: Option<&Path>,
+    verified_cache: Option<&crate::clipboard_detail::VerifiedImageCache>,
+    source: PreviewSource,
+    max_pixels: u32,
+    max_height: Option<u32>,
+) -> Result<Vec<u8>, String> {
+    load_preview_payload_with_cache(
+        root,
+        cache_dir,
+        verified_cache,
+        source,
+        max_pixels,
+        max_height,
+    )
+    .map(|payload| payload.bytes)
+}
+
+#[cfg(test)]
 fn load_preview_with_renderer(
     root: &Path,
     cache_dir: Option<&Path>,
@@ -686,7 +834,8 @@ fn load_preview_with_renderer(
             Ok(preview)
         }
         PreviewSource::LocalFile { path } => {
-            let metadata = std::fs::metadata(&path).map_err(|_| "clipboard_file_missing")?;
+            let metadata = std::fs::metadata(&path)
+                .map_err(|err| nami::clipboard::map_local_file_io_error(&err))?;
             if !metadata.is_file() {
                 return Err("invalid_argument".into());
             }
@@ -864,6 +1013,9 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
                         max_pixels = value.parse::<u32>().map_err(|_| 400u16)?;
                     } else if key == "h" {
                         max_height = Some(value.parse::<u32>().map_err(|_| 400u16)?);
+                    } else if key == "v" {
+                        // Cache-busting file revision stamp (`mtimeMs`); validate numeric format.
+                        let _ = value.parse::<u64>().map_err(|_| 400u16)?;
                     }
                 }
             }
@@ -947,6 +1099,22 @@ fn png_response(bytes: Vec<u8>, cache_control: &str) -> tauri::http::Response<Ve
     image_response(bytes, "image/png", cache_control)
 }
 
+fn preview_payload_response(
+    payload: PreviewPayload,
+    cache_control: &str,
+) -> tauri::http::Response<Vec<u8>> {
+    let mut builder = tauri::http::Response::builder()
+        .status(200)
+        .header("Content-Type", payload.mime)
+        .header("Cache-Control", cache_control)
+        .header("Access-Control-Allow-Origin", "*")
+        .header("X-Content-Type-Options", "nosniff");
+    if payload.is_svg {
+        builder = builder.header("Content-Security-Policy", SVG_PREVIEW_CSP);
+    }
+    builder.body(payload.bytes).unwrap()
+}
+
 pub(crate) fn handle_uri_scheme_request(
     ctx: UriSchemeContext<'_, tauri::Wry>,
     request: tauri::http::Request<Vec<u8>>,
@@ -979,11 +1147,14 @@ pub(crate) fn handle_uri_scheme_request(
                 record_id,
                 max_pixels,
                 max_height,
-            } => match load_image_preview(&app, record_id, max_pixels, max_height).await {
-                Ok(bytes) => png_response(bytes, "private, max-age=15"),
+            } => match load_image_preview_payload(&app, record_id, max_pixels, max_height).await {
+                Ok(payload) => preview_payload_response(payload, "private, max-age=15"),
                 Err(code) => empty_response(match code.as_str() {
                     "invalid_argument" => 400,
+                    "clipboard_file_denied" => 403,
                     "not_found" | "clipboard_image_missing" | "clipboard_file_missing" => 404,
+                    "clipboard_image_limit" => 413,
+                    "clipboard_image_invalid" => 415,
                     _ => 500,
                 }),
             },
@@ -1521,5 +1692,107 @@ mod tests {
         assert_eq!(app_cache_bytes_in(&root), 50 + 75 + 300);
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn parses_versioned_media_route_and_serves_local_svg_and_portable_rasters_safely() {
+        let versioned: tauri::http::Uri =
+            "nami-media://localhost/image/rec-42?w=512&h=64&v=1733221100000"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            parse_media_route(&versioned),
+            Ok(MediaRoute::Image {
+                record_id: "rec-42".into(),
+                max_pixels: 512,
+                max_height: Some(64),
+            })
+        );
+        let bad_version: tauri::http::Uri =
+            "nami-media://localhost/image/rec-42?w=512&v=notanumber"
+                .parse()
+                .unwrap();
+        assert_eq!(parse_media_route(&bad_version), Err(400));
+
+        let base =
+            std::env::temp_dir().join(format!("nami-svg-media-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+
+        // Valid SVG returns image/svg+xml + is_svg=true (gets sandbox CSP header in response).
+        let svg_path = base.join("icon.svg");
+        let svg_bytes =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="24"/></svg>"#;
+        std::fs::write(&svg_path, svg_bytes).unwrap();
+        let payload = load_preview_payload_with_cache(
+            &base,
+            None,
+            None,
+            PreviewSource::LocalFile {
+                path: svg_path.clone(),
+            },
+            512,
+            None,
+        )
+        .unwrap();
+        assert_eq!(payload.mime, "image/svg+xml; charset=utf-8");
+        assert!(payload.is_svg);
+        assert_eq!(payload.bytes, svg_bytes);
+        let response = preview_payload_response(payload, "private, max-age=15");
+        assert_eq!(
+            response.headers().get("content-security-policy").unwrap(),
+            SVG_PREVIEW_CSP
+        );
+
+        // Non-SVG content masquerading with .svg extension is rejected.
+        let fake_svg = base.join("fake.svg");
+        std::fs::write(&fake_svg, b"<html><script>alert(1)</script></html>").unwrap();
+        assert_eq!(
+            load_preview_payload_with_cache(
+                &base,
+                None,
+                None,
+                PreviewSource::LocalFile { path: fake_svg },
+                512,
+                None,
+            )
+            .unwrap_err(),
+            "clipboard_image_invalid"
+        );
+
+        // Local JPEG works on both macOS (ImageIO PNG thumbnail) and portable-ui/Windows (verified JPEG passthrough).
+        let jpg_path = base.join("sample.jpg");
+        std::fs::write(
+            &jpg_path,
+            include_bytes!("../../tests/fixtures/clipboard-wide.jpg"),
+        )
+        .unwrap();
+        let jpg_payload = load_preview_payload_with_cache(
+            &base,
+            None,
+            None,
+            PreviewSource::LocalFile { path: jpg_path },
+            512,
+            None,
+        )
+        .unwrap();
+        assert!(!jpg_payload.is_svg);
+        #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+        assert_eq!(jpg_payload.mime, "image/png");
+        #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+        assert_eq!(jpg_payload.mime, "image/jpeg");
+
+        // PermissionDenied maps cleanly to clipboard_file_denied (HTTP 403) instead of missing (404).
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "tcc denied");
+        assert_eq!(
+            nami::clipboard::map_local_file_io_error(&denied),
+            "clipboard_file_denied"
+        );
+        let missing = std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
+        assert_eq!(
+            nami::clipboard::map_local_file_io_error(&missing),
+            "clipboard_file_missing"
+        );
+
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

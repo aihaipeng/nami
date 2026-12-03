@@ -4,7 +4,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import type { Translate } from '../shared/i18n';
-import { ClipboardMedia, IMAGE_HIBERNATE_MS } from './ClipboardMedia';
+import { ClipboardMedia, FilesPreviewContent, FilesPreviewIconSlot, IMAGE_HIBERNATE_MS, useFilesPreview } from './ClipboardMedia';
 import {
   ClipboardRowTypeIcon,
   ClipboardTextPreview,
@@ -157,23 +157,50 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     return () => { active = false; };
   }, [record.id, record.kind, cacheKey, stateKey, revealed, native]);
   const text = resolvedText ?? '';
+  const useSharedFiles = record.kind === 'files' && !media;
+  const filesPreview = useFilesPreview(record, native, mediaActive, useSharedFiles);
   const shouldMountMedia = record.kind === 'files' || revealed || revealedImageRecordId === record.id;
   const resolvedMedia = record.kind !== 'text'
-    ? (media ?? (shouldMountMedia ? <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} t={t} /> : null))
+    ? (media ?? (useSharedFiles
+      ? <span className="clipboard-media">
+        <FilesPreviewContent
+          recordId={record.id}
+          preview={filesPreview.preview}
+          failed={filesPreview.failed}
+          native={native}
+          active={mediaActive}
+          visible={filesPreview.visible}
+          thumbFailed={filesPreview.thumbFailed}
+          onThumbError={filesPreview.markThumbFailed}
+          t={t}
+        />
+      </span>
+      : shouldMountMedia ? <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} t={t} /> : null))
     : null;
-  return <motion.span className="clipboard-record-body" data-expanded={expanded} initial={false} animate={{ height }} transition={transition}>
+  return <motion.span ref={useSharedFiles ? filesPreview.element : undefined} className="clipboard-record-body" data-expanded={expanded} initial={false} animate={{ height }} transition={transition}>
     <motion.span ref={title} className="clipboard-record-title" aria-hidden={expanded} initial={false} animate={{ opacity: expanded ? 0 : 1 }} transition={transition}>
       <span className="clipboard-row-entry">
-        <ClipboardRowTypeIcon
-          kind={record.kind}
-          match={summaryDisplay?.match}
-          textSubtype={record.textSubtype}
-          linkHost={summaryDisplay?.linkParts?.canonicalHost}
-          linkHttpPreviewable={summaryDisplay?.linkParts?.httpPreviewable}
-          native={native}
-          active={active}
-          linkPreviewEnabled={linkPreviewEnabled}
-        />
+        {useSharedFiles
+          ? <FilesPreviewIconSlot
+            recordId={record.id}
+            preview={filesPreview.preview}
+            native={native}
+            active={mediaActive}
+            visible={filesPreview.visible}
+            thumbFailed={filesPreview.thumbFailed}
+            onThumbError={filesPreview.markThumbFailed}
+            fallback={<ClipboardRowTypeIcon kind="files" />}
+          />
+          : <ClipboardRowTypeIcon
+            kind={record.kind}
+            match={summaryDisplay?.match}
+            textSubtype={record.textSubtype}
+            linkHost={summaryDisplay?.linkParts?.canonicalHost}
+            linkHttpPreviewable={summaryDisplay?.linkParts?.httpPreviewable}
+            native={native}
+            active={active}
+            linkPreviewEnabled={linkPreviewEnabled}
+          />}
         <span className="clipboard-row-entry-text">{renderMiddleTruncatedTitle(formatListTitle(record.title ?? ''))}</span>
       </span>
     </motion.span>
