@@ -230,13 +230,16 @@ describe('smartDetail', () => {
   it('recognizes inline SVG and data:image/* URIs lazily while building canonical data URIs only on demand', () => {
     const rawSvg = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>';
     const svg = analyzeSmartDetail(rawSvg);
-    expect(svg?.kind).toBe('imageData');
+    expect(svg).toEqual({
+      kind: 'imageData',
+      sourceKind: 'svg',
+      format: 'SVG',
+      extension: 'svg',
+    });
     if (svg?.kind === 'imageData') {
-      expect(svg.sourceKind).toBe('svg');
-      expect(svg.format).toBe('SVG');
-      expect(svg.intrinsicDimensions).toEqual({ width: 24, height: 24 });
       expect('src' in svg).toBe(false);
-      expect(svg.estimatedBytes).toBe(new TextEncoder().encode(rawSvg).length);
+      expect('estimatedBytes' in svg).toBe(false);
+      expect('intrinsicDimensions' in svg).toBe(false);
     }
     const svgSrc = buildSmartImageDataSrc(rawSvg)!;
     expect(svgSrc.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
@@ -255,8 +258,6 @@ describe('smartDetail', () => {
       sourceKind: 'data-uri',
       format: 'PNG',
       extension: 'png',
-      intrinsicDimensions: null,
-      estimatedBytes: 8,
     });
     expect(buildSmartImageDataSrc(pngUri)).toBe('data:image/png;base64,iVBORw0KGgo=');
 
@@ -266,27 +267,29 @@ describe('smartDetail', () => {
     if (cleanPng?.kind === 'imageData') {
       expect('src' in cleanPng).toBe(false);
       expect('rawBase64' in cleanPng).toBe(false);
+      expect('estimatedBytes' in cleanPng).toBe(false);
+      expect('intrinsicDimensions' in cleanPng).toBe(false);
     }
     expect(buildSmartImageDataSrc(cleanPngUri)).toBe(cleanPngUri);
 
     const encodedSvgUri = 'data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2010%2010%22%3E%3Crect%20width%3D%2210%22%20height%3D%2210%22%2F%3E%3C%2Fsvg%3E';
     const svgUri = analyzeSmartDetail(encodedSvgUri);
-    expect(svgUri?.kind).toBe('imageData');
-    if (svgUri?.kind === 'imageData') {
-      expect(svgUri.format).toBe('SVG');
-      expect(svgUri.extension).toBe('svg');
-      expect(svgUri.intrinsicDimensions).toEqual({ width: 10, height: 10 });
-      expect('svgText' in svgUri).toBe(false);
-      expect('src' in svgUri).toBe(false);
-    }
+    expect(svgUri).toEqual({
+      kind: 'imageData',
+      sourceKind: 'data-uri',
+      format: 'SVG',
+      extension: 'svg',
+    });
     expect(decodeURIComponent(buildSmartImageDataSrc(encodedSvgUri)!)).toContain('xmlns="http://www.w3.org/2000/svg"');
 
     const b64Svg = btoa('<svg width="48" height="32" viewBox="0 0 48 32"><rect width="48" height="32"/></svg>');
     const b64SvgUri = analyzeSmartDetail(`data:image/svg+xml;base64,${b64Svg}`);
-    expect(b64SvgUri?.kind).toBe('imageData');
-    if (b64SvgUri?.kind === 'imageData') {
-      expect(b64SvgUri.intrinsicDimensions).toEqual({ width: 48, height: 32 });
-    }
+    expect(b64SvgUri).toEqual({
+      kind: 'imageData',
+      sourceKind: 'data-uri',
+      format: 'SVG',
+      extension: 'svg',
+    });
 
     for (const nonImage of [
       'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==',

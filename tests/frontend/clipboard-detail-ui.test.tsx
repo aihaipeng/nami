@@ -1054,9 +1054,10 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   expect(calls('clipboard_open_target')).toHaveLength(beforeMultiReveal + 1);
 });
 
-it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Preview toggle, with type and combined size metadata in the footer, plus Cron, math, and radix/chmod cards', async () => {
+it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Preview toggle and only 4 text metadata rows, plus Cron, math, and radix/chmod cards', async () => {
   const typeMeta = () => pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
-  const sizeMeta = () => pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent;
+  const sizeRow = () => pane().querySelector('.clipboard-detail-metadata [data-meta="size"]');
+  const metaLabels = () => [...pane().querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent);
 
   // Inline SVG: bare full raw text by default with zero eager <img>, toggled on demand via toolbar Preview icon.
   const svgSource = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>';
@@ -1070,7 +1071,8 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   expect(pane().querySelector('.clipboard-detail-content .clipboard-detail-mode')).toBeNull();
   expect(within(pane()).queryByRole('group', { name: 'SVG' })).toBeNull();
   expect(typeMeta()).toBe('Text');
-  expect(sizeMeta()).toContain('24 × 24 ·');
+  expect(sizeRow()).toBeNull();
+  expect(metaLabels()).toEqual(['Application', 'Type', 'Characters', 'Copied']);
 
   const svgPreviewBtn = within(pane()).getByRole('button', { name: 'Preview' });
   expect(svgPreviewBtn.getAttribute('aria-pressed')).toBe('false');
@@ -1118,10 +1120,12 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   expect(within(pane()).queryByRole('img', { name: 'PNG Preview' })).toBeNull();
   expect(pane().querySelector('.clipboard-detail-toolbar .clipboard-detail-mode')).toBeNull();
   expect(typeMeta()).toBe('Text');
-  expect(sizeMeta()).toBe('8 B');
+  expect(sizeRow()).toBeNull();
+  expect(metaLabels()).toEqual(['Application', 'Type', 'Characters', 'Copied']);
   fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
   const pngImg = await within(pane()).findByRole('img', { name: 'PNG Preview' }) as HTMLImageElement;
   expect(pngImg.src).toBe('data:image/png;base64,iVBORw0KGgo=');
+  expect(sizeRow()).toBeNull();
   fireEvent.click(within(pane()).getByRole('button', { name: 'Back' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('data:image/png;base64,iVBORw0KGgo='));
 
@@ -1187,7 +1191,7 @@ it('renders smart structured views and plain text consistently without any Rich/
   expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
 
-  // Inline SVG defaults to bare raw text with toolbar Preview icon, zero eager <img>, and Size metadata immediately.
+  // Inline SVG defaults to bare raw text with toolbar Preview icon, zero eager <img>, and only the 4 text metadata rows (no Size).
   payload = {
     text: '<svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg>',
     hasRichText: true,
@@ -1199,9 +1203,12 @@ it('renders smart structured views and plain text consistently without any Rich/
   expect(pane().querySelector('.clipboard-smart-text-card')).toBeNull();
   expect(within(pane()).queryByRole('img', { name: 'SVG Preview' })).toBeNull();
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
-  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('24 × 24 ·');
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
+  expect([...pane().querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent))
+    .toEqual(['Application', 'Type', 'Characters', 'Copied']);
   fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
   expect(await within(pane()).findByRole('img', { name: 'SVG Preview' })).toBeTruthy();
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
 
   // Smart card (timestamp) renders plain text + smart card cleanly.
   payload = {
@@ -2084,8 +2091,6 @@ it('prefers SVG viewBox over default 300x150 naturalWidth and enforces concurren
       sourceKind: 'svg',
       format: 'SVG',
       extension: 'svg',
-      intrinsicDimensions: { width: 24, height: 24 },
-      estimatedBytes: svgMarkup.length,
     }, svgSrc, fakeImg);
     expect(prepared.naturalWidth).toBe(24);
     expect(prepared.naturalHeight).toBe(24);
@@ -2211,13 +2216,24 @@ it('ignores the first trusted stationary mouseMove after window blur so dismissi
   }
 });
 
-it('reports SVG viewBox dimensions accurately, refreshes silently on background updates, and scopes detail delete confirmation', async () => {
-  // 1) Inline SVG reports viewBox intrinsic 24 × 24 instead of WebKit fallback 150 × 150.
-  records = [{ ...first(), kind: 'text', text: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>', isPinned: true }];
+it('omits Size metadata on text records including inline SVG and data URIs, refreshes silently on background updates, and scopes detail delete confirmation', async () => {
+  // 1) Inline SVG text record only shows Application, Type, Characters, and Copied (never Size, even after preview load or stale size payload).
+  records = [{
+    ...first(),
+    kind: 'text',
+    text: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>',
+    width: 24,
+    height: 24,
+    size: 187,
+    isPinned: true,
+  }];
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('24 × 24 ·'));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toContain('<svg'));
+  const metadataLabels = () => [...pane().querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent);
+  expect(metadataLabels()).toEqual(['Application', 'Type', 'Characters', 'Copied']);
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-image-img')).toBeNull();
   fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-smart-image-img')).toBeTruthy());
@@ -2227,7 +2243,21 @@ it('reports SVG viewBox dimensions accurately, refreshes silently on background 
     naturalHeight: { configurable: true, value: 150 },
   });
   fireEvent.load(img);
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('24 × 24 ·'));
+  expect(metadataLabels()).toEqual(['Application', 'Type', 'Characters', 'Copied']);
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
+
+  // 2) data:image/* text record also strictly shows only the 4 text metadata rows.
+  records = [{
+    ...first(),
+    kind: 'text',
+    text: 'data:image/png;base64,iVBORw0KGgo=',
+    characterCount: 34,
+    isPinned: true,
+  }];
+  await emit('clipboard_changed', 2);
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('34'));
+  expect(metadataLabels()).toEqual(['Application', 'Type', 'Characters', 'Copied']);
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
 
   // 3) Background clipboard_changed refreshes detail without flipping data-switching on or disabling buttons.
   const deleteBtn = within(pane()).getByRole<HTMLButtonElement>('button', { name: 'Delete clipboard record' });

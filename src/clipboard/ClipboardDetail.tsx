@@ -28,7 +28,6 @@ import {
   ClipboardNumberCard,
   ClipboardTimestampCard,
   ClipboardUrlCard,
-  resolveImageDataDimensions,
 } from './ClipboardSmartDetail';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import {
@@ -46,7 +45,7 @@ import { resolveEmailProviderLabel } from './emailIcons';
 import { extractImagePalette } from './imagePalette';
 import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './imageDataExport';
 import { analyzeDetailText, analyzeSmartDetail, buildSmartImageDataSrc, formatLocalTimestamp, type SmartImageData } from './smartDetail';
-import { resolveLanguage } from '../shared/i18n';
+import { resolveLanguage, type Translate } from '../shared/i18n';
 import { MAX_SPEECH_UTF16_LEN, type ClipboardResult } from '../shared/contracts';
 import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
 import { classifyRecordTextSubtype, type ClipboardRecord, type ClipboardTextSubtype } from './useClipboard';
@@ -81,28 +80,32 @@ function formatSize(bytes: number) {
   return bytes < 1024 * 1024 ? `${(bytes / 1024).toLocaleString('en', { maximumFractionDigits: 1 })} KB` : `${(bytes / (1024 * 1024)).toLocaleString('en', { maximumFractionDigits: 1 })} MB`;
 }
 
+function resolveDetailTypeLabel(
+  record: ClipboardDetailData | null,
+  subtype: ClipboardTextSubtype | null,
+  emailDomain: string | null,
+  t: Translate,
+): string | null {
+  if (!record) return null;
+  if (record.kind === 'image') return t('clipboardImage');
+  if (record.kind === 'files') return t(record.files.length > 1 ? 'clipboardFiles' : 'clipboardFile');
+  if (subtype === 'link') return t('clipboardFormatLink');
+  if (subtype === 'email') return resolveEmailProviderLabel(emailDomain, t.locale) ?? t('clipboardFormatEmail');
+  if (subtype === 'color') return t('clipboardFormatColor');
+  return t('text');
+}
+
 function resolveDetailSizeLabel(
   record: ClipboardDetailData | null,
-  imageData: SmartImageData | null,
-  imageDataDims: { width: number; height: number } | null,
   hidden: boolean,
 ): string | null {
-  if (hidden || !record) return null;
-  let dims: { width: number; height: number } | null = null;
-  if (record.width != null && record.height != null) {
-    dims = { width: record.width, height: record.height };
-  } else if (imageData) {
-    dims = resolveImageDataDimensions(imageData, imageDataDims);
-  }
-  let bytes: string | null = null;
-  if (record.size != null) {
-    bytes = formatSize(record.size);
-  } else if (imageData) {
-    bytes = formatSize(imageData.estimatedBytes);
-  }
-  if (dims && bytes) return `${dims.width} × ${dims.height} · ${bytes}`;
-  if (dims) return `${dims.width} × ${dims.height}`;
-  return bytes;
+  if (hidden || !record || record.kind === 'text') return null;
+  const dims = record.width != null && record.height != null
+    ? `${record.width} × ${record.height}`
+    : null;
+  const bytes = record.size != null ? formatSize(record.size) : null;
+  if (dims && bytes) return `${dims} · ${bytes}`;
+  return dims ?? bytes;
 }
 
 function formatCopiedTime(value: string): string | null {
@@ -187,7 +190,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [enlarging, setEnlarging] = useState(false);
   const [imageViewMode, setImageViewMode] = useState<'image' | 'text'>('image');
   const [imageDataPreviewOpen, setImageDataPreviewOpen] = useState(false);
-  const [imageDataDims, setImageDataDims] = useState<{ width: number; height: number } | null>(null);
   const [qrCodes, setQrCodes] = useState<string[]>([]);
   const [imagePalette, setImagePalette] = useState<string[]>([]);
   const [localImageFailed, setLocalImageFailed] = useState(false);
@@ -333,7 +335,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; previewImgRef.current = null;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
-    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setImageViewMode('image'); setImageDataPreviewOpen(false); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
+    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setImageViewMode('image'); setImageDataPreviewOpen(false); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
     const cachedPalette = paletteCacheRef.current.get(id);
@@ -418,7 +420,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     if (!canPreviewImageData) setImageDataPreviewOpen(false);
   }, [canPreviewImageData]);
-  useEffect(() => { setImageDataDims(null); }, [current?.id, current?.text]);
   useEffect(() => {
     if (!active || !native || !current || current.kind !== 'text' || !snapshot.capabilities.clipboardOpenTarget) { setOpenTargetKind(null); return; }
     if (current.openTargetKind !== undefined) {
@@ -939,26 +940,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const activeLinkPreviewTitle = activeLinkPreview?.title ?? null;
   const activeLinkPreviewFinalUrl = activeLinkPreview?.finalUrl ?? null;
   const emailDomain = recognizedText?.match.kind === 'email' ? recognizedText.match.domain : null;
-  const detailTypeLabel = !current
-    ? null
-    : current.kind === 'image'
-      ? t('clipboardImage')
-      : current.kind === 'files'
-        ? t(current.files.length > 1 ? 'clipboardFiles' : 'clipboardFile')
-        : effectiveTextSubtype === 'link'
-          ? t('clipboardFormatLink')
-          : effectiveTextSubtype === 'email'
-            ? (resolveEmailProviderLabel(emailDomain, t.locale) ?? t('clipboardFormatEmail'))
-            : effectiveTextSubtype === 'color'
-              ? t('clipboardFormatColor')
-              : t('text');
+  const detailTypeLabel = resolveDetailTypeLabel(current, effectiveTextSubtype, emailDomain, t);
   const isMultiFile = current?.kind === 'files' && current.files.length > 1;
-  const detailSizeLabel = resolveDetailSizeLabel(
-    current,
-    smart?.kind === 'imageData' ? smart : null,
-    imageDataDims,
-    showingImageText || isMultiFile,
-  );
+  const detailSizeLabel = resolveDetailSizeLabel(current, showingImageText || isMultiFile);
   const copiedTimeLabel = current ? formatCopiedTime(current.date) : null;
   const toolbarModeKey = current?.id ?? '';
   const toolbarMode = current?.kind === 'image' && hasOcrText
@@ -1068,7 +1052,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                 src={imageDataSrc}
                 canEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome}
                 onEnlarge={(img) => enlargeSmartImage(smart, imageDataSrc, img)}
-                onDimensions={setImageDataDims}
                 t={t}
               />
               : <>
