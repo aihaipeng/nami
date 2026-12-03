@@ -495,11 +495,6 @@ fn main() {
             commands::translation_copy,
             commands::translation_engine_set,
             commands::translation_language_settings_open,
-            commands::speech_supported_languages,
-            commands::speech_resolve_language,
-            commands::speech_speak,
-            commands::speech_stop,
-            commands::speech_settings_open,
             commands::translation_preferences_set,
             commands::translation_shortcut_set,
             commands::translation_shortcuts_restore,
@@ -802,14 +797,6 @@ fn main() {
                 .title("N")
                 .icon(app.default_window_icon().ok_or("missing app icon")?.clone());
             tray.build(app)?;
-            {
-                let speech_app = app.handle().clone();
-                platform::speech_set_state_callback(std::sync::Arc::new(move |state| {
-                    if let Some(view) = speech_app.get_webview("translation") {
-                        let _ = view.emit("speech_state_changed", &state);
-                    }
-                }));
-            }
             tray_menu::sync(app.handle());
             tray_menu::start_disk_usage_loop(app.handle());
             if let Err(error) = windows::prewarm_records(app.handle()) {
@@ -831,7 +818,6 @@ fn main() {
                 }
             }
             tauri::RunEvent::Exit => {
-                platform::speech_stop();
                 platform::close_enlarged_qr();
                 tray_menu::cleanup(app);
                 platform::shutdown_vision_worker();

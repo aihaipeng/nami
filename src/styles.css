@@ -245,15 +245,10 @@
   .translation-footer-actions .icon-button:active:not(:disabled),
   .translation-footer-actions .icon-button.record-active,
   .translation-footer-actions .icon-button[aria-expanded=true] { background: hsl(var(--foreground) / .14); color: hsl(var(--foreground)); }
-  .translation-footer-actions .icon-button.speech-active,
-  .translation-footer-actions .icon-button.speech-active[aria-pressed=true] { background: hsl(var(--foreground) / .12); color: hsl(var(--foreground)); }
-  :where(:root:not([data-window-moving=true])) .translation-footer-actions .icon-button.speech-active:hover:not(:disabled) { background: hsl(var(--foreground) / .18); }
-  .translation-footer-actions .icon-button.speech-active:active:not(:disabled) { background: hsl(var(--foreground) / .24); }
   .translation-footer-actions .icon-button.record-copied,
   .translation-footer-actions .icon-button.record-copied:hover:not(:disabled),
   .translation-footer-actions .icon-button.record-copied:active:not(:disabled) { background: transparent; color: var(--record-success-color); }
   .translation-footer-actions .icon-button > svg { width: 14px; height: 14px; stroke-width: 1.5; }
-  .translation-footer-actions .icon-button > svg.speech-stop-icon { width: 11px; height: 11px; fill: currentColor; stroke-width: 1.5; }
   .result-error { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
   .result-error [role=alert], .translation-status [role=alert] { color: hsl(var(--destructive)); font-size: 13px; line-height: 1.5; }
   .translation-error-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }

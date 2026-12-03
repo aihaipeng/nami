@@ -44,10 +44,9 @@ import { countUnicodeScalars } from './previewText';
 import { resolveEmailProviderLabel } from './emailIcons';
 import { extractImagePalette } from './imagePalette';
 import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './imageDataExport';
-import { analyzeDetailText, analyzeSmartDetail, buildSmartImageDataSrc, formatLocalTimestamp, type SmartImageData } from './smartDetail';
+import { analyzeDetailText, buildSmartImageDataSrc, formatLocalTimestamp, type SmartImageData } from './smartDetail';
 import { resolveLanguage, type Translate } from '../shared/i18n';
-import { MAX_SPEECH_UTF16_LEN, type ClipboardResult } from '../shared/contracts';
-import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
+import type { ClipboardResult } from '../shared/contracts';
 import { classifyRecordTextSubtype, type ClipboardRecord, type ClipboardTextSubtype } from './useClipboard';
 import './clipboard.css';
 
@@ -60,7 +59,6 @@ export interface ClipboardDetailData extends ClipboardRecord {
   imageIndexStatus?: 'unindexed' | 'pending' | 'failed' | 'empty' | 'indexed';
   ocrText?: string;
   openTargetKind?: 'file' | 'link' | 'email' | null;
-  speechLanguage?: string | null;
 }
 
 const QR_PREVIEW_DWELL_MS = 150;
@@ -145,7 +143,6 @@ function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && a.ocrText === b.ocrText
     && a.imageIndexStatus === b.imageIndexStatus
     && a.openTargetKind === b.openTargetKind
-    && a.speechLanguage === b.speechLanguage
     && a.characterCount === b.characterCount
     && a.size === b.size
     && a.width === b.width
@@ -196,7 +193,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [openTargetKind, setOpenTargetKind] = useState<'file' | 'link' | 'email' | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
-  const [resolvedSpeech, setResolvedSpeech] = useState<{ key: string; language: string | null } | null>(null);
   const [linkPreview, setLinkPreview] = useState<{ key: string; data: LinkPreviewData } | null>(null);
   const [linkPreviewLoading, setLinkPreviewLoading] = useState(false);
   const [linkPreviewImageFailed, setLinkPreviewImageFailed] = useState(false);
@@ -214,13 +210,11 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const detailCacheRef = useRef(new Map<string, { record: ClipboardDetailData; bytes: number }>());
   const detailCacheBytesRef = useRef(0);
   const paletteCacheRef = useRef(new Map<string, string[]>());
-  const speechLanguageCacheRef = useRef(new Map<string, { len: number; sample: string; language: string | null }>());
   const retainedActionsRef = useRef<{
     openTargetKind: 'file' | 'link' | 'email' | null;
     showPreview: boolean;
     showCopy: boolean;
     showPaste: boolean;
-    showSpeak: boolean;
     showTranslate: boolean;
   } | null>(null);
   const paletteTimerRef = useRef<number | null>(null);
@@ -256,9 +250,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (!active || sessionChanged) {
       clearDetailCache();
       paletteCacheRef.current.clear();
-      speechLanguageCacheRef.current.clear();
       clearDetailLinkPreviewCache();
-      setResolvedSpeech(null);
       setLinkPreview(null);
       setLinkPreviewLoading(false);
       setLinkPreviewImageFailed(false);
@@ -643,22 +635,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const canTranslate = current?.kind === 'text'
     ? Boolean(current.text.trim()) && effectiveTextSubtype === null
     : showingImageText;
-  const ocrRecognized = useMemo(
-    () => (current?.kind === 'image' && hasOcrText ? recognizeClipboardText(ocrText) : null),
-    [current?.kind, hasOcrText, ocrText],
-  );
-  const ocrSmart = useMemo(
-    () => (
-      snapshot.capabilities.speech
-      && !translateActive
-      && current?.kind === 'image'
-      && hasOcrText
-      && ocrRecognized?.match.kind === 'plain'
-        ? analyzeSmartDetail(ocrText)
-        : null
-    ),
-    [snapshot.capabilities.speech, translateActive, current?.kind, hasOcrText, ocrRecognized, ocrText],
-  );
   useEffect(() => {
     if (current?.kind === 'text') translationSession.invalidateIfTextChanged(current.id, current.text);
   }, [current?.id, current?.kind, current?.text, translationSession.invalidateIfTextChanged]);
@@ -669,147 +645,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const effectiveOpenTarget = current?.kind === 'text' && snapshot.capabilities.clipboardOpenTarget && current.openTargetKind !== undefined
     ? (current.openTargetKind === 'file' || current.openTargetKind === 'link' || current.openTargetKind === 'email' ? current.openTargetKind : null)
     : openTargetKind;
-  const detailSpeech = useSpeechPlayback({
-    native,
-    enabled: snapshot.capabilities.speech,
-    active: active && !translateActive,
-  });
-  const speakProbeText = !translateActive && current && !loading
-    ? (current.kind === 'text'
-      ? (effectiveTextSubtype === null && smart === null && recognizedText?.match.kind === 'plain' && effectiveOpenTarget === null ? current.text : '')
-      : current.kind === 'image' && hasOcrText
-        ? (ocrSmart === null && ocrRecognized?.match.kind === 'plain' ? ocrText : '')
-        : '')
-    : '';
-  const speakProbeEligible = Boolean(
-    active
-    && !translateActive
-    && native
-    && snapshot.capabilities.speech
-    && current
-    && speakProbeText.trim()
-    && speakProbeText.length <= MAX_SPEECH_UTF16_LEN,
-  );
-  const showingSpeakSurface = current?.kind === 'text' || showingImageText;
-  const speakCandidateText = showingSpeakSurface ? speakProbeText : '';
-  const speakEligible = speakProbeEligible && showingSpeakSurface;
-  const speechProbeMode: 'text' | 'ocr' | 'none' = speakProbeEligible
-    ? (current?.kind === 'image' ? 'ocr' : 'text')
-    : 'none';
-  const speechTargetMode: 'text' | 'ocr' | 'none' = speakEligible
-    ? (showingImageText ? 'ocr' : 'text')
-    : 'none';
-  const speakSampleKey = speakProbeEligible ? speakProbeText.trim().slice(0, 512) : '';
-  const speakCacheSlot = speakProbeEligible && current ? `${current.id}:${speechProbeMode}` : '';
-  const speakCacheKey = speakCacheSlot ? `${speakCacheSlot}:${speakProbeText.length}:${speakSampleKey}` : '';
-  const inlineSpeechLanguage = current?.speechLanguage;
-  const previousSpeechTarget = useRef<{
-    id: string | null;
-    mode: 'text' | 'ocr' | 'none';
-    text: string;
-    recordsSession: number | undefined;
-  } | null>(null);
-  useEffect(() => {
-    const next = {
-      id: current?.id ?? null,
-      mode: speechTargetMode,
-      text: speakCandidateText,
-      recordsSession: snapshot.window.recordsSession,
-    };
-    const prev = previousSpeechTarget.current;
-    previousSpeechTarget.current = next;
-    if (
-      prev
-      && (prev.id !== next.id
-        || prev.mode !== next.mode
-        || prev.text !== next.text
-        || prev.recordsSession !== next.recordsSession)
-    ) {
-      detailSpeech.stopSpeech();
-    }
-  }, [current?.id, speechTargetMode, speakCandidateText, snapshot.window.recordsSession, detailSpeech.stopSpeech]);
-  const previousVoiceRefreshSeq = useRef(detailSpeech.voiceRefreshSeq);
-  useEffect(() => {
-    const voiceRefreshed = previousVoiceRefreshSeq.current !== detailSpeech.voiceRefreshSeq;
-    if (voiceRefreshed) {
-      previousVoiceRefreshSeq.current = detailSpeech.voiceRefreshSeq;
-      speechLanguageCacheRef.current.clear();
-    }
-    if (!speakProbeEligible || !speakCacheSlot || !speakCacheKey) return;
-    if (!voiceRefreshed && inlineSpeechLanguage !== undefined) {
-      const nextLanguage = isSpeakableLanguage(inlineSpeechLanguage) ? inlineSpeechLanguage : null;
-      const cache = speechLanguageCacheRef.current;
-      cache.delete(speakCacheSlot);
-      cache.set(speakCacheSlot, { len: speakProbeText.length, sample: speakSampleKey, language: nextLanguage });
-      if (cache.size > 32) {
-        const oldest = cache.keys().next().value;
-        if (oldest !== undefined) cache.delete(oldest);
-      }
-      return;
-    }
-    const cached = speechLanguageCacheRef.current.get(speakCacheSlot);
-    if (cached && cached.len === speakProbeText.length && cached.sample === speakSampleKey) {
-      setResolvedSpeech((prev) => (prev?.key === speakCacheKey && prev.language === cached.language ? prev : { key: speakCacheKey, language: cached.language }));
-      return;
-    }
-    let cancelled = false;
-    const probeText = speakProbeText.trim().slice(0, 4096);
-    void invoke<string | null>(
-      'speech_resolve_language',
-      voiceRefreshed ? { text: probeText, refresh: true } : { text: probeText },
-    )
-      .then((resolved) => {
-        if (cancelled) return;
-        const nextLanguage = isSpeakableLanguage(resolved) ? resolved : null;
-        const cache = speechLanguageCacheRef.current;
-        cache.delete(speakCacheSlot);
-        cache.set(speakCacheSlot, { len: speakProbeText.length, sample: speakSampleKey, language: nextLanguage });
-        if (cache.size > 32) {
-          const oldest = cache.keys().next().value;
-          if (oldest !== undefined) cache.delete(oldest);
-        }
-        setResolvedSpeech({ key: speakCacheKey, language: nextLanguage });
-      })
-      .catch(() => {
-        if (!cancelled) setResolvedSpeech({ key: speakCacheKey, language: null });
-      });
-    return () => { cancelled = true; };
-  }, [speakProbeEligible, speakCacheSlot, speakCacheKey, speakProbeText, speakSampleKey, inlineSpeechLanguage, detailSpeech.voiceRefreshSeq]);
-  const cachedSpeechEntry = speakCacheSlot ? speechLanguageCacheRef.current.get(speakCacheSlot) : undefined;
-  const cachedSpeechLanguage = cachedSpeechEntry
-    && cachedSpeechEntry.len === speakProbeText.length
-    && cachedSpeechEntry.sample === speakSampleKey
-    ? cachedSpeechEntry.language
-    : undefined;
-  const resolvedSpeechLanguage = !speakProbeEligible
-    ? null
-    : cachedSpeechLanguage !== undefined
-      ? cachedSpeechLanguage
-      : resolvedSpeech?.key === speakCacheKey
-        ? resolvedSpeech.language
-        : inlineSpeechLanguage !== undefined
-          ? (isSpeakableLanguage(inlineSpeechLanguage) ? inlineSpeechLanguage : null)
-          : null;
-  const canSpeakDetail = Boolean(speakEligible && current && isSpeakableLanguage(resolvedSpeechLanguage));
-  const isSpeakingDetail = detailSpeech.speechState.speaking
-    && detailSpeech.speechState.scope === 'clipboard'
-    && detailSpeech.speechState.recordId === current?.id
-    && detailSpeech.speechState.tab === 'detail';
-  function toggleDetailSpeech() {
-    if (!native || !snapshot.capabilities.speech) return;
-    if (isSpeakingDetail) {
-      detailSpeech.stopSpeech();
-      return;
-    }
-    if (!canSpeakDetail || !current || !isSpeakableLanguage(resolvedSpeechLanguage)) return;
-    void detailSpeech.speak({
-      text: speakCandidateText,
-      language: resolvedSpeechLanguage,
-      scope: 'clipboard',
-      recordId: current.id,
-      tab: 'detail',
-    });
-  }
   const derivedActionText = showingImageText ? ocrText : null;
   const derivedCopySourceId = showingImageText && current ? current.id : undefined;
   const switchingCold = Boolean(loading && !current && shown !== null && !translateActive);
@@ -821,7 +656,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       showPreview: canPreviewImageData,
       showCopy: Boolean(derivedActionText !== null && canCopyDerived),
       showPaste: Boolean(derivedActionText !== null && canPasteDerived),
-      showSpeak: canSpeakDetail,
       showTranslate: Boolean(canTranslate),
     };
   }
@@ -842,7 +676,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   } : undefined;
   const showToolbarCopy = switchingCold ? Boolean(retainedActions?.showCopy) : Boolean(derivedActionText !== null && canCopyDerived);
   const showToolbarPaste = switchingCold ? Boolean(retainedActions?.showPaste) : Boolean(derivedActionText !== null && canPasteDerived);
-  const showToolbarSpeak = switchingCold ? Boolean(retainedActions?.showSpeak) : canSpeakDetail;
   const showToolbarTranslate = switchingCold ? Boolean(retainedActions?.showTranslate) : Boolean(canTranslate);
   const linkPreviewKey = active && native && linkPreviewEnabled && isHttpLinkRecord && current && !translateActive
     ? `${linkPreviewCacheEpoch}:${current.id}:${current.text}`
@@ -1038,9 +871,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           onPreview={previewAction}
           onCopy={showToolbarCopy ? () => (derivedActionText !== null ? copyDerivedText(derivedActionText, derivedCopySourceId) : false) : undefined}
           onPaste={showToolbarPaste ? () => (derivedActionText !== null && current ? pasteDerivedText(derivedActionText, current.id) : false) : undefined}
-          onSpeak={showToolbarSpeak ? { speaking: isSpeakingDetail, label: t('speakText'), disabled: busy, onClick: toggleDetailSpeech } : undefined}
           translateActive={false}
-          onTranslate={showToolbarTranslate ? () => { detailSpeech.stopSpeech(); return action('translate'); } : undefined}
+          onTranslate={showToolbarTranslate ? () => action('translate') : undefined}
           onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } return action(type); }} busy={busy} retainDelete />}
       </header>
       <HistoryList scrollOnly active={active} scrollLabel={t('scrollClipboardDetailsAria')} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
@@ -1111,7 +943,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
               text: saved.text,
               characterCount: countUnicodeScalars(saved.text),
               textSubtype: classifyRecordTextSubtype(saved.text),
-              ...(saved.text !== value.text ? { speechLanguage: undefined } : {}),
             }
             : {}),
         };

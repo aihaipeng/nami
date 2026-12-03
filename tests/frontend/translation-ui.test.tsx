@@ -258,32 +258,12 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     }
   });
 
-  it('supports flat bottom-bar speech playback, session-only engine switching, and shared keyboard shortcuts popover', async () => {
+  it('supports session-only engine switching and shared keyboard shortcuts popover', async () => {
     await mount();
     vi.useFakeTimers();
     try {
-      await triggerAutoTranslate('Speak this');
+      await triggerAutoTranslate('Translate this');
       await act(async () => { await Promise.resolve(); });
-      const speakBtn = footerBar().querySelector<HTMLButtonElement>('[data-action="speak"] button')!;
-      expect(speakBtn).toBeTruthy();
-      await act(async () => { fireEvent.click(speakBtn); });
-      expect(calls('speech_speak').at(-1)?.[1]).toEqual({
-        text: 'Synthetic translation 1',
-        language: 'en',
-        scope: 'standalone',
-        recordId: null,
-        tab: 'primary',
-      });
-      // Active speech switches the flat Speak button to 1-click Stop in place.
-      await emit('speech_state_changed', { speaking: true, scope: 'standalone', recordId: null, tab: 'primary' });
-      const stopBtn = within(footerBar()).getByRole('button', { name: 'Stop speaking' });
-      fireEvent.click(stopBtn);
-      expect(calls('speech_stop')).toHaveLength(1);
-      // Switching item while speaking also stops playback.
-      await emit('speech_state_changed', { speaking: true, scope: 'standalone', recordId: null, tab: 'primary' });
-      fireEvent.keyDown(source(), { key: 'ArrowDown' });
-      expect(calls('speech_stop')).toHaveLength(2);
-      await emit('speech_state_changed', { speaking: false, scope: null, recordId: null, tab: null });
 
       // Clicking the clipboard-style keyboard button opens the shared ShortcutsPopover.
       fireEvent.click(shortcutsButton());
@@ -317,7 +297,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       await act(async () => {
         resolveSwitch({
           id: 'google-switch',
-          text: 'Speak this',
+          text: 'Translate this',
           sourceLanguage: 'en',
           translation: { requestedSource: 'auto', engine: 'google', strategyVersion: 1, detections: [] },
           targetLanguages: ['en', 'zh-CN'],
@@ -844,12 +824,9 @@ describe('language dropdown keyboard behavior and target swap', () => {
     }
   });
 
-  it('aligns speech stop styling, error alert styling/actions, focus rings, roving tabindex, live announcements, scrollbar aria-label, tooltips, clear button, and single-column loading skeleton (M3, M4, M5, L1, L2, L3, L4)', async () => {
+  it('aligns error alert styling/actions, focus rings, roving tabindex, live announcements, scrollbar aria-label, tooltips, clear button, and single-column loading skeleton (M4, M5, L1, L2, L3, L4)', async () => {
     const styles = readFileSync('src/styles.css', 'utf8');
     const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
-    // M3: speech active background & 11x11 filled stop square.
-    expect(styles).toMatch(/\.translation-footer-actions \.icon-button\.speech-active[^{]*\{[^}]*background:/);
-    expect(styles).toMatch(/\.translation-footer-actions \.icon-button > svg\.speech-stop-icon\s*\{[^}]*width:\s*11px;[^}]*height:\s*11px;[^}]*fill:\s*currentColor/);
     // M4: destructive alert color, horizontal wrapping error actions, no clipboard.css padding bleed.
     expect(styles).toMatch(/\.translation-status \[role=alert\]\s*\{[^}]*color:\s*hsl\(var\(--destructive\)\)/);
     expect(styles).toMatch(/\.translation-detail \.translation-status\s*\{[^}]*padding:\s*0/);
