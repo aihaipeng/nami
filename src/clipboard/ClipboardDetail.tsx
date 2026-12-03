@@ -64,6 +64,14 @@ export interface ClipboardDetailData extends ClipboardRecord {
 const QR_PREVIEW_DWELL_MS = 150;
 const MAX_DETAIL_CACHE_ENTRIES = 32;
 const MAX_DETAIL_CACHE_BYTES = 8 * 1024 * 1024;
+const MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES = 8;
+const MAX_FILE_TEXT_PREVIEW_CACHE_BYTES = 512 * 1024;
+
+interface FileTextPreviewPayload {
+  text: string;
+  isCode: boolean;
+  truncated: boolean;
+}
 
 function estimateDetailCacheBytes(record: ClipboardDetailData): number {
   let total = (record.text.length + (record.ocrText?.length ?? 0) + (record.title?.length ?? 0)) * 2;
@@ -124,6 +132,7 @@ function sameFileEntries(a: FileEntry[], b: FileEntry[]) {
       || x.isDir !== y.isDir
       || x.isImage !== y.isImage
       || x.previewable !== y.previewable
+      || x.textPreviewable !== y.textPreviewable
       || x.accessDenied !== y.accessDenied
       || x.mtimeMs !== y.mtimeMs
       || x.iconDataUrl !== y.iconDataUrl
@@ -187,6 +196,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [enlarging, setEnlarging] = useState(false);
   const [imageViewMode, setImageViewMode] = useState<'image' | 'text'>('image');
   const [imageDataPreviewOpen, setImageDataPreviewOpen] = useState(false);
+  const [fileTextPreviewOpen, setFileTextPreviewOpen] = useState(false);
+  const [fileTextPreview, setFileTextPreview] = useState<{ key: string; text: string; isCode: boolean } | null>(null);
+  const [fileTextPreviewLoading, setFileTextPreviewLoading] = useState(false);
+  const [fileTextPreviewUnavailableKey, setFileTextPreviewUnavailableKey] = useState<string | null>(null);
   const [qrCodes, setQrCodes] = useState<string[]>([]);
   const [imagePalette, setImagePalette] = useState<string[]>([]);
   const [localImageFailed, setLocalImageFailed] = useState(false);
@@ -209,6 +222,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const pinned = useRef<HTMLDivElement>(null);
   const detailCacheRef = useRef(new Map<string, { record: ClipboardDetailData; bytes: number }>());
   const detailCacheBytesRef = useRef(0);
+  const fileTextPreviewCacheRef = useRef(new Map<string, { text: string; isCode: boolean; bytes: number }>());
+  const fileTextPreviewCacheBytesRef = useRef(0);
+  const fileTextPreviewRequestRef = useRef(0);
+  const fileTextPreviewLoadingRef = useRef(false);
   const paletteCacheRef = useRef(new Map<string, string[]>());
   const retainedActionsRef = useRef<{
     openTargetKind: 'file' | 'link' | 'email' | null;
@@ -218,6 +235,31 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     showTranslate: boolean;
   } | null>(null);
   const paletteTimerRef = useRef<number | null>(null);
+  const clearFileTextPreviewCache = () => {
+    fileTextPreviewCacheRef.current.clear();
+    fileTextPreviewCacheBytesRef.current = 0;
+  };
+  const putFileTextPreviewCache = (key: string, text: string, isCode: boolean) => {
+    const cache = fileTextPreviewCacheRef.current;
+    const existing = cache.get(key);
+    if (existing) {
+      cache.delete(key);
+      fileTextPreviewCacheBytesRef.current = Math.max(0, fileTextPreviewCacheBytesRef.current - existing.bytes);
+    }
+    const bytes = text.length * 2;
+    if (bytes > MAX_FILE_TEXT_PREVIEW_CACHE_BYTES) return;
+    cache.set(key, { text, isCode, bytes });
+    fileTextPreviewCacheBytesRef.current += bytes;
+    while (cache.size > MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES || fileTextPreviewCacheBytesRef.current > MAX_FILE_TEXT_PREVIEW_CACHE_BYTES) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      const removed = cache.get(oldest);
+      cache.delete(oldest);
+      if (removed) {
+        fileTextPreviewCacheBytesRef.current = Math.max(0, fileTextPreviewCacheBytesRef.current - removed.bytes);
+      }
+    }
+  };
   const clearDetailCache = () => {
     detailCacheRef.current.clear();
     detailCacheBytesRef.current = 0;
@@ -249,8 +291,16 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (!active) returnFocusAction.current = null;
     if (!active || sessionChanged) {
       clearDetailCache();
+      clearFileTextPreviewCache();
       paletteCacheRef.current.clear();
       clearDetailLinkPreviewCache();
+      fileTextPreviewRequestRef.current += 1;
+      fileTextPreviewLoadingRef.current = false;
+      setImageDataPreviewOpen(false);
+      setFileTextPreviewOpen(false);
+      setFileTextPreview(null);
+      setFileTextPreviewLoading(false);
+      setFileTextPreviewUnavailableKey(null);
       setLinkPreview(null);
       setLinkPreviewLoading(false);
       setLinkPreviewImageFailed(false);
@@ -262,6 +312,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const subscription = listen('clipboard_cache_cleared', () => {
       if (disposed) return;
       clearDetailCache();
+      clearFileTextPreviewCache();
       paletteCacheRef.current.clear();
       clearDetailLinkPreviewCache();
       setLinkPreview(null);
@@ -311,6 +362,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const subscription = listen('clipboard_changed', () => {
       if (!disposed) {
         clearDetailCache();
+        clearFileTextPreviewCache();
+        setFileTextPreviewUnavailableKey(null);
         void loadDetailRef.current?.(true);
       }
     });
@@ -326,8 +379,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   }, [active, native, subAttempt]);
   useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; previewImgRef.current = null;
+    fileTextPreviewRequestRef.current += 1; fileTextPreviewLoadingRef.current = false;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
-    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setImageViewMode('image'); setImageDataPreviewOpen(false); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
+    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setImageViewMode('image'); setImageDataPreviewOpen(false); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewUnavailableKey(null); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
     const cachedPalette = paletteCacheRef.current.get(id);
@@ -409,9 +463,59 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     () => (showingImageDataPreview && current ? buildSmartImageDataSrc(current.text) : null),
     [showingImageDataPreview, current?.text],
   );
+  const singleTextFileKey = current?.kind === 'files'
+    && !singleImage
+    && current.files.length === 1
+    && current.files[0].exists
+    && !current.files[0].isDir
+    && Boolean(current.files[0].textPreviewable)
+    ? `${current.id}:${current.files[0].path}:${current.files[0].mtimeMs ?? ''}:${current.size ?? ''}`
+    : null;
+  const canPreviewFileText = Boolean(singleTextFileKey && fileTextPreviewUnavailableKey !== singleTextFileKey);
+  const activeFileTextPreview = singleTextFileKey && fileTextPreview?.key === singleTextFileKey ? fileTextPreview : null;
+  const showingFileTextPreview = Boolean(canPreviewFileText && fileTextPreviewOpen && activeFileTextPreview !== null);
+  const canPreviewDetail = canPreviewImageData || canPreviewFileText;
+  const showingDetailPreview = showingImageDataPreview || showingFileTextPreview;
+  const syncDetailPreview = (open: boolean) => {
+    if (!native) return;
+    void command('clipboard_detail_preview_set', { open }).catch(() => {});
+  };
+  const exitDetailPreview = () => {
+    fileTextPreviewRequestRef.current += 1;
+    fileTextPreviewLoadingRef.current = false;
+    setImageDataPreviewOpen(false);
+    setFileTextPreviewOpen(false);
+    setFileTextPreview(null);
+    setFileTextPreviewLoading(false);
+    syncDetailPreview(false);
+  };
+  const prevDetailPreviewRef = useRef(Boolean(snapshot.window.clipboardDetailPreview));
+  useEffect(() => {
+    const next = Boolean(snapshot.window.clipboardDetailPreview);
+    const wasOpen = prevDetailPreviewRef.current;
+    prevDetailPreviewRef.current = next;
+    if (wasOpen && !next) {
+      fileTextPreviewRequestRef.current += 1;
+      fileTextPreviewLoadingRef.current = false;
+      setImageDataPreviewOpen(false);
+      setFileTextPreviewOpen(false);
+      setFileTextPreview(null);
+      setFileTextPreviewLoading(false);
+    }
+  }, [snapshot.window.clipboardDetailPreview]);
   useEffect(() => {
     if (!canPreviewImageData) setImageDataPreviewOpen(false);
-  }, [canPreviewImageData]);
+    if (!canPreviewFileText) {
+      fileTextPreviewRequestRef.current += 1;
+      fileTextPreviewLoadingRef.current = false;
+      setFileTextPreviewOpen(false);
+      setFileTextPreview(null);
+      setFileTextPreviewLoading(false);
+    }
+    if (!canPreviewImageData && !canPreviewFileText && snapshot.window.clipboardDetailPreview) {
+      syncDetailPreview(false);
+    }
+  }, [canPreviewImageData, canPreviewFileText, snapshot.window.clipboardDetailPreview]);
   useEffect(() => {
     if (!active || !native || !current || current.kind !== 'text' || !snapshot.capabilities.clipboardOpenTarget) { setOpenTargetKind(null); return; }
     if (current.openTargetKind !== undefined) {
@@ -609,6 +713,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     windowState: snapshot.window,
     command,
     localModalOpen: editing !== null || confirmDelete,
+    onLocalOverlayEscape: () => {
+      if (showingDetailPreview || fileTextPreviewLoadingRef.current) {
+        exitDetailPreview();
+        return true;
+      }
+      return false;
+    },
   });
   const canCopyDerived = native && current !== null && snapshot.capabilities.clipboardWrite;
   const canPasteDerived = native && current !== null && snapshot.capabilities.autoPaste && snapshot.capabilities.clipboardWrite;
@@ -638,7 +749,17 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     if (current?.kind === 'text') translationSession.invalidateIfTextChanged(current.id, current.text);
   }, [current?.id, current?.kind, current?.text, translationSession.invalidateIfTextChanged]);
-  useEffect(() => { list.current?.scrollTo(0, 0); }, [showingImageText, showingImageDataPreview]);
+  useEffect(() => {
+    if (translateActive) {
+      fileTextPreviewRequestRef.current += 1;
+      fileTextPreviewLoadingRef.current = false;
+      setImageDataPreviewOpen(false);
+      setFileTextPreviewOpen(false);
+      setFileTextPreview(null);
+      setFileTextPreviewLoading(false);
+    }
+  }, [translateActive]);
+  useEffect(() => { list.current?.scrollTo(0, 0); }, [showingImageText, showingImageDataPreview, showingFileTextPreview]);
   const enlargeInteractive = native && current !== null && !loading;
   const language = resolveLanguage(snapshot.locale);
   const mac = snapshot.capabilities.platform === 'macos';
@@ -653,7 +774,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   } else if (current && !loading) {
     retainedActionsRef.current = {
       openTargetKind: effectiveOpenTarget,
-      showPreview: canPreviewImageData,
+      showPreview: canPreviewDetail,
       showCopy: Boolean(derivedActionText !== null && canCopyDerived),
       showPaste: Boolean(derivedActionText !== null && canPasteDerived),
       showTranslate: Boolean(canTranslate),
@@ -667,12 +788,66 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       : toolbarOpenTargetKind === 'link' ? t('clipboardQrOpenLink') : t('clipboardOpenEmail'),
     onClick: () => openCurrentTarget(),
   } : undefined;
-  const showToolbarPreview = switchingCold ? Boolean(retainedActions?.showPreview) : canPreviewImageData;
+  const toggleDetailPreview = () => {
+    if (canPreviewImageData) {
+      const next = !imageDataPreviewOpen;
+      setImageDataPreviewOpen(next);
+      syncDetailPreview(next);
+      return;
+    }
+    if (!canPreviewFileText || !current || !singleTextFileKey) return;
+    if (fileTextPreviewOpen || fileTextPreviewLoadingRef.current) {
+      exitDetailPreview();
+      return;
+    }
+    const cached = fileTextPreviewCacheRef.current.get(singleTextFileKey);
+    if (cached) {
+      setFileTextPreview({ key: singleTextFileKey, text: cached.text, isCode: cached.isCode });
+      setFileTextPreviewOpen(true);
+      syncDetailPreview(true);
+      return;
+    }
+    const req = ++fileTextPreviewRequestRef.current;
+    const op = operation.current;
+    const targetRecordId = current.id;
+    const targetKey = singleTextFileKey;
+    fileTextPreviewLoadingRef.current = true;
+    setFileTextPreviewLoading(true);
+    void invoke<FileTextPreviewPayload>('clipboard_file_text_preview', { recordId: targetRecordId })
+      .then((result) => {
+        if (req !== fileTextPreviewRequestRef.current || op !== operation.current) return;
+        const text = typeof result?.text === 'string' ? result.text : '';
+        if (!text) {
+          setFileTextPreviewUnavailableKey(targetKey);
+          setFileTextPreviewOpen(false);
+          syncDetailPreview(false);
+          return;
+        }
+        const isCode = Boolean(result.isCode);
+        putFileTextPreviewCache(targetKey, text, isCode);
+        setFileTextPreview({ key: targetKey, text, isCode });
+        setFileTextPreviewOpen(true);
+        syncDetailPreview(true);
+      })
+      .catch(() => {
+        if (req !== fileTextPreviewRequestRef.current || op !== operation.current) return;
+        setFileTextPreviewUnavailableKey(targetKey);
+        setFileTextPreviewOpen(false);
+        syncDetailPreview(false);
+      })
+      .finally(() => {
+        if (req === fileTextPreviewRequestRef.current) {
+          fileTextPreviewLoadingRef.current = false;
+          setFileTextPreviewLoading(false);
+        }
+      });
+  };
+  const showToolbarPreview = switchingCold ? Boolean(retainedActions?.showPreview) : canPreviewDetail;
   const previewAction = shown && showToolbarPreview ? {
-    active: !switchingCold && showingImageDataPreview,
+    active: !switchingCold && showingDetailPreview,
     label: t('clipboardImagePreview'),
     backLabel: t('back'),
-    onClick: () => { setImageDataPreviewOpen((value) => !value); },
+    onClick: toggleDetailPreview,
   } : undefined;
   const showToolbarCopy = switchingCold ? Boolean(retainedActions?.showCopy) : Boolean(derivedActionText !== null && canCopyDerived);
   const showToolbarPaste = switchingCold ? Boolean(retainedActions?.showPaste) : Boolean(derivedActionText !== null && canPasteDerived);
@@ -863,7 +1038,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       session={translationSession}
       onExitTranslate={exitDetailMode}
     /> : <>
-      <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading)} />
+      <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
         {shown && <RecordActions detailMode recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} deleteLabel={t('deleteClipboard')}
@@ -915,11 +1090,19 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
               </>
             : showingImageText
               ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div>
-              : singleImage
+            : singleImage
               ? renderImagePreviewContent()
-              : <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
-                onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
-                revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
+              : showingFileTextPreview && activeFileTextPreview
+                ? <ClipboardTextPreview
+                  as="div"
+                  text={activeFileTextPreview.text}
+                  filePreviewMode={activeFileTextPreview.isCode ? 'code' : 'prose'}
+                  className="clipboard-detail-text"
+                  data-tauri-drag-region="false"
+                />
+                : <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
+                  onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
+                  revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
         </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" onClick={() => { if (subFailed.current) setSubAttempt((value) => value + 1); setAttempt((value) => value + 1); }}>{t('retry')}</button>}</div> : null}
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">

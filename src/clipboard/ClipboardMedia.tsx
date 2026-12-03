@@ -16,6 +16,7 @@ export interface FileEntry {
   isDir: boolean;
   isImage: boolean;
   previewable?: boolean;
+  textPreviewable?: boolean;
   accessDenied?: boolean;
   mtimeMs?: number;
   iconDataUrl: string | null;

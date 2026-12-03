@@ -202,7 +202,8 @@
 
 .history-text-preview[data-content-kind=color] { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12.5px; tab-size: 2; }
 .clipboard-detail-text[data-content-kind=color] { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; tab-size: 2; }
-.clipboard-detail-text[data-content-kind=json] { --detail-line-height: 1.45; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.45; tab-size: 2; }
+.clipboard-detail-text[data-content-kind=json],
+.clipboard-detail-text[data-file-preview=code] { --detail-line-height: 1.45; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.45; tab-size: 2; }
 .clipboard-link-muted, .clipboard-link-rest, .clipboard-link-host { color: var(--history-label); }
 
 .clipboard-row-entry { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }

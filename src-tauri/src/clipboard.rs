@@ -12,6 +12,8 @@ pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RICH_TEXT_BYTES: usize = MAX_TEXT_BYTES;
 pub const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SVG_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_FILE_TEXT_PREVIEW_BYTES: usize = 64 * 1024;
+pub const FILE_TEXT_PROBE_BYTES: usize = 4 * 1024;
 pub const MAX_LOCAL_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 pub const BYTES_PER_MIB: usize = 1024 * 1024;
 pub const MIN_TEXT_CAPTURE_MB: u32 = 1;
@@ -460,6 +462,8 @@ pub struct FileEntry {
     pub is_image: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previewable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_previewable: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub access_denied: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -891,6 +895,7 @@ fn build_file_entry(path: String, known_dir_set: &HashSet<&str>) -> Result<FileE
         is_dir,
         is_image,
         previewable: None,
+        text_previewable: None,
         access_denied,
         mtime_ms,
         icon_data_url: None,
@@ -953,6 +958,437 @@ pub fn read_file_preview_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8
         return Err("clipboard_image_limit".into());
     }
     Ok(bytes)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTextPreview {
+    pub text: String,
+    pub is_code: bool,
+    pub truncated: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_dataless_file(metadata: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    metadata.st_flags() & SF_DATALESS != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn is_dataless_file(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
+pub fn is_known_binary_preview_extension(path: &Path) -> bool {
+    if let Some(name) = path.file_name().and_then(|value| value.to_str()) {
+        if name.eq_ignore_ascii_case(".DS_Store") || name.eq_ignore_ascii_case("Thumbs.db") {
+            return true;
+        }
+    }
+    let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "pdf"
+            | "zip"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "zst"
+            | "7z"
+            | "rar"
+            | "dmg"
+            | "pkg"
+            | "iso"
+            | "img"
+            | "app"
+            | "exe"
+            | "msi"
+            | "dll"
+            | "so"
+            | "dylib"
+            | "a"
+            | "o"
+            | "obj"
+            | "lib"
+            | "wasm"
+            | "class"
+            | "jar"
+            | "pyc"
+            | "pyo"
+            | "db"
+            | "db-shm"
+            | "db-wal"
+            | "sqlite"
+            | "sqlite3"
+            | "sqlite-shm"
+            | "sqlite-wal"
+            | "trace"
+            | "tvdb"
+            | "namibak"
+            | "mp3"
+            | "wav"
+            | "flac"
+            | "aac"
+            | "m4a"
+            | "ogg"
+            | "opus"
+            | "wma"
+            | "aiff"
+            | "mp4"
+            | "m4v"
+            | "mov"
+            | "mkv"
+            | "avi"
+            | "webm"
+            | "wmv"
+            | "flv"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "pages"
+            | "numbers"
+            | "key"
+            | "epub"
+            | "psd"
+            | "ai"
+            | "sketch"
+            | "fig"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+            | "icns"
+            | "ico"
+            | "cur"
+            | "parquet"
+            | "arrow"
+            | "bin"
+    )
+}
+
+pub fn is_code_preview_file_path(path: &Path) -> bool {
+    if let Some(name) = path.file_name().and_then(|value| value.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "makefile"
+                | "gnumakefile"
+                | "dockerfile"
+                | "containerfile"
+                | "procfile"
+                | "justfile"
+                | "vagrantfile"
+                | "gemfile"
+                | "rakefile"
+                | "podfile"
+                | "brewfile"
+                | "cmakelists.txt"
+                | ".env"
+                | ".gitignore"
+                | ".gitattributes"
+                | ".gitmodules"
+                | ".dockerignore"
+                | ".editorconfig"
+                | ".bashrc"
+                | ".zshrc"
+                | ".profile"
+                | ".zprofile"
+                | ".npmrc"
+                | ".yarnrc"
+        ) || lower.starts_with(".env.")
+        {
+            return true;
+        }
+    }
+    let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs" | "ts"
+            | "tsx"
+            | "mts"
+            | "cts"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "html"
+            | "htm"
+            | "xhtml"
+            | "css"
+            | "scss"
+            | "sass"
+            | "less"
+            | "json"
+            | "jsonc"
+            | "json5"
+            | "jsonl"
+            | "ndjson"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "xml"
+            | "plist"
+            | "ini"
+            | "conf"
+            | "cfg"
+            | "env"
+            | "properties"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "ps1"
+            | "bat"
+            | "cmd"
+            | "py"
+            | "pyi"
+            | "rb"
+            | "go"
+            | "java"
+            | "kt"
+            | "kts"
+            | "swift"
+            | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "hpp"
+            | "hh"
+            | "m"
+            | "mm"
+            | "cs"
+            | "php"
+            | "lua"
+            | "pl"
+            | "r"
+            | "scala"
+            | "zig"
+            | "ex"
+            | "exs"
+            | "erl"
+            | "hs"
+            | "ml"
+            | "dart"
+            | "vue"
+            | "svelte"
+            | "astro"
+            | "sql"
+            | "graphql"
+            | "gql"
+            | "proto"
+            | "tf"
+            | "hcl"
+            | "dockerfile"
+            | "makefile"
+            | "cmake"
+            | "gradle"
+            | "nix"
+            | "log"
+            | "csv"
+            | "tsv"
+            | "diff"
+            | "patch"
+            | "lock"
+            | "gitignore"
+            | "gitattributes"
+            | "editorconfig"
+            | "npmrc"
+            | "nvmrc"
+            | "prettierrc"
+            | "eslintrc"
+            | "babelrc"
+    )
+}
+
+fn is_disallowed_control_byte(byte: u8) -> bool {
+    (byte < 0x20 && !matches!(byte, b'\t' | b'\n' | b'\r' | 0x0C | 0x1B)) || byte == 0x7F
+}
+
+fn is_disallowed_control_char(ch: char) -> bool {
+    let code = ch as u32;
+    (code < 0x20 && !matches!(ch, '\t' | '\n' | '\r' | '\x0C' | '\x1B'))
+        || (0x7F..=0x9F).contains(&code)
+}
+
+fn has_excessive_control_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return true;
+    }
+    let mut bad = 0usize;
+    for &byte in bytes {
+        if byte == 0 {
+            return true;
+        }
+        if is_disallowed_control_byte(byte) {
+            bad += 1;
+        }
+    }
+    bad.saturating_mul(50) > bytes.len()
+}
+
+fn has_excessive_control_chars(text: &str) -> bool {
+    let mut total = 0usize;
+    let mut bad = 0usize;
+    for ch in text.chars() {
+        if ch == '\0' {
+            return true;
+        }
+        total += 1;
+        if is_disallowed_control_char(ch) {
+            bad += 1;
+        }
+    }
+    total == 0 || bad.saturating_mul(50) > total
+}
+
+fn decode_utf8_prefix(bytes: &[u8], allow_trailing_incomplete: bool) -> Option<&str> {
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    match std::str::from_utf8(body) {
+        Ok(text) => Some(text),
+        Err(err) if allow_trailing_incomplete && err.error_len().is_none() => {
+            std::str::from_utf8(&body[..err.valid_up_to()]).ok()
+        }
+        Err(_) => None,
+    }
+}
+
+fn decode_utf16_bom(bytes: &[u8], allow_trailing_incomplete: bool) -> Option<String> {
+    let (encoding, rest) = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        // Reject UTF-32 LE BOM (`FF FE 00 00`).
+        if rest.starts_with(&[0x00, 0x00]) {
+            return None;
+        }
+        (encoding_rs::UTF_16LE, rest)
+    } else {
+        let rest = bytes.strip_prefix(&[0xFE, 0xFF])?;
+        (encoding_rs::UTF_16BE, rest)
+    };
+    let mut even_len = rest.len() & !1;
+    if even_len == 0 {
+        return None;
+    }
+    if allow_trailing_incomplete && even_len >= 2 {
+        let last = if encoding == encoding_rs::UTF_16LE {
+            u16::from_le_bytes([rest[even_len - 2], rest[even_len - 1]])
+        } else {
+            u16::from_be_bytes([rest[even_len - 2], rest[even_len - 1]])
+        };
+        if (0xD800..=0xDBFF).contains(&last) {
+            even_len -= 2;
+        }
+    }
+    if even_len == 0 {
+        return None;
+    }
+    let decoded =
+        encoding.decode_without_bom_handling_and_without_replacement(&rest[..even_len])?;
+    if has_excessive_control_chars(&decoded) {
+        return None;
+    }
+    Some(decoded.into_owned())
+}
+
+fn decode_gb18030_prefix(bytes: &[u8], allow_trailing_incomplete: bool) -> Option<String> {
+    if has_excessive_control_bytes(bytes) {
+        return None;
+    }
+    let max_trim = if allow_trailing_incomplete {
+        bytes.len().min(3)
+    } else {
+        0
+    };
+    for trim in 0..=max_trim {
+        let end = bytes.len() - trim;
+        if end == 0 {
+            break;
+        }
+        if let Some(decoded) =
+            encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(&bytes[..end])
+        {
+            if !has_excessive_control_chars(&decoded) {
+                return Some(decoded.into_owned());
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn normalize_preview_text(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\u{FFFC}' => {}
+            other => out.push(other),
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+pub fn looks_like_text_bytes(bytes: &[u8], truncated: bool) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        return decode_utf16_bom(bytes, truncated)
+            .and_then(|value| normalize_preview_text(&value))
+            .is_some();
+    }
+    if has_excessive_control_bytes(bytes) {
+        return false;
+    }
+    if let Some(utf8) = decode_utf8_prefix(bytes, truncated) {
+        return !utf8.is_empty() && !has_excessive_control_chars(utf8);
+    }
+    decode_gb18030_prefix(bytes, truncated)
+        .and_then(|value| normalize_preview_text(&value))
+        .is_some()
+}
+
+pub fn decode_bounded_preview_text(bytes: &[u8], truncated: bool) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        let decoded = decode_utf16_bom(bytes, truncated)?;
+        return normalize_preview_text(&decoded);
+    }
+    if has_excessive_control_bytes(bytes) {
+        return None;
+    }
+    if let Some(utf8) = decode_utf8_prefix(bytes, truncated) {
+        if has_excessive_control_chars(utf8) {
+            return None;
+        }
+        return normalize_preview_text(utf8);
+    }
+    let decoded = decode_gb18030_prefix(bytes, truncated)?;
+    normalize_preview_text(&decoded)
 }
 
 pub fn fingerprint(kind: &str, bytes: &[u8]) -> String {
@@ -1819,5 +2255,81 @@ mod file_display_tests {
             extract_plain_text_from_html(b"<div><script>x()</script>   </div>"),
             None
         );
+    }
+
+    #[test]
+    fn single_file_text_preview_classifies_extensions_and_decodes_bounded_encodings() {
+        assert!(is_known_binary_preview_extension(Path::new("/tmp/a.pdf")));
+        assert!(is_known_binary_preview_extension(Path::new("/tmp/a.zip")));
+        assert!(is_known_binary_preview_extension(Path::new(
+            "/tmp/a.sqlite-wal"
+        )));
+        assert!(is_known_binary_preview_extension(Path::new(
+            "/tmp/.DS_Store"
+        )));
+        assert!(!is_known_binary_preview_extension(Path::new("/tmp/a.html")));
+        assert!(!is_known_binary_preview_extension(Path::new(
+            "/tmp/Makefile"
+        )));
+
+        assert!(is_code_preview_file_path(Path::new("/tmp/preview.html")));
+        assert!(is_code_preview_file_path(Path::new("/tmp/main.rs")));
+        assert!(is_code_preview_file_path(Path::new("/tmp/app.log")));
+        assert!(is_code_preview_file_path(Path::new("/tmp/Dockerfile")));
+        assert!(is_code_preview_file_path(Path::new("/tmp/CMakeLists.txt")));
+        assert!(is_code_preview_file_path(Path::new("/tmp/.env.local")));
+        assert!(!is_code_preview_file_path(Path::new("/tmp/notes.txt")));
+        assert!(!is_code_preview_file_path(Path::new("/tmp/README.md")));
+
+        // UTF-8 with BOM + CRLF + U+FFFC normalization
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice("line1\r\nline2\u{FFFC}\rline3".as_bytes());
+        assert!(looks_like_text_bytes(&utf8_bom, false));
+        assert_eq!(
+            decode_bounded_preview_text(&utf8_bom, false).as_deref(),
+            Some("line1\nline2\nline3")
+        );
+
+        // Multi-byte UTF-8 truncated mid-character cleanly strips incomplete tail
+        let chinese = "你好世界".as_bytes();
+        let cut = &chinese[..chinese.len() - 1];
+        assert!(looks_like_text_bytes(cut, true));
+        assert_eq!(
+            decode_bounded_preview_text(cut, true).as_deref(),
+            Some("你好世")
+        );
+        assert!(!looks_like_text_bytes(cut, false));
+
+        // UTF-16 LE BOM
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in "Hi中文".encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert!(looks_like_text_bytes(&utf16, false));
+        assert_eq!(
+            decode_bounded_preview_text(&utf16, false).as_deref(),
+            Some("Hi中文")
+        );
+
+        // GB18030 fallback without BOM
+        let (gb_bytes, _, _) = encoding_rs::GB18030.encode("中文配置=开启\n");
+        assert!(looks_like_text_bytes(&gb_bytes, false));
+        assert_eq!(
+            decode_bounded_preview_text(&gb_bytes, false).as_deref(),
+            Some("中文配置=开启\n")
+        );
+
+        // Binary NUL / control bytes / BOM-only / empty rejected
+        assert!(!looks_like_text_bytes(b"", false));
+        assert!(!looks_like_text_bytes(&[0xEF, 0xBB, 0xBF], false));
+        assert!(!looks_like_text_bytes(b"hello\x00world", false));
+        assert!(!looks_like_text_bytes(
+            &[0x01, 0x02, 0x03, 0x04, 0x05],
+            false
+        ));
+        assert!(!looks_like_text_bytes(
+            &[0xFF, 0xFE, 0x00, 0x00, b'a', 0, 0, 0],
+            false
+        ));
     }
 }

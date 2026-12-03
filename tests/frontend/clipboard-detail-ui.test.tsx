@@ -3752,3 +3752,213 @@ it('scales small local SVG previews up cleanly on pure glass without frames whil
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
   expect(within(detail).getByRole('button', { name: 'Show in Finder' })).toBeTruthy();
 });
+
+it('previews single text/code files on demand via Eye/Undo2 and exits both file and SVG previews on first Escape', async () => {
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  const htmlPath = '/Users/apple/Desktop/preview.html';
+  const mdPath = '/Users/apple/Desktop/notes.md';
+  const pdfPath = '/Users/apple/Desktop/report.pdf';
+  const htmlContent = '<!doctype html>\n<html lang="zh-CN">\n<title>Nami Preview</title>\n</html>';
+  const mdContent = '# Notes\n\nPlain prose paragraph.';
+  let failPreview = false;
+
+  records[0] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: JSON.stringify([htmlPath]),
+    width: null,
+    height: null,
+    size: 73,
+    characterCount: null,
+    files: [{
+      path: htmlPath,
+      name: 'preview.html',
+      exists: true,
+      isDir: false,
+      isImage: false,
+      textPreviewable: true,
+      mtimeMs: 1733221200000,
+      iconDataUrl: 'data:image/png;base64,aWNvbg==',
+    }],
+  };
+  records[1] = {
+    ...records[1],
+    id: 'second',
+    kind: 'files',
+    text: JSON.stringify([mdPath]),
+    width: null,
+    height: null,
+    size: 28,
+    characterCount: null,
+    files: [{
+      path: mdPath,
+      name: 'notes.md',
+      exists: true,
+      isDir: false,
+      isImage: false,
+      textPreviewable: true,
+      mtimeMs: 1733221200000,
+      iconDataUrl: 'data:image/png;base64,aWNvbg==',
+    }],
+  };
+  records[2] = {
+    ...records[2],
+    id: 'third',
+    kind: 'files',
+    text: JSON.stringify([pdfPath]),
+    width: null,
+    height: null,
+    size: 4096,
+    characterCount: null,
+    files: [{
+      path: pdfPath,
+      name: 'report.pdf',
+      exists: true,
+      isDir: false,
+      isImage: false,
+      iconDataUrl: 'data:image/png;base64,aWNvbg==',
+    }],
+  };
+  records.push({
+    ...first(),
+    id: 'svg-inline',
+    kind: 'text',
+    text: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>',
+    width: null,
+    height: null,
+    size: null,
+    characterCount: 62,
+    files: [],
+  });
+
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_file_text_preview') {
+      if (failPreview) throw new Error('clipboard_file_missing');
+      const recordId = (args as { recordId?: string })?.recordId;
+      if (recordId === 'first') return { text: htmlContent, isCode: true, truncated: false };
+      if (recordId === 'second') return { text: mdContent, isCode: false, truncated: false };
+      throw new Error('clipboard_file_unpreviewable');
+    }
+    return baseInvoke(name, args);
+  });
+
+  const metaLabels = () => [...pane().querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent);
+  const rendered = direct();
+
+  // 1. Default single text file shows ClipboardFilesCard without reading file content eagerly.
+  await waitFor(() => expect(within(pane()).getByText('preview.html')).toBeTruthy());
+  expect(calls('clipboard_file_text_preview')).toHaveLength(0);
+  expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy();
+  expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
+  expect(metaLabels()).toEqual(['Application', 'Type', 'Size', 'Copied']);
+  const previewBtn = within(pane()).getByRole('button', { name: 'Preview' });
+  expect(previewBtn.getAttribute('aria-pressed')).toBe('false');
+
+  // 2. Clicking Preview reads on demand, renders bare monospace code text, keeps 4 file metadata rows, and syncs preview state.
+  fireEvent.click(previewBtn);
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(htmlContent));
+  expect(calls('clipboard_file_text_preview')).toHaveLength(1);
+  expect(pane().querySelector<HTMLElement>('.clipboard-detail-text')?.dataset.filePreview).toBe('code');
+  expect(pane().querySelector('.clipboard-smart-file-item')).toBeNull();
+  expect(metaLabels()).toEqual(['Application', 'Type', 'Size', 'Copied']);
+  expect(within(pane()).getByRole('button', { name: 'Back' }).getAttribute('aria-pressed')).toBe('true');
+  expect(calls('clipboard_detail_preview_set').at(-1)?.[1]).toEqual({ open: true });
+
+  // 3. First Escape exits file text preview back to ClipboardFilesCard without hiding window; second Escape hides window.
+  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+  await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
+  expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
+  expect(calls('window_hide')).toHaveLength(0);
+  expect(calls('clipboard_detail_preview_set').at(-1)?.[1]).toEqual({ open: false });
+
+  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+  await waitFor(() => expect(calls('window_hide')).toHaveLength(1));
+
+  // 4. Re-opening hits session cache (no duplicate IPC), and external clipboardDetailPreview true->false closes preview.
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(htmlContent));
+  expect(calls('clipboard_file_text_preview')).toHaveLength(1);
+  rendered.rerender(
+    <ClipboardDetail
+      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'first', clipboardDetailPreview: true } }}
+      native
+      t={translator('en')}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={() => {}}
+    />,
+  );
+  rendered.rerender(
+    <ClipboardDetail
+      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'first', clipboardDetailPreview: false } }}
+      native
+      t={translator('en')}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={() => {}}
+    />,
+  );
+  await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
+
+  // 5. Prose file (.md) renders with data-file-preview="prose"; failure on deleted file stays silent and hides Eye.
+  rendered.rerender(
+    <ClipboardDetail
+      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'second' } }}
+      native
+      t={translator('en')}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={() => {}}
+    />,
+  );
+  await waitFor(() => expect(within(pane()).getByText('notes.md')).toBeTruthy());
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(mdContent));
+  expect(pane().querySelector<HTMLElement>('.clipboard-detail-text')?.dataset.filePreview).toBe('prose');
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Back' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
+
+  // Simulate cache invalidation + file disappearing before click: stays silent and hides Eye button.
+  failPreview = true;
+  await emit('clipboard_changed', 10);
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Preview' })).toBeTruthy());
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Preview' })).toBeNull());
+  expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy();
+  expect(pane().querySelector('.record-feedback')).toBeNull();
+  failPreview = false;
+
+  // 6. Non-text binary file (.pdf) does not show Preview button.
+  rendered.rerender(
+    <ClipboardDetail
+      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'third' } }}
+      native
+      t={translator('en')}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={() => {}}
+    />,
+  );
+  await waitFor(() => expect(within(pane()).getByText('report.pdf')).toBeTruthy());
+  expect(within(pane()).queryByRole('button', { name: 'Preview' })).toBeNull();
+
+  // 7. Inline SVG preview also exits on first Escape before hiding window.
+  rendered.rerender(
+    <ClipboardDetail
+      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'svg-inline' } }}
+      native
+      t={translator('en')}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={() => {}}
+    />,
+  );
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toContain('<svg'));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  expect(await within(pane()).findByRole('img', { name: 'SVG Preview' })).toBeTruthy();
+  expect(calls('clipboard_detail_preview_set').at(-1)?.[1]).toEqual({ open: true });
+  const hideCountBeforeSvgEsc = calls('window_hide').length;
+  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toContain('<svg'));
+  expect(within(pane()).queryByRole('img', { name: 'SVG Preview' })).toBeNull();
+  expect(calls('window_hide')).toHaveLength(hideCountBeforeSvgEsc);
+  expect(calls('clipboard_detail_preview_set').at(-1)?.[1]).toEqual({ open: false });
+  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+  await waitFor(() => expect(calls('window_hide')).toHaveLength(hideCountBeforeSvgEsc + 1));
+});

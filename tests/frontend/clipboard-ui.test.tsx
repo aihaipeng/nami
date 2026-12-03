@@ -1016,6 +1016,13 @@ describe('clipboard text processing', () => {
     expect(calls('window_hide')).toHaveLength(0);
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' }));
+
+    // First Escape from clipboard list also exits detail Preview (single file / inline SVG) before hiding clipboard.
+    await windowState({ clipboardDetailVisible: true, clipboardDetailTranslate: false, clipboardDetailPreview: true, clipboardDetailId: 'pinned' });
+    const hidesBeforePreviewEsc = calls('window_hide').length;
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(calls('clipboard_detail_mode_exit')).toHaveLength(2));
+    expect(calls('window_hide')).toHaveLength(hidesBeforePreviewEsc);
   });
 });
 

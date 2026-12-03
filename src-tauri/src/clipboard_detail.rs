@@ -213,6 +213,88 @@ fn probe_local_image(path: &Path, metadata: &std::fs::Metadata) -> Option<Probed
     })
 }
 
+fn probe_local_text_file(path: &Path, metadata: &std::fs::Metadata) -> bool {
+    use std::io::Read;
+
+    let size = metadata.len();
+    if !metadata.is_file()
+        || size == 0
+        || clipboard::is_dataless_file(metadata)
+        || clipboard::is_known_binary_preview_extension(path)
+    {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut probe = [0u8; clipboard::FILE_TEXT_PROBE_BYTES];
+    let mut filled = 0usize;
+    while filled < probe.len() {
+        match file.read(&mut probe[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    let truncated = size > filled as u64;
+    clipboard::looks_like_text_bytes(&probe[..filled], truncated)
+}
+
+pub(crate) fn read_single_file_text_preview(
+    path: &Path,
+) -> Result<clipboard::FileTextPreview, String> {
+    use std::io::Read;
+
+    if !open_target::is_safe_local_file_path(path) {
+        return Err("clipboard_file_unpreviewable".into());
+    }
+    let metadata = std::fs::metadata(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            "clipboard_file_missing".to_owned()
+        } else {
+            "clipboard_file_unpreviewable".to_owned()
+        }
+    })?;
+    if !metadata.is_file()
+        || metadata.len() == 0
+        || clipboard::is_dataless_file(&metadata)
+        || clipboard::is_image_file_path(path)
+        || clipboard::is_known_binary_preview_extension(path)
+    {
+        return Err("clipboard_file_unpreviewable".into());
+    }
+    let file = std::fs::File::open(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            "clipboard_file_missing".to_owned()
+        } else {
+            "clipboard_file_unpreviewable".to_owned()
+        }
+    })?;
+    let cap = clipboard::MAX_FILE_TEXT_PREVIEW_BYTES;
+    let initial_cap = (metadata.len() as usize).min(cap + 1);
+    let mut buf = Vec::with_capacity(initial_cap);
+    file.take((cap + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| "clipboard_file_unpreviewable".to_owned())?;
+    let truncated = buf.len() > cap;
+    if truncated {
+        buf.truncate(cap);
+    }
+    let probe_len = buf.len().min(clipboard::FILE_TEXT_PROBE_BYTES);
+    let probe_truncated = truncated || buf.len() > probe_len;
+    if !clipboard::looks_like_text_bytes(&buf[..probe_len], probe_truncated) {
+        return Err("clipboard_file_unpreviewable".into());
+    }
+    let text = clipboard::decode_bounded_preview_text(&buf, truncated)
+        .ok_or_else(|| "clipboard_file_unpreviewable".to_owned())?;
+    Ok(clipboard::FileTextPreview {
+        text,
+        is_code: clipboard::is_code_preview_file_path(path),
+        truncated,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enrich_with_options(
     mut detail: ClipboardDetail,
@@ -275,6 +357,10 @@ pub(crate) fn enrich_with_options(
                     detail.height = probed.height;
                 } else if entry.is_image {
                     entry.previewable = Some(false);
+                } else if let Some(metadata) = metadata.as_ref() {
+                    if entry.exists && !entry.is_dir && probe_local_text_file(path, metadata) {
+                        entry.text_previewable = Some(true);
+                    }
                 }
             }
             None
@@ -742,6 +828,105 @@ mod tests {
         )
         .unwrap();
         assert_eq!(txt_detail.open_target_kind, Some(Some("file")));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn single_file_text_preview_probes_eligibility_and_reads_bounded_64k_prefix() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-detail-text-file-preview-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        // Single code file: eligible, is_code=true, not truncated
+        let html_path = root.join("preview.html");
+        std::fs::write(
+            &html_path,
+            "<!doctype html>\r\n<html><body>Hi</body></html>",
+        )
+        .unwrap();
+        let html_detail = files_detail(&root, &[&html_path], true);
+        assert_eq!(html_detail.files[0].text_previewable, Some(true));
+        let html_preview = read_single_file_text_preview(&html_path).unwrap();
+        assert_eq!(
+            html_preview.text,
+            "<!doctype html>\n<html><body>Hi</body></html>"
+        );
+        assert!(html_preview.is_code);
+        assert!(!html_preview.truncated);
+
+        // Large UTF-8 prose file (> 64 KiB): eligible, bounded prefix, valid UTF-8, is_code=false
+        let large_md = root.join("large.md");
+        let unit = "中文段落测试内容。"; // 27 UTF-8 bytes
+        let repeats = (clipboard::MAX_FILE_TEXT_PREVIEW_BYTES / unit.len()) + 50;
+        std::fs::write(&large_md, unit.repeat(repeats)).unwrap();
+        let large_detail = files_detail(&root, &[&large_md], true);
+        assert_eq!(large_detail.files[0].text_previewable, Some(true));
+        let large_preview = read_single_file_text_preview(&large_md).unwrap();
+        assert!(large_preview.truncated);
+        assert!(!large_preview.is_code);
+        assert!(large_preview.text.len() <= clipboard::MAX_FILE_TEXT_PREVIEW_BYTES);
+        assert!(large_preview.text.starts_with(unit));
+
+        // Multi-file omits text_previewable
+        let multi = files_detail(&root, &[&html_path, &large_md], true);
+        assert!(multi.files.iter().all(|f| f.text_previewable.is_none()));
+
+        // Empty file, binary file, known binary extension, directory, and image file are excluded
+        let empty_path = root.join("empty.txt");
+        std::fs::write(&empty_path, b"").unwrap();
+        assert_eq!(
+            files_detail(&root, &[&empty_path], true).files[0].text_previewable,
+            None
+        );
+        assert_eq!(
+            read_single_file_text_preview(&empty_path).unwrap_err(),
+            "clipboard_file_unpreviewable"
+        );
+
+        let bin_path = root.join("raw.dat");
+        std::fs::write(&bin_path, b"abc\x00\x01\x02\x03def").unwrap();
+        assert_eq!(
+            files_detail(&root, &[&bin_path], true).files[0].text_previewable,
+            None
+        );
+        assert_eq!(
+            read_single_file_text_preview(&bin_path).unwrap_err(),
+            "clipboard_file_unpreviewable"
+        );
+
+        let pdf_path = root.join("fake.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.7 plain text").unwrap();
+        assert_eq!(
+            files_detail(&root, &[&pdf_path], true).files[0].text_previewable,
+            None
+        );
+        assert_eq!(
+            read_single_file_text_preview(&pdf_path).unwrap_err(),
+            "clipboard_file_unpreviewable"
+        );
+
+        let svg_path = root.join("icon.svg");
+        std::fs::write(
+            &svg_path,
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"></svg>"#,
+        )
+        .unwrap();
+        let svg_detail = files_detail(&root, &[&svg_path], true);
+        assert_eq!(svg_detail.files[0].previewable, Some(true));
+        assert_eq!(svg_detail.files[0].text_previewable, None);
+
+        assert_eq!(
+            files_detail(&root, &[&root], true).files[0].text_previewable,
+            None
+        );
+        let missing = root.join("missing.txt");
+        assert_eq!(
+            read_single_file_text_preview(&missing).unwrap_err(),
+            "clipboard_file_missing"
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }
