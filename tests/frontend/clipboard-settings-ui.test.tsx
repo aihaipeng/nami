@@ -2179,12 +2179,12 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(calls('records_storage_info')).toHaveLength(1));
 
     // 1. Slow storage stats load activates the main settings window ActivityBeam.
-    const mainBeam = () => document.querySelector('main.app-surface > .activity-beam')!;
-    expect(mainBeam().getAttribute('role')).toBe('progressbar');
+    const mainBeam = () => document.querySelector('main.app-surface > .activity-beam');
+    expect(mainBeam()?.getAttribute('role')).toBe('progressbar');
     await act(async () => {
       resolveStorageInfo({ bytes: 1024, limit: 500, autoCleanupIntervalHours: 1 });
     });
-    await waitFor(() => expect(mainBeam().getAttribute('role')).toBeNull());
+    await waitFor(() => expect(mainBeam()?.getAttribute('role') ?? null).toBeNull());
 
     // 2. Manual cleanup dialog owns the top-edge ActivityBeam during apply and suppresses the background window beam.
     fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
@@ -2193,12 +2193,12 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(within(cleanupDialog).getByRole('button', { name: /Clean Up/ }));
     await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
     expect(within(cleanupDialog).getByRole('progressbar')).toBeTruthy();
-    expect(mainBeam().getAttribute('role')).toBeNull();
+    expect(mainBeam()?.getAttribute('role') ?? null).toBeNull();
     await act(async () => {
       resolveCleanupApply({ removed: 3, reclaimedBytes: 1024, cacheCleared: false, mediaCleanupFailed: false });
     });
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    await waitFor(() => expect(mainBeam().getAttribute('role')).toBeNull());
+    await waitFor(() => expect(mainBeam()?.getAttribute('role') ?? null).toBeNull());
 
     // 3. Backup export dialog owns the beam while open, and switching tabs hands the beam cleanly back to the main window.
     fireEvent.click(screen.getByRole('button', { name: 'Export Backup' }));
@@ -2206,16 +2206,16 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(within(exportDialog).getByRole('button', { name: 'Export' }));
     await waitFor(() => expect(calls('backup_export')).toHaveLength(1));
     expect(within(exportDialog).getByRole('progressbar')).toBeTruthy();
-    expect(mainBeam().getAttribute('role')).toBeNull();
+    expect(mainBeam()?.getAttribute('role') ?? null).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
-    await waitFor(() => expect(mainBeam().getAttribute('role')).toBe('progressbar'));
+    await waitFor(() => expect(mainBeam()?.getAttribute('role')).toBe('progressbar'));
 
     await act(async () => {
       resolveExport({ exportedAt: '2026-12-04T00:00:00Z', clipboardCount: 1, imageCount: 0, fileSize: 512 });
     });
-    await waitFor(() => expect(mainBeam().getAttribute('role')).toBeNull());
+    await waitFor(() => expect(mainBeam()?.getAttribute('role') ?? null).toBeNull());
   });
 
   it('shows accessible range alerts and blur restore explanations for capture size limits and storage retention fields (UX-06)', async () => {
