@@ -535,7 +535,7 @@ fn main() {
                 history.retain(|(_, ts)| now.saturating_duration_since(*ts) < RELOAD_WINDOW);
                 let recent = history.iter().filter(|(name, _)| name == &label).count();
                 if recent < MAX_RELOADS_PER_WINDOW {
-                    history.push((label.clone(), now));
+                    history.push((label, now));
                     true
                 } else {
                     false

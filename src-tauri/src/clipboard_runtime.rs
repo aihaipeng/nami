@@ -1243,10 +1243,7 @@ mod tests {
             );
             db.clipboard_index_image("original", "fixture", text)
                 .unwrap();
-            assert_eq!(
-                pending_image_index(&db, recopy.clone(), true).unwrap(),
-                None
-            );
+            assert_eq!(pending_image_index(&db, recopy, true).unwrap(), None);
             assert_eq!(
                 db.clipboard_ocr_text("original").unwrap().as_deref(),
                 Some(text)
@@ -1833,7 +1830,7 @@ mod tests {
         for paths in [
             vec![ordinary.clone()],
             vec![root.clone()],
-            vec![picture.clone(), ordinary.clone()],
+            vec![picture.clone(), ordinary],
             vec![picture.clone(), picture.clone()],
         ] {
             let paths: Vec<String> = paths
@@ -2527,10 +2524,7 @@ mod tests {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         let capture = platform::ClipboardCapture {
             version: 1,
-            payload: platform::ClipboardPayload::Files(vec![
-                folder_path.clone(),
-                file_path.clone(),
-            ]),
+            payload: platform::ClipboardPayload::Files(vec![folder_path.clone(), file_path]),
             source_app: None,
         };
         let saved_id = std::cell::RefCell::new(String::new());
