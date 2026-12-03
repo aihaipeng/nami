@@ -51,6 +51,7 @@ export function RecordToolbar({ t, snapshot, command, query, onQuery, search, on
   const state = snapshot.window;
   const detailSide = state.clipboardDetailSide ?? 'right';
   const detailsChevron = state.clipboardDetailVisible !== (detailSide === 'left') ? 'chevron.left' : 'chevron.right';
+  const keyShortcutModifier = snapshot.capabilities.primaryModifier === 'control' ? 'Control' : 'Meta';
   const searchLabel = t('searchClipboard');
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterActiveId, setFilterActiveId] = useState<HistoryFilterId>('all');
@@ -90,7 +91,7 @@ export function RecordToolbar({ t, snapshot, command, query, onQuery, search, on
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();
   }}>
     <HistoryWordmark />
-    <label className="history-search">{searchHint ? <CommandHint letter={searchHint} /> : <HistoryIcon name="magnifyingglass" />}<input ref={search} type="search" aria-label={searchLabel} placeholder={searchLabel} aria-keyshortcuts={searchHint ? `Meta+${searchHint}` : undefined} value={query} onFocus={() => setFilterOpen(false)} onChange={(event) => onQuery(event.target.value)} />
+    <label className="history-search">{searchHint ? <CommandHint letter={searchHint} /> : <HistoryIcon name="magnifyingglass" />}<input ref={search} type="search" aria-label={searchLabel} placeholder={searchLabel} aria-keyshortcuts={searchHint ? `${keyShortcutModifier}+${searchHint}` : undefined} value={query} onFocus={() => setFilterOpen(false)} onChange={(event) => onQuery(event.target.value)} />
       <button type="button" hidden={!query} aria-label={t('clearClipboardSearch')} onClick={() => { onQuery(''); search.current?.focus(); }}><X aria-hidden="true" /></button>
     </label>
     {onFilterChange && <button
@@ -190,7 +191,7 @@ export function RecordToolbar({ t, snapshot, command, query, onQuery, search, on
         })}
       </div>
     </FloatingPanel>}
-    <button type="button" className="icon-button history-pin" aria-label={t(state.clipboardPinned ? 'unpinRecordsAria' : 'pinRecordsAria')} aria-pressed={state.clipboardPinned} aria-keyshortcuts={pinHint ? `Meta+${pinHint}` : undefined} onClick={() => void command('window_pin', { region: 'clipboard', pinned: !state.clipboardPinned })}>{pinHint ? <CommandHint letter={pinHint} /> : <HistoryIcon name={state.clipboardPinned ? 'pin.fill' : 'pin'} />}</button>
+    <button type="button" className="icon-button history-pin" aria-label={t(state.clipboardPinned ? 'unpinRecordsAria' : 'pinRecordsAria')} aria-pressed={state.clipboardPinned} aria-keyshortcuts={pinHint ? `${keyShortcutModifier}+${pinHint}` : undefined} onClick={() => void command('window_pin', { region: 'clipboard', pinned: !state.clipboardPinned })}>{pinHint ? <CommandHint letter={pinHint} /> : <HistoryIcon name={state.clipboardPinned ? 'pin.fill' : 'pin'} />}</button>
     <button type="button" className="icon-button records-details" aria-label={t(state.clipboardDetailVisible ? 'collapseDetails' : 'expandDetails')} aria-expanded={state.clipboardDetailVisible} data-detail-side={detailSide} onClick={onDetailsToggle ?? (() => { void command('records_details_toggle'); })}><HistoryIcon name={detailsChevron} /></button>
   </header>;
 }

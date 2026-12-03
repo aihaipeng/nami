@@ -363,7 +363,7 @@ fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, St
         },
     );
     {
-        let mut cache = translation_client_cache().lock().unwrap();
+        let mut cache = crate::lock_or_recover(translation_client_cache());
         if let Some(pos) = cache.iter().position(|(cached_key, _)| *cached_key == key) {
             let entry = cache.remove(pos);
             let client = entry.1.clone();
@@ -381,7 +381,7 @@ fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, St
     let client = builder
         .build()
         .map_err(|_| "Unable to initialize the translation service.".to_owned())?;
-    let mut cache = translation_client_cache().lock().unwrap();
+    let mut cache = crate::lock_or_recover(translation_client_cache());
     if let Some(pos) = cache.iter().position(|(cached_key, _)| *cached_key == key) {
         let entry = cache.remove(pos);
         let existing = entry.1.clone();
@@ -393,6 +393,19 @@ fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, St
     }
     cache.push((key, client.clone()));
     Ok(client)
+}
+
+fn slice_byte_range(input: &str, part: &str) -> std::ops::Range<usize> {
+    let base = input.as_ptr() as usize;
+    let start_addr = part.as_ptr() as usize;
+    let input_end_addr = base + input.len();
+    debug_assert!(
+        start_addr >= base && start_addr.saturating_add(part.len()) <= input_end_addr,
+        "slice must fall within input bounds"
+    );
+    let start = start_addr.saturating_sub(base).min(input.len());
+    let end = start.saturating_add(part.len()).min(input.len());
+    start..end
 }
 
 fn context_groups<'a>(
@@ -408,13 +421,16 @@ fn context_groups<'a>(
         .into_iter()
         .filter(|unit| unit.translate)
     {
-        let start = line.original.as_ptr() as usize;
-        let end = start + line.original.len();
-        while cursor < units.len() && (units[cursor].original.as_ptr() as usize) < start {
+        let line_range = slice_byte_range(input, line.original);
+        while cursor < units.len()
+            && slice_byte_range(input, units[cursor].original).start < line_range.start
+        {
             cursor += 1;
         }
         let first = cursor;
-        while cursor < units.len() && (units[cursor].original.as_ptr() as usize) < end {
+        while cursor < units.len()
+            && slice_byte_range(input, units[cursor].original).start < line_range.end
+        {
             cursor += 1;
         }
         if !text::unit_within_budget(&line, budget) {
@@ -1220,7 +1236,7 @@ mod tests {
         let _c2 = translation_client("http://127.0.0.1:8080", false).unwrap();
         let _c3 = translation_client("http://127.0.0.1:8080", true).unwrap();
         let _c4 = translation_client("http://127.0.0.1:8080", true).unwrap();
-        let cache = translation_client_cache().lock().unwrap();
+        let cache = crate::lock_or_recover(translation_client_cache());
         assert!(cache.iter().any(|(key, _)| *key == (false, String::new())));
         assert!(cache
             .iter()
@@ -1462,6 +1478,23 @@ mod tests {
                 "{engine} long single line PASS ({} chars)",
                 result.translations[0].chars().count()
             );
+        }
+    }
+
+    #[test]
+    fn slice_byte_range_computes_relative_offsets_across_utf8_and_boundaries() {
+        let input = "  First 日本語. Second sentence.  \n";
+        let first = &input[2..17];
+        assert_eq!(slice_byte_range(input, first), 2..17);
+        assert_eq!(&input[slice_byte_range(input, first)], first);
+
+        let tail = &input[input.len()..];
+        assert_eq!(slice_byte_range(input, tail), input.len()..input.len());
+
+        let units = text::units(input, true);
+        for unit in &units {
+            let range = slice_byte_range(input, unit.original);
+            assert_eq!(&input[range], unit.original);
         }
     }
 }

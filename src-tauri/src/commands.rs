@@ -1680,7 +1680,7 @@ pub fn translation_language_settings_open(window: Webview) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn translation_engine_set(
+pub async fn translation_engine_set(
     window: Webview,
     app: AppHandle,
     engine: String,
@@ -1690,18 +1690,14 @@ pub fn translation_engine_set(
         return Err("invalid_argument".into());
     }
     let state = app.state::<AppState>();
-    let preferences = {
-        let mut preferences = nami::lock_or_recover(&state.translation_preferences);
-        preferences.engine = engine.clone();
-        preferences.clone()
-    };
+    let _write = state.shortcut_writes.lock().await;
+    let mut preferences = nami::lock_or_recover(&state.translation_preferences).clone();
+    preferences.engine = engine.clone();
+    store_preferences(&app, preferences.clone()).await?;
+    *nami::lock_or_recover(&state.translation_preferences) = preferences;
     *nami::lock_or_recover(&state.translation_engine) = engine.clone();
     state.standalone_translation.bump_revision();
     state.clipboard_side_translation.bump_revision();
-    let app_for_store = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = store_preferences(&app_for_store, preferences).await;
-    });
     for label in ["translation", "settings"] {
         if let Some(view) = app.get_webview(label) {
             view.emit("translation_engine_changed", &engine)
@@ -1784,6 +1780,7 @@ pub async fn translation_run(
     .await
 }
 
+#[cfg(test)]
 fn reserve_translation(
     counter: &std::sync::atomic::AtomicU64,
     expected: Option<u64>,
@@ -1947,14 +1944,14 @@ where
                 .filter_map(|(target, error)| error.as_ref().map(|_| target.clone()))
                 .collect::<Vec<_>>();
             crate::translation::validate_options(&engine, &source, &missing)?;
-            let revision = reserve_translation(&slot.revision, Some(draft.revision))?;
+            let revision = slot.reserve(Some(draft.revision))?;
             draft.revision = revision;
             draft.retrying = true;
             (engine, revision, Some(draft.clone()))
         } else {
             let engine = retry_engine.unwrap_or_else(|| preferences.engine.clone());
             crate::translation::validate_options(&engine, &source, &targets)?;
-            let revision = reserve_translation(&slot.revision, None)?;
+            let revision = slot.reserve(None)?;
             pending.take();
             (engine, revision, None)
         };
@@ -2032,11 +2029,20 @@ where
                 async move {
                     tokio::pin!(request);
                     loop {
+                        let notified = slot.revision_notify.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        if slot.revision() != revision {
+                            return Err("cancelled".into());
+                        }
                         tokio::select! {
-                            result = &mut request => break result,
-                            _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => {
-                                if slot.revision() != revision { return Err("cancelled".into()); }
+                            biased;
+                            _ = &mut notified => {
+                                if slot.revision() != revision {
+                                    return Err("cancelled".into());
+                                }
                             }
+                            result = &mut request => break result,
                         }
                     }
                 }
@@ -2253,15 +2259,14 @@ pub async fn clipboard_record_detail(
     record_id: String,
 ) -> Result<nami::clipboard::ClipboardDetail, String> {
     authorize(&window, &["clipboard", "translation"])?;
-    let status_app = app.clone();
+    let record_id_for_db = record_id.clone();
     let record_id_for_backfill = record_id.clone();
-    let (detail, measure_files, image_file_paths, directory_paths) =
+    let (mut detail, needs_image_index_status, measure_files, image_file_paths, directory_paths) =
         crate::clipboard_runtime::database(&app, move |database| {
-            let mut detail = database.clipboard_detail(&record_id)?;
+            let mut detail = database.clipboard_detail(&record_id_for_db)?;
+            let mut needs_image_index_status = false;
             if detail.kind == "image" && platform::capabilities().image_ocr {
-                let state = status_app.state::<AppState>();
-                let jobs = nami::lock_or_recover(&state.image_index_jobs);
-                match database.clipboard_ocr_text(&record_id)? {
+                match database.clipboard_ocr_text(&record_id_for_db)? {
                     Some(text) if text.trim().is_empty() => {
                         detail.image_index_status = Some("empty");
                     }
@@ -2270,12 +2275,12 @@ pub async fn clipboard_record_detail(
                         detail.ocr_text = Some(text);
                     }
                     None => {
-                        detail.image_index_status = Some(jobs.status(&record_id));
+                        needs_image_index_status = true;
                     }
                 }
             }
             let representation = if detail.kind != "text" {
-                database.clipboard_file_representation(&record_id)?
+                database.clipboard_file_representation(&record_id_for_db)?
             } else {
                 None
             };
@@ -2284,13 +2289,24 @@ pub async fn clipboard_record_detail(
                 .then(|| representation.map(|value| value.paths))
                 .flatten();
             let directory_paths = if detail.kind == "files" {
-                database.clipboard_directory_paths(&record_id)?
+                database.clipboard_directory_paths(&record_id_for_db)?
             } else {
                 Vec::new()
             };
-            Ok((detail, measure_files, image_file_paths, directory_paths))
+            Ok((
+                detail,
+                needs_image_index_status,
+                measure_files,
+                image_file_paths,
+                directory_paths,
+            ))
         })
         .await?;
+    if needs_image_index_status {
+        let state = app.state::<AppState>();
+        let jobs = nami::lock_or_recover(&state.image_index_jobs);
+        detail.image_index_status = Some(jobs.status(&record_id));
+    }
     let root = crate::clipboard_runtime::image_root(&app)?;
     let verified_cache = app.state::<AppState>().verified_image_cache.clone();
     let resolve_open_target = platform::capabilities().clipboard_open_target;
@@ -4089,5 +4105,65 @@ mod tests {
             super::RECORDING_TYPES_TARGETS,
             ["clipboard", "translation", "settings"]
         );
+    }
+
+    #[test]
+    fn translation_cancellation_wakes_immediately_via_notify() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let slot = std::sync::Arc::new(crate::TranslationSlot::default());
+            let preferences = crate::translation::Preferences::defaults("meta");
+            let started = std::sync::Arc::new(tokio::sync::Notify::new());
+            let started_for_task = std::sync::Arc::clone(&started);
+            let slot_for_task = std::sync::Arc::clone(&slot);
+
+            let task = tokio::spawn(async move {
+                super::run_translation_with_slot(
+                    &slot_for_task,
+                    &preferences,
+                    "hello".into(),
+                    "auto".into(),
+                    vec!["en".into()],
+                    None,
+                    None,
+                    Some("edge".into()),
+                    move |_engine,
+                          _targets,
+                          _fallback,
+                          _text,
+                          _source,
+                          _proxy_url,
+                          _proxy_enabled,
+                          _deadline| {
+                        let started_inner = std::sync::Arc::clone(&started_for_task);
+                        async move {
+                            started_inner.notify_one();
+                            std::future::pending::<
+                                Result<crate::translation::TranslationResult, String>,
+                            >()
+                            .await
+                        }
+                    },
+                )
+                .await
+            });
+
+            started.notified().await;
+            tokio::task::yield_now().await;
+            assert!(!task.is_finished());
+
+            slot.bump_revision();
+            tokio::task::yield_now().await;
+            assert!(
+                task.is_finished(),
+                "cancellation should wake and finish immediately via Notify without waiting for timers"
+            );
+
+            let result = task.await.expect("translation task should not panic");
+            assert!(matches!(result, Err(ref err) if err == "cancelled"));
+        });
     }
 }

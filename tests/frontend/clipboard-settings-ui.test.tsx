@@ -74,10 +74,13 @@ describe('clipboard recording settings', () => {
     records.preview = { binding: null, enabled: false };
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
-    const restore = (name: string) => within(screen.getByRole('region', { name })).getByRole('button', { name: 'Restore Default Shortcuts' });
+    const restore = (name: string) => within(screen.getByRole('region', { name })).getByRole<HTMLButtonElement>('button', { name: 'Restore Default Shortcuts' });
 
     fireEvent.click(restore('Window'));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Focus Input shortcut' }).textContent).toBe('⌘F'));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Focus Input shortcut' }).textContent).toBe('⌘F');
+      expect(restore('Record Actions').disabled).toBe(false);
+    });
     expect(screen.getByRole('checkbox', { name: 'Focus Input' })).toHaveProperty('checked', true);
     expect(records.note).toEqual({ binding: null, enabled: false });
     expect(records.preview).toEqual({ binding: null, enabled: false });
@@ -86,7 +89,10 @@ describe('clipboard recording settings', () => {
     expect(prefs.disabledShortcuts).toEqual(['openTranslation']);
 
     fireEvent.click(restore('Record Actions'));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Preview shortcut' }).textContent).toBe('Space'));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Preview shortcut' }).textContent).toBe('Space');
+      expect(restore('Global').disabled).toBe(false);
+    });
     expect(screen.getByRole('checkbox', { name: 'Add/Remove Note' })).toHaveProperty('checked', true);
     expect(records.note.binding?.code).toBe('KeyN');
     expect(records.preview).toEqual({ binding: { code: 'Space', modifiers: [] }, enabled: true });
@@ -94,7 +100,10 @@ describe('clipboard recording settings', () => {
     expect(screen.getByRole('checkbox', { name: 'Open Translation' })).toHaveProperty('checked', false);
 
     fireEvent.click(restore('Global'));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Open Clipboard History shortcut' }).textContent).toBe('⌃`'));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open Clipboard History shortcut' }).textContent).toBe('⌃`');
+      expect(restore('Global').disabled).toBe(false);
+    });
     expect(screen.getByRole('checkbox', { name: 'Open Clipboard History' })).toHaveProperty('checked', true);
     expect(screen.getByRole('checkbox', { name: 'Open Translation' })).toHaveProperty('checked', true);
     expect(screen.getByRole('checkbox', { name: 'Autofill Input' })).toHaveProperty('checked', true);
@@ -1587,7 +1596,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Incorrect password');
     expect(unlockInput.disabled).toBe(false);
     expect(document.activeElement).toBe(unlockInput);
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Unlock Encrypted Backup' })).getByRole('button', { name: 'Cancel' }));
     bridge.invoke.mockImplementation(backupPrevInvoke);
 
     // Clipboard ignore rule inline edit: blurring into sibling Text Patterns '+' saves without yanking focus or closing Text Patterns;
@@ -1828,7 +1837,7 @@ describe('clipboard privacy, retention and behavior', () => {
 
     await openStorageSettings();
     fireEvent.click(screen.getByRole('button', { name: 'Export Backup' }));
-    const dialog = await screen.findByRole('alertdialog', { name: 'Export Backup' });
+    const dialog = await screen.findByRole('dialog', { name: 'Export Backup' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Export' }));
     await waitFor(() => expect(calls('backup_export')).toHaveLength(1));
 
@@ -2193,7 +2202,7 @@ describe('clipboard privacy, retention and behavior', () => {
 
     // 3. Backup export dialog owns the beam while open, and switching tabs hands the beam cleanly back to the main window.
     fireEvent.click(screen.getByRole('button', { name: 'Export Backup' }));
-    const exportDialog = await screen.findByRole('alertdialog', { name: 'Export Backup' });
+    const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
     fireEvent.click(within(exportDialog).getByRole('button', { name: 'Export' }));
     await waitFor(() => expect(calls('backup_export')).toHaveLength(1));
     expect(within(exportDialog).getByRole('progressbar')).toBeTruthy();
@@ -2280,5 +2289,56 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.blur(zhInterval);
     expect(zhInterval.value).toBe('1');
     expect(screen.getByRole('status').textContent).toBe('已恢复为原值（允许范围：0–720）。');
+  });
+
+  it('surfaces inline role="alert" and Retry buttons when records_storage_info or storage_location_info fails (UX-19)', async () => {
+    let failStorageInfo = true;
+    let failLocationInfo = true;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'records_storage_info') {
+        if (failStorageInfo) throw 'storage_unavailable';
+        return {
+          bytes: 4000,
+          limit: 500,
+          autoCleanupIntervalHours: 1,
+          breakdown: defaultBreakdown,
+        };
+      }
+      if (name === 'storage_location_info') {
+        if (failLocationInfo) throw 'storage_unavailable';
+        return {
+          dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
+          defaultDataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
+          isCustomDataDir: false,
+          logDir: '/Users/synthetic/Library/Logs/dev.local.nami',
+        };
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+
+    const usageRegion = screen.getByRole('region', { name: 'Storage Usage' });
+    const locationRegion = screen.getByRole('region', { name: 'Storage Location' });
+
+    const usageAlert = await within(usageRegion).findByRole('alert');
+    expect(usageAlert.textContent).toContain('The operation did not complete. Please try again.');
+    const locationAlert = await within(locationRegion).findByRole('alert');
+    expect(locationAlert.textContent).toContain('The operation did not complete. Please try again.');
+
+    // Retrying storage usage recovers stats and clears the usage alert without affecting location alert.
+    failStorageInfo = false;
+    fireEvent.click(within(usageAlert).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
+    expect(within(usageRegion).queryByRole('alert')).toBeNull();
+    expect(within(locationRegion).getByRole('alert')).toBeTruthy();
+
+    // Retrying storage location recovers paths and clears the location alert.
+    failLocationInfo = false;
+    fireEvent.click(within(locationAlert).getByRole('button', { name: 'Retry' }));
+    await within(locationRegion).findByText('/Users/synthetic/Library/Application Support/dev.local.nami');
+    expect(within(locationRegion).queryByRole('alert')).toBeNull();
   });
 });

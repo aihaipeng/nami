@@ -608,6 +608,42 @@ struct OEmbedPayload {
     thumbnail_url: Option<String>,
 }
 
+const MAX_CONCURRENT_DNS_LOOKUPS: usize = 8;
+
+fn dns_resolve_semaphore() -> &'static Arc<Semaphore> {
+    static SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DNS_LOOKUPS)))
+}
+
+async fn resolve_with_dns_semaphore<F>(
+    semaphore: &Arc<Semaphore>,
+    timeout: Duration,
+    lookup_fn: F,
+) -> Result<Vec<IpAddr>, FetchErrorKind>
+where
+    F: FnOnce() -> std::io::Result<Vec<IpAddr>> + Send + 'static,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    let Ok(Ok(permit)) = tokio::time::timeout_at(deadline, semaphore.clone().acquire_owned()).await
+    else {
+        return Err(FetchErrorKind::Transient("dns_failed"));
+    };
+
+    let lookup = tokio::time::timeout_at(
+        deadline,
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            lookup_fn()
+        }),
+    )
+    .await;
+
+    match lookup {
+        Ok(Ok(Ok(ips))) if !ips.is_empty() => Ok(ips),
+        _ => Err(FetchErrorKind::Transient("dns_failed")),
+    }
+}
+
 async fn resolve_host_ips_for_policy(
     domain: String,
     #[cfg(test)] dns_override: Option<fn(&str) -> Vec<IpAddr>>,
@@ -621,20 +657,12 @@ async fn resolve_host_ips_for_policy(
         return Ok(ips);
     }
 
-    let lookup = tokio::time::timeout(
-        DNS_CHECK_TIMEOUT,
-        tauri::async_runtime::spawn_blocking(move || {
-            (domain.as_str(), 0u16)
-                .to_socket_addrs()
-                .map(|iter| iter.map(|addr| addr.ip()).collect::<Vec<_>>())
-        }),
-    )
-    .await;
-
-    match lookup {
-        Ok(Ok(Ok(ips))) if !ips.is_empty() => Ok(ips),
-        _ => Err(FetchErrorKind::Transient("dns_failed")),
-    }
+    resolve_with_dns_semaphore(dns_resolve_semaphore(), DNS_CHECK_TIMEOUT, move || {
+        (domain.as_str(), 0u16)
+            .to_socket_addrs()
+            .map(|iter| iter.map(|addr| addr.ip()).collect::<Vec<_>>())
+    })
+    .await
 }
 
 fn validate_resolved_ips(ips: &[IpAddr], allow_loopback: bool) -> bool {
@@ -2970,77 +2998,103 @@ fn ensure_favicon_worker(app: &AppHandle) {
     let decode_semaphore = state.link_preview.image_decode_semaphore.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        loop {
-            let (host, epoch) = next_favicon_job(&favicon_state, &notify).await;
+        crate::clipboard_runtime::supervise_loop("link-preview-favicon", || {
+            let favicon_state = favicon_state.clone();
+            let notify = notify.clone();
+            let semaphore = semaphore.clone();
+            let decode_semaphore = decode_semaphore.clone();
+            let app = app.clone();
+            async move {
+                loop {
+                    let (host, epoch) = next_favicon_job(&favicon_state, &notify).await;
 
-            let Ok(permit) = semaphore.clone().acquire_owned().await else {
-                break;
-            };
-            let task_app = app.clone();
-            let task_decode_sem = decode_semaphore.clone();
-            tauri::async_runtime::spawn(async move {
-                let _permit = permit;
-                let enabled =
-                    nami::lock_or_recover(&task_app.state::<AppState>().clipboard_options)
-                        .link_preview_enabled;
-                if !enabled {
-                    let state = task_app.state::<AppState>();
-                    nami::lock_or_recover(&state.link_preview.favicon_state)
-                        .in_flight
-                        .remove(&host);
-                    return;
-                }
-
-                let proxy = app_proxy(&task_app);
-                let result = fetch_favicon_bytes(
-                    &host,
-                    proxy.as_deref(),
-                    Some(&task_decode_sem),
-                    &FetchPolicy::default(),
-                )
-                .await;
-
-                let saved = if favicon_write_still_valid(&task_app, epoch) {
-                    match (result, cache_root(&task_app), favicon_hash(&host)) {
-                        (Some(bytes), Some(root), Some(hash)) => {
-                            write_cached_asset(
-                                &root,
-                                "favicons",
-                                favicon_cache_filename(&hash),
-                                bytes,
+                    let Ok(permit) = semaphore.clone().acquire_owned().await else {
+                        break;
+                    };
+                    let task_app = app.clone();
+                    let task_decode_sem = decode_semaphore.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _permit = permit;
+                        let inner_app = task_app.clone();
+                        let inner_host = host.clone();
+                        let res = crate::clipboard_runtime::catch_unwind_future(async move {
+                            let enabled = nami::lock_or_recover(
+                                &inner_app.state::<AppState>().clipboard_options,
                             )
-                            .await
+                            .link_preview_enabled;
+                            if !enabled {
+                                let state = inner_app.state::<AppState>();
+                                nami::lock_or_recover(&state.link_preview.favicon_state)
+                                    .in_flight
+                                    .remove(&inner_host);
+                                return;
+                            }
+
+                            let proxy = app_proxy(&inner_app);
+                            let result = fetch_favicon_bytes(
+                                &inner_host,
+                                proxy.as_deref(),
+                                Some(&task_decode_sem),
+                                &FetchPolicy::default(),
+                            )
+                            .await;
+
+                            let saved = if favicon_write_still_valid(&inner_app, epoch) {
+                                match (result, cache_root(&inner_app), favicon_hash(&inner_host)) {
+                                    (Some(bytes), Some(root), Some(hash)) => {
+                                        write_cached_asset(
+                                            &root,
+                                            "favicons",
+                                            favicon_cache_filename(&hash),
+                                            bytes,
+                                        )
+                                        .await
+                                    }
+                                    _ => false,
+                                }
+                            } else {
+                                false
+                            };
+
+                            let should_emit = {
+                                let state = inner_app.state::<AppState>();
+                                let mut queue =
+                                    nami::lock_or_recover(&state.link_preview.favicon_state);
+                                queue.in_flight.remove(&inner_host);
+                                if queue.epoch == epoch {
+                                    let status = if saved {
+                                        FaviconMemoryStatus::Ready
+                                    } else {
+                                        FaviconMemoryStatus::FailedUntil(
+                                            now_secs().saturating_add(FAVICON_NEGATIVE_TTL_SECS),
+                                        )
+                                    };
+                                    queue.record_status(inner_host.clone(), status);
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+
+                            if should_emit {
+                                emit_favicon_updated(&inner_app, inner_host, saved);
+                            }
+                        })
+                        .await;
+                        if let Err(message) = res {
+                            eprintln!(
+                                "[nami] favicon worker panicked for `{host}` ({message}); clearing in_flight"
+                            );
+                            let state = task_app.state::<AppState>();
+                            nami::lock_or_recover(&state.link_preview.favicon_state)
+                                .in_flight
+                                .remove(&host);
                         }
-                        _ => false,
-                    }
-                } else {
-                    false
-                };
-
-                let should_emit = {
-                    let state = task_app.state::<AppState>();
-                    let mut queue = nami::lock_or_recover(&state.link_preview.favicon_state);
-                    queue.in_flight.remove(&host);
-                    if queue.epoch == epoch {
-                        let status = if saved {
-                            FaviconMemoryStatus::Ready
-                        } else {
-                            FaviconMemoryStatus::FailedUntil(
-                                now_secs().saturating_add(FAVICON_NEGATIVE_TTL_SECS),
-                            )
-                        };
-                        queue.record_status(host.clone(), status);
-                        true
-                    } else {
-                        false
-                    }
-                };
-
-                if should_emit {
-                    emit_favicon_updated(&task_app, host, saved);
+                    });
                 }
-            });
-        }
+            }
+        })
+        .await;
     });
 }
 
@@ -6302,5 +6356,42 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn dns_resolve_semaphore_bounds_blocked_lookups_to_8() {
+        assert_eq!(MAX_CONCURRENT_DNS_LOOKUPS, 8);
+        assert_eq!(
+            dns_resolve_semaphore().available_permits(),
+            MAX_CONCURRENT_DNS_LOOKUPS
+        );
+
+        let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_DNS_LOOKUPS));
+        let mut held = Vec::with_capacity(MAX_CONCURRENT_DNS_LOOKUPS);
+        for _ in 0..MAX_CONCURRENT_DNS_LOOKUPS {
+            held.push(sem.clone().acquire_owned().await.unwrap());
+        }
+
+        let called = Arc::new(AtomicBool::new(false));
+        let called_clone = called.clone();
+        let err = resolve_with_dns_semaphore(&sem, Duration::from_millis(25), move || {
+            called_clone.store(true, Ordering::SeqCst);
+            Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))])
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err, FetchErrorKind::Transient("dns_failed"));
+        assert!(
+            !called.load(Ordering::SeqCst),
+            "9th lookup must not enter spawn_blocking while 8 permits are held"
+        );
+
+        held.pop();
+        let ips = resolve_with_dns_semaphore(&sem, Duration::from_millis(100), move || {
+            Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))])
+        })
+        .await
+        .unwrap();
+        assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]);
     }
 }

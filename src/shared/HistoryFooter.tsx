@@ -30,14 +30,17 @@ export interface ShortcutGroup {
   items: readonly ShortcutEntry[];
 }
 
-function ShortcutKeycaps({ chords }: { chords: readonly (readonly string[])[] }) {
+function ShortcutKeycaps({ chords, primaryModifier = 'meta' }: { chords: readonly (readonly string[])[]; primaryModifier?: 'meta' | 'control' }) {
   return <span className="history-shortcut-keys">
     {chords.map((keys, groupIndex) => <Fragment key={`${groupIndex}-${keys.join('+')}`}>
       {groupIndex > 0 && <span className="history-shortcut-sep" aria-hidden="true"> / </span>}
-      {keys.map((key, keyIndex) => <Fragment key={`${keyIndex}-${key}`}>
-        {keyIndex > 0 && ' '}
-        <kbd className="history-shortcut-keycap" data-single={[...key].length === 1 ? 'true' : undefined}>{key}</kbd>
-      </Fragment>)}
+      {keys.map((key, keyIndex) => {
+        const displayKey = primaryModifier === 'control' && key === '⌘' ? 'Ctrl' : key;
+        return <Fragment key={`${keyIndex}-${key}`}>
+          {keyIndex > 0 && ' '}
+          <kbd className="history-shortcut-keycap" data-single={[...displayKey].length === 1 ? 'true' : undefined}>{displayKey}</kbd>
+        </Fragment>;
+      })}
     </Fragment>)}
   </span>;
 }
@@ -46,14 +49,19 @@ function prefersReducedMotion() {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, closing, groups }: {
-  panelRef: RefObject<HTMLDivElement | null>; label: string; scrollLabel: string; headerKeys?: readonly string[] | null; closing: boolean; groups: readonly ShortcutGroup[];
+export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, closing, groups, primaryModifier = 'meta' }: {
+  panelRef: RefObject<HTMLDivElement | null>; label: string; scrollLabel: string; headerKeys?: readonly string[] | null; closing: boolean; groups: readonly ShortcutGroup[]; primaryModifier?: 'meta' | 'control';
 }) {
   const scrollId = useId();
   const scrollRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLSpanElement>(null);
+  const thumbRef = useRef<HTMLSpanElement>(null);
   const [scrollbarVisible, setScrollbarVisible] = useState(false);
-  const [scroll, setScroll] = useState({ top: 0, height: 0, content: 0, track: 0 });
+  const [hasScrollbar, setHasScrollbar] = useState(false);
+  const hasScrollbarRef = useRef(false);
+  const metricsRef = useRef({ top: 0, height: 0, content: 0, track: 0 });
+  const scrollRafRef = useRef<number | null>(null);
+  const lastScrollbarDomRef = useRef({ max: -1, now: -1, thumbSize: -1, translateY: -1 });
   const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dragging = useRef(false);
   const focused = useRef(false);
@@ -69,39 +77,114 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
     }, 1000);
   }
 
-  function measure() {
+  function syncScrollbarDom(metrics: { top: number; height: number; content: number; track: number }) {
+    const max = Math.max(0, metrics.content - metrics.height);
+    const thumbSize = Math.min(metrics.track, Math.max(24, metrics.track * metrics.height / Math.max(1, metrics.content)));
+    const travelRange = Math.max(0, metrics.track - thumbSize);
+    const roundedMax = Math.round(max);
+    const roundedNow = Math.round(metrics.top);
+    const translateY = max ? metrics.top / max * travelRange : 0;
+    const prev = lastScrollbarDomRef.current;
+    if (trackRef.current) {
+      if (prev.max !== roundedMax) {
+        trackRef.current.setAttribute('aria-valuemax', String(roundedMax));
+        prev.max = roundedMax;
+      }
+      if (prev.now !== roundedNow) {
+        trackRef.current.setAttribute('aria-valuenow', String(roundedNow));
+        prev.now = roundedNow;
+      }
+    }
+    if (thumbRef.current) {
+      if (prev.thumbSize !== thumbSize) {
+        thumbRef.current.style.height = `${thumbSize}px`;
+        prev.thumbSize = thumbSize;
+      }
+      if (prev.translateY !== translateY) {
+        thumbRef.current.style.transform = `translateY(${translateY}px)`;
+        prev.translateY = translateY;
+      }
+    }
+  }
+
+  function readMetrics() {
     const element = scrollRef.current;
-    if (!element) return;
+    if (!element) return null;
     const height = element.clientHeight;
     const content = element.scrollHeight;
     const maximum = Math.max(0, content - height);
     const track = trackRef.current?.clientHeight || Math.max(0, height - 16);
     const next = { top: Math.max(0, Math.min(maximum, element.scrollTop)), height, content, track };
-    setScroll((old) => (old.top === next.top && old.height === next.height && old.content === next.content && old.track === next.track ? old : next));
-    if (maximum > 0 && !revealedOnOpen.current) {
+    metricsRef.current = next;
+    return { next, maximum };
+  }
+
+  function measure(immediate = true) {
+    const result = readMetrics();
+    if (!result) return;
+    const { next, maximum } = result;
+    const nextHasScrollbar = maximum > 0;
+    if (nextHasScrollbar !== hasScrollbarRef.current) {
+      hasScrollbarRef.current = nextHasScrollbar;
+      setHasScrollbar(nextHasScrollbar);
+    }
+    if (nextHasScrollbar && !revealedOnOpen.current) {
       revealedOnOpen.current = true;
       showScrollbar();
+    }
+    if (immediate) {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+      syncScrollbarDom(next);
+      return;
+    }
+    if (scrollRafRef.current === null) {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        syncScrollbarDom(metricsRef.current);
+      });
     }
   }
   const measureRef = useRef(measure);
   measureRef.current = measure;
 
-  useEffect(() => () => { window.clearTimeout(idle.current); dragCleanup.current?.(); }, []);
-  useLayoutEffect(() => { measureRef.current(); }, [groups]);
+  useEffect(() => () => {
+    window.clearTimeout(idle.current);
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    dragCleanup.current?.();
+  }, []);
+  useLayoutEffect(() => { measureRef.current(true); }, [groups]);
   useLayoutEffect(() => {
-    const observer = new ResizeObserver(() => measureRef.current());
+    if (!hasScrollbar) {
+      lastScrollbarDomRef.current = { max: -1, now: -1, thumbSize: -1, translateY: -1 };
+      return;
+    }
+    lastScrollbarDomRef.current = { max: -1, now: -1, thumbSize: -1, translateY: -1 };
+    const result = readMetrics();
+    if (result) syncScrollbarDom(result.next);
+  }, [hasScrollbar]);
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => measureRef.current(true));
     if (scrollRef.current) observer.observe(scrollRef.current);
     if (trackRef.current) observer.observe(trackRef.current);
     return () => observer.disconnect();
-  }, [scroll.content > scroll.height]);
+  }, [hasScrollbar]);
 
-  const maximum = Math.max(0, scroll.content - scroll.height);
-  const thumb = Math.min(scroll.track, Math.max(24, scroll.track * scroll.height / Math.max(1, scroll.content)));
-  const travel = Math.max(0, scroll.track - thumb);
+  const metrics = metricsRef.current;
+  const maximum = Math.max(0, metrics.content - metrics.height);
+  const thumb = Math.min(metrics.track, Math.max(24, metrics.track * metrics.height / Math.max(1, metrics.content)));
+  const travel = Math.max(0, metrics.track - thumb);
   function move(top: number) {
-    const clamped = Math.max(0, Math.min(maximum, top));
+    const live = metricsRef.current;
+    const liveMax = Math.max(0, live.content - live.height);
+    const clamped = Math.max(0, Math.min(liveMax, top));
     scrollRef.current?.scrollTo({ top: clamped });
-    measure();
+    measure(true);
   }
 
   return <div
@@ -116,26 +199,26 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
   >
     <header className="history-shortcuts-header">
       <strong>{label}</strong>
-      {headerKeys && headerKeys.length > 0 && <ShortcutKeycaps chords={[headerKeys]} />}
+      {headerKeys && headerKeys.length > 0 && <ShortcutKeycaps chords={[headerKeys]} primaryModifier={primaryModifier} />}
     </header>
     <section className="history-shortcuts-body">
       <section
         ref={scrollRef}
         id={scrollId}
         className="history-shortcuts-scroll"
-        data-scrollable={maximum > 0}
-        onScroll={() => { measure(); showScrollbar(); }}
+        data-scrollable={hasScrollbar}
+        onScroll={() => { measure(false); showScrollbar(); }}
         onWheel={showScrollbar}
         onTouchMove={showScrollbar}
       >
         {groups.map((group) => <section key={group.id} className="history-shortcuts-group" aria-label={group.title}>
           {group.items.map((item) => <div key={item.key} className="history-shortcuts-row">
             <span className="history-shortcut-label">{item.label}</span>
-            <ShortcutKeycaps chords={item.chords} />
+            <ShortcutKeycaps chords={item.chords} primaryModifier={primaryModifier} />
           </div>)}
         </section>)}
       </section>
-      {maximum > 0 && <span
+      {hasScrollbar && <span
         ref={trackRef}
         className={`history-scrollbar${scrollbarVisible ? ' visible' : ''}`}
         role="scrollbar"
@@ -143,8 +226,8 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
         aria-controls={scrollId}
         aria-orientation="vertical"
         aria-valuemin={0}
-        aria-valuemax={maximum}
-        aria-valuenow={Math.round(scroll.top)}
+        aria-valuemax={Math.round(maximum)}
+        aria-valuenow={Math.round(metrics.top)}
         tabIndex={0}
         onPointerEnter={() => { hovered.current = true; showScrollbar(); }}
         onPointerMove={showScrollbar}
@@ -152,25 +235,31 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
         onFocus={() => { focused.current = true; showScrollbar(); }}
         onBlur={() => { focused.current = false; showScrollbar(); }}
         onKeyDown={(event) => {
-          const delta = event.key === 'ArrowDown' ? 40 : event.key === 'ArrowUp' ? -40 : event.key === 'PageDown' ? scroll.height : event.key === 'PageUp' ? -scroll.height : 0;
+          const live = metricsRef.current;
+          const liveMax = Math.max(0, live.content - live.height);
+          const delta = event.key === 'ArrowDown' ? 40 : event.key === 'ArrowUp' ? -40 : event.key === 'PageDown' ? live.height : event.key === 'PageUp' ? -live.height : 0;
           if (delta || event.key === 'Home' || event.key === 'End') {
             showScrollbar();
             event.preventDefault();
             event.stopPropagation();
-            move(event.key === 'Home' ? 0 : event.key === 'End' ? maximum : scroll.top + delta);
+            move(event.key === 'Home' ? 0 : event.key === 'End' ? liveMax : live.top + delta);
           }
         }}
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           event.preventDefault();
           dragging.current = true; showScrollbar();
+          const live = metricsRef.current;
+          const liveMax = Math.max(0, live.content - live.height);
+          const liveThumb = Math.min(live.track, Math.max(24, live.track * live.height / Math.max(1, live.content)));
+          const liveTravel = Math.max(0, live.track - liveThumb);
           const track = event.currentTarget;
           track.setPointerCapture(event.pointerId);
           const startY = event.clientY;
           const onThumb = (event.target as HTMLElement).classList.contains('history-scrollbar-thumb');
-          const startTop = onThumb ? scroll.top : Math.max(0, Math.min(maximum, (event.clientY - track.getBoundingClientRect().top - thumb / 2) / Math.max(1, travel) * maximum));
+          const startTop = onThumb ? live.top : Math.max(0, Math.min(liveMax, (event.clientY - track.getBoundingClientRect().top - liveThumb / 2) / Math.max(1, liveTravel) * liveMax));
           move(startTop);
-          const drag = (next: PointerEvent) => { if (next.pointerId === event.pointerId) { showScrollbar(); move(startTop + (next.clientY - startY) / Math.max(1, travel) * maximum); } };
+          const drag = (next: PointerEvent) => { if (next.pointerId === event.pointerId) { showScrollbar(); move(startTop + (next.clientY - startY) / Math.max(1, liveTravel) * liveMax); } };
           const cleanup = () => { track.removeEventListener('pointermove', drag); track.removeEventListener('lostpointercapture', end); dragCleanup.current = undefined; };
           const end = () => { dragging.current = false; showScrollbar(); cleanup(); };
           track.addEventListener('pointermove', drag);
@@ -178,15 +267,15 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
           dragCleanup.current = cleanup;
         }}
       >
-        <span className="history-scrollbar-thumb" style={{ height: thumb, transform: `translateY(${maximum ? scroll.top / maximum * travel : 0}px)` }} />
+        <span ref={thumbRef} className="history-scrollbar-thumb" style={{ height: thumb, transform: `translateY(${maximum ? metrics.top / maximum * travel : 0}px)` }} />
       </span>}
     </section>
   </div>;
 }
 
-export function HistoryFooter({ t, snapshot, command, native, active, search, total, clipboard = false, favoritesOnly = false, onFavorites, kind = null, shortcutsHint, onShortcutsOpen, resetSignal }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
+export function HistoryFooter({ t, snapshot, command, native, active, search, total, clipboard = false, favoritesOnly = false, onFavorites, kind = null, shortcutsHint, onShortcutsOpen, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
   active: boolean; search: RefObject<HTMLInputElement | null>; total: number; clipboard?: boolean; favoritesOnly?: boolean; onFavorites?: () => void;
-  kind?: ClipboardKind | null; shortcutsHint?: string; onShortcutsOpen?: () => void; resetSignal?: number;
+  kind?: ClipboardKind | null; shortcutsHint?: string; onShortcutsOpen?: () => void; resetSignal?: number; primaryModifier?: 'meta' | 'control';
 }) {
   const [panelState, setPanelState] = useState<'closed' | 'open' | 'closing'>('closed');
   const panelStateRef = useRef(panelState);
@@ -375,12 +464,15 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     return () => window.removeEventListener('keydown', keydown, true);
   }, [active]);
 
+  const resolvedPrimaryModifier = primaryModifier ?? capabilities.primaryModifier ?? 'meta';
+  const primaryModSymbol = resolvedPrimaryModifier === 'meta' ? '⌘' : 'Ctrl';
+  const primaryAriaModifier = resolvedPrimaryModifier === 'meta' ? 'Meta' : 'Control';
   const windowEntry = (action: ShortcutAction): ShortcutEntry[] => {
     const entry = shortcuts.find((item) => item.action === action);
     return entry ? [{ key: action, label: t(shortcutTitles[action]), chords: [keyLabels(entry.binding)] }] : [];
   };
   const contextualEntries: ShortcutEntry[] = contextualShortcuts.map(({ label, binding }) => ({ key: label, label: t(label), chords: [keyLabels(binding)] }));
-  const hideEntry: ShortcutEntry = { key: 'hide', label: t('hideWindow'), chords: clipboard ? [['Esc']] : [['Esc'], [capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl', 'W']] };
+  const hideEntry: ShortcutEntry = { key: 'hide', label: t('hideWindow'), chords: clipboard ? [['Esc']] : [['Esc'], [primaryModSymbol, 'W']] };
   const windowGroupItems: ShortcutEntry[] = clipboard
     ? [...contextualEntries, ...windowEntry('focusSearch'), hideEntry, ...windowEntry('pin'), ...windowEntry('openSettings')]
     : [...windowEntry('focusSearch'), hideEntry, ...windowEntry('pin'), ...contextualEntries, ...windowEntry('openSettings')];
@@ -401,12 +493,13 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     {!clipboard && onFavorites && <div className="history-filters" role="group" aria-label={t('filterRecordsAria')}>
       <button type="button" className={`icon-button history-favorites${favoritesOnly ? ' record-favorite' : ''}`} aria-label={t('favoriteHistoryAria')} data-tooltip={t('clipboardCleanupFavorites')} aria-pressed={favoritesOnly} onClick={onFavorites}><HistoryIcon name="star" /></button>
     </div>}
-    <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={clipboard || open ? undefined : t('hotKey')} aria-expanded={open} aria-keyshortcuts={shortcutsHint ? `Meta+${shortcutsHint}` : undefined} onClick={() => { previousFocus.current = null; if (open) closePopover(); else openPopover(); }}>{shortcutsHint ? <span className="history-command-hint" aria-hidden="true">{shortcutsHint}</span> : <HistoryIcon name="keyboard" />}</button>
+    <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={clipboard || open ? undefined : t('hotKey')} aria-expanded={open} aria-keyshortcuts={shortcutsHint ? `${primaryAriaModifier}+${shortcutsHint}` : undefined} onClick={() => { previousFocus.current = null; if (open) closePopover(); else openPopover(); }}>{shortcutsHint ? <span className="history-command-hint" aria-hidden="true">{shortcutsHint}</span> : <HistoryIcon name="keyboard" />}</button>
     {!clipboard && <ActionTooltipHost />}
     {mounted && <ShortcutsPopover
       panelRef={popover}
       label={t('hotKey')}
       scrollLabel={t('scrollNamedAria').replace('{label}', t('hotKey'))}
+      primaryModifier={resolvedPrimaryModifier}
       headerKeys={(() => {
         const entry = shortcuts.find(({ action }) => action === 'showShortcuts');
         return entry ? keyLabels(entry.binding) : null;
@@ -419,7 +512,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
           items: [
             { key: 'activate', label: t(clipboard ? 'clipboardPasteSelection' : 'clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] },
             ...(clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste
-              ? [{ key: 'quick-paste', label: t('clipboardQuickPaste'), chords: [['⌘', '1～5']] }] : []),
+              ? [{ key: 'quick-paste', label: t('clipboardQuickPaste'), chords: [[primaryModSymbol, '1～5']] }] : []),
             { key: 'navigate', label: t('navigateRecords'), chords: [['↑'], ['↓']] },
             ...localShortcuts
               .filter(({ action, binding }) => action === 'preview' && Boolean(binding))

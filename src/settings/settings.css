@@ -218,6 +218,15 @@
   .settings-popover, .settings-dialog[open] { animation: settings-appear 110ms ease-out; }
   @keyframes settings-appear { from { opacity: .68; } }
 }
+@media (prefers-reduced-motion: reduce) {
+  .settings-theme-swatch-dot,
+  .settings-theme-swatch:hover .settings-theme-swatch-dot,
+  .settings-theme-swatch[aria-checked=false]:hover .settings-theme-swatch-dot,
+  .settings-theme-swatch:active .settings-theme-swatch-dot {
+    transition: none;
+    transform: none;
+  }
+}
 :root[data-appearance="dark"] .settings-shell {
   --settings-page-gradient: linear-gradient(to bottom, rgb(var(--settings-page-top) / .94), rgb(var(--settings-page-bottom) / .94));
   --settings-card-border: hsl(var(--foreground) / .08);

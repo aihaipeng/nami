@@ -369,6 +369,7 @@ fn spawn_deferred_image_cleanup(app: AppHandle, deferred: DeferredImageCleanup) 
     });
 }
 
+#[derive(Clone)]
 pub(crate) struct PendingBackupImport {
     token: String,
     path: PathBuf,
@@ -656,6 +657,67 @@ pub async fn backup_import_unlock(
     .map_err(|_| "storage_worker")?
 }
 
+fn validate_pending_import(
+    slot: &Mutex<Option<PendingBackupImport>>,
+    token: &str,
+    password: Option<&str>,
+) -> Result<PendingBackupImport, String> {
+    let slot = nami::lock_or_recover(slot);
+    let Some(pending) = slot.as_ref() else {
+        return Err("backup_token_expired".into());
+    };
+    if pending.token != token || pending.created_at.elapsed() > IMPORT_CONFIRM_TTL {
+        return Err("backup_token_expired".into());
+    }
+    if pending.encrypted && password.is_none_or(str::is_empty) {
+        return Err("backup_password_required".into());
+    }
+    Ok(pending.clone())
+}
+
+fn consume_pending_import(
+    slot: &Mutex<Option<PendingBackupImport>>,
+    token: &str,
+) -> Result<PendingBackupImport, String> {
+    let mut slot = nami::lock_or_recover(slot);
+    let valid = slot.as_ref().is_some_and(|pending| {
+        pending.token == token && pending.created_at.elapsed() <= IMPORT_CONFIRM_TTL
+    });
+    if !valid {
+        return Err("backup_token_expired".into());
+    }
+    slot.take().ok_or_else(|| "backup_token_expired".into())
+}
+
+fn prepare_import_from_pending(
+    pending: &PendingBackupImport,
+    password: Option<&str>,
+    staging_dir: &Path,
+) -> Result<(database::PreparedBackupImport, Option<StagingFileGuard>), String> {
+    let current_meta = std::fs::symlink_metadata(&pending.path).map_err(|_| "backup_invalid")?;
+    if !current_meta.is_file()
+        || current_meta.len() != pending.file_size
+        || current_meta.modified().ok() != pending.modified
+    {
+        return Err("backup_changed".into());
+    }
+    if database::is_encrypted_backup(&pending.path)? {
+        let pwd = password
+            .filter(|value| !value.is_empty())
+            .ok_or("backup_password_required")?;
+        let staging = StagingFileGuard::register(staging_dir.join(format!(
+            "nami-backup-import-{}.sqlite3",
+            uuid::Uuid::new_v4().simple()
+        )));
+        database::decrypt_backup_file(&pending.path, staging.path(), pwd)?;
+        let prepared = database::prepare_backup_import(staging.path(), None)?;
+        Ok((prepared, Some(staging)))
+    } else {
+        let prepared = database::prepare_backup_import(&pending.path, None)?;
+        Ok((prepared, None))
+    }
+}
+
 #[tauri::command]
 pub async fn backup_import_apply(
     window: Webview,
@@ -671,66 +733,33 @@ pub async fn backup_import_apply(
     let password = password
         .filter(|value| !value.is_empty())
         .map(Zeroizing::new);
-    let pending = {
-        let state = app.state::<AppState>();
-        let mut slot = nami::lock_or_recover(&state.pending_backup_import);
-        let valid = slot.as_ref().is_some_and(|pending| {
-            pending.token == token && pending.created_at.elapsed() <= IMPORT_CONFIRM_TTL
-        });
-        if !valid {
-            return Err("backup_token_expired".into());
-        }
-        if slot
-            .as_ref()
-            .is_some_and(|pending| pending.encrypted && password.is_none())
-        {
-            return Err("backup_password_required".into());
-        }
-        let Some(pending) = slot.take() else {
-            return Err("backup_token_expired".into());
-        };
-        pending
-    };
-
-    let current_meta = std::fs::symlink_metadata(&pending.path).map_err(|_| "backup_invalid")?;
-    if !current_meta.is_file()
-        || current_meta.len() != pending.file_size
-        || current_meta.modified().ok() != pending.modified
-    {
-        return Err("backup_changed".into());
-    }
+    let pending = validate_pending_import(
+        &app.state::<AppState>().pending_backup_import,
+        &token,
+        password.as_deref().map(String::as_str),
+    )?;
 
     let _task_guard = crate::StorageTaskGuard::new(&app);
-    let import_path = pending.path.clone();
     let app_for_prepare = app.clone();
 
     // Run PBKDF2/AES decryption (into private 0700 backup-staging), PRAGMA quick_check, and
     // SHA-256 image validation completely outside clipboard_writes, shortcut_writes, and the live
-    // SQLite mutex without touching the live image root.
+    // SQLite mutex without touching the live image root. Keep the pending token intact until
+    // password verification and backup preparation succeed so wrong-password attempts can retry.
     let (prepared, decrypted_staging) =
         tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
             let staging_dir = prepare_app_staging_dir(&app_for_prepare)?;
-            if database::is_encrypted_backup(&import_path)? {
-                let pwd = password
-                    .as_deref()
-                    .filter(|value| !value.is_empty())
-                    .ok_or("backup_password_required")?;
-                let staging = StagingFileGuard::register(staging_dir.join(format!(
-                    "nami-backup-import-{}.sqlite3",
-                    uuid::Uuid::new_v4().simple()
-                )));
-                database::decrypt_backup_file(&import_path, staging.path(), pwd)?;
-                let prepared = database::prepare_backup_import(staging.path(), None)?;
-                Ok((prepared, Some(staging)))
-            } else {
-                let prepared = database::prepare_backup_import(&import_path, None)?;
-                Ok((prepared, None))
-            }
+            prepare_import_from_pending(
+                &pending,
+                password.as_deref().map(String::as_str),
+                &staging_dir,
+            )
         })
         .await
         .map_err(|_| "storage_worker")??;
 
     let state = app.state::<AppState>();
+    consume_pending_import(&state.pending_backup_import, &token)?;
     let pre_import_clipboard_version = state.clipboard_version.load(Ordering::SeqCst);
 
     // Pin the image tree via backup_image_gate BEFORE restoring images so storage migration and
@@ -1424,6 +1453,77 @@ mod tests {
         );
         assert!(!gate.defer_orphan_cleanup_if_exporting());
         assert!(!gate.defer_pending_deletion_if_exporting());
+
+        drop(src_db);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_import_wrong_password_keeps_token_valid_for_retry() {
+        let root =
+            std::env::temp_dir().join(format!("nami-backup-retry-token-{}", uuid::Uuid::new_v4()));
+        let src_images = root.join("src_images");
+        let cache_dir = root.join("cache");
+        std::fs::create_dir_all(&src_images).unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let staging_dir = ensure_backup_staging_dir(&cache_dir).unwrap();
+
+        let mut src_db = database::HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        let png = sample_png();
+        let rel_img = nami::clipboard::store_image(&src_images, &png, "png").unwrap();
+        src_db
+            .clipboard_insert(&image_record("retry-img", &rel_img, &png))
+            .unwrap();
+        let plain_backup = database::TempFileGuard(root.join("plain.namibak"));
+        src_db.export_backup(&src_images, &plain_backup.0).unwrap();
+        let encrypted_backup = root.join("encrypted.namibak");
+        database::encrypt_backup_file(&plain_backup.0, &encrypted_backup, "correct-password")
+            .unwrap();
+
+        let meta = std::fs::symlink_metadata(&encrypted_backup).unwrap();
+        let token = "retry-token-1".to_string();
+        let slot = Mutex::new(Some(PendingBackupImport {
+            token: token.clone(),
+            path: encrypted_backup,
+            file_size: meta.len(),
+            modified: meta.modified().ok(),
+            encrypted: true,
+            created_at: Instant::now(),
+        }));
+
+        // 1. Missing password fails before prepare and keeps token intact.
+        assert_eq!(
+            validate_pending_import(&slot, &token, None).err(),
+            Some("backup_password_required".into())
+        );
+        assert!(slot.lock().unwrap().is_some());
+
+        // 2. Wrong password fails during decrypt/prepare and keeps token valid for retry.
+        let pending = validate_pending_import(&slot, &token, Some("wrong-password")).unwrap();
+        let err = match prepare_import_from_pending(&pending, Some("wrong-password"), &staging_dir)
+        {
+            Ok(_) => panic!("wrong password should fail"),
+            Err(err) => err,
+        };
+        assert_eq!(err, "backup_wrong_password");
+        assert!(
+            slot.lock().unwrap().is_some(),
+            "pending backup import token must survive wrong password"
+        );
+
+        // 3. Retry with the right password succeeds and then consumes the token.
+        let pending = validate_pending_import(&slot, &token, Some("correct-password")).unwrap();
+        let (prepared, _staging) =
+            prepare_import_from_pending(&pending, Some("correct-password"), &staging_dir).unwrap();
+        drop(prepared);
+        consume_pending_import(&slot, &token).unwrap();
+        assert!(slot.lock().unwrap().is_none());
+
+        // 4. Reusing the consumed token fails with backup_token_expired.
+        assert_eq!(
+            validate_pending_import(&slot, &token, Some("correct-password")).err(),
+            Some("backup_token_expired".into())
+        );
 
         drop(src_db);
         let _ = std::fs::remove_dir_all(root);

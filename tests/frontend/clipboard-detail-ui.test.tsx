@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { bridge, calls, emit, mount, windowState } from './harness';
+import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { ClipboardDetail, type ClipboardDetailData } from '../../src/clipboard/ClipboardDetail';
 import { ImagePreview } from '../../src/clipboard/ClipboardMedia';
 import { useRecordPointer } from '../../src/shared/recordFocus';
@@ -182,6 +182,7 @@ describe('clipboard details', () => {
     const silentFocus = vi.spyOn(secondButton, 'focus').mockImplementation(() => {});
     try {
       fireEvent.mouseMove(row('second'), { clientX: 40, clientY: 90 });
+      await flushFrames();
       await waitFor(() => expect(within(pane()).getByText('Second text')).toBeTruthy());
       expect(bridge.snapshot.window.clipboardDetailId).toBe('second');
     } finally {
@@ -4288,4 +4289,79 @@ it('preserves unrelated cached detail entries across external captures while inv
   expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
   await act(async () => { resolveColdReload?.(structuredClone(records[1])); });
   expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Record B mutated from list');
+});
+
+it('renders record title in detail metadata with decorative app icon, dims inert clipboard list during scoped delete confirm, and times out stalled stage-2 link previews', async () => {
+  records = [{
+    ...first(),
+    id: 'first',
+    title: 'A very long user note title that wraps cleanly inside metadata',
+    text: 'https://example.test/article',
+    textSubtype: 'link',
+    isPinned: true,
+    sourceApp: { name: 'Finder', iconDataUrl: 'data:image/png;base64,Zm9v' },
+  }];
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_link_preview_get') {
+      return Promise.resolve({
+        title: 'Example Article',
+        imageUrl: null,
+        finalUrl: null,
+        imagePending: true,
+      });
+    }
+    return baseInvoke(name, args);
+  });
+
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+
+  // UX-10: record's own non-empty title renders in metadata footer with wrapping style.
+  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const titleRow = await waitFor(() => {
+    const el = detail.querySelector<HTMLElement>('.clipboard-detail-metadata [data-meta="title"]');
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  expect(titleRow.querySelector('span:first-child')?.textContent).toBe('Title');
+  const titleValue = titleRow.querySelector<HTMLElement>('span:last-child')!;
+  expect(titleValue.textContent).toBe('A very long user note title that wraps cleanly inside metadata');
+  expect(titleValue.style.whiteSpace).toBe('normal');
+
+  // UX-21: RecordHeading inside ClipboardDetail renders the app icon as decorative (no duplicate "Finder, Finder" image role).
+  const metaHeading = detail.querySelector('.clipboard-detail-metadata .history-row-heading')!;
+  const iconImg = metaHeading.querySelector<HTMLImageElement>('img.history-origin')!;
+  expect(iconImg.getAttribute('alt')).toBe('');
+  expect(iconImg.getAttribute('aria-hidden')).toBe('true');
+  expect(within(metaHeading as HTMLElement).queryByRole('img')).toBeNull();
+
+  // UX-23: Scoped detail delete confirm keeps .clipboard-delete-confirm-layer in .clipboard-detail-slot while dimming inert .clipboard-panel.
+  fireEvent.click(within(detail).getByRole('button', { name: 'Delete clipboard record' }));
+  const deleteDialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  expect(deleteDialog.parentElement?.classList.contains('clipboard-delete-confirm-layer')).toBe(true);
+  expect(document.querySelector('.clipboard-detail-slot')?.contains(deleteDialog)).toBe(true);
+  const leftPanel = document.querySelector<HTMLElement>('.clipboard-panel')!;
+  await waitFor(() => expect(leftPanel.hasAttribute('inert')).toBe(true));
+  expect(Number.parseFloat(leftPanel.style.opacity)).toBeLessThan(1);
+  fireEvent.click(within(deleteDialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(leftPanel.hasAttribute('inert')).toBe(false));
+  expect(leftPanel.style.opacity).toBe('');
+
+  // UX-26: Bounded 12s safety timeout clears linkPreviewLoading / ActivityBeam if imagePending never completes.
+  vi.useFakeTimers();
+  try {
+    await emit('clipboard_cache_cleared', undefined);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    const detailBeam = detail.querySelector<HTMLElement>(':scope > .activity-beam')!;
+    expect(detailBeam.getAttribute('aria-hidden')).toBe('false');
+    await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+    expect(detailBeam.getAttribute('data-visible')).toBe('true');
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    expect(detailBeam.getAttribute('aria-hidden')).toBe('true');
+    expect(detailBeam.getAttribute('data-visible')).toBe('false');
+  } finally {
+    vi.useRealTimers();
+  }
 });

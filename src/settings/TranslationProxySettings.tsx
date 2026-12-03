@@ -149,24 +149,29 @@ export function TranslationProxySettings({ t, preferences, native, command, stor
       input.current?.focus({ preventScroll: true });
       void save();
     }}>
-      <div className="settings-field settings-proxy-row">
-        <span id="translation-proxy-label" className="settings-field-content">{t('useHttpProxy')}</span>
-        <input ref={input} id="translation-proxy-url" className="settings-text-input" aria-label={t('httpProxy')} value={value} placeholder="http://proxy.example.com:8080"
-          readOnly={saving} spellCheck={false} autoComplete="off" aria-invalid={feedback === 'proxyCredentials' || feedback === 'proxyUrlInvalid'}
-          aria-describedby={feedback ? 'translation-proxy-error' : undefined}
-          onChange={(event) => handleChange(event.target.value)}
-          onBlur={(event) => {
-            if (clickingCheckbox.current || event.relatedTarget === checkbox.current) return;
-            if (draft !== null && changed && !credentials && !pending.current) void save();
-          }}
-          onKeyDown={(event) => { if (event.key === 'Escape' && !saving) { clearAutoSave(); setDraft(null); setError(null); } }} />
-        <input ref={checkbox} id="translation-proxy-enabled" className="settings-checkbox" type="checkbox" aria-labelledby="translation-proxy-label" aria-disabled={saving || undefined}
-          aria-describedby={feedback ? 'translation-proxy-error' : undefined} checked={preferences.proxyEnabled}
-          onMouseDown={() => {
-            clickingCheckbox.current = true;
-            requestAnimationFrame(() => { clickingCheckbox.current = false; });
-          }}
-          onChange={(event) => { clickingCheckbox.current = false; void save(event.target.checked); }} />
+      <div className="settings-field" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px', paddingBlock: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+          <span id="translation-proxy-label" className="settings-field-content" style={preferences.proxyEnabled ? undefined : { color: 'var(--settings-secondary)' }}>{t('useHttpProxy')}</span>
+          <input ref={checkbox} id="translation-proxy-enabled" className="settings-checkbox" type="checkbox" aria-labelledby="translation-proxy-label" aria-disabled={saving || undefined}
+            aria-describedby={feedback ? 'translation-proxy-error' : undefined} checked={preferences.proxyEnabled}
+            onMouseDown={() => {
+              clickingCheckbox.current = true;
+              requestAnimationFrame(() => { clickingCheckbox.current = false; });
+            }}
+            onChange={(event) => { clickingCheckbox.current = false; void save(event.target.checked); }} />
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+          <label htmlFor="translation-proxy-url" className="settings-field-content" style={{ color: 'var(--settings-secondary)', fontSize: '12px' }}>{t('httpProxy')}</label>
+          <input ref={input} id="translation-proxy-url" className="settings-text-input" style={{ flex: '1 1 200px', maxWidth: '240px', width: '100%', textAlign: 'start' }} value={value} placeholder="http://proxy.example.com:8080"
+            readOnly={saving} spellCheck={false} autoComplete="off" aria-invalid={feedback === 'proxyCredentials' || feedback === 'proxyUrlInvalid'}
+            aria-describedby={feedback ? 'translation-proxy-error' : undefined}
+            onChange={(event) => handleChange(event.target.value)}
+            onBlur={(event) => {
+              if (clickingCheckbox.current || event.relatedTarget === checkbox.current) return;
+              if (draft !== null && changed && !credentials && !pending.current) void save();
+            }}
+            onKeyDown={(event) => { if (event.key === 'Escape' && !saving) { clearAutoSave(); setDraft(null); setError(null); } }} />
+        </div>
       </div>
       {feedback && <p id="translation-proxy-error" className="settings-field-note settings-error" role="alert">{t(feedback)}</p>}
     </form>}

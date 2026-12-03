@@ -62,6 +62,7 @@ export interface ClipboardDetailData extends ClipboardRecord {
 }
 
 const QR_PREVIEW_DWELL_MS = 150;
+const LINK_PREVIEW_STAGE2_TIMEOUT_MS = 12_000;
 const FILE_IMAGE_OVERVIEW_HEIGHT = 240;
 const RAPID_SWITCH_THRESHOLD_MS = 120;
 const RAPID_IMAGE_LOAD_DELAY_MS = 70;
@@ -928,6 +929,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     recordId: string;
     inFlight: boolean;
     completedByEvent: boolean;
+    stage2Timer: number | null;
   } | null>(null);
   useEffect(() => {
     if (!active || !native) return;
@@ -936,6 +938,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       if (disposed || !payload) return;
       const target = activeLinkPreviewTargetRef.current;
       if (!target || payload.recordId !== target.recordId) return;
+      if (target.stage2Timer !== null) {
+        window.clearTimeout(target.stage2Timer);
+        target.stage2Timer = null;
+      }
       target.inFlight = false;
       target.completedByEvent = true;
       const normalized = normalizeLinkPreviewData(payload, false);
@@ -968,6 +974,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       recordId: current.id,
       inFlight: false,
       completedByEvent: false,
+      stage2Timer: null as number | null,
     };
     activeLinkPreviewTargetRef.current = target;
     setLinkPreview(null);
@@ -989,6 +996,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
             target.inFlight = false;
             putCachedDetailLinkPreview(keyAtStart, normalized);
             setLinkPreviewLoading(false);
+          } else {
+            target.stage2Timer = window.setTimeout(() => {
+              target.stage2Timer = null;
+              if (disposed || target.completedByEvent || activeLinkPreviewTargetRef.current !== target) return;
+              target.inFlight = false;
+              setLinkPreview((prev) => (prev && prev.key === keyAtStart ? { key: keyAtStart, data: { ...prev.data, imagePending: false } } : prev));
+              setLinkPreviewLoading(false);
+            }, LINK_PREVIEW_STAGE2_TIMEOUT_MS);
           }
         })
         .catch(() => {
@@ -1002,6 +1017,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     return () => {
       disposed = true;
       window.clearTimeout(timer);
+      if (target.stage2Timer !== null) {
+        window.clearTimeout(target.stage2Timer);
+        target.stage2Timer = null;
+      }
       if (activeLinkPreviewTargetRef.current === target) {
         activeLinkPreviewTargetRef.current = null;
       }
@@ -1114,7 +1133,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
       revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
   </> : null;
-  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete} className="history-panel clipboard-detail" data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
+  const externalInertDimmed = Boolean(snapshot.window.recordsEditorOpen) && editing === null && !confirmDelete;
+  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete} style={externalInertDimmed ? { opacity: 0.55, transition: 'opacity 140ms ease-out' } : undefined} className="history-panel clipboard-detail" data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
     if (target.closest('.clipboard-editor-layer, .clipboard-delete-confirm, [role=dialog], [role=menu], [role=listbox]')) return;
@@ -1234,7 +1254,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" onClick={() => { if (subFailed.current) setSubAttempt((value) => value + 1); setAttempt((value) => value + 1); }}>{t('retry')}</button>}</div> : null}
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">
-        <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
+        <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} decorativeIcon /></div>
+        {current.title ? <div data-meta="title"><span>{t('clipboardDetailTitle')}</span><span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{current.title}</span></div> : null}
         {detailTypeLabel !== null && <div data-meta="type"><span>{t('clipboardDetailType')}</span><span>{detailTypeLabel}</span></div>}
         {isMultiFile && <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{current.files.length.toLocaleString('en')}</span></div>}
         {detailSizeLabel !== null && <div data-meta="size"><span>{t('clipboardDetailSize')}</span><span>{detailSizeLabel}</span></div>}

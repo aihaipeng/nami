@@ -13,10 +13,11 @@ function todayKey(): string {
   return cachedTodayKey;
 }
 
-export const RecordHeading = memo(function RecordHeading({ date: value, label, sourceApp }: {
+export const RecordHeading = memo(function RecordHeading({ date: value, label, sourceApp, decorativeIcon = false }: {
   date: string;
   label: string;
   sourceApp?: { name: string; iconDataUrl?: string | null } | null;
+  decorativeIcon?: boolean;
 }) {
   const [iconFailed, setIconFailed] = useState(false);
   useEffect(() => { setIconFailed(false); }, [sourceApp?.iconDataUrl]);
@@ -26,8 +27,8 @@ export const RecordHeading = memo(function RecordHeading({ date: value, label, s
   const name = sourceApp?.name ?? 'Nami';
   return <span className="history-row-heading">
     {sourceApp?.iconDataUrl && !iconFailed
-      ? <img className="history-origin" src={sourceApp.iconDataUrl} decoding="async" alt={name} onError={() => setIconFailed(true)} />
-      : <span className="history-origin history-symbol" role="img" aria-label={name} style={{ '--symbol-url': `url("${fallbackIcon}")`, borderRadius: 0 } as CSSProperties} />}
+      ? <img className="history-origin" src={sourceApp.iconDataUrl} decoding="async" alt={decorativeIcon ? '' : name} aria-hidden={decorativeIcon || undefined} onError={() => setIconFailed(true)} />
+      : <span className="history-origin history-symbol" role={decorativeIcon ? undefined : 'img'} aria-label={decorativeIcon ? undefined : name} aria-hidden={decorativeIcon || undefined} style={{ '--symbol-url': `url("${fallbackIcon}")`, borderRadius: 0 } as CSSProperties} />}
     <span className="history-languages">{label}</span>
     <time dateTime={value}>{time}</time>
   </span>;

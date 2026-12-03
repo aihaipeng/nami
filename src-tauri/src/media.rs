@@ -36,9 +36,15 @@ const SVG_PREVIEW_CSP: &str =
 
 static IMAGE_PREVIEW_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
     std::sync::OnceLock::new();
+static NON_IMAGE_MEDIA_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
+    std::sync::OnceLock::new();
 
 fn image_preview_semaphore() -> &'static tokio::sync::Semaphore {
     IMAGE_PREVIEW_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(4))
+}
+
+fn non_image_media_semaphore() -> &'static tokio::sync::Semaphore {
+    NON_IMAGE_MEDIA_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(8))
 }
 
 #[derive(Debug)]
@@ -1085,6 +1091,10 @@ pub(crate) async fn load_source_icon(
         .filter(|id| !id.is_empty() && *id != "dev.local.nami")
         .map(str::to_owned)
         .ok_or("not_found")?;
+    let _permit = non_image_media_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "storage_worker")?;
     tauri::async_runtime::spawn_blocking(move || platform::application_icon_png(&bundle_id))
         .await
         .map_err(|_| "storage_worker".to_owned())?
@@ -1356,32 +1366,38 @@ pub(crate) fn handle_uri_scheme_request(
                     _ => 500,
                 }),
             },
-            MediaRoute::Favicon { host } => {
-                let app_for_read = app.clone();
-                let hit = tauri::async_runtime::spawn_blocking(move || {
-                    crate::link_preview::read_cached_favicon(&app_for_read, &host)
-                })
-                .await
-                .ok()
-                .flatten();
-                match hit {
-                    Some((bytes, mime)) => image_response(bytes, mime, "private, max-age=3600"),
-                    None => empty_response(404),
+            MediaRoute::Favicon { host } => match non_image_media_semaphore().acquire().await {
+                Ok(_permit) => {
+                    let app_for_read = app.clone();
+                    let hit = tauri::async_runtime::spawn_blocking(move || {
+                        crate::link_preview::read_cached_favicon(&app_for_read, &host)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    match hit {
+                        Some((bytes, mime)) => image_response(bytes, mime, "private, max-age=3600"),
+                        None => empty_response(404),
+                    }
                 }
-            }
-            MediaRoute::LinkPreview { hash } => {
-                let app_for_read = app.clone();
-                let hit = tauri::async_runtime::spawn_blocking(move || {
-                    crate::link_preview::read_cached_preview_image(&app_for_read, &hash)
-                })
-                .await
-                .ok()
-                .flatten();
-                match hit {
-                    Some((bytes, mime)) => image_response(bytes, mime, "no-store"),
-                    None => empty_response(404),
+                Err(_) => empty_response(500),
+            },
+            MediaRoute::LinkPreview { hash } => match non_image_media_semaphore().acquire().await {
+                Ok(_permit) => {
+                    let app_for_read = app.clone();
+                    let hit = tauri::async_runtime::spawn_blocking(move || {
+                        crate::link_preview::read_cached_preview_image(&app_for_read, &hash)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    match hit {
+                        Some((bytes, mime)) => image_response(bytes, mime, "no-store"),
+                        None => empty_response(404),
+                    }
                 }
-            }
+                Err(_) => empty_response(500),
+            },
         };
         responder.respond(response);
     });
@@ -2266,5 +2282,20 @@ mod tests {
         }
 
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn non_image_media_semaphore_is_bounded_to_8() {
+        let sem = non_image_media_semaphore();
+        let mut permits = Vec::new();
+        for _ in 0..8 {
+            permits.push(sem.try_acquire().expect("should acquire up to 8 permits"));
+        }
+        assert!(
+            sem.try_acquire().is_err(),
+            "9th concurrent non-image media IO should wait for a permit"
+        );
+        drop(permits);
+        assert!(sem.try_acquire().is_ok());
     }
 }

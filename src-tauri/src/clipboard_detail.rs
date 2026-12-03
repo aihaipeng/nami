@@ -98,7 +98,7 @@ impl VerifiedImageCache {
         if !cacheable {
             return None;
         }
-        let inner = self.inner.lock().unwrap();
+        let inner = nami::lock_or_recover(&self.inner);
         inner.entries.get(&stamp).copied()
     }
 
@@ -139,7 +139,7 @@ impl VerifiedImageCache {
         if !cacheable {
             return;
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = nami::lock_or_recover(&self.inner);
         let inner = &mut *inner;
         Self::insert_bounded(&mut inner.entries, &mut inner.order, stamp, meta);
     }
@@ -149,7 +149,7 @@ impl VerifiedImageCache {
         if !cacheable {
             return None;
         }
-        let inner = self.inner.lock().unwrap();
+        let inner = nami::lock_or_recover(&self.inner);
         inner.local_probes.get(&stamp).copied()
     }
 
@@ -160,7 +160,7 @@ impl VerifiedImageCache {
         if !cacheable {
             return;
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = nami::lock_or_recover(&self.inner);
         let inner = &mut *inner;
         Self::insert_bounded(
             &mut inner.local_probes,
@@ -171,7 +171,7 @@ impl VerifiedImageCache {
     }
 
     pub(crate) fn clear(&self) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = nami::lock_or_recover(&self.inner);
         inner.entries.clear();
         inner.order.clear();
         inner.local_probes.clear();
@@ -1028,5 +1028,20 @@ mod tests {
         assert!(cache.lookup_local_image(&path).is_none());
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn verified_image_cache_recovers_after_poisoned_mutex() {
+        use std::sync::Arc;
+        let cache = Arc::new(VerifiedImageCache::default());
+        let poisoned = Arc::clone(&cache);
+        let handle = std::thread::spawn(move || {
+            let _guard = poisoned.inner.lock().unwrap();
+            panic!("intentional poison");
+        });
+        assert!(handle.join().is_err());
+        assert!(cache.inner.is_poisoned());
+        cache.clear();
+        assert!(cache.lookup(Path::new("unused"), "missing.png").is_none());
     }
 }

@@ -53,6 +53,7 @@ pub(crate) struct TranslationSlot {
     pub(crate) revision: AtomicU64,
     pub(crate) pending: Mutex<Option<commands::PendingTranslation>>,
     pub(crate) completed: Mutex<Option<TranslationOutput>>,
+    pub(crate) revision_notify: tokio::sync::Notify,
 }
 
 impl TranslationSlot {
@@ -60,15 +61,29 @@ impl TranslationSlot {
         self.revision.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn reserve(&self, expected: Option<u64>) -> Result<u64, String> {
+        let next = match expected {
+            Some(revision) => self
+                .revision
+                .compare_exchange(revision, revision + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .map(|_| revision + 1)
+                .map_err(|_| "cancelled".to_owned()),
+            None => Ok(self.revision.fetch_add(1, Ordering::SeqCst) + 1),
+        }?;
+        self.revision_notify.notify_waiters();
+        Ok(next)
+    }
+
     pub(crate) fn bump_revision(&self) -> u64 {
         let next = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
-        self.pending.lock().unwrap().take();
+        nami::lock_or_recover(&self.pending).take();
+        self.revision_notify.notify_waiters();
         next
     }
 
     pub(crate) fn clear(&self) {
         self.bump_revision();
-        self.completed.lock().unwrap().take();
+        nami::lock_or_recover(&self.completed).take();
     }
 }
 
@@ -292,7 +307,7 @@ pub(crate) struct ClipboardShortcut {
 }
 
 fn clipboard_shortcut(state: &AppState) -> Option<Shortcut> {
-    let shortcut = state.clipboard_shortcut.lock().unwrap();
+    let shortcut = nami::lock_or_recover(&state.clipboard_shortcut);
     if !shortcut.enabled {
         return None;
     }
@@ -348,11 +363,11 @@ pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
         .shortcuts_suspended
         .load(std::sync::atomic::Ordering::SeqCst);
     use shortcuts::ShortcutAction::{OpenTranslation, Selection};
-    let previous = state.registered_shortcuts.lock().unwrap().clone();
+    let previous = nami::lock_or_recover(&state.registered_shortcuts).clone();
     let mut desired = Vec::new();
     if !suspended {
         desired.extend(clipboard_shortcut(&state));
-        let preferences = state.translation_preferences.lock().unwrap();
+        let preferences = nami::lock_or_recover(&state.translation_preferences);
         for shortcut in [Selection, OpenTranslation]
             .into_iter()
             .filter_map(|action| preferences.global_binding(action))
@@ -383,8 +398,8 @@ pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
             failures.push(shortcut.to_string());
         }
     }
-    *state.shortcut_errors.lock().unwrap() = failures;
-    *state.registered_shortcuts.lock().unwrap() = desired;
+    *nami::lock_or_recover(&state.shortcut_errors) = failures;
+    *nami::lock_or_recover(&state.registered_shortcuts) = desired;
 }
 
 fn main() {
@@ -431,7 +446,7 @@ fn main() {
                             candidate.key == key && candidate.mods == modifiers
                         };
                         let (selection, open) = {
-                            let prefs = state.translation_preferences.lock().unwrap();
+                            let prefs = nami::lock_or_recover(&state.translation_preferences);
                             let matched = |action| {
                                 prefs
                                     .global_binding(action)
@@ -444,10 +459,7 @@ fn main() {
                         if contextual
                             && pressed
                             && (selection || open)
-                            && state
-                                .clipboard_options
-                                .lock()
-                                .unwrap()
+                            && nami::lock_or_recover(&state.clipboard_options)
                                 .record_shortcuts
                                 .uses_translate_launch_key()
                         {
@@ -605,7 +617,7 @@ fn main() {
                 .join()
                 .map_err(|_| std::io::Error::other("storage_worker"))?
                 .map_err(std::io::Error::other)?;
-                *app.state::<AppState>().database.lock().unwrap() = Some(database);
+                *nami::lock_or_recover(&app.state::<AppState>().database) = Some(database);
             }
             #[cfg(all(feature = "ui-tests", feature = "portable-ui"))]
             if std::env::var_os("NAMI_UI_TEST_REPORT").is_some() {
@@ -623,7 +635,7 @@ fn main() {
             }
             let default_directory = app.path().app_data_dir()?;
             let directory = storage_location::resolve_startup_data_dir(&default_directory);
-            *app.state::<AppState>().data_dir.lock().unwrap() = Some(directory.clone());
+            *nami::lock_or_recover(&app.state::<AppState>().data_dir) = Some(directory.clone());
             translation::warm_runtime_capabilities();
             let loaded = std::thread::spawn(move || -> Result<_, String> {
                 std::fs::create_dir_all(&directory).map_err(|_| "storage_unavailable")?;
@@ -713,31 +725,23 @@ fn main() {
                     clipboard_shortcut,
                     clipboard_options,
                 )) => {
-                    *app.state::<AppState>().locale.lock().unwrap() = ui_locale;
-                    *app.state::<AppState>().appearance.lock().unwrap() = appearance;
-                    *app.state::<AppState>().theme.lock().unwrap() = theme;
+                    let state = app.state::<AppState>();
+                    *nami::lock_or_recover(&state.locale) = ui_locale;
+                    *nami::lock_or_recover(&state.appearance) = appearance;
+                    *nami::lock_or_recover(&state.theme) = theme;
                     platform::apply_app_appearance(appearance);
                     platform::apply_app_theme(theme);
-                    *app.state::<AppState>().window_position_mode.lock().unwrap() =
-                        window_position_mode;
-                    *app.state::<AppState>().clipboard_options.lock().unwrap() = clipboard_options;
-                    *app.state::<AppState>()
-                        .clipboard_recording_types
-                        .lock()
-                        .unwrap() = recording_types;
-                    *app.state::<AppState>().clipboard_shortcut.lock().unwrap() =
-                        clipboard_shortcut;
-                    *app.state::<AppState>().translation_engine.lock().unwrap() =
-                        preferences.engine.clone();
-                    *app.state::<AppState>()
-                        .translation_preferences
-                        .lock()
-                        .unwrap() = preferences;
-                    app.state::<AppState>().clipboard_enabled.store(
+                    *nami::lock_or_recover(&state.window_position_mode) = window_position_mode;
+                    *nami::lock_or_recover(&state.clipboard_options) = clipboard_options;
+                    *nami::lock_or_recover(&state.clipboard_recording_types) = recording_types;
+                    *nami::lock_or_recover(&state.clipboard_shortcut) = clipboard_shortcut;
+                    *nami::lock_or_recover(&state.translation_engine) = preferences.engine.clone();
+                    *nami::lock_or_recover(&state.translation_preferences) = preferences;
+                    state.clipboard_enabled.store(
                         capture && platform::capabilities().clipboard_write,
                         std::sync::atomic::Ordering::SeqCst,
                     );
-                    *app.state::<AppState>().database.lock().unwrap() = Some(database);
+                    *nami::lock_or_recover(&state.database) = Some(database);
                     let app = app.handle().clone();
                     tauri::async_runtime::spawn(async move {
                         let state = app.state::<AppState>();
@@ -758,7 +762,9 @@ fn main() {
                         }
                     });
                 }
-                Err(error) => *app.state::<AppState>().storage_error.lock().unwrap() = Some(error),
+                Err(error) => {
+                    *nami::lock_or_recover(&app.state::<AppState>().storage_error) = Some(error)
+                }
             }
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -1053,5 +1059,91 @@ mod shortcut_tests {
         );
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn manifest_commands_and_permissions_match_generate_handler_1_to_1() {
+        use std::collections::BTreeSet;
+
+        fn extract_bracket_body<'a>(source: &'a str, marker: &str) -> &'a str {
+            let start = source
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing marker {marker}"))
+                + marker.len();
+            let rest = &source[start..];
+            let end = rest
+                .find(']')
+                .unwrap_or_else(|| panic!("missing closing ']' after {marker}"));
+            &rest[..end]
+        }
+
+        fn extract_quoted_items(body: &str) -> Vec<String> {
+            let mut items = Vec::new();
+            let mut rest = body;
+            while let Some(open) = rest.find('"') {
+                let after = &rest[open + 1..];
+                let close = after.find('"').expect("unterminated quoted string");
+                items.push(after[..close].to_owned());
+                rest = &after[close + 1..];
+            }
+            items
+        }
+
+        let main_src = include_str!("main.rs");
+        let handler_body = extract_bracket_body(main_src, "tauri::generate_handler![");
+        let handler_cmds: Vec<String> = handler_body
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.split("//").next().unwrap_or("").trim();
+                let item = trimmed.trim_end_matches(',').trim();
+                if item.is_empty() {
+                    None
+                } else {
+                    Some(item.rsplit("::").next().expect("command path").to_owned())
+                }
+            })
+            .collect();
+        let handler_set: BTreeSet<String> = handler_cmds.iter().cloned().collect();
+        assert_eq!(
+            handler_cmds.len(),
+            handler_set.len(),
+            "duplicate commands in generate_handler!"
+        );
+
+        let build_src = include_str!("../build.rs");
+        let manifest_body =
+            extract_bracket_body(build_src, "tauri_build::AppManifest::new().commands(&[");
+        let manifest_cmds = extract_quoted_items(manifest_body);
+        let manifest_set: BTreeSet<String> = manifest_cmds.iter().cloned().collect();
+        assert_eq!(
+            manifest_cmds.len(),
+            manifest_set.len(),
+            "duplicate commands in build.rs AppManifest"
+        );
+        assert_eq!(
+            manifest_set, handler_set,
+            "build.rs AppManifest::commands must match main.rs generate_handler! 1:1"
+        );
+
+        let p0_toml = include_str!("../permissions/p0.toml");
+        let mut perm_set = BTreeSet::new();
+        let mut cursor = p0_toml;
+        while let Some(pos) = cursor.find("commands.allow = [") {
+            let after = &cursor[pos + "commands.allow = [".len()..];
+            let close = after.find(']').expect("closing bracket in p0.toml");
+            let list = extract_quoted_items(&after[..close]);
+            let unique_list: BTreeSet<String> = list.iter().cloned().collect();
+            assert_eq!(
+                list.len(),
+                unique_list.len(),
+                "duplicate command within a p0.toml permission block"
+            );
+            perm_set.extend(unique_list);
+            cursor = &after[close + 1..];
+        }
+        assert_eq!(
+            perm_set, handler_set,
+            "permissions/p0.toml allowed commands must match main.rs generate_handler! 1:1"
+        );
     }
 }

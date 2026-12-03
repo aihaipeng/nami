@@ -417,12 +417,127 @@ fn acknowledge(handled: &AtomicI64, baseline: i64, version: i64) {
     let _ = handled.compare_exchange(baseline, version, Ordering::SeqCst, Ordering::SeqCst);
 }
 
-async fn retry_capture(app: &AppHandle, error: String, previous: &mut Option<String>) {
-    if previous.as_ref() != Some(&error) {
-        capture_error(app, &error);
-        *previous = Some(error);
+const CAPTURE_RETRY_BASE_SECS: u64 = 1;
+const CAPTURE_RETRY_MAX_SECS: u64 = 30;
+const CAPTURE_RETRY_MAX_SHIFT: u32 = 5;
+
+#[derive(Default)]
+struct CaptureRetryState {
+    last_error: Option<String>,
+    consecutive_failures: u32,
+}
+
+impl CaptureRetryState {
+    fn reset(&mut self) {
+        self.last_error = None;
+        self.consecutive_failures = 0;
     }
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    fn delay_for_failures(consecutive_failures: u32, jitter_seed: u64) -> std::time::Duration {
+        let shift = consecutive_failures.min(CAPTURE_RETRY_MAX_SHIFT);
+        let base_secs = CAPTURE_RETRY_BASE_SECS
+            .saturating_mul(1u64 << shift)
+            .min(CAPTURE_RETRY_MAX_SECS);
+        let base_ms = base_secs * 1_000;
+        let jitter_span_ms = (base_ms / 4).max(1);
+        let jitter_ms = jitter_seed % jitter_span_ms;
+        std::time::Duration::from_millis(base_ms - jitter_ms)
+    }
+
+    fn next_delay(&mut self) -> std::time::Duration {
+        let seed = uuid::Uuid::new_v4().as_u128() as u64;
+        let delay = Self::delay_for_failures(self.consecutive_failures, seed);
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        delay
+    }
+}
+
+async fn retry_capture(app: &AppHandle, error: String, state: &mut CaptureRetryState) {
+    if state.last_error.as_ref() != Some(&error) {
+        capture_error(app, &error);
+        state.last_error = Some(error);
+    }
+    let delay = state.next_delay();
+    tokio::time::sleep(delay).await;
+}
+
+struct CatchUnwindFuture<F>(F);
+
+impl<F: std::future::Future + Unpin> std::future::Future for CatchUnwindFuture<F> {
+    type Output = std::thread::Result<F::Output>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let inner = std::pin::Pin::new(&mut self.0);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.poll(cx))) {
+            Ok(std::task::Poll::Ready(output)) => std::task::Poll::Ready(Ok(output)),
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Err(payload) => std::task::Poll::Ready(Err(payload)),
+        }
+    }
+}
+
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(msg) = payload.downcast_ref::<&'static str>() {
+        msg
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.as_str()
+    } else {
+        "unknown panic payload"
+    }
+}
+
+pub(crate) async fn catch_unwind_future<F>(fut: F) -> Result<F::Output, String>
+where
+    F: std::future::Future,
+{
+    CatchUnwindFuture(Box::pin(fut))
+        .await
+        .map_err(|payload| panic_payload_message(&*payload).to_owned())
+}
+
+pub(crate) async fn supervise_loop<F, Fut>(name: &'static str, mut run: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    supervise_loop_with_base(name, std::time::Duration::from_secs(1), &mut run).await;
+}
+
+async fn supervise_loop_with_base<F, Fut>(
+    name: &'static str,
+    base_delay: std::time::Duration,
+    run: &mut F,
+) where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    const MAX_BACKOFF_SHIFT: u32 = 5;
+    const HEALTHY_RESET_SECS: u64 = 60;
+    let mut consecutive_panics: u32 = 0;
+    loop {
+        let started_at = std::time::Instant::now();
+        match catch_unwind_future(run()).await {
+            Ok(()) => return,
+            Err(message) => {
+                if started_at.elapsed() >= std::time::Duration::from_secs(HEALTHY_RESET_SECS) {
+                    consecutive_panics = 0;
+                }
+                let shift = consecutive_panics.min(MAX_BACKOFF_SHIFT);
+                let delay = base_delay
+                    .saturating_mul(1u32 << shift)
+                    .min(std::time::Duration::from_secs(30));
+                consecutive_panics = consecutive_panics.saturating_add(1);
+                eprintln!(
+                    "[nami] supervised loop `{name}` panicked ({message}); restarting in {:?}",
+                    delay
+                );
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
 }
 
 const RICH_SETTLE_DWELL_MS: u64 = 100;
@@ -532,301 +647,365 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
         .clipboard_version
         .store(platform::clipboard_version(), Ordering::SeqCst);
     let maintenance = app.clone();
+    let initial_cleanup_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     tauri::async_runtime::spawn(async move {
-        // Always run retention cleanup once on launch, even when periodic cleanup is set to 0.
-        {
-            let state = maintenance.state::<AppState>();
-            let _write = state.clipboard_writes.lock().await;
-            crate::clipboard_preferences::enforce_history(&maintenance, true).await;
-        }
-        loop {
-            let interval_hours =
-                nami::lock_or_recover(&maintenance.state::<AppState>().clipboard_options)
-                    .history_policy
-                    .auto_cleanup_interval_hours;
-            if interval_hours == 0 {
-                maintenance
-                    .state::<AppState>()
-                    .cleanup_schedule_notify
-                    .notified()
-                    .await;
-                continue;
-            }
-            let delay = std::time::Duration::from_secs(u64::from(interval_hours) * 3600);
-            let state = maintenance.state::<AppState>();
-            let wakeup = state.cleanup_schedule_notify.notified();
-            tokio::select! {
-                _ = tokio::time::sleep(delay) => {
+        supervise_loop("clipboard-retention", || {
+            let maintenance = maintenance.clone();
+            let initial_cleanup_done = initial_cleanup_done.clone();
+            async move {
+                // Always run retention cleanup once on launch, even when periodic cleanup is set to 0.
+                if !initial_cleanup_done.load(Ordering::SeqCst) {
+                    let state = maintenance.state::<AppState>();
                     let _write = state.clipboard_writes.lock().await;
                     crate::clipboard_preferences::enforce_history(&maintenance, true).await;
+                    initial_cleanup_done.store(true, Ordering::SeqCst);
                 }
-                _ = wakeup => {}
+                loop {
+                    let interval_hours =
+                        nami::lock_or_recover(&maintenance.state::<AppState>().clipboard_options)
+                            .history_policy
+                            .auto_cleanup_interval_hours;
+                    if interval_hours == 0 {
+                        maintenance
+                            .state::<AppState>()
+                            .cleanup_schedule_notify
+                            .notified()
+                            .await;
+                        continue;
+                    }
+                    let delay = std::time::Duration::from_secs(u64::from(interval_hours) * 3600);
+                    let state = maintenance.state::<AppState>();
+                    let wakeup = state.cleanup_schedule_notify.notified();
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {
+                            let _write = state.clipboard_writes.lock().await;
+                            crate::clipboard_preferences::enforce_history(&maintenance, true).await;
+                        }
+                        _ = wakeup => {}
+                    }
+                }
             }
-        }
+        })
+        .await;
     });
     let cache_maintenance = app.clone();
     tauri::async_runtime::spawn(async move {
         const CACHE_CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-        // Run lossless cache maintenance independently on launch and every fixed 30 minutes.
-        loop {
-            {
-                let state = cache_maintenance.state::<AppState>();
-                let _write = state.clipboard_writes.lock().await;
-                crate::storage_location::run_auto_cache_cleanup_locked(&cache_maintenance).await;
+        supervise_loop("clipboard-cache-cleanup", || {
+            let cache_maintenance = cache_maintenance.clone();
+            async move {
+                // Run lossless cache maintenance independently on launch and every fixed 30 minutes.
+                loop {
+                    {
+                        let state = cache_maintenance.state::<AppState>();
+                        let _write = state.clipboard_writes.lock().await;
+                        crate::storage_location::run_auto_cache_cleanup_locked(&cache_maintenance)
+                            .await;
+                    }
+                    tokio::time::sleep(CACHE_CLEANUP_INTERVAL).await;
+                }
             }
-            tokio::time::sleep(CACHE_CLEANUP_INTERVAL).await;
-        }
+        })
+        .await;
     });
     let (index_tx, mut index_rx) = tokio::sync::mpsc::channel::<String>(MAX_IMAGE_INDEX_QUEUE);
     if platform::capabilities().image_ocr {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
+            let mut consecutive_panics: u32 = 0;
             while let Some(id) = index_rx.recv().await {
-                let result = crate::clipboard_text::index_image(&app, id.clone()).await;
-                nami::lock_or_recover(&app.state::<AppState>().image_index_jobs)
-                    .finish(id, &result);
-                let _ = changed(&app);
+                let step_app = app.clone();
+                let step_id = id.clone();
+                match catch_unwind_future(async move {
+                    let result =
+                        crate::clipboard_text::index_image(&step_app, step_id.clone()).await;
+                    nami::lock_or_recover(&step_app.state::<AppState>().image_index_jobs)
+                        .finish(step_id, &result);
+                    let _ = changed(&step_app);
+                })
+                .await
+                {
+                    Ok(()) => {
+                        consecutive_panics = 0;
+                    }
+                    Err(message) => {
+                        eprintln!(
+                            "[nami] image index worker panicked for `{id}` ({message}); recovering"
+                        );
+                        nami::lock_or_recover(&app.state::<AppState>().image_index_jobs)
+                            .finish(id, &Err("ocr_failed".into()));
+                        let shift = consecutive_panics.min(CAPTURE_RETRY_MAX_SHIFT);
+                        let delay = std::time::Duration::from_secs(1u64 << shift)
+                            .min(std::time::Duration::from_secs(CAPTURE_RETRY_MAX_SECS));
+                        consecutive_panics = consecutive_panics.saturating_add(1);
+                        tokio::time::sleep(delay).await;
+                    }
+                }
             }
         });
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut failure = None;
-        let mut pending_rich: Option<RichSettleTracker> = None;
-        loop {
-            tokio::time::sleep(interval).await;
-            if !app
-                .state::<AppState>()
-                .clipboard_enabled
-                .load(Ordering::SeqCst)
-            {
-                failure = None;
-                pending_rich = None;
-                continue;
-            }
-            let state = app.state::<AppState>();
-            // Skip waking the main thread and taking clipboard_writes when NSPasteboard.changeCount is unchanged.
-            if state.selection_copy_busy.load(Ordering::SeqCst)
-                || platform::clipboard_version() == state.clipboard_version.load(Ordering::SeqCst)
-            {
-                pending_rich = None;
-                continue;
-            }
-            // Keep exclusions stable from the pre-read check through persistence.
-            let _write = state.clipboard_writes.lock().await;
-            if !state.clipboard_enabled.load(Ordering::SeqCst)
-                || state.selection_copy_busy.load(Ordering::SeqCst)
-                || platform::clipboard_version() == state.clipboard_version.load(Ordering::SeqCst)
-            {
-                pending_rich = None;
-                continue;
-            }
-            let settle_snapshot = pending_rich.clone();
-            let now = std::time::Instant::now();
-            let read = on_main(&app, move |app| {
-                let state = app.state::<AppState>();
-                if !state.clipboard_enabled.load(Ordering::SeqCst) {
-                    return Ok(PollReadOutcome::Idle);
-                }
-                if nami::lock_or_recover(&state.clipboard_recording_types).any() {
-                    let probe = {
+        supervise_loop("clipboard-capture", || {
+            let app = app.clone();
+            let index_tx = index_tx.clone();
+            async move {
+                let mut retry_state = CaptureRetryState::default();
+                let mut pending_rich: Option<RichSettleTracker> = None;
+                loop {
+                    tokio::time::sleep(interval).await;
+                    if !app
+                        .state::<AppState>()
+                        .clipboard_enabled
+                        .load(Ordering::SeqCst)
+                    {
+                        retry_state.reset();
+                        pending_rich = None;
+                        continue;
+                    }
+                    let state = app.state::<AppState>();
+                    // Skip waking the main thread and taking clipboard_writes when NSPasteboard.changeCount is unchanged.
+                    if state.selection_copy_busy.load(Ordering::SeqCst)
+                        || platform::clipboard_version()
+                            == state.clipboard_version.load(Ordering::SeqCst)
+                    {
+                        pending_rich = None;
+                        continue;
+                    }
+                    // Keep exclusions stable from the pre-read check through persistence.
+                    let _write = state.clipboard_writes.lock().await;
+                    if !state.clipboard_enabled.load(Ordering::SeqCst)
+                        || state.selection_copy_busy.load(Ordering::SeqCst)
+                        || platform::clipboard_version()
+                            == state.clipboard_version.load(Ordering::SeqCst)
+                    {
+                        pending_rich = None;
+                        continue;
+                    }
+                    let settle_snapshot = pending_rich.clone();
+                    let now = std::time::Instant::now();
+                    let read = on_main(&app, move |app| {
+                        let state = app.state::<AppState>();
+                        if !state.clipboard_enabled.load(Ordering::SeqCst) {
+                            return Ok(PollReadOutcome::Idle);
+                        }
+                        if nami::lock_or_recover(&state.clipboard_recording_types).any() {
+                            let probe = {
+                                let options = nami::lock_or_recover(&state.clipboard_options);
+                                platform::probe_clipboard_rich_settle(
+                                    |kind| options.ignores_pasteboard_type(kind),
+                                    settle_snapshot.as_ref().map(|state| state.last_probe),
+                                )
+                            };
+                            match probe {
+                                Ok(Some(probe))
+                                    if !RichSettleTracker::ready_to_capture(
+                                        settle_snapshot.as_ref(),
+                                        &probe,
+                                        now,
+                                    ) =>
+                                {
+                                    return Ok(PollReadOutcome::WaitRich(probe));
+                                }
+                                Ok(_) => {}
+                                Err(error) => return Err(error.to_owned()),
+                            }
+                        }
+                        let self_ocr_source_id = if platform::frontmost_is_self() {
+                            let regions = nami::lock_or_recover(&state.windows);
+                            (regions.clipboard_visible
+                                && regions.clipboard_detail_visible
+                                && !regions.records_editor_open)
+                                .then(|| regions.clipboard_detail_id.clone())
+                                .flatten()
+                        } else {
+                            None
+                        };
+                        observe_pending(
+                            &state.clipboard_version,
+                            platform::clipboard_version(),
+                            state.selection_copy_busy.load(Ordering::SeqCst),
+                            || {
+                                if nami::lock_or_recover(&state.clipboard_recording_types).any() {
+                                    let options = nami::lock_or_recover(&state.clipboard_options);
+                                    platform::read_clipboard_filtered(
+                                        |bundle_id| options.excludes(bundle_id),
+                                        |kind| options.ignores_pasteboard_type(kind),
+                                        options.capture_size_limits(),
+                                    )
+                                } else {
+                                    Ok(None)
+                                }
+                            },
+                        )
+                        .map(|pending| match pending {
+                            Some((baseline, capture)) => {
+                                PollReadOutcome::Captured(baseline, capture, self_ocr_source_id)
+                            }
+                            None => PollReadOutcome::Idle,
+                        })
+                        .map_err(str::to_owned)
+                    })
+                    .await;
+                    let (baseline, capture, self_ocr_source_id) = match read {
+                        Ok(Ok(PollReadOutcome::Captured(
+                            baseline,
+                            capture,
+                            self_ocr_source_id,
+                        ))) => {
+                            pending_rich = None;
+                            (baseline, capture, self_ocr_source_id)
+                        }
+                        Ok(Ok(PollReadOutcome::WaitRich(probe))) => {
+                            RichSettleTracker::observe(&mut pending_rich, probe, now);
+                            retry_state.reset();
+                            drop(_write);
+                            continue;
+                        }
+                        Ok(Ok(PollReadOutcome::Idle)) => {
+                            pending_rich = None;
+                            retry_state.reset();
+                            continue;
+                        }
+                        Ok(Err(error)) | Err(error) => {
+                            drop(_write);
+                            retry_capture(&app, error, &mut retry_state).await;
+                            continue;
+                        }
+                    };
+                    if !state.clipboard_enabled.load(Ordering::SeqCst)
+                        || state.clipboard_version.load(Ordering::SeqCst) != baseline
+                    {
+                        continue;
+                    }
+                    let (capture_limits, ignore_secrets, ignore_regexps) = {
                         let options = nami::lock_or_recover(&state.clipboard_options);
-                        platform::probe_clipboard_rich_settle(
-                            |kind| options.ignores_pasteboard_type(kind),
-                            settle_snapshot.as_ref().map(|state| state.last_probe),
+                        let (ignore_secrets, ignore_regexps) = options.text_filter_snapshot();
+                        (
+                            options.capture_size_limits(),
+                            ignore_secrets,
+                            ignore_regexps,
                         )
                     };
-                    match probe {
-                        Ok(Some(probe))
-                            if !RichSettleTracker::ready_to_capture(
-                                settle_snapshot.as_ref(),
-                                &probe,
-                                now,
-                            ) =>
-                        {
-                            return Ok(PollReadOutcome::WaitRich(probe));
-                        }
-                        Ok(_) => {}
-                        Err(error) => return Err(error.to_owned()),
+                    let mut capture = capture;
+                    let capture_ignored =
+                        !apply_capture_size_limits(&mut capture.payload, capture_limits)
+                            || payload_ignored_by_text_rules(&capture.payload, |text| {
+                                crate::clipboard_preferences::matches_text_filter(
+                                    ignore_secrets,
+                                    &ignore_regexps,
+                                    text,
+                                )
+                            });
+                    if capture_ignored {
+                        acknowledge(&state.clipboard_version, baseline, capture.version);
+                        retry_state.reset();
+                        continue;
                     }
-                }
-                let self_ocr_source_id = if platform::frontmost_is_self() {
-                    let regions = nami::lock_or_recover(&state.windows);
-                    (regions.clipboard_visible
-                        && regions.clipboard_detail_visible
-                        && !regions.records_editor_open)
-                        .then(|| regions.clipboard_detail_id.clone())
-                        .flatten()
-                } else {
-                    None
-                };
-                observe_pending(
-                    &state.clipboard_version,
-                    platform::clipboard_version(),
-                    state.selection_copy_busy.load(Ordering::SeqCst),
-                    || {
-                        if nami::lock_or_recover(&state.clipboard_recording_types).any() {
-                            let options = nami::lock_or_recover(&state.clipboard_options);
-                            platform::read_clipboard_filtered(
-                                |bundle_id| options.excludes(bundle_id),
-                                |kind| options.ignores_pasteboard_type(kind),
-                                options.capture_size_limits(),
-                            )
-                        } else {
-                            Ok(None)
+                    let root = match image_root(&app) {
+                        Ok(root) => root,
+                        Err(error) => {
+                            drop(_write);
+                            retry_capture(&app, error, &mut retry_state).await;
+                            continue;
                         }
-                    },
-                )
-                .map(|pending| match pending {
-                    Some((baseline, capture)) => {
-                        PollReadOutcome::Captured(baseline, capture, self_ocr_source_id)
-                    }
-                    None => PollReadOutcome::Idle,
-                })
-                .map_err(str::to_owned)
-            })
-            .await;
-            let (baseline, capture, self_ocr_source_id) = match read {
-                Ok(Ok(PollReadOutcome::Captured(baseline, capture, self_ocr_source_id))) => {
-                    pending_rich = None;
-                    (baseline, capture, self_ocr_source_id)
-                }
-                Ok(Ok(PollReadOutcome::WaitRich(probe))) => {
-                    RichSettleTracker::observe(&mut pending_rich, probe, now);
-                    failure = None;
-                    drop(_write);
-                    continue;
-                }
-                Ok(Ok(PollReadOutcome::Idle)) => {
-                    pending_rich = None;
-                    continue;
-                }
-                Ok(Err(error)) | Err(error) => {
-                    drop(_write);
-                    retry_capture(&app, error, &mut failure).await;
-                    continue;
-                }
-            };
-            if !state.clipboard_enabled.load(Ordering::SeqCst)
-                || state.clipboard_version.load(Ordering::SeqCst) != baseline
-            {
-                continue;
-            }
-            let (capture_limits, ignore_secrets, ignore_regexps) = {
-                let options = nami::lock_or_recover(&state.clipboard_options);
-                let (ignore_secrets, ignore_regexps) = options.text_filter_snapshot();
-                (
-                    options.capture_size_limits(),
-                    ignore_secrets,
-                    ignore_regexps,
-                )
-            };
-            let mut capture = capture;
-            let capture_ignored = !apply_capture_size_limits(&mut capture.payload, capture_limits)
-                || payload_ignored_by_text_rules(&capture.payload, |text| {
-                    crate::clipboard_preferences::matches_text_filter(
-                        ignore_secrets,
-                        &ignore_regexps,
-                        text,
-                    )
-                });
-            if capture_ignored {
-                acknowledge(&state.clipboard_version, baseline, capture.version);
-                failure = None;
-                continue;
-            }
-            let root = match image_root(&app) {
-                Ok(root) => root,
-                Err(error) => {
-                    drop(_write);
-                    retry_capture(&app, error, &mut failure).await;
-                    continue;
-                }
-            };
-            let captured_version = capture.version;
-            let types = *nami::lock_or_recover(&state.clipboard_recording_types);
-            let worker = app.clone();
-            let auto_index = platform::capabilities().image_ocr;
-            let result = tauri::async_runtime::spawn_blocking(move || {
-                let had_image = matches!(capture.payload, platform::ClipboardPayload::Image { .. });
-                let copied_text = match &capture.payload {
-                    platform::ClipboardPayload::Text(text)
-                    | platform::ClipboardPayload::RichText { text, .. } => Some(text.clone()),
-                    _ => None,
-                };
-                let mut index_job = Ok(None);
-                let saved = persist_capture_with(
-                    &root,
-                    capture,
-                    types,
-                    |record, representation, formatting, directory_paths| {
-                        let state = worker.state::<AppState>();
-                        if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
-                            return Err(error);
-                        }
-                        let mut database = nami::lock_or_recover(&state.database);
-                        let db = database.as_mut().ok_or("storage_unavailable")?;
-                        let mut record_override = None;
-                        if record.source_app.is_none() {
-                            if let (Some(ocr_id), Some(copied)) =
-                                (self_ocr_source_id.as_deref(), copied_text.as_deref())
-                            {
-                                if let Ok(Some(ocr_text)) = db.clipboard_ocr_text(ocr_id) {
-                                    if text_matches_ocr_excerpt(copied, &ocr_text) {
-                                        if let Ok(source_record) = db.clipboard_record(ocr_id) {
-                                            if source_record.source_app.is_some() {
-                                                let mut updated = record.clone();
-                                                updated.source_app = source_record.source_app;
-                                                record_override = Some(updated);
+                    };
+                    let captured_version = capture.version;
+                    let types = *nami::lock_or_recover(&state.clipboard_recording_types);
+                    let worker = app.clone();
+                    let auto_index = platform::capabilities().image_ocr;
+                    let result = tauri::async_runtime::spawn_blocking(move || {
+                        let had_image =
+                            matches!(capture.payload, platform::ClipboardPayload::Image { .. });
+                        let copied_text = match &capture.payload {
+                            platform::ClipboardPayload::Text(text)
+                            | platform::ClipboardPayload::RichText { text, .. } => {
+                                Some(text.clone())
+                            }
+                            _ => None,
+                        };
+                        let mut index_job = Ok(None);
+                        let saved = persist_capture_with(
+                            &root,
+                            capture,
+                            types,
+                            |record, representation, formatting, directory_paths| {
+                                let state = worker.state::<AppState>();
+                                if let Some(error) =
+                                    nami::lock_or_recover(&state.storage_error).clone()
+                                {
+                                    return Err(error);
+                                }
+                                let mut database = nami::lock_or_recover(&state.database);
+                                let db = database.as_mut().ok_or("storage_unavailable")?;
+                                let mut record_override = None;
+                                if record.source_app.is_none() {
+                                    if let (Some(ocr_id), Some(copied)) =
+                                        (self_ocr_source_id.as_deref(), copied_text.as_deref())
+                                    {
+                                        if let Ok(Some(ocr_text)) = db.clipboard_ocr_text(ocr_id) {
+                                            if text_matches_ocr_excerpt(copied, &ocr_text) {
+                                                if let Ok(source_record) =
+                                                    db.clipboard_record(ocr_id)
+                                                {
+                                                    if source_record.source_app.is_some() {
+                                                        let mut updated = record.clone();
+                                                        updated.source_app =
+                                                            source_record.source_app;
+                                                        record_override = Some(updated);
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
+                                let effective = record_override.as_ref().unwrap_or(record);
+                                let persisted = db.clipboard_insert_capture_with_dirs(
+                                    effective,
+                                    representation,
+                                    formatting,
+                                    directory_paths,
+                                )?;
+                                // OCR lookup happens after commit; its failure must not trigger image cleanup.
+                                index_job = pending_image_index(db, persisted, auto_index);
+                                Ok(())
+                            },
+                        )?;
+                        if had_image {
+                            platform::release_allocator_memory();
+                        }
+                        index_job.map(|job| (saved, job))
+                    })
+                    .await
+                    .map_err(|_| "storage_worker".to_owned())
+                    .and_then(|result| result);
+                    if matches!(result, Ok((true, _))) {
+                        crate::clipboard_preferences::enforce_history_live_capture_locked(&app)
+                            .await;
+                    }
+                    if let Ok((_, Some(id))) = &result {
+                        enqueue_image_index_job(&state.image_index_jobs, &index_tx, id);
+                    }
+                    drop(_write);
+                    match result {
+                        Ok((saved, _)) => {
+                            acknowledge(&state.clipboard_version, baseline, captured_version);
+                            retry_state.reset();
+                            if saved {
+                                let _ = changed(&app);
                             }
                         }
-                        let effective = record_override.as_ref().unwrap_or(record);
-                        let persisted = db.clipboard_insert_capture_with_dirs(
-                            effective,
-                            representation,
-                            formatting,
-                            directory_paths,
-                        )?;
-                        // OCR lookup happens after commit; its failure must not trigger image cleanup.
-                        index_job = pending_image_index(db, persisted, auto_index);
-                        Ok(())
-                    },
-                )?;
-                if had_image {
-                    platform::release_allocator_memory();
-                }
-                index_job.map(|job| (saved, job))
-            })
-            .await
-            .map_err(|_| "storage_worker".to_owned())
-            .and_then(|result| result);
-            if matches!(result, Ok((true, _))) {
-                crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
-            }
-            if let Ok((_, Some(id))) = &result {
-                enqueue_image_index_job(&state.image_index_jobs, &index_tx, id);
-            }
-            drop(_write);
-            match result {
-                Ok((saved, _)) => {
-                    acknowledge(&state.clipboard_version, baseline, captured_version);
-                    failure = None;
-                    if saved {
-                        let _ = changed(&app);
+                        Err(error) => {
+                            if !retryable(&error) {
+                                acknowledge(&state.clipboard_version, baseline, captured_version);
+                            }
+                            retry_capture(&app, error, &mut retry_state).await;
+                        }
                     }
                 }
-                Err(error) => {
-                    if !retryable(&error) {
-                        acknowledge(&state.clipboard_version, baseline, captured_version);
-                    }
-                    retry_capture(&app, error, &mut failure).await;
-                }
             }
-        }
+        })
+        .await;
     });
 }
 
@@ -2726,5 +2905,62 @@ mod tests {
             nami::lock_or_recover(&jobs).status("img-overflow"),
             "pending"
         );
+    }
+
+    #[test]
+    fn capture_retry_backoff_progresses_to_30s_cap_with_jitter_and_resets() {
+        let expected_caps_ms = [1_000u64, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
+        for (failures, cap_ms) in expected_caps_ms.iter().enumerate() {
+            assert_eq!(
+                CaptureRetryState::delay_for_failures(failures as u32, 0),
+                std::time::Duration::from_millis(*cap_ms)
+            );
+            for seed in [1u64, 17, 250, 9_999, u64::MAX] {
+                let d = CaptureRetryState::delay_for_failures(failures as u32, seed);
+                let min_ms = cap_ms - (cap_ms / 4).max(1) + 1;
+                assert!(
+                    d >= std::time::Duration::from_millis(min_ms)
+                        && d <= std::time::Duration::from_millis(*cap_ms),
+                    "failures={failures} seed={seed} got={d:?}"
+                );
+            }
+        }
+
+        let mut state = CaptureRetryState::default();
+        for cap_ms in expected_caps_ms {
+            let d = state.next_delay();
+            assert!(d <= std::time::Duration::from_millis(cap_ms));
+            assert!(d >= std::time::Duration::from_millis(cap_ms * 3 / 4));
+        }
+        assert!(state.consecutive_failures >= 7);
+        state.reset();
+        assert_eq!(state.consecutive_failures, 0);
+        let after_reset = state.next_delay();
+        assert!(
+            after_reset >= std::time::Duration::from_millis(750)
+                && after_reset <= std::time::Duration::from_secs(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn supervise_loop_restarts_after_panic_and_exits_on_clean_completion() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let runs = std::sync::Arc::new(AtomicUsize::new(0));
+        let runs_ref = runs.clone();
+        supervise_loop_with_base(
+            "test-loop",
+            std::time::Duration::from_millis(1),
+            &mut || {
+                let runs = runs_ref.clone();
+                async move {
+                    let attempt = runs.fetch_add(1, Ordering::SeqCst);
+                    if attempt < 2 {
+                        panic!("simulated transient failure #{attempt}");
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
     }
 }

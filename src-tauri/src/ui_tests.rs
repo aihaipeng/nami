@@ -4177,11 +4177,37 @@ input.dispatchEvent(new KeyboardEvent('keydown',{{key:'{key}',bubbles:true,cance
 "#
                         ),
                     )?;
+                    if key == "Escape" {
+                        wait_records(
+                            app,
+                            r#"const confirm=document.querySelector('.clipboard-navigation-confirm[role="alertdialog"]');if(!confirm)return {ready:false};const discard=[...confirm.querySelectorAll('button')].find(el=>el.textContent==='Discard');if(!discard)return {ready:false};discard.click();return {ready:true};"#,
+                        )?;
+                    }
                     samples.push(wait_records(app, &format!(r#"
 const row=document.querySelector('[data-record-id="editor-layout"]');
 return {{ready:!document.querySelector('.clipboard-editor')&&row?.textContent.includes('{expected}')&&!row?.textContent.includes('Cancelled with Esc'),key:'{key}'}};
 "#))?);
                 }
+                // Clean Escape on an unedited editor still closes immediately without opening confirmation.
+                evaluate_view_dom(
+                    app,
+                    "clipboard",
+                    r#"document.querySelector('[data-record-id="editor-layout"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:60,clientY:100}));return true;"#,
+                )?;
+                wait_records(
+                    app,
+                    r#"const item=[...document.querySelectorAll('[role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent==='Note');if(!item)return {ready:false};item.click();return {ready:true};"#,
+                )?;
+                wait_records(app, "const input=document.querySelector('.clipboard-editor input');return {ready:!!input&&!input.disabled};")?;
+                evaluate_view_dom(
+                    app,
+                    "clipboard",
+                    r#"const input=document.querySelector('.clipboard-editor input');input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));return true;"#,
+                )?;
+                samples.push(wait_records(
+                    app,
+                    r#"return {ready:!document.querySelector('.clipboard-editor')&&!document.querySelector('.clipboard-navigation-confirm[role="alertdialog"]'),cleanEscape:true};"#,
+                )?);
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(25));

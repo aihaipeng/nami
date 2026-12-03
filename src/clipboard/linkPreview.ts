@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
 export type FaviconStatus = 'idle' | 'loading' | 'ready' | 'missing';
@@ -183,25 +183,36 @@ export function resetFaviconSessionCache(bumpEpoch = false) {
   }
 }
 
+const NOOP_UNSUBSCRIBE = () => {};
+const NOOP_SUBSCRIBE = () => NOOP_UNSUBSCRIBE;
+const IDLE_SNAPSHOT = (): FaviconStatus => 'idle';
+
 export function useFaviconStatus(host: string | null): FaviconStatus {
-  return useSyncExternalStore(
-    (listener) => {
-      if (!host) return () => {};
-      let set = faviconListeners.get(host);
-      if (!set) {
-        set = new Set();
-        faviconListeners.set(host, set);
-      }
-      set.add(listener);
-      return () => {
-        const current = faviconListeners.get(host);
-        if (!current) return;
-        current.delete(listener);
-        if (current.size === 0) faviconListeners.delete(host);
-      };
-    },
+  const subscribe = useCallback((listener: () => void) => {
+    if (!host) return NOOP_UNSUBSCRIBE;
+    let set = faviconListeners.get(host);
+    if (!set) {
+      set = new Set();
+      faviconListeners.set(host, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = faviconListeners.get(host);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) faviconListeners.delete(host);
+    };
+  }, [host]);
+
+  const getSnapshot = useCallback(
     () => (host ? faviconStatusCache.get(host) ?? 'idle' : 'idle'),
-    () => 'idle',
+    [host],
+  );
+
+  return useSyncExternalStore(
+    host ? subscribe : NOOP_SUBSCRIBE,
+    host ? getSnapshot : IDLE_SNAPSHOT,
+    IDLE_SNAPSHOT,
   );
 }
 

@@ -10,7 +10,7 @@ export function SettingsDialog({
   onKeyDown,
   children,
   className,
-  role = 'alertdialog',
+  role = 'dialog',
   loading = false,
   loadingLabel = 'Working',
 }: {
