@@ -1,8 +1,8 @@
 use crate::{
     model::{
-        PanelFrame, WindowState, CLIPBOARD_DEFAULT_HEIGHT, CLIPBOARD_MAX_WIDTH,
-        CLIPBOARD_MIN_WIDTH, STANDALONE_TRANSLATION_DEFAULT_WIDTH,
-        STANDALONE_TRANSLATION_MIN_HEIGHT, STANDALONE_TRANSLATION_MIN_WIDTH,
+        compute_clipboard_detail_side, ClipboardDetailSide, NativeResizePane, PanelFrame,
+        ScreenRect, WindowState, CLIPBOARD_DETAIL_MIN_WIDTH, CLIPBOARD_MAX_WIDTH,
+        CLIPBOARD_MIN_WIDTH, STANDALONE_TRANSLATION_MIN_HEIGHT, STANDALONE_TRANSLATION_MIN_WIDTH,
     },
     platform, AppState,
 };
@@ -18,7 +18,6 @@ use tauri::{
     WindowEvent,
 };
 
-const TRANSLATION_WIDTH: f64 = STANDALONE_TRANSLATION_DEFAULT_WIDTH;
 const STAGE_TRANSLATION_TAG: isize = 2;
 const STAGE_CLIPBOARD_TAG: isize = 3;
 
@@ -135,41 +134,73 @@ impl StageMode {
 struct StageGeometry {
     mode: StageMode,
     clipboard_extent: f64,
+    detail_extent: f64,
     clipboard_width: f64,
     right_width: f64,
     clipboard_visible: bool,
     right_visible: bool,
     standalone_translation: bool,
+    detail_side: ClipboardDetailSide,
+    resize_pane: NativeResizePane,
 }
 
 impl StageGeometry {
-    fn explicit(state: &WindowState, clipboard_extent: f64, right_width: f64) -> Self {
+    fn explicit(
+        state: &WindowState,
+        clipboard_extent: f64,
+        detail_extent: f64,
+        right_width: f64,
+    ) -> Self {
         Self {
             mode: StageMode::Explicit,
             clipboard_extent,
+            detail_extent,
             clipboard_width: state.clipboard_width,
             right_width,
             clipboard_visible: state.clipboard_visible,
             right_visible: state.right_visible(),
             standalone_translation: state.standalone_translation_visible,
+            detail_side: state.clipboard_detail_side,
+            resize_pane: state.native_resize_pane,
         }
+    }
+
+    fn is_left_detail(self) -> bool {
+        !self.standalone_translation && self.detail_side == ClipboardDetailSide::Left
     }
 
     fn frames(self, width: f64) -> StageFrames {
         let width = width.max(0.0);
         let clipboard_width = self.clipboard_width.max(0.0);
         let right_width = self.right_width.max(0.0);
+        let left_detail = self.is_left_detail();
         match self.mode {
-            StageMode::Explicit => StageFrames {
-                history: StageFrame {
-                    x: self.clipboard_extent - clipboard_width,
-                    width: clipboard_width,
-                },
-                translation: StageFrame {
-                    x: self.clipboard_extent,
-                    width: right_width,
-                },
-            },
+            StageMode::Explicit => {
+                if left_detail {
+                    let detail_extent = self.detail_extent.max(0.0);
+                    StageFrames {
+                        history: StageFrame {
+                            x: detail_extent,
+                            width: clipboard_width,
+                        },
+                        translation: StageFrame {
+                            x: detail_extent - right_width,
+                            width: right_width,
+                        },
+                    }
+                } else {
+                    StageFrames {
+                        history: StageFrame {
+                            x: self.clipboard_extent - clipboard_width,
+                            width: clipboard_width,
+                        },
+                        translation: StageFrame {
+                            x: self.clipboard_extent,
+                            width: right_width,
+                        },
+                    }
+                }
+            }
             StageMode::NativeResize => {
                 if !self.clipboard_visible {
                     StageFrames {
@@ -183,24 +214,53 @@ impl StageGeometry {
                     StageFrames {
                         history: StageFrame { x: 0.0, width },
                         translation: StageFrame {
-                            x: width,
+                            x: if left_detail { -right_width } else { width },
                             width: right_width,
                         },
                     }
                 } else {
-                    let right = (width - clipboard_width).max(0.0);
-                    StageFrames {
-                        history: StageFrame {
-                            x: 0.0,
-                            width: clipboard_width,
-                        },
-                        translation: StageFrame {
-                            x: clipboard_width,
-                            width: right,
-                        },
+                    let (list_w, detail_w) = match self.resize_pane {
+                        NativeResizePane::Detail => {
+                            (clipboard_width, (width - clipboard_width).max(0.0))
+                        }
+                        NativeResizePane::Clipboard => {
+                            ((width - right_width).max(0.0), right_width)
+                        }
+                    };
+                    if left_detail {
+                        StageFrames {
+                            history: StageFrame {
+                                x: detail_w,
+                                width: list_w,
+                            },
+                            translation: StageFrame {
+                                x: 0.0,
+                                width: detail_w,
+                            },
+                        }
+                    } else {
+                        StageFrames {
+                            history: StageFrame {
+                                x: 0.0,
+                                width: list_w,
+                            },
+                            translation: StageFrame {
+                                x: list_w,
+                                width: detail_w,
+                            },
+                        }
                     }
                 }
             }
+        }
+    }
+
+    fn seam(self, width: f64) -> f64 {
+        let frames = self.frames(width);
+        if self.is_left_detail() {
+            frames.history.x
+        } else {
+            frames.translation.x
         }
     }
 }
@@ -221,11 +281,21 @@ struct RecordsDividerState {
     app: AppHandle,
     start_x: Cell<f64>,
     start_width: Cell<f64>,
+    left_detail: Cell<bool>,
     dragging: Cell<bool>,
 }
 
-fn divider_drag_target_width(start_width: f64, start_x: f64, current_x: f64) -> f64 {
-    start_width + (current_x - start_x)
+fn divider_drag_target_width(
+    start_width: f64,
+    start_x: f64,
+    current_x: f64,
+    left_detail: bool,
+) -> f64 {
+    if left_detail {
+        start_width - (current_x - start_x)
+    } else {
+        start_width + (current_x - start_x)
+    }
 }
 
 fn divider_accessibility_label_for_locale(locale: &str) -> &'static str {
@@ -276,15 +346,25 @@ objc2::define_class!(
         fn down(&self, _: *mut AnyObject) {
             unsafe {
                 let mouse: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation];
-                let start_width = self.ivars().app.state::<AppState>().windows.lock().unwrap().clipboard_width;
+                let (start_width, left_detail) = {
+                    let state = self.ivars().app.state::<AppState>();
+                    let windows = state.windows.lock().unwrap();
+                    (
+                        windows.clipboard_width,
+                        !windows.standalone_translation_visible
+                            && windows.clipboard_detail_side == ClipboardDetailSide::Left,
+                    )
+                };
                 self.ivars().start_x.set(mouse.x);
                 self.ivars().start_width.set(start_width);
+                self.ivars().left_detail.set(left_detail);
                 self.ivars().dragging.set(true);
             }
             notify_window_moving(&self.ivars().app);
             if let Some(window) = self.ivars().app.get_window("translation") {
-                let _ = window.set_min_size(Some(LogicalSize::new(1.0, 440.0)));
-                let _ = window.set_max_size::<LogicalSize<f64>>(None);
+                if let Ok(stage) = translation_stage(&window) {
+                    stage.stop_motion();
+                }
             }
         }
         #[unsafe(method(mouseDragged:))]
@@ -298,15 +378,16 @@ objc2::define_class!(
                     self.ivars().start_width.get(),
                     self.ivars().start_x.get(),
                     mouse.x,
+                    self.ivars().left_detail.get(),
                 );
-                let _ = resize_clipboard_inner(&self.ivars().app, target_width, false, false);
+                let _ = split_clipboard_divider(&self.ivars().app, target_width, false);
             }
         }
         #[unsafe(method(mouseUp:))]
         fn up(&self, _: *mut AnyObject) {
             if self.ivars().dragging.replace(false) {
                 let width = self.ivars().app.state::<AppState>().windows.lock().unwrap().clipboard_width;
-                let _ = resize_clipboard_inner(&self.ivars().app, width, false, true);
+                let _ = split_clipboard_divider(&self.ivars().app, width, true);
             }
         }
         #[unsafe(method(resetCursorRects))]
@@ -322,17 +403,37 @@ objc2::define_class!(
 struct StageState {
     mode: Cell<u32>,
     clipboard_extent: Cell<f64>,
+    detail_extent: Cell<f64>,
     clipboard_width: Cell<f64>,
     right_width: Cell<f64>,
     clipboard_visible: Cell<bool>,
     right_visible: Cell<bool>,
     standalone_translation: Cell<bool>,
+    detail_side: Cell<ClipboardDetailSide>,
+    resize_pane: Cell<NativeResizePane>,
     animating: Cell<bool>,
     geometry_version: Cell<u64>,
     applied_version: Cell<u64>,
     translation_view: Cell<usize>,
     clipboard_view: Cell<usize>,
     motion_link: RefCell<Option<Retained<AnyObject>>>,
+}
+
+impl StageState {
+    fn geometry(&self) -> StageGeometry {
+        StageGeometry {
+            mode: StageMode::from_raw(self.mode.get()),
+            clipboard_extent: self.clipboard_extent.get(),
+            detail_extent: self.detail_extent.get(),
+            clipboard_width: self.clipboard_width.get(),
+            right_width: self.right_width.get(),
+            clipboard_visible: self.clipboard_visible.get(),
+            right_visible: self.right_visible.get(),
+            standalone_translation: self.standalone_translation.get(),
+            detail_side: self.detail_side.get(),
+            resize_pane: self.resize_pane.get(),
+        }
+    }
 }
 
 struct MotionDriverState {
@@ -344,6 +445,7 @@ struct MotionDriverState {
     revision: u64,
     ns_y: f64,
     height: f64,
+    left_detail: bool,
     began: std::time::Instant,
 }
 
@@ -366,6 +468,7 @@ objc2::define_class!(
                 driver.revision,
                 driver.ns_y,
                 driver.height,
+                driver.left_detail,
                 driver.began.elapsed().as_secs_f64(),
             ) {
                 Ok(true) => {}
@@ -408,7 +511,7 @@ objc2::define_class!(
                 }
                 let state = self.ivars();
                 let bounds: objc2_foundation::NSRect = objc2::msg_send![self, bounds];
-                let seam = if StageMode::from_raw(state.mode.get()) == StageMode::NativeResize { state.clipboard_width.get() } else { state.clipboard_extent.get() };
+                let seam = state.geometry().seam(bounds.size.width);
                 if state.clipboard_visible.get() && state.right_visible.get()
                     && point.x >= seam - 6.0 && point.x < seam + 6.0 && point.y >= native_resize::EDGE && point.y < bounds.size.height-native_resize::EDGE {
                     return objc2::msg_send![self, viewWithTag: 206isize];
@@ -423,7 +526,7 @@ objc2::define_class!(
                 let state = self.ivars();
                 if !state.clipboard_visible.get() || !state.right_visible.get() { return; }
                 let bounds: objc2_foundation::NSRect = objc2::msg_send![self, bounds];
-                let seam = if StageMode::from_raw(state.mode.get()) == StageMode::NativeResize { state.clipboard_width.get() } else { state.clipboard_extent.get() };
+                let seam = state.geometry().seam(bounds.size.width);
                 let area = objc2_foundation::NSRect::new(objc2_foundation::NSPoint::new(seam-6.0,native_resize::EDGE),objc2_foundation::NSSize::new(12.0,(bounds.size.height-2.0*native_resize::EDGE).max(0.0)));
                 let cursor: *mut AnyObject = objc2::msg_send![objc2::class!(NSCursor), resizeLeftRightCursor];
                 let _: () = objc2::msg_send![self, addCursorRect: area, cursor: cursor];
@@ -484,15 +587,7 @@ impl TranslationStage {
     fn apply_frames(&self) {
         let state = self.ivars();
         state.applied_version.set(state.geometry_version.get());
-        let geometry = StageGeometry {
-            mode: StageMode::from_raw(state.mode.get()),
-            clipboard_extent: state.clipboard_extent.get(),
-            clipboard_width: state.clipboard_width.get(),
-            right_width: state.right_width.get(),
-            clipboard_visible: state.clipboard_visible.get(),
-            right_visible: state.right_visible.get(),
-            standalone_translation: state.standalone_translation.get(),
-        };
+        let geometry = state.geometry();
         unsafe {
             let bounds: objc2_foundation::NSRect = objc2::msg_send![self, bounds];
             let frames = geometry.frames(bounds.size.width);
@@ -518,8 +613,9 @@ impl TranslationStage {
                     && bounds.size.width > geometry.clipboard_extent + 0.5);
             let divider: *mut AnyObject = objc2::msg_send![self, viewWithTag: 206isize];
             if !divider.is_null() {
+                let seam = geometry.seam(bounds.size.width);
                 let divider_rect = NSRect::new(
-                    NSPoint::new(frames.translation.x - 6.0, bounds.size.height * 0.03),
+                    NSPoint::new(seam - 6.0, bounds.size.height * 0.03),
                     NSSize::new(6.0, bounds.size.height * 0.94),
                 );
                 let current: NSRect = objc2::msg_send![divider, frame];
@@ -549,6 +645,7 @@ impl TranslationStage {
         let state = self.ivars();
         state.mode.set(geometry.mode.raw());
         state.clipboard_extent.set(geometry.clipboard_extent);
+        state.detail_extent.set(geometry.detail_extent);
         state.clipboard_width.set(geometry.clipboard_width);
         state.right_width.set(geometry.right_width);
         state.clipboard_visible.set(geometry.clipboard_visible);
@@ -556,6 +653,8 @@ impl TranslationStage {
         state
             .standalone_translation
             .set(geometry.standalone_translation);
+        state.detail_side.set(geometry.detail_side);
+        state.resize_pane.set(geometry.resize_pane);
         state.animating.set(animating);
         state
             .geometry_version
@@ -678,13 +777,18 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
         .map_err(|_| "window_geometry")?;
     }
 
+    let (initial_clipboard_width, initial_clipboard_height) = {
+        let state = window.app_handle().state::<AppState>();
+        let windows = state.windows.lock().unwrap();
+        (windows.clipboard_width, windows.clipboard_height)
+    };
     let clipboard = window
         .add_child(
             tauri::webview::WebviewBuilder::new("clipboard", WebviewUrl::App("index.html".into()))
                 .transparent(true)
                 .focused(false),
-            tauri::LogicalPosition::new(-360.0, 0.0),
-            LogicalSize::new(360.0, 620.0),
+            tauri::LogicalPosition::new(-initial_clipboard_width, 0.0),
+            LogicalSize::new(initial_clipboard_width, initial_clipboard_height),
         )
         .map_err(|_| "window_create")?;
     clipboard
@@ -707,6 +811,7 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
             app: window.app_handle().clone(),
             start_x: Cell::new(0.0),
             start_width: Cell::new(0.0),
+            left_detail: Cell::new(false),
             dragging: Cell::new(false),
         });
         let divider: Retained<RecordsDivider> =
@@ -729,6 +834,7 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
     stage.configure(StageGeometry::explicit(
         &state,
         state.clipboard_extent,
+        state.right_extent,
         state.right_target_width().max(state.right_extent),
     ));
     stage.finish_layout();
@@ -743,6 +849,40 @@ fn notify_window_moving(app: &AppHandle) {
     }
 }
 
+fn sync_predicted_detail_side(app: &AppHandle) {
+    let Some(window) = app.get_window("translation") else {
+        return;
+    };
+    let should_check = {
+        let state = app.state::<AppState>();
+        let windows = state.windows.lock().unwrap();
+        windows.clipboard_visible
+            && !windows.standalone_translation_visible
+            && !windows.clipboard_detail_visible
+            && !windows.native_resizing
+            && windows.motion_anchor.is_none()
+    };
+    if !should_check {
+        return;
+    }
+    let (Ok(frame), Some(vf)) = (
+        native_translation_frame(&window),
+        window_visible_screen_rect(&window),
+    ) else {
+        return;
+    };
+    let changed = {
+        let state = app.state::<AppState>();
+        let mut windows = state.windows.lock().unwrap();
+        !windows.native_resizing
+            && windows.motion_anchor.is_none()
+            && windows.update_predicted_detail_side(frame.origin.x, vf)
+    };
+    if changed {
+        let _ = emit_state(app);
+    }
+}
+
 objc2::define_class!(
     #[unsafe(super = objc2_foundation::NSObject)]
     #[thread_kind = objc2::MainThreadOnly]
@@ -753,6 +893,11 @@ objc2::define_class!(
         #[unsafe(method(willMove:))]
         fn will_move(&self, _: *mut AnyObject) {
             notify_window_moving(self.ivars());
+        }
+
+        #[unsafe(method(didMove:))]
+        fn did_move(&self, _: *mut AnyObject) {
+            sync_predicted_detail_side(self.ivars());
         }
 
         #[unsafe(method(beginResize:))]
@@ -788,6 +933,7 @@ fn observe_translation_resize(app: &AppHandle, window: &Window) -> Result<(), St
         let center: *mut AnyObject =
             objc2::msg_send![objc2::class!(NSNotificationCenter), defaultCenter];
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(willMove:), name: objc2_foundation::ns_string!("NSWindowWillMoveNotification"), object: native];
+        let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(didMove:), name: objc2_foundation::ns_string!("NSWindowDidMoveNotification"), object: native];
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(beginResize:), name: objc2_foundation::ns_string!("NSWindowWillStartLiveResizeNotification"), object: native];
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(endResize:), name: objc2_foundation::ns_string!("NSWindowDidEndLiveResizeNotification"), object: native];
         // The window owns its observer for exactly the native window's lifetime.
@@ -846,8 +992,16 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         return Ok(window);
     }
     let (width, height) = match label {
-        "translation" => (TRANSLATION_WIDTH, CLIPBOARD_DEFAULT_HEIGHT),
-        "clipboard" => (420.0, CLIPBOARD_DEFAULT_HEIGHT),
+        "translation" => {
+            let state = app.state::<AppState>();
+            let windows = state.windows.lock().unwrap();
+            (windows.translation_width, windows.clipboard_height)
+        }
+        "clipboard" => {
+            let state = app.state::<AppState>();
+            let windows = state.windows.lock().unwrap();
+            (windows.clipboard_width, windows.clipboard_height)
+        }
         "settings" => (840.0, 640.0),
         _ => return Err("invalid_argument".into()),
     };
@@ -1078,29 +1232,36 @@ fn emit_state_with_visibility(app: &AppHandle, sync_webviews: bool) -> Result<()
     Ok(())
 }
 
+fn window_visible_screen_rect(window: &Window) -> Option<ScreenRect> {
+    platform::window_screen_visible_frame(window).map(|rect| ScreenRect {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    })
+}
+
 fn update_size_limits(app: &AppHandle, window: &Window) -> Result<(), String> {
     let state = app.state::<AppState>().windows.lock().unwrap().clone();
     let right_visible = state.right_visible();
-    let minimum = if right_visible {
-        state.right_min_width()
-            + if state.clipboard_visible {
-                state.clipboard_width
-            } else {
-                0.0
-            }
+    let (minimum, maximum) = if !right_visible {
+        (CLIPBOARD_MIN_WIDTH, Some(CLIPBOARD_MAX_WIDTH))
+    } else if state.standalone_translation_visible {
+        (state.standalone_translation_min_width(), None)
+    } else if state.native_resizing && state.native_resize_pane == NativeResizePane::Clipboard {
+        (
+            CLIPBOARD_MIN_WIDTH + state.clipboard_detail_width,
+            Some(CLIPBOARD_MAX_WIDTH + state.clipboard_detail_width),
+        )
     } else {
-        CLIPBOARD_MIN_WIDTH
+        (state.clipboard_width + CLIPBOARD_DETAIL_MIN_WIDTH, None)
     };
     let min_height = state.active_min_height();
     window
         .set_min_size(Some(LogicalSize::new(minimum, min_height)))
         .map_err(|_| "window_geometry")?;
     window
-        .set_max_size(if right_visible {
-            None
-        } else {
-            Some(LogicalSize::new(CLIPBOARD_MAX_WIDTH, 100_000.0))
-        })
+        .set_max_size(maximum.map(|max_w| LogicalSize::new(max_w, 100_000.0)))
         .map_err(|_| "window_geometry".into())
 }
 
@@ -1120,7 +1281,61 @@ fn native_translation_frame(window: &Window) -> Result<objc2_foundation::NSRect,
     unsafe { Ok(objc2::msg_send![native.cast::<AnyObject>(), frame]) }
 }
 
+fn resolve_native_resize_pane(
+    window: &Window,
+    state: &WindowState,
+    direction: Option<u32>,
+) -> NativeResizePane {
+    if state.standalone_translation_visible {
+        return NativeResizePane::Detail;
+    }
+    if !state.clipboard_visible || !state.clipboard_detail_visible {
+        return NativeResizePane::Clipboard;
+    }
+    let left_detail = state.clipboard_detail_side == ClipboardDetailSide::Left;
+    if let Some(dir) = direction {
+        if dir & native_resize::LEFT != 0 {
+            return if left_detail {
+                NativeResizePane::Detail
+            } else {
+                NativeResizePane::Clipboard
+            };
+        }
+        if dir & native_resize::RIGHT != 0 {
+            return if left_detail {
+                NativeResizePane::Clipboard
+            } else {
+                NativeResizePane::Detail
+            };
+        }
+        return NativeResizePane::Detail;
+    }
+    if let Ok(frame) = native_translation_frame(window) {
+        let mouse: NSPoint = unsafe { objc2::msg_send![objc2::class!(NSEvent), mouseLocation] };
+        let local_x = mouse.x - frame.origin.x;
+        let seam = if left_detail {
+            state.clipboard_detail_width
+        } else {
+            state.clipboard_width
+        };
+        let on_left_side = local_x < seam;
+        return if on_left_side == left_detail {
+            NativeResizePane::Detail
+        } else {
+            NativeResizePane::Clipboard
+        };
+    }
+    NativeResizePane::Detail
+}
+
 fn begin_translation_resize(app: &AppHandle) -> Result<(), String> {
+    begin_translation_resize_for_direction(app, None)
+}
+
+fn begin_translation_resize_for_direction(
+    app: &AppHandle,
+    direction: Option<u32>,
+) -> Result<(), String> {
     notify_window_moving(app);
     // Complete any interrupted extension before the native drag establishes its limits.
     let animating = app
@@ -1137,15 +1352,20 @@ fn begin_translation_resize(app: &AppHandle) -> Result<(), String> {
     let geometry = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
+        let pane = resolve_native_resize_pane(&window, &state, direction);
         state.native_resizing = true;
+        state.native_resize_pane = pane;
         StageGeometry {
             mode: StageMode::NativeResize,
             clipboard_extent: state.clipboard_extent,
+            detail_extent: state.right_extent,
             clipboard_width: state.clipboard_width,
             right_width: state.right_target_width(),
             clipboard_visible: state.clipboard_visible,
             right_visible: state.right_visible(),
             standalone_translation: state.standalone_translation_visible,
+            detail_side: state.clipboard_detail_side,
+            resize_pane: pane,
         }
     };
     // AppKit owns the window frame and the stage keeps both WebViews glued to
@@ -1154,25 +1374,93 @@ fn begin_translation_resize(app: &AppHandle) -> Result<(), String> {
     update_size_limits(app, &window)
 }
 
+#[derive(Default)]
+struct WindowSizePersistPlan {
+    clipboard_width: Option<f64>,
+    clipboard_detail_width: Option<f64>,
+    clipboard_height: Option<f64>,
+    translation_width: Option<f64>,
+    translation_height: Option<f64>,
+}
+
+impl WindowSizePersistPlan {
+    fn commit(self) {
+        if let Some(width) = self.clipboard_width {
+            platform::save_history_width(width);
+        }
+        if let Some(width) = self.clipboard_detail_width {
+            platform::save_clipboard_detail_width(width);
+        }
+        if let Some(height) = self.clipboard_height {
+            platform::save_clipboard_height(height);
+        }
+        if let Some(width) = self.translation_width {
+            platform::save_translation_width(width);
+        }
+        if let Some(height) = self.translation_height {
+            platform::save_translation_height(height);
+        }
+    }
+}
+
+fn apply_resized_dimensions(
+    state: &mut WindowState,
+    size: LogicalSize<f64>,
+) -> WindowSizePersistPlan {
+    let pane = state.native_resize_pane;
+    state.resize_visible_width_for_pane(size.width, pane);
+    state.resize_visible_height(size.height);
+    if state.standalone_translation_visible {
+        WindowSizePersistPlan {
+            translation_width: Some(state.translation_width),
+            translation_height: Some(state.translation_height),
+            ..Default::default()
+        }
+    } else if state.clipboard_visible && !state.clipboard_detail_visible {
+        WindowSizePersistPlan {
+            clipboard_width: Some(state.clipboard_width),
+            clipboard_height: Some(state.clipboard_height),
+            ..Default::default()
+        }
+    } else if state.clipboard_visible && state.clipboard_detail_visible {
+        match pane {
+            NativeResizePane::Clipboard => WindowSizePersistPlan {
+                clipboard_width: Some(state.clipboard_width),
+                clipboard_height: Some(state.clipboard_height),
+                ..Default::default()
+            },
+            NativeResizePane::Detail => WindowSizePersistPlan {
+                clipboard_detail_width: Some(state.clipboard_detail_width),
+                clipboard_height: Some(state.clipboard_height),
+                ..Default::default()
+            },
+        }
+    } else {
+        WindowSizePersistPlan::default()
+    }
+}
+
 fn end_translation_resize(app: &AppHandle, window: &Window) -> Result<(), String> {
     let size = translation_window_size(window)?;
-    let clipboard_width = {
+    let frame_x = native_translation_frame(window).ok().map(|f| f.origin.x);
+    let visible_frame = window_visible_screen_rect(window);
+    let persist = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
         if state.motion_anchor.is_some() || !state.any_visible() {
             state.native_resizing = false;
+            state.native_resize_pane = NativeResizePane::Detail;
             return Ok(());
         }
-        state.resize_visible_width(size.width);
-        state.resize_visible_height(size.height);
-        let save = state.clipboard_visible && !state.right_visible();
-        let clipboard_width = save.then_some(state.clipboard_width);
+        let persist = apply_resized_dimensions(&mut state, size);
         state.native_resizing = false;
-        clipboard_width
+        state.native_resize_pane = NativeResizePane::Detail;
+        if let (Some(list_left), Some(vf)) = (frame_x, visible_frame) {
+            state.update_predicted_detail_side(list_left, vf);
+        }
+        persist
     };
-    if let Some(width) = clipboard_width {
-        platform::save_history_width(width);
-    }
+    persist.commit();
     sync_translation_views(app, window)?;
     update_size_limits(app, window)?;
     invalidate_shadow(window);
@@ -1189,18 +1477,15 @@ fn invalidate_shadow(window: &Window) {
 
 fn track_translation_resize(app: &AppHandle, window: &Window) -> Result<(), String> {
     let size = translation_window_size(window)?;
-    {
+    let persist = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
         if state.motion_anchor.is_some() || !state.any_visible() {
             return Ok(());
         }
-        state.resize_visible_width(size.width);
-        state.resize_visible_height(size.height);
-        if state.clipboard_visible && !state.right_visible() {
-            platform::save_history_width(state.clipboard_width);
-        }
-    }
+        apply_resized_dimensions(&mut state, size)
+    };
+    persist.commit();
     sync_translation_views(app, window)?;
     emit_state(app)
 }
@@ -1213,6 +1498,45 @@ pub fn resize_clipboard(app: &AppHandle, width: f64, initialize: bool) -> Result
     resize_clipboard_inner(app, width, initialize, true)
 }
 
+fn split_clipboard_divider(app: &AppHandle, width: f64, finished: bool) -> Result<(), String> {
+    if !width.is_finite() {
+        return Err("invalid_argument".into());
+    }
+    let Some(window) = app.get_window("translation") else {
+        return Err("window_unavailable".into());
+    };
+    let (snapshot, persist) = {
+        let state = app.state::<AppState>();
+        let mut windows = state.windows.lock().unwrap();
+        if windows.motion_anchor.is_some()
+            || !windows.clipboard_visible
+            || !windows.clipboard_detail_visible
+        {
+            return Ok(());
+        }
+        windows.split_clipboard_width(width);
+        windows.clipboard_width_initialized = true;
+        let persist = if finished {
+            WindowSizePersistPlan {
+                clipboard_width: Some(windows.clipboard_width),
+                clipboard_detail_width: Some(windows.clipboard_detail_width),
+                ..Default::default()
+            }
+        } else {
+            WindowSizePersistPlan::default()
+        };
+        (windows.clone(), persist)
+    };
+    let height = translation_window_size(&window)?.height;
+    set_native_frame(&window, None, &snapshot, height, false)?;
+    if finished {
+        persist.commit();
+        update_size_limits(app, &window)?;
+        emit_state(app)?;
+    }
+    Ok(())
+}
+
 fn resize_clipboard_inner(
     app: &AppHandle,
     width: f64,
@@ -1222,11 +1546,20 @@ fn resize_clipboard_inner(
     if !width.is_finite() {
         return Err("invalid_argument".into());
     }
+    let two_pane_split = {
+        let state = app.state::<AppState>();
+        let windows = state.windows.lock().unwrap();
+        !initialize && windows.clipboard_visible && windows.clipboard_detail_visible
+    };
+    if two_pane_split {
+        return split_clipboard_divider(app, width, finished);
+    }
     let Some(window) = app.get_window("translation") else {
         return Err("window_unavailable".into());
     };
     let scale = window.scale_factor().map_err(|_| "window_geometry")?;
     let left = native_translation_frame(&window)?.origin.x;
+    let visible_frame = window_visible_screen_rect(&window);
     let mut width = width.clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
     let (frame, revision) = {
         let state = app.state::<AppState>();
@@ -1238,15 +1571,17 @@ fn resize_clipboard_inner(
         }
         let right_width = state.right_target_width();
         if state.clipboard_visible {
-            if let Some(monitor) = window.current_monitor().map_err(|_| "window_geometry")? {
-                let work = monitor.work_area();
-                let right = (work.position.x as f64 + work.size.width as f64) / scale;
+            if let Some(vf) = visible_frame {
+                let right = vf.x + vf.width;
                 let available = right - left - right_width;
                 width = width.min(available.max(CLIPBOARD_MIN_WIDTH));
             }
         }
         state.clipboard_width = width.round();
         state.clipboard_width_initialized = true;
+        if let Some(vf) = visible_frame {
+            state.update_predicted_detail_side(left, vf);
+        }
         state.motion_revision += 1;
         state.motion_anchor = Some(
             left + if state.clipboard_visible {
@@ -1335,13 +1670,13 @@ fn set_native_frame(
     let clipboard_extent = frame
         .map(|(frame, _)| frame.clipboard)
         .unwrap_or(state.clipboard_extent);
+    let detail_extent = frame
+        .map(|(frame, _)| frame.right)
+        .unwrap_or(state.right_extent);
     let right_width = if state.right_visible() {
         state.right_target_width()
     } else {
-        frame
-            .map(|(frame, _)| frame.right)
-            .unwrap_or(state.right_extent)
-            .max(state.clipboard_detail_width)
+        detail_extent.max(state.clipboard_detail_width)
     };
     stage.configure_with_motion(
         StageGeometry {
@@ -1351,11 +1686,14 @@ fn set_native_frame(
                 StageMode::Explicit
             },
             clipboard_extent,
+            detail_extent,
             clipboard_width: state.clipboard_width,
             right_width,
             clipboard_visible: state.clipboard_visible,
             right_visible: state.right_visible(),
             standalone_translation: state.standalone_translation_visible,
+            detail_side: state.clipboard_detail_side,
+            resize_pane: state.native_resize_pane,
         },
         frame.is_some() && !finished,
     );
@@ -1434,11 +1772,15 @@ fn set_panel_frame_ns_y_with_visibility(
     set_native_frame(window, Some((frame, ns_y)), &state, height, finished)?;
     if finished {
         update_size_limits(app, window)?;
-        app.state::<AppState>()
-            .windows
-            .lock()
-            .unwrap()
-            .motion_anchor = None;
+        let visible_frame = window_visible_screen_rect(window);
+        {
+            let state = app.state::<AppState>();
+            let mut windows = state.windows.lock().unwrap();
+            windows.motion_anchor = None;
+            if let Some(vf) = visible_frame {
+                windows.update_predicted_detail_side(frame.left, vf);
+            }
+        }
         if let Ok(stage) = translation_stage(window) {
             stage.invalidate_resize_cursors();
         }
@@ -1459,21 +1801,37 @@ fn advance_motion(
     revision: u64,
     ns_y: f64,
     height: f64,
+    left_detail: bool,
     elapsed: f64,
 ) -> Result<bool, String> {
-    let (mut frame, mut speed) = start.spring(target, velocity, elapsed);
+    let (mut frame, mut speed) = start.spring_for_side(target, velocity, elapsed, left_detail);
     let state = app.state::<AppState>().windows.lock().unwrap().clone();
-    let anchor = frame.left + frame.clipboard;
-    if frame.clipboard < 0.0 || frame.clipboard > state.clipboard_width {
-        frame.clipboard = frame.clipboard.clamp(0.0, state.clipboard_width);
-        speed.left += speed.clipboard;
-        speed.clipboard = 0.0;
-    }
-    frame.left = anchor - frame.clipboard;
     let right_limit = target.right.max(start.right);
-    if frame.right < 0.0 || frame.right > right_limit {
-        frame.right = frame.right.clamp(0.0, right_limit);
-        speed.right = 0.0;
+    if left_detail {
+        let anchor = frame.left + frame.right + frame.clipboard;
+        if frame.clipboard < 0.0 || frame.clipboard > state.clipboard_width {
+            frame.clipboard = frame.clipboard.clamp(0.0, state.clipboard_width);
+            speed.left += speed.clipboard;
+            speed.clipboard = 0.0;
+        }
+        if frame.right < 0.0 || frame.right > right_limit {
+            frame.right = frame.right.clamp(0.0, right_limit);
+            speed.left += speed.right;
+            speed.right = 0.0;
+        }
+        frame.left = anchor - frame.right - frame.clipboard;
+    } else {
+        let anchor = frame.left + frame.clipboard;
+        if frame.clipboard < 0.0 || frame.clipboard > state.clipboard_width {
+            frame.clipboard = frame.clipboard.clamp(0.0, state.clipboard_width);
+            speed.left += speed.clipboard;
+            speed.clipboard = 0.0;
+        }
+        frame.left = anchor - frame.clipboard;
+        if frame.right < 0.0 || frame.right > right_limit {
+            frame.right = frame.right.clamp(0.0, right_limit);
+            speed.right = 0.0;
+        }
     }
     let finished = frame.settled(target, speed);
     set_panel_frame_ns_y(
@@ -1522,6 +1880,7 @@ fn layout_translation_with_visibility(
                 work.size.to_logical::<f64>(scale),
             )
         });
+    let native_visible_frame = window_visible_screen_rect(&window);
     let visible = window.is_visible().map_err(|_| "window_geometry")?;
     let placement_anchor = if !visible {
         let mode = *app.state::<AppState>().window_position_mode.lock().unwrap();
@@ -1541,48 +1900,112 @@ fn layout_translation_with_visibility(
     } else {
         None
     };
-    let (start, velocity, mut target, target_height, min_height, revision) = {
+    let screen_visible = placement_anchor
+        .map(|(_, anchor)| anchor.visible_frame)
+        .or(native_visible_frame);
+    let (start, velocity, mut target, target_height, min_height, revision, left_detail) = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
         state.motion_revision += 1;
         if !state.any_visible() {
+            // If the clipboard window was hidden while detail was open on the left, park the
+            // hidden NSWindow back at the list's origin so reopening in LastPosition mode keeps
+            // the list exactly where the user left it.
+            let restore_left_park = !state.standalone_translation_visible
+                && state.clipboard_detail_side == ClipboardDetailSide::Left
+                && state.right_extent > 0.5;
+            let park_shift = state.right_extent;
+            let park_width = state.clipboard_width;
             state.motion_anchor = None;
             state.motion_velocity = PanelFrame::default();
+            if restore_left_park {
+                state.right_extent = 0.0;
+                state.clipboard_extent = park_width;
+            }
             drop(state);
             window.hide().map_err(|_| "window_hide")?;
+            if restore_left_park {
+                if let (Ok(mut frame), Ok(native)) =
+                    (native_translation_frame(&window), window.ns_window())
+                {
+                    frame.origin.x += park_shift;
+                    frame.size.width = park_width;
+                    unsafe {
+                        let _: () = objc2::msg_send![
+                            native.cast::<AnyObject>(),
+                            setFrame: frame,
+                            display: false
+                        ];
+                    }
+                }
+            }
             platform::release_allocator_memory();
             return emit_state(app);
         }
-        let clamp_width = placement_anchor
-            .map(|(_, anchor)| anchor.visible_frame.width)
+        let clamp_width = screen_visible
+            .map(|vf| vf.width)
             .or_else(|| monitor_work.map(|(_, available)| available.width));
         if let Some(max_width) = clamp_width {
             state.clamp_right_panes_to_available(max_width);
         }
         let origin_x = native_translation_frame(&window)?.origin.x;
+        let detail_opening_from_closed = state.clipboard_visible
+            && !state.standalone_translation_visible
+            && state.clipboard_detail_visible
+            && state.right_extent <= 0.5
+            && state.motion_anchor.is_none();
+        if detail_opening_from_closed {
+            if let Some(vf) = screen_visible {
+                state.clipboard_detail_side = compute_clipboard_detail_side(
+                    origin_x,
+                    state.clipboard_width,
+                    state.clipboard_detail_width,
+                    vf,
+                );
+            }
+        }
+        let left_detail = !state.standalone_translation_visible
+            && state.clipboard_detail_side == ClipboardDetailSide::Left;
         let target_clipboard = if state.clipboard_visible {
             state.clipboard_width
         } else {
             0.0
         };
+        let target_right = state.right_target_width();
         let mode_switched = !visible || (state.clipboard_extent > 0.0) != state.clipboard_visible;
-        let anchor = if mode_switched {
-            let next = origin_x + target_clipboard;
-            state.motion_anchor = Some(next);
-            next
-        } else {
-            let initial_anchor = origin_x + state.clipboard_extent;
-            *state.motion_anchor.get_or_insert(initial_anchor)
-        };
         let start = PanelFrame {
             left: origin_x,
             clipboard: state.clipboard_extent,
             right: state.right_extent,
         };
-        let target = PanelFrame {
-            left: anchor - target_clipboard,
-            clipboard: target_clipboard,
-            right: state.right_target_width(),
+        let target = if left_detail {
+            let anchor = if state.clipboard_extent <= 0.5 || !state.clipboard_visible {
+                let next = origin_x + target_clipboard;
+                state.motion_anchor = Some(next);
+                next
+            } else {
+                let initial_anchor = origin_x + state.right_extent + state.clipboard_extent;
+                *state.motion_anchor.get_or_insert(initial_anchor)
+            };
+            PanelFrame {
+                left: anchor - target_right - target_clipboard,
+                clipboard: target_clipboard,
+                right: target_right,
+            }
+        } else {
+            let anchor = if mode_switched {
+                let next = origin_x + target_clipboard;
+                state.motion_anchor = Some(next);
+                next
+            } else {
+                let initial_anchor = origin_x + state.clipboard_extent;
+                *state.motion_anchor.get_or_insert(initial_anchor)
+            };
+            PanelFrame {
+                left: anchor - target_clipboard,
+                clipboard: target_clipboard,
+                right: target_right,
+            }
         };
         (
             start,
@@ -1591,6 +2014,7 @@ fn layout_translation_with_visibility(
             state.active_target_height(),
             state.active_min_height(),
             state.motion_revision,
+            left_detail,
         )
     };
     let mut top = position.y;
@@ -1611,11 +2035,18 @@ fn layout_translation_with_visibility(
     let ns_y = if let Some(ns_y) = ns_y_override {
         ns_y
     } else {
-        if let Some((origin, available)) = monitor_work {
+        if let Some(vf) = screen_visible {
+            target.left = target.left.clamp(
+                vf.x,
+                (vf.x + vf.width - target.clipboard - target.right).max(vf.x),
+            );
+        } else if let Some((origin, available)) = monitor_work {
             target.left = target.left.clamp(
                 origin.x,
                 (origin.x + available.width - target.clipboard - target.right).max(origin.x),
             );
+        }
+        if let Some((origin, available)) = monitor_work {
             height = height.min(available.height);
             top = top.clamp(
                 origin.y,
@@ -1625,6 +2056,11 @@ fn layout_translation_with_visibility(
         let current_ns = native_translation_frame(&window)?;
         current_ns.origin.y + current_ns.size.height - height + position.y - top
     };
+    if let Some(vf) = screen_visible {
+        let state = app.state::<AppState>();
+        let mut windows = state.windows.lock().unwrap();
+        windows.update_predicted_detail_side(target.left, vf);
+    }
     window
         .set_min_size(Some(LogicalSize::new(1.0, min_height.min(height))))
         .map_err(|_| "window_geometry")?;
@@ -1684,6 +2120,7 @@ fn layout_translation_with_visibility(
             revision,
             ns_y,
             height,
+            left_detail,
             period.as_secs_f64(),
         )? {
             return Ok(());
@@ -1711,6 +2148,7 @@ fn layout_translation_with_visibility(
                 revision,
                 ns_y,
                 height,
+                left_detail,
                 began,
             });
             let driver: Retained<MotionDisplayLinkTarget> =
@@ -1761,6 +2199,7 @@ fn layout_translation_with_visibility(
                             revision,
                             ns_y,
                             height,
+                            left_detail,
                             began.elapsed().as_secs_f64(),
                         ));
                     })
@@ -2184,22 +2623,29 @@ pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
 mod stage_layout_tests {
     use super::*;
 
+    #[allow(clippy::too_many_arguments)]
     fn geometry(
         mode: StageMode,
         clipboard_extent: f64,
+        detail_extent: f64,
         clipboard_width: f64,
         right_width: f64,
         clipboard_visible: bool,
         right_visible: bool,
+        detail_side: ClipboardDetailSide,
+        resize_pane: NativeResizePane,
     ) -> StageGeometry {
         StageGeometry {
             mode,
             clipboard_extent,
+            detail_extent,
             clipboard_width,
             right_width,
             clipboard_visible,
             right_visible,
             standalone_translation: false,
+            detail_side,
+            resize_pane,
         }
     }
 
@@ -2208,69 +2654,156 @@ mod stage_layout_tests {
         let mut state = WindowState::default();
         state.show_clipboard();
         state.open_clipboard_translation("rec-1".into());
-        let attached =
-            StageGeometry::explicit(&state, state.clipboard_width, state.right_target_width());
+        let attached = StageGeometry::explicit(
+            &state,
+            state.clipboard_width,
+            state.right_target_width(),
+            state.right_target_width(),
+        );
         assert!(!attached.standalone_translation);
         assert!(attached.clipboard_visible && attached.right_visible);
         assert_eq!(attached.right_width, 480.0);
 
         state.summon_standalone_translation();
-        let standalone = StageGeometry::explicit(&state, 0.0, state.right_target_width());
+        let standalone = StageGeometry::explicit(
+            &state,
+            0.0,
+            state.right_target_width(),
+            state.right_target_width(),
+        );
         assert!(standalone.standalone_translation);
         assert!(!standalone.clipboard_visible && standalone.right_visible);
     }
 
     #[test]
-    fn left_edge_drag_preserves_history_width_like_finderx() {
-        let frames =
-            geometry(StageMode::NativeResize, 360.0, 360.0, 920.0, true, true).frames(1_400.0);
+    fn outer_edge_resizes_matching_pane_for_both_right_and_left_detail_sides() {
+        // [List | Detail]: dragging list outer edge (left) changes list width, keeping detail fixed.
+        let right_list = geometry(
+            StageMode::NativeResize,
+            360.0,
+            700.0,
+            360.0,
+            700.0,
+            true,
+            true,
+            ClipboardDetailSide::Right,
+            NativeResizePane::Clipboard,
+        )
+        .frames(1_160.0);
         assert_eq!(
-            frames.history,
+            right_list.history,
             StageFrame {
                 x: 0.0,
-                width: 360.0
+                width: 460.0
             }
         );
         assert_eq!(
-            frames.translation,
+            right_list.translation,
             StageFrame {
-                x: 360.0,
-                width: 1040.0
+                x: 460.0,
+                width: 700.0
             }
         );
-        assert_eq!(frames.history.width + frames.translation.width, 1_400.0);
-        assert_eq!(
-            frames.translation.x + frames.translation.width,
-            1_400.0,
-            "translation must stay glued to the window's fixed right edge"
-        );
-    }
 
-    #[test]
-    fn right_edge_drag_keeps_history_fixed_at_the_left_edge() {
-        let frames =
-            geometry(StageMode::NativeResize, 360.0, 360.0, 920.0, true, true).frames(1_460.0);
+        // [List | Detail]: dragging detail outer edge (right) changes detail width, keeping list fixed.
+        let right_detail = geometry(
+            StageMode::NativeResize,
+            360.0,
+            700.0,
+            360.0,
+            700.0,
+            true,
+            true,
+            ClipboardDetailSide::Right,
+            NativeResizePane::Detail,
+        )
+        .frames(1_260.0);
         assert_eq!(
-            frames.history,
+            right_detail.history,
             StageFrame {
                 x: 0.0,
                 width: 360.0
             }
         );
         assert_eq!(
-            frames.translation,
+            right_detail.translation,
             StageFrame {
                 x: 360.0,
-                width: 1_100.0
+                width: 900.0
             }
         );
-        assert_eq!(frames.history.width + frames.translation.width, 1_460.0);
+
+        // [Detail | List]: dragging detail outer edge (left) changes detail width, keeping list glued right.
+        let left_detail = geometry(
+            StageMode::NativeResize,
+            360.0,
+            700.0,
+            360.0,
+            700.0,
+            true,
+            true,
+            ClipboardDetailSide::Left,
+            NativeResizePane::Detail,
+        )
+        .frames(1_260.0);
+        assert_eq!(
+            left_detail.translation,
+            StageFrame {
+                x: 0.0,
+                width: 900.0
+            }
+        );
+        assert_eq!(
+            left_detail.history,
+            StageFrame {
+                x: 900.0,
+                width: 360.0
+            }
+        );
+
+        // [Detail | List]: dragging list outer edge (right) changes list width, keeping detail glued left.
+        let left_list = geometry(
+            StageMode::NativeResize,
+            360.0,
+            700.0,
+            360.0,
+            700.0,
+            true,
+            true,
+            ClipboardDetailSide::Left,
+            NativeResizePane::Clipboard,
+        )
+        .frames(1_160.0);
+        assert_eq!(
+            left_list.translation,
+            StageFrame {
+                x: 0.0,
+                width: 700.0
+            }
+        );
+        assert_eq!(
+            left_list.history,
+            StageFrame {
+                x: 700.0,
+                width: 460.0
+            }
+        );
     }
 
     #[test]
     fn history_only_live_resize_uses_the_whole_window() {
-        let frames =
-            geometry(StageMode::NativeResize, 500.0, 500.0, 920.0, true, false).frames(620.0);
+        let frames = geometry(
+            StageMode::NativeResize,
+            500.0,
+            0.0,
+            500.0,
+            920.0,
+            true,
+            false,
+            ClipboardDetailSide::Right,
+            NativeResizePane::Clipboard,
+        )
+        .frames(620.0);
         assert_eq!(
             frames.history,
             StageFrame {
@@ -2289,8 +2822,18 @@ mod stage_layout_tests {
 
     #[test]
     fn translation_only_live_resize_keeps_history_offscreen() {
-        let frames =
-            geometry(StageMode::NativeResize, 0.0, 360.0, 920.0, false, true).frames(1_080.0);
+        let frames = geometry(
+            StageMode::NativeResize,
+            0.0,
+            920.0,
+            360.0,
+            920.0,
+            false,
+            true,
+            ClipboardDetailSide::Right,
+            NativeResizePane::Detail,
+        )
+        .frames(1_080.0);
         assert_eq!(
             frames.history,
             StageFrame {
@@ -2308,41 +2851,79 @@ mod stage_layout_tests {
     }
 
     #[test]
-    fn explicit_animation_keeps_the_seam_anchored_while_history_extent_grows() {
+    fn explicit_animation_keeps_the_seam_anchored_on_both_right_and_left_sides() {
         for extent in [0.0, 90.0, 180.0, 270.0, 360.0] {
-            let frames = geometry(StageMode::Explicit, extent, 360.0, 920.0, true, true)
-                .frames(extent + 920.0);
+            let frames = geometry(
+                StageMode::Explicit,
+                extent,
+                920.0,
+                360.0,
+                920.0,
+                true,
+                true,
+                ClipboardDetailSide::Right,
+                NativeResizePane::Detail,
+            )
+            .frames(extent + 920.0);
             assert_eq!(frames.history.x + frames.history.width, extent);
             assert_eq!(frames.translation.x, extent);
-            assert_eq!(
-                frames.history.x + frames.history.width,
-                frames.translation.x
-            );
             assert_eq!(
                 frames.translation.x + frames.translation.width,
                 extent + 920.0
             );
         }
+
+        for detail_extent in [0.0, 120.0, 240.0, 360.0, 480.0] {
+            let stage = geometry(
+                StageMode::Explicit,
+                360.0,
+                detail_extent,
+                360.0,
+                480.0,
+                true,
+                true,
+                ClipboardDetailSide::Left,
+                NativeResizePane::Detail,
+            );
+            let frames = stage.frames(360.0 + detail_extent);
+            assert_eq!(
+                frames.translation.x + frames.translation.width,
+                detail_extent
+            );
+            assert_eq!(frames.history.x, detail_extent);
+            assert_eq!(frames.history.width, 360.0);
+            assert_eq!(stage.seam(360.0 + detail_extent), detail_extent);
+        }
     }
 
     #[test]
-    fn divider_drag_accumulates_subpixel_deltas_and_tracks_overshoot_against_start_anchor() {
+    fn divider_drag_accumulates_subpixel_deltas_and_mirrors_for_left_detail() {
         // Sub-pixel 0.3pt steps accumulate cleanly against start_x instead of being rounded away each frame.
         let mut cursor_x = 500.0;
         for _ in 0..10 {
             cursor_x += 0.3;
         }
         assert_eq!(
-            divider_drag_target_width(360.0, 500.0, cursor_x)
+            divider_drag_target_width(360.0, 500.0, cursor_x, false)
                 .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH)
                 .round(),
             363.0
         );
+        // When detail is on the left, dragging seam leftward (-20pt) widens the list on the right.
+        assert_eq!(
+            divider_drag_target_width(360.0, 500.0, 480.0, true).round(),
+            380.0
+        );
+        // Dragging seam rightward (+20pt) narrows the list on the right (widening detail on the left).
+        assert_eq!(
+            divider_drag_target_width(360.0, 500.0, 520.0, true).round(),
+            340.0
+        );
         // Overshooting past CLIPBOARD_MAX_WIDTH (720pt) and pulling back 20pt stays clamped until pointer re-enters range.
-        let overshot = divider_drag_target_width(360.0, 500.0, 1000.0)
+        let overshot = divider_drag_target_width(360.0, 500.0, 1000.0, false)
             .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
         assert_eq!(overshot, CLIPBOARD_MAX_WIDTH);
-        let still_beyond = divider_drag_target_width(360.0, 500.0, 980.0)
+        let still_beyond = divider_drag_target_width(360.0, 500.0, 980.0, false)
             .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
         assert_eq!(still_beyond, CLIPBOARD_MAX_WIDTH);
         assert_eq!(

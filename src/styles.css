@@ -154,6 +154,7 @@
   .global-error { flex-shrink: 0; border-radius: 0; padding: 6px 12px; font-size: 12px; background: hsl(var(--destructive) / .12); color: hsl(var(--destructive)); border-bottom: 1px solid hsl(var(--destructive) / .24); }
   .drag-strip { position: absolute; top: 0; left: 0; right: 0; height: 12px; }
   .translation-shell { display: flex; height: 100%; position: relative; }
+  .translation-shell[data-detail-side=left] { flex-direction: row-reverse; }
   .history-clip, .translation-clip { height: 100%; min-width: 0; overflow: hidden; position: relative; }
   .history-clip { flex: 0 0 auto; width: var(--history-extent); }
   .translation-clip { flex: 1; }
@@ -394,6 +395,7 @@
   .history-row-actions .history-delete { color: var(--history-red); }
   .history-empty { position: absolute; inset: 0 24px; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 12px; color: hsl(var(--muted-foreground)); }
   .history-divider { position: absolute; z-index: 1; left: calc(var(--history-extent) - 4px); top: 3%; width: 8px; height: 94%; cursor: col-resize; touch-action: none; }
+  .translation-shell[data-detail-side=left] > .history-divider { left: auto; right: calc(var(--history-extent) - 4px); }
   html[data-native-history=true] .history-divider { left: auto; right: 0; }
   html[data-native-history=true] .history-divider::before { left: auto; right: .5px; }
   .history-divider::before { content: ''; position: absolute; left: 3.5px; width: 1px; height: 100%; background: linear-gradient(to bottom, transparent, hsl(var(--foreground) / .28) 25%, hsl(var(--foreground) / .28) 75%, transparent); }

@@ -1,6 +1,7 @@
 use crate::{
     model::{
-        WindowState, CLIPBOARD_DEFAULT_HEIGHT, CLIPBOARD_MAX_WIDTH, CLIPBOARD_MIN_WIDTH,
+        compute_clipboard_detail_side, ClipboardDetailSide, ScreenRect, WindowState,
+        CLIPBOARD_DEFAULT_HEIGHT, CLIPBOARD_MAX_WIDTH, CLIPBOARD_MIN_WIDTH,
         STANDALONE_TRANSLATION_DEFAULT_WIDTH, STANDALONE_TRANSLATION_MIN_HEIGHT,
     },
     platform, AppState,
@@ -162,18 +163,44 @@ fn visible_width(state: &WindowState) -> f64 {
 fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
     let window = app.get_window("translation").ok_or("window_unavailable")?;
     let scale = window.scale_factor().map_err(|_| "window_geometry")?;
-    let work_width = window
-        .current_monitor()
+    let position = window
+        .outer_position()
         .ok()
-        .flatten()
-        .map(|monitor| monitor.work_area().size.to_logical::<f64>(scale).width);
+        .map(|pos| pos.to_logical::<f64>(scale));
+    let work_rect = window.current_monitor().ok().flatten().map(|monitor| {
+        let work = monitor.work_area();
+        let origin = work.position.to_logical::<f64>(scale);
+        let size = work.size.to_logical::<f64>(scale);
+        ScreenRect {
+            x: origin.x,
+            y: origin.y,
+            width: size.width,
+            height: size.height,
+        }
+    });
     let (state, anchor_right) = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
-        if let Some(max_w) = work_width {
-            state.clamp_right_panes_to_available(max_w);
+        if let Some(work) = work_rect {
+            state.clamp_right_panes_to_available(work.width);
+            if let Some(pos) = position {
+                if state.clipboard_visible && !state.standalone_translation_visible {
+                    let opening = state.clipboard_detail_visible && state.right_extent <= 0.5;
+                    if opening || !state.clipboard_detail_visible {
+                        state.clipboard_detail_side = compute_clipboard_detail_side(
+                            pos.x,
+                            state.clipboard_width,
+                            state.desired_clipboard_detail_width(),
+                            work,
+                        );
+                    }
+                }
+            }
         }
-        let anchor_right = keep_right_anchor(&state, anchor_right);
+        let left_detail = !state.standalone_translation_visible
+            && state.clipboard_detail_side == ClipboardDetailSide::Left;
+        let anchor_right = keep_right_anchor(&state, anchor_right)
+            || (left_detail && ((state.right_extent > 0.0) != state.right_visible()));
         state.clipboard_extent = if state.clipboard_visible {
             state.clipboard_width
         } else {
@@ -250,16 +277,26 @@ pub fn resize_clipboard(app: &AppHandle, width: f64, initialize: bool) -> Result
     if !width.is_finite() {
         return Err("invalid_argument".into());
     }
-    {
+    let (saved_list, saved_detail) = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
         if initialize && state.clipboard_width_initialized {
             return Ok(());
         }
-        state.clipboard_width = width.clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
-        state.clipboard_width_initialized = true;
+        if !initialize && state.clipboard_visible && state.clipboard_detail_visible {
+            state.split_clipboard_width(width);
+            state.clipboard_width_initialized = true;
+            (state.clipboard_width, Some(state.clipboard_detail_width))
+        } else {
+            state.clipboard_width = width.clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
+            state.clipboard_width_initialized = true;
+            (state.clipboard_width, None)
+        }
+    };
+    platform::save_history_width(saved_list);
+    if let Some(detail) = saved_detail {
+        platform::save_clipboard_detail_width(detail);
     }
-    platform::save_history_width(width.clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH));
     layout(app, false)
 }
 
