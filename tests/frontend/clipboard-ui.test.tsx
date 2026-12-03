@@ -6,6 +6,7 @@ import { StrictMode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
+import { BuiltinBrandIcon, resolveBuiltinSite, type BuiltinBrandId } from '../../src/clipboard/BrandIcons';
 import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
 import { IMAGE_HIBERNATE_MS } from '../../src/clipboard/ClipboardMedia';
 import { classifyRecordTextSubtype, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
@@ -4476,23 +4477,30 @@ describe('clipboard open target', () => {
       ['site-linear', 'https://linear.app/features', 'linear'],
       ['site-lucide', 'https://studio.lucide.dev/edit', 'lucide'],
       ['site-openrouter', 'https://openrouter.ai/models', 'openrouter'],
-      ['site-openrouter-dev', 'https://openrouter.dev/docs', 'openrouter'],
       ['site-wallhaven', 'https://whvn.cc/y86myg', 'wallhaven'],
-      ['site-wallhaven-cdn', 'https://w.wallhaven.cc/full/y8/wallhaven-y86myg.jpg', 'wallhaven'],
       ['site-gemini', 'https://gemini.google.com/app', 'gemini'],
+      ['site-drive', 'https://drive.google.com/file/d/demo/view', 'googledrive'],
+      ['site-scholar', 'https://scholar.google.com/citations?user=demo', 'googlescholar'],
       ['site-google', 'https://www.google.com/search?q=nami', 'google'],
-      ['site-wechat', 'https://mp.weixin.qq.com/s/demo', 'wechat'],
-      ['site-xhs', 'https://xhslink.com/a/demo', 'xiaohongshu'],
+      ['site-canva', 'https://www.canva.com/design/demo/edit', 'canva'],
+      ['site-amazon', 'https://amzn.to/demo123', 'amazon'],
+      ['site-nytimes', 'https://cn.nytimes.com/technology/demo/', 'nytimes'],
+    ];
+    const emailSiteCases: ReadonlyArray<readonly [string, string, string]> = [
+      ['site-gmail', 'https://mail.google.com/mail/u/0/#inbox', 'gmail'],
+      ['site-yahoo-finance', 'https://finance.yahoo.com/quote/AAPL', 'yahoo'],
     ];
     const nonBuiltinCases: ReadonlyArray<readonly [string, string]> = [
       ['unrelated-lucide-so', 'https://lucide.so/'],
+      ['unrelated-gu-com', 'https://gu.com/'],
+      ['unrelated-sspai-net', 'https://sspai.net/'],
+      ['hosted-canva-site', 'https://demo.canva.site/portfolio'],
       ['hosted-gh', 'https://alice.github.io/blog'],
-      ['hosted-vercel', 'https://demo.vercel.app'],
       ['hosted-notion', 'https://team.notion.site/roadmap'],
     ];
     const linkEntries: ReadonlyArray<readonly [string, string]> = [
       ...brandCases.map(([id, text]) => [id, text] as const),
-      ['site-gmail', 'https://mail.google.com/mail/u/0/#inbox'],
+      ...emailSiteCases.map(([id, text]) => [id, text] as const),
       ...nonBuiltinCases,
     ];
     records = linkEntries.map(([id, text], index) => ({
@@ -4515,10 +4523,19 @@ describe('clipboard open target', () => {
       ['site-linear', 'linear'],
       ['site-openrouter', 'openrouter'],
       ['site-wallhaven', 'wallhaven'],
+      ['site-nytimes', 'nytimes'],
     ] as const) {
       expect(row(id).querySelector(`.clipboard-brand-svg[data-brand="${brand}"] path`)?.getAttribute('fill')).toBe('currentColor');
     }
-    expect(row('site-gmail').querySelector('.clipboard-row-icon-brand[data-brand="gmail"] img.clipboard-email-img')).toBeTruthy();
+    expect(
+      Array.from(row('site-amazon').querySelectorAll('.clipboard-brand-svg[data-brand="amazon"] path')).some(
+        (el) => el.getAttribute('fill') === 'currentColor',
+      ),
+    ).toBe(true);
+    expect(row('site-canva').querySelector('.clipboard-brand-svg[data-brand="canva"] linearGradient')).toBeTruthy();
+    for (const [id, , provider] of emailSiteCases) {
+      expect(row(id).querySelector(`.clipboard-row-icon-brand[data-brand="${provider}"] img.clipboard-email-img`)).toBeTruthy();
+    }
     for (const [id] of nonBuiltinCases) {
       expect(row(id).querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
     }
@@ -4527,7 +4544,67 @@ describe('clipboard open target', () => {
     await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, linkPreviewEnabled: true });
     await waitFor(() => expect(calls('clipboard_link_favicons_prefetch')).toHaveLength(1));
     const prefetched = ((calls('clipboard_link_favicons_prefetch')[0][1] as { hosts: string[] }).hosts).slice().sort();
-    expect(prefetched).toEqual(['alice.github.io', 'demo.vercel.app', 'lucide.so', 'team.notion.site']);
+    expect(prefetched).toEqual([
+      'alice.github.io',
+      'demo.canva.site',
+      'gu.com',
+      'lucide.so',
+      'sspai.net',
+      'team.notion.site',
+    ]);
+  });
+
+  it('resolves and renders all 24 newly added built-in site brand icons plus Yahoo Finance reuse', () => {
+    const cases: ReadonlyArray<readonly [string, BuiltinBrandId, 'currentColor' | 'gradient' | 'color']> = [
+      ['drive.google.com', 'googledrive', 'color'],
+      ['scholar.google.com.hk', 'googlescholar', 'color'],
+      ['pin.it', 'pinterest', 'color'],
+      ['drbl.in', 'dribbble', 'color'],
+      ['be.net', 'behance', 'color'],
+      ['nyti.ms', 'nytimes', 'currentColor'],
+      ['amp.theguardian.com', 'theguardian', 'currentColor'],
+      ['developer.mozilla.org', 'mdn', 'currentColor'],
+      ['mdn.io', 'mdn', 'currentColor'],
+      ['export.arxiv.org', 'arxiv', 'color'],
+      ['www.canva.cn', 'canva', 'gradient'],
+      ['tieba.baidu.com', 'baidu', 'color'],
+      ['cn.bing.com', 'bing', 'gradient'],
+      ['amzn.asia', 'amazon', 'currentColor'],
+      ['www.netflix.com', 'netflix', 'gradient'],
+      ['movie.douban.com', 'douban', 'color'],
+      ['fb.watch', 'facebook', 'color'],
+      ['sspai.com', 'sspai', 'color'],
+      ['cn.tradingview.com', 'tradingview', 'currentColor'],
+      ['abnb.me', 'airbnb', 'color'],
+      ['hotels.ctrip.com', 'ctrip', 'color'],
+      ['hk.trip.com', 'ctrip', 'color'],
+      ['www.zcool.com.cn', 'zcool', 'color'],
+      ['www.coursera.org', 'coursera', 'color'],
+      ['forum.freecodecamp.org', 'freecodecamp', 'currentColor'],
+      ['roadmap.sh', 'roadmap', 'currentColor'],
+    ];
+
+    for (const [host, brand, mode] of cases) {
+      expect(resolveBuiltinSite(host)).toEqual({ kind: 'brand', id: brand });
+      const { container, unmount } = render(<BuiltinBrandIcon brand={brand} />);
+      const svg = container.querySelector<SVGSVGElement>(`.clipboard-brand-svg[data-brand="${brand}"]`);
+      expect(svg).toBeTruthy();
+      expect(svg!.querySelectorAll('path, circle, ellipse').length).toBeGreaterThan(0);
+      if (mode === 'currentColor') {
+        const fills = Array.from(svg!.querySelectorAll('path, circle, ellipse')).map((el) => el.getAttribute('fill'));
+        expect(fills).toContain('currentColor');
+      } else if (mode === 'gradient') {
+        expect(svg!.querySelectorAll('linearGradient').length).toBeGreaterThan(0);
+      }
+      unmount();
+    }
+
+    for (const host of ['finance.yahoo.com', 'hk.finance.yahoo.com', 'tw.stock.yahoo.com']) {
+      expect(resolveBuiltinSite(host)).toEqual({ kind: 'email', provider: 'yahoo' });
+    }
+    for (const host of ['demo.canva.site', 'gu.com', 'sspai.net', 'trip.org', 'mozilla.org', 's3.amazonaws.com', 'douban.org']) {
+      expect(resolveBuiltinSite(host)).toBeNull();
+    }
   });
 
   it('shares a single IntersectionObserver instance across multiple link rows', async () => {
