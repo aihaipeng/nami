@@ -621,6 +621,26 @@ fn text_matches_ocr_excerpt(copied: &str, ocr_text: &str) -> bool {
     normalized_ocr.contains(excerpt)
 }
 
+fn resolve_ocr_source_override(
+    db: &HistoryDatabase,
+    record: &ClipboardRecord,
+    ocr_id: Option<&str>,
+    copied_text: Option<&str>,
+) -> Option<ClipboardRecord> {
+    if record.source_app.is_some() {
+        return None;
+    }
+    let (ocr_id, copied) = (ocr_id?, copied_text?);
+    let ocr_text = db.clipboard_ocr_text(ocr_id).ok().flatten()?;
+    if !text_matches_ocr_excerpt(copied, &ocr_text) {
+        return None;
+    }
+    let source_app = db.clipboard_record(ocr_id).ok()?.source_app?;
+    let mut updated = record.clone();
+    updated.source_app = Some(source_app);
+    Some(updated)
+}
+
 const MAX_IMAGE_INDEX_QUEUE: usize = 32;
 
 fn enqueue_image_index_job(
@@ -938,27 +958,12 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                                 }
                                 let mut database = nami::lock_or_recover(&state.database);
                                 let db = database.as_mut().ok_or("storage_unavailable")?;
-                                let mut record_override = None;
-                                if record.source_app.is_none() {
-                                    if let (Some(ocr_id), Some(copied)) =
-                                        (self_ocr_source_id.as_deref(), copied_text.as_deref())
-                                    {
-                                        if let Ok(Some(ocr_text)) = db.clipboard_ocr_text(ocr_id) {
-                                            if text_matches_ocr_excerpt(copied, &ocr_text) {
-                                                if let Ok(source_record) =
-                                                    db.clipboard_record(ocr_id)
-                                                {
-                                                    if source_record.source_app.is_some() {
-                                                        let mut updated = record.clone();
-                                                        updated.source_app =
-                                                            source_record.source_app;
-                                                        record_override = Some(updated);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                let record_override = resolve_ocr_source_override(
+                                    db,
+                                    record,
+                                    self_ocr_source_id.as_deref(),
+                                    copied_text.as_deref(),
+                                );
                                 let effective = record_override.as_ref().unwrap_or(record);
                                 let persisted = db.clipboard_insert_capture_with_dirs(
                                     effective,

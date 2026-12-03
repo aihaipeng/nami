@@ -137,6 +137,17 @@ impl BackupImageGateState {
     fn is_pinned(&self) -> bool {
         self.active_exports > 0 || self.active_migrations > 0
     }
+
+    fn take_deferred_if_unpinned(&mut self) -> DeferredImageCleanup {
+        if self.is_pinned() {
+            DeferredImageCleanup::default()
+        } else {
+            DeferredImageCleanup {
+                pending_deletions: std::mem::take(&mut self.deferred_pending_deletions),
+                orphan_cleanup: std::mem::take(&mut self.deferred_orphan_cleanup),
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -231,14 +242,7 @@ impl BackupImageReadGuard {
         let deferred = {
             let mut state = nami::lock_or_recover(&self.gate.state);
             state.active_exports = state.active_exports.saturating_sub(1);
-            if !state.is_pinned() {
-                DeferredImageCleanup {
-                    pending_deletions: std::mem::take(&mut state.deferred_pending_deletions),
-                    orphan_cleanup: std::mem::take(&mut state.deferred_orphan_cleanup),
-                }
-            } else {
-                DeferredImageCleanup::default()
-            }
+            state.take_deferred_if_unpinned()
         };
         drop(read_guard);
         deferred
@@ -259,14 +263,7 @@ impl BackupImageMigrationGuard {
         let deferred = {
             let mut state = nami::lock_or_recover(&self.gate.state);
             state.active_migrations = state.active_migrations.saturating_sub(1);
-            if !state.is_pinned() {
-                DeferredImageCleanup {
-                    pending_deletions: std::mem::take(&mut state.deferred_pending_deletions),
-                    orphan_cleanup: std::mem::take(&mut state.deferred_orphan_cleanup),
-                }
-            } else {
-                DeferredImageCleanup::default()
-            }
+            state.take_deferred_if_unpinned()
         };
         drop(write_guard);
         deferred
@@ -611,50 +608,57 @@ pub async fn backup_import_unlock(
     if password.len() > database::MAX_BACKUP_PASSWORD_BYTES {
         return Err("backup_wrong_password".into());
     }
-    let (path, file_size, modified, encrypted) = {
+    let pending = {
         let state = app.state::<AppState>();
         let slot = nami::lock_or_recover(&state.pending_backup_import);
-        let Some(pending) = slot.as_ref() else {
-            return Err("backup_token_expired".into());
-        };
-        if pending.token != token || pending.created_at.elapsed() > IMPORT_CONFIRM_TTL {
-            return Err("backup_token_expired".into());
-        }
-        (
-            pending.path.clone(),
-            pending.file_size,
-            pending.modified,
-            pending.encrypted,
-        )
+        valid_pending_slot(&slot, &token)?.clone()
     };
-    if !encrypted {
+    if !pending.encrypted {
         return Err("invalid_argument".into());
     }
 
     let app_for_unlock = app.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<BackupSummary, String> {
         let staging_dir = prepare_app_staging_dir(&app_for_unlock)?;
-        let current_meta = std::fs::symlink_metadata(&path).map_err(|_| "backup_invalid")?;
-        if !current_meta.is_file()
-            || current_meta.len() != file_size
-            || current_meta.modified().ok() != modified
-        {
-            return Err("backup_changed".into());
-        }
-        if !database::is_encrypted_backup(&path)? {
+        let current_len = ensure_backup_meta_unchanged(&pending)?;
+        if !database::is_encrypted_backup(&pending.path)? {
             return Err("backup_invalid".into());
         }
         let staging = StagingFileGuard::register(staging_dir.join(format!(
             "nami-backup-inspect-{}.sqlite3",
             uuid::Uuid::new_v4().simple()
         )));
-        database::decrypt_backup_file(&path, staging.path(), &password)?;
+        database::decrypt_backup_file(&pending.path, staging.path(), &password)?;
         let mut summary = database::inspect_backup(staging.path())?;
-        summary.file_size = current_meta.len();
+        summary.file_size = current_len;
         Ok(summary)
     })
     .await
     .map_err(|_| "storage_worker")?
+}
+
+fn valid_pending_slot<'a>(
+    slot: &'a Option<PendingBackupImport>,
+    token: &str,
+) -> Result<&'a PendingBackupImport, String> {
+    let Some(pending) = slot.as_ref() else {
+        return Err("backup_token_expired".into());
+    };
+    if pending.token != token || pending.created_at.elapsed() > IMPORT_CONFIRM_TTL {
+        return Err("backup_token_expired".into());
+    }
+    Ok(pending)
+}
+
+fn ensure_backup_meta_unchanged(pending: &PendingBackupImport) -> Result<u64, String> {
+    let current_meta = std::fs::symlink_metadata(&pending.path).map_err(|_| "backup_invalid")?;
+    if !current_meta.is_file()
+        || current_meta.len() != pending.file_size
+        || current_meta.modified().ok() != pending.modified
+    {
+        return Err("backup_changed".into());
+    }
+    Ok(current_meta.len())
 }
 
 fn validate_pending_import(
@@ -663,12 +667,7 @@ fn validate_pending_import(
     password: Option<&str>,
 ) -> Result<PendingBackupImport, String> {
     let slot = nami::lock_or_recover(slot);
-    let Some(pending) = slot.as_ref() else {
-        return Err("backup_token_expired".into());
-    };
-    if pending.token != token || pending.created_at.elapsed() > IMPORT_CONFIRM_TTL {
-        return Err("backup_token_expired".into());
-    }
+    let pending = valid_pending_slot(&slot, token)?;
     if pending.encrypted && password.is_none_or(str::is_empty) {
         return Err("backup_password_required".into());
     }
@@ -680,12 +679,7 @@ fn consume_pending_import(
     token: &str,
 ) -> Result<PendingBackupImport, String> {
     let mut slot = nami::lock_or_recover(slot);
-    let valid = slot.as_ref().is_some_and(|pending| {
-        pending.token == token && pending.created_at.elapsed() <= IMPORT_CONFIRM_TTL
-    });
-    if !valid {
-        return Err("backup_token_expired".into());
-    }
+    valid_pending_slot(&slot, token)?;
     slot.take().ok_or_else(|| "backup_token_expired".into())
 }
 
@@ -694,13 +688,7 @@ fn prepare_import_from_pending(
     password: Option<&str>,
     staging_dir: &Path,
 ) -> Result<(database::PreparedBackupImport, Option<StagingFileGuard>), String> {
-    let current_meta = std::fs::symlink_metadata(&pending.path).map_err(|_| "backup_invalid")?;
-    if !current_meta.is_file()
-        || current_meta.len() != pending.file_size
-        || current_meta.modified().ok() != pending.modified
-    {
-        return Err("backup_changed".into());
-    }
+    ensure_backup_meta_unchanged(pending)?;
     if database::is_encrypted_backup(&pending.path)? {
         let pwd = password
             .filter(|value| !value.is_empty())

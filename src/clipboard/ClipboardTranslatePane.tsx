@@ -5,6 +5,7 @@ import { AnimatePresence, useIsPresent, useReducedMotion } from 'motion/react';
 import type { ViewProps } from '../App';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { HistoryList } from '../shared/HistoryList';
+import { handleTablistKeyDown } from '../shared/tablist';
 import { AnimatedDetailAction } from '../shared/RecordActions';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
 import type { ClipboardResult } from '../shared/contracts';
@@ -14,6 +15,8 @@ import { useActionDone } from '../shared/useActionDone';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { countUnicodeScalars } from './previewText';
 import type { ClipboardTranslationSession, TranslationTab } from './translationSession';
+
+const TRANSLATE_TABS: readonly TranslationTab[] = ['primary', 'secondary', 'source'];
 
 export function ClipboardDetailTranslate({
   t,
@@ -221,23 +224,7 @@ export function ClipboardDetailTranslate({
         aria-label={t('translateViewTabs')}
         aria-orientation="horizontal"
         data-tauri-drag-region="false"
-        onKeyDown={(event) => {
-          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
-          const tabs: readonly TranslationTab[] = ['primary', 'secondary', 'source'];
-          const focusedTab = (document.activeElement as HTMLElement | null)?.dataset.tab as TranslationTab | undefined;
-          const currentIndex = Math.max(0, tabs.indexOf(focusedTab && tabs.includes(focusedTab) ? focusedTab : currentTab));
-          let nextIndex = -1;
-          if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
-          else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
-          else if (event.key === 'Home') nextIndex = 0;
-          else if (event.key === 'End') nextIndex = tabs.length - 1;
-          if (nextIndex < 0) return;
-          event.preventDefault();
-          event.stopPropagation();
-          const nextTab = tabs[nextIndex];
-          selectTab(nextTab);
-          event.currentTarget.querySelector<HTMLButtonElement>(`[data-tab="${nextTab}"]`)?.focus({ preventScroll: true });
-        }}
+        onKeyDown={(event) => handleTablistKeyDown(event, TRANSLATE_TABS, currentTab, selectTab)}
       >
         <button key="primary" type="button" role="tab" data-tab="primary" aria-selected={currentTab === 'primary'} tabIndex={currentTab === 'primary' ? 0 : -1} aria-description={primaryLabel} onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
         <button key="secondary" type="button" role="tab" data-tab="secondary" aria-selected={currentTab === 'secondary'} tabIndex={currentTab === 'secondary' ? 0 : -1} aria-description={secondaryLabel} onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>

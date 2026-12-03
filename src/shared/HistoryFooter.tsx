@@ -5,6 +5,7 @@ import { translationShortcutEnabled } from './contracts';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, type ShortcutAction } from './shortcuts';
 import type { ClipboardKind } from '../clipboard/useClipboard';
 import { HistoryIcon } from '../translation/HistoryIcon';
+import type { MessageKey } from './i18n';
 import { ActionTooltipHost } from './ActionTooltip';
 import { createOutsideInteractionSwallower, isEditableOutsideTarget } from './FloatingPanel';
 
@@ -12,6 +13,14 @@ export { createOutsideInteractionSwallower };
 
 const SHORTCUTS_CLOSE_MS = 120;
 const RECORD_SHORTCUT_ORDER: readonly ClipboardRecordAction[] = ['pastePlain', 'translate', 'openTarget', 'pin', 'favorite', 'note', 'delete'];
+const KIND_FILTER_LABELS: Record<ClipboardKind, MessageKey> = {
+  text: 'text',
+  image: 'clipboardImages',
+  files: 'clipboardFiles',
+  link: 'clipboardLinks',
+  email: 'clipboardEmails',
+  color: 'clipboardColors',
+};
 
 function orderIndex<T>(order: readonly T[], item: T) {
   const index = order.indexOf(item);
@@ -359,22 +368,10 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     if (!active) { filterAnnounce.current = false; setAnnouncement(''); return; }
     if (previous && (previous.favoritesOnly !== favoritesOnly || previous.kind !== kind)) filterAnnounce.current = true;
     if (!filterAnnounce.current) return;
-    const filterName = favoritesOnly
-      ? t('clipboardCleanupFavorites')
-      : kind === 'text'
-        ? t('text')
-        : kind === 'image'
-          ? t('clipboardImages')
-          : kind === 'files'
-            ? t('clipboardFiles')
-            : kind === 'link'
-              ? t('clipboardLinks')
-              : kind === 'email'
-                ? t('clipboardEmails')
-                : kind === 'color'
-                  ? t('clipboardColors')
-                  : t('clipboardAllRecords');
-    setAnnouncement(`${filterName}, ${recordCountText}`);
+    const filterLabelKey: MessageKey = favoritesOnly
+      ? 'clipboardCleanupFavorites'
+      : (kind ? KIND_FILTER_LABELS[kind] : 'clipboardAllRecords');
+    setAnnouncement(`${t(filterLabelKey)}, ${recordCountText}`);
   }, [active, favoritesOnly, kind, recordCountText, t]);
   useEffect(() => {
     if (!open) return;

@@ -843,14 +843,10 @@ fn validate_imported_record_row(
     if !matches!(kind, "text" | "image" | "files") {
         return Err("backup_invalid".into());
     }
-    if text.len() > clipboard::MAX_TEXT_BYTES || text.contains('\0') {
-        return Err("backup_invalid".into());
-    }
-    if summary.len() > clipboard::MAX_TEXT_BYTES || summary.contains('\0') {
-        return Err("backup_invalid".into());
-    }
-    if search_folded.len() > clipboard::MAX_TEXT_BYTES || search_folded.contains('\0') {
-        return Err("backup_invalid".into());
+    for value in [text, summary, search_folded] {
+        if value.len() > clipboard::MAX_TEXT_BYTES || value.contains('\0') {
+            return Err("backup_invalid".into());
+        }
     }
     if title.chars().count() > 200 || title.contains('\0') {
         return Err("backup_invalid".into());
@@ -950,10 +946,10 @@ fn validate_imported_record_row(
         {
             return Err("backup_invalid".into());
         }
-        if ocr_folded.is_some_and(|s| s.len() > clipboard::MAX_TEXT_BYTES || s.contains('\0'))
-            || ocr_original.is_some_and(|s| s.len() > clipboard::MAX_TEXT_BYTES || s.contains('\0'))
-        {
-            return Err("backup_invalid".into());
+        for value in ocr_folded.into_iter().chain(ocr_original) {
+            if value.len() > clipboard::MAX_TEXT_BYTES || value.contains('\0') {
+                return Err("backup_invalid".into());
+            }
         }
     }
 
@@ -1169,22 +1165,20 @@ impl HistoryDatabase {
                             |r| r.get(0),
                         )
                         .map_err(storage_error)?;
-                    let dup_by_content: bool = if dup_by_id {
-                        true
-                    } else {
-                        tx.query_row(
-                            "SELECT EXISTS(
-                                SELECT 1 FROM clipboard_records r
-                                JOIN clipboard_contents c ON c.sequence = r.sequence
-                                WHERE r.kind = ?1 AND r.fingerprint = ?2 AND c.text = ?3
-                                  AND COALESCE(r.image_path, '') = COALESCE(?4, '')
-                            )",
-                            params![&kind, &fingerprint, &text, &image_path],
-                            |r| r.get(0),
-                        )
-                        .map_err(storage_error)?
-                    };
-                    if dup_by_content {
+                    if dup_by_id
+                        || tx
+                            .query_row(
+                                "SELECT EXISTS(
+                                    SELECT 1 FROM clipboard_records r
+                                    JOIN clipboard_contents c ON c.sequence = r.sequence
+                                    WHERE r.kind = ?1 AND r.fingerprint = ?2 AND c.text = ?3
+                                      AND COALESCE(r.image_path, '') = COALESCE(?4, '')
+                                )",
+                                params![&kind, &fingerprint, &text, &image_path],
+                                |r| r.get(0),
+                            )
+                            .map_err(storage_error)?
+                    {
                         skipped_clipboard += 1;
                         continue;
                     }

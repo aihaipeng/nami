@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo,
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import type { ViewProps } from '../App';
+import type { MessageKey } from '../shared/i18n';
 import type { ClipboardResult } from '../shared/contracts';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { isWindowHoverSuppressed, subscribeWindowMove } from '../shared/windowMoveGuard';
@@ -42,6 +43,16 @@ function resolveQuickHintPlacement(record: ClipboardRecord, revealed: boolean): 
 
 function isQuickPasteModifier(event: KeyboardEvent) {
   return event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
+}
+
+function resolveClipboardErrorKey(clipboard: ReturnType<typeof useClipboard>): MessageKey {
+  if (clipboard.writeError) return 'nativeError';
+  if (clipboard.searchError === 'invalidRegex') return 'clipboardSearchInvalidRegex';
+  if (clipboard.searchError === 'tooBroad') return 'clipboardSearchTooBroad';
+  if (clipboard.searchError === 'timeout') return 'clipboardSearchTimeout';
+  if (clipboard.queryError === 'load') return 'clipboardLoadError';
+  if (clipboard.captureError) return 'clipboardCaptureError';
+  return 'nativeError';
 }
 
 interface ClipboardRowHandlers {
@@ -278,8 +289,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const quickPasteCandidates = useMemo(() => ordinary.slice(0, 5), [ordinary]);
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
   const editorBlocked = editing !== null || Boolean(snapshot.window.recordsEditorOpen);
-  const menuGate = useRef({ active, blocked: false });
-  menuGate.current = { active, blocked: editorBlocked || pendingDelete !== null };
+  const menuGate = useRef({ active: false, blocked: false });
+  menuGate.current.active = active;
+  menuGate.current.blocked = editorBlocked || pendingDelete !== null;
   const showQuickPasteHints = commandHeld && quickPaste;
   const commandHints = commandHeld && !menuOpen && !editorBlocked && !pendingDelete;
   const shortcuts = useMemo(() => clipboardPanelShortcuts(snapshot), [snapshot]);
@@ -301,16 +313,16 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     ? (snapshot.window.clipboardDetailId ?? selected)
     : (selected ?? (snapshot.window.clipboardDetailVisible ? snapshot.window.clipboardDetailId : null));
   const keyboardId = clipboard.displayReady ? (activeRecordId && visibleIds.has(activeRecordId) ? activeRecordId : first?.id) : undefined;
-  const hoverPreviewContext = useRef({
-    active,
-    clipboardVisible: snapshot.window.clipboardVisible,
-    detailVisible: snapshot.window.clipboardDetailVisible,
-    enabled: hoverPreviewEnabled,
-    delayMs: hoverPreviewDelayMs,
-    blocked: Boolean(editing || menuOpen || pendingDelete),
-    displayReady: clipboard.displayReady,
-    visibleIds,
-  });
+  const hoverPreviewContext = useRef<{
+    active: boolean;
+    clipboardVisible: boolean;
+    detailVisible: boolean;
+    enabled: boolean;
+    delayMs: number;
+    blocked: boolean;
+    displayReady: boolean;
+    visibleIds: Set<string>;
+  }>(null!);
   hoverPreviewContext.current = {
     active,
     clipboardVisible: snapshot.window.clipboardVisible,
@@ -1092,19 +1104,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     () => pinnedSource.map((record) => renderRow(record, keyboardId === record.id)),
     [pinnedSource, renderRow, keyboardId],
   );
-  const clipboardErrorMessageKey = clipboard.writeError
-    ? 'nativeError'
-    : clipboard.searchError === 'invalidRegex'
-      ? 'clipboardSearchInvalidRegex'
-      : clipboard.searchError === 'tooBroad'
-        ? 'clipboardSearchTooBroad'
-        : clipboard.searchError === 'timeout'
-          ? 'clipboardSearchTimeout'
-          : clipboard.queryError === 'load'
-            ? 'clipboardLoadError'
-            : clipboard.captureError
-              ? 'clipboardCaptureError'
-              : 'nativeError';
+  const clipboardErrorMessageKey = resolveClipboardErrorKey(clipboard);
   const showErrorRetry = !clipboard.searchError || clipboard.searchError === 'timeout';
   return <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={{ '--clipboard-image-height': `${imageHeight}px`, ...(editorBlocked ? { opacity: 0.55, transition: 'opacity 140ms ease-out' } : undefined) } as CSSProperties} aria-label={t('clipboard')}>
     <ActivityBeam label={t('working')} active={active && (clipboard.showActivity || pastingOcr || processing !== null)} />

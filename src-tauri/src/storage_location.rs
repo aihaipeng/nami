@@ -68,26 +68,43 @@ fn sync_dir(dir: &Path, err_code: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn remove_non_symlink_path(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.is_dir() {
+        let _ = fs::remove_dir_all(path);
+    } else if meta.is_file() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn remove_dir_if_empty(dir: &Path) {
+    if fs::read_dir(dir)
+        .ok()
+        .is_some_and(|mut it| it.next().is_none())
+    {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+fn remove_db_files(dir: &Path) {
+    let _ = fs::remove_file(dir.join(DB_FILENAME));
+    let _ = fs::remove_file(dir.join(format!("{DB_FILENAME}-wal")));
+    let _ = fs::remove_file(dir.join(format!("{DB_FILENAME}-shm")));
+}
+
 fn remove_migrated_trash_entries(parent: &Path) {
     let Ok(entries) = fs::read_dir(parent) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if !name.to_string_lossy().contains(".migrated-trash-") {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            let _ = fs::remove_dir_all(&path);
-        } else if meta.is_file() {
-            let _ = fs::remove_file(&path);
+        if name.to_string_lossy().contains(".migrated-trash-") {
+            remove_non_symlink_path(&entry.path());
         }
     }
 }
@@ -96,12 +113,7 @@ pub(crate) fn cleanup_migrated_trash_in(dir: &Path) {
     remove_migrated_trash_entries(dir);
     let resources = dir.join("resources");
     remove_migrated_trash_entries(&resources);
-    if fs::read_dir(&resources)
-        .ok()
-        .is_some_and(|mut it| it.next().is_none())
-    {
-        let _ = fs::remove_dir(&resources);
-    }
+    remove_dir_if_empty(&resources);
 }
 
 pub(crate) fn resolve_startup_data_dir(default_dir: &Path) -> PathBuf {
@@ -364,19 +376,11 @@ fn copy_dir_recursive_with(
 
 fn cleanup_target_rollback(target: &Path, temp_db: &Path, copied_images: bool) {
     let _ = fs::remove_file(temp_db);
-    let _ = fs::remove_file(target.join(DB_FILENAME));
-    let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-wal")));
-    let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-shm")));
+    remove_db_files(target);
     if copied_images {
         let images = target.join("resources").join("clipboard-images");
         let _ = fs::remove_dir_all(&images);
-        let resources = target.join("resources");
-        if fs::read_dir(&resources)
-            .ok()
-            .is_some_and(|mut it| it.next().is_none())
-        {
-            let _ = fs::remove_dir(&resources);
-        }
+        remove_dir_if_empty(&target.join("resources"));
     }
 }
 
@@ -411,24 +415,13 @@ fn stage_migrated_source_trash(source: &Path) -> Vec<PathBuf> {
             let _ = fs::remove_dir_all(&images);
         }
     }
-    if fs::read_dir(&resources)
-        .ok()
-        .is_some_and(|mut it| it.next().is_none())
-    {
-        let _ = fs::remove_dir(&resources);
-    }
+    remove_dir_if_empty(&resources);
     trash_paths
 }
 
 fn remove_migrated_trash_paths(trash_paths: Vec<PathBuf>) {
     for trash in trash_paths {
-        if let Ok(meta) = fs::symlink_metadata(&trash) {
-            if meta.is_dir() {
-                let _ = fs::remove_dir_all(&trash);
-            } else if meta.is_file() {
-                let _ = fs::remove_file(&trash);
-            }
-        }
+        remove_non_symlink_path(&trash);
     }
 }
 
@@ -537,20 +530,12 @@ fn prepare_speculative_migration_db(
     let pre_version = sqlite_data_version(&ro_conn)?;
     let temp_str = temp_db.to_str()?;
     let _ = fs::remove_file(temp_db);
-    if ro_conn.execute("VACUUM INTO ?1", [temp_str]).is_err() {
-        let _ = fs::remove_file(temp_db);
-        return None;
-    }
-    if sqlite_data_version(&ro_conn) != Some(pre_version) {
-        let _ = fs::remove_file(temp_db);
-        return None;
-    }
-    if sync_file(temp_db, "storage_migrate_failed").is_err() {
-        let _ = fs::remove_file(temp_db);
-        return None;
-    }
     let target_db_path = target.join(DB_FILENAME);
-    if fs::rename(temp_db, &target_db_path).is_err() {
+    if ro_conn.execute("VACUUM INTO ?1", [temp_str]).is_err()
+        || sqlite_data_version(&ro_conn) != Some(pre_version)
+        || sync_file(temp_db, "storage_migrate_failed").is_err()
+        || fs::rename(temp_db, &target_db_path).is_err()
+    {
         let _ = fs::remove_file(temp_db);
         return None;
     }
@@ -559,16 +544,12 @@ fn prepare_speculative_migration_db(
         return None;
     }
     let Ok(db) = HistoryDatabase::open(&target_db_path) else {
-        let _ = fs::remove_file(&target_db_path);
-        let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-wal")));
-        let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-shm")));
+        remove_db_files(target);
         return None;
     };
     if db.quick_check().is_err() {
         drop(db);
-        let _ = fs::remove_file(&target_db_path);
-        let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-wal")));
-        let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-shm")));
+        remove_db_files(target);
         return None;
     }
     Some(SpeculativeMigrationDb {
@@ -675,9 +656,7 @@ async fn perform_data_dir_migration(
                 other => {
                     drop(other);
                     let _ = fs::remove_file(&temp_db_path);
-                    let _ = fs::remove_file(target_for_worker.join(DB_FILENAME));
-                    let _ = fs::remove_file(target_for_worker.join(format!("{DB_FILENAME}-wal")));
-                    let _ = fs::remove_file(target_for_worker.join(format!("{DB_FILENAME}-shm")));
+                    remove_db_files(&target_for_worker);
                     None
                 }
             };
