@@ -20,7 +20,12 @@ import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { SettingHintTip } from './SettingHintTip';
 import { SettingsModalBeamContext } from './SettingsDialog';
 import { TranslationSettings } from './TranslationSettings';
-import { flushSettingsBeforeClose, registerSettingsFlush, SETTINGS_AUTO_SAVE_DELAY_MS } from './autoSave';
+import {
+  flushSettingsBeforeClose,
+  formatNumberRangeNote,
+  registerSettingsFlush,
+  useAutoSaveNumberSetting,
+} from './autoSave';
 import { StorageTaskContext, StorageTaskStore } from './storageTaskState';
 
 const pages = [
@@ -38,20 +43,6 @@ function resolveSettingsPage(candidate?: string): SettingsPage {
   return pages.some(({ value }) => value === candidate) ? (candidate as SettingsPage) : 'general';
 }
 
-const RESTORED_NOTICE_MS = 4000;
-
-function formatNumberRangeNote(
-  t: Translate,
-  key: 'settingsNumberRangeError' | 'settingsNumberRestored',
-  min: number,
-  max: number,
-) {
-  const formatter = new Intl.NumberFormat(t.locale ?? 'en');
-  return t(key)
-    .replace('{min}', formatter.format(min))
-    .replace('{max}', formatter.format(max));
-}
-
 function ImageHeightField({ t, savedHeight, available, locale }: {
   t: Translate;
   savedHeight: number;
@@ -59,128 +50,21 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
   locale: Locale;
 }) {
   const [localSaved, setLocalSaved] = useState(savedHeight);
-  const [draft, setDraft] = useState<string | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
-  const [restored, setRestored] = useState(false);
-  const saving = useRef(false);
-  const pending = useRef<number | null>(null);
-  const inFlight = useRef<Promise<void> | null>(null);
-  const autoSaveTimer = useRef<number | null>(null);
-  const restoreTimer = useRef<number | null>(null);
-  const draftSeq = useRef(0);
-  const savedRef = useRef(savedHeight);
-  useEffect(() => {
-    setLocalSaved(savedHeight);
-    savedRef.current = savedHeight;
-  }, [savedHeight]);
-
-  const trimmed = draft?.trim() ?? '';
-  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
-  const valid = Number.isInteger(parsed)
-    && parsed >= MIN_CLIPBOARD_IMAGE_HEIGHT
-    && parsed <= MAX_CLIPBOARD_IMAGE_HEIGHT;
-  const invalid = draft !== null && !valid;
-
-  function clearAutoSave() {
-    if (autoSaveTimer.current !== null) {
-      window.clearTimeout(autoSaveTimer.current);
-      autoSaveTimer.current = null;
-    }
-  }
-
-  function clearRestored() {
-    if (restoreTimer.current !== null) {
-      window.clearTimeout(restoreTimer.current);
-      restoreTimer.current = null;
-    }
-    setRestored(false);
-  }
-
-  function showRestored() {
-    if (restoreTimer.current !== null) {
-      window.clearTimeout(restoreTimer.current);
-    }
-    setRestored(true);
-    restoreTimer.current = window.setTimeout(() => {
-      restoreTimer.current = null;
-      setRestored(false);
-    }, RESTORED_NOTICE_MS);
-  }
-
-  useEffect(() => () => {
-    clearAutoSave();
-    if (restoreTimer.current !== null) {
-      window.clearTimeout(restoreTimer.current);
-      restoreTimer.current = null;
-    }
-  }, []);
+  useEffect(() => { setLocalSaved(savedHeight); }, [savedHeight]);
   useEffect(() => { setSaveFailed(false); }, [locale]);
 
-  async function flushHeight() {
-    if (saving.current) {
-      if (inFlight.current) await inFlight.current;
-      return;
-    }
-    let task!: Promise<void>;
-    task = (async () => {
-      saving.current = true;
-      try {
-        let savedSeq = draftSeq.current;
-        while (pending.current !== null) {
-          const value = pending.current;
-          pending.current = null;
-          savedSeq = draftSeq.current;
-          if (value === savedRef.current) continue;
-          await invoke('records_image_height_set', { height: value });
-          savedRef.current = value;
-          setLocalSaved(value);
-        }
-        if (pending.current === null && autoSaveTimer.current === null && draftSeq.current === savedSeq) {
-          setDraft(null);
-        }
-      } catch {
-        setSaveFailed(true);
-      } finally {
-        saving.current = false;
-        if (inFlight.current === task) inFlight.current = null;
-      }
-    })();
-    inFlight.current = task;
-    await task;
-    if (pending.current !== null) await flushHeight();
-  }
-
-  const flushRef = useRef<() => 'ok' | Promise<'ok'>>(() => 'ok');
-  flushRef.current = () => {
-    if (available && draft !== null && valid && parsed !== savedRef.current) {
-      clearAutoSave();
-      pending.current = parsed;
-      return flushHeight().then(() => 'ok');
-    }
-    if (inFlight.current) {
-      return inFlight.current.then(() => 'ok');
-    }
-    return 'ok';
-  };
-  useEffect(() => registerSettingsFlush(() => flushRef.current()), []);
-
-  function editHeight(raw: string) {
-    draftSeq.current += 1;
-    setDraft(raw);
-    setSaveFailed(false);
-    clearRestored();
-    clearAutoSave();
-    const nextTrimmed = raw.trim();
-    if (!/^\d+$/.test(nextTrimmed)) return;
-    const value = Number(nextTrimmed);
-    if (!Number.isInteger(value) || value < MIN_CLIPBOARD_IMAGE_HEIGHT || value > MAX_CLIPBOARD_IMAGE_HEIGHT) return;
-    if (value === savedRef.current) return;
-    autoSaveTimer.current = window.setTimeout(() => {
-      autoSaveTimer.current = null;
-      pending.current = value;
-      void flushHeight();
-    }, SETTINGS_AUTO_SAVE_DELAY_MS);
-  }
+  const { invalid, restored, inputProps } = useAutoSaveNumberSetting({
+    saved: localSaved,
+    min: MIN_CLIPBOARD_IMAGE_HEIGHT,
+    max: MAX_CLIPBOARD_IMAGE_HEIGHT,
+    enabled: available,
+    onSave: async (value) => {
+      await invoke('records_image_height_set', { height: value });
+      setLocalSaved(value);
+    },
+    onError: setSaveFailed,
+  });
 
   const noteId = 'clipboard-image-height-note';
 
@@ -192,51 +76,9 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
       </div>
       {available ? <div className="settings-history-limit">
         <input id="clipboard-image-height" type="text" inputMode="numeric" pattern="[0-9]+" maxLength={4} className="settings-text-input"
-          value={draft ?? String(localSaved)} aria-invalid={invalid || undefined}
           aria-describedby={invalid || restored ? noteId : undefined}
           aria-description={t('clipboardImageHeightHelp')}
-          onFocus={() => { if (restored) clearRestored(); }}
-          onChange={(event) => editHeight(event.target.value)}
-          onBlur={() => {
-            if (draft === null) return;
-            clearAutoSave();
-            if (!valid) {
-              setDraft(null);
-              showRestored();
-            } else if (parsed === savedRef.current) {
-              setDraft(null);
-            } else {
-              pending.current = parsed;
-              void flushHeight();
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              clearAutoSave();
-              setDraft(null);
-              setSaveFailed(false);
-              clearRestored();
-            } else if (event.key === 'Enter' && valid && parsed !== savedRef.current) {
-              event.preventDefault();
-              clearAutoSave();
-              pending.current = parsed;
-              void flushHeight();
-            } else if (
-              (event.key === 'ArrowUp' || event.key === 'ArrowDown')
-              && !event.shiftKey
-              && !event.altKey
-              && !event.ctrlKey
-              && !event.metaKey
-            ) {
-              event.preventDefault();
-              const base = valid ? parsed : savedRef.current;
-              const next = Math.min(
-                MAX_CLIPBOARD_IMAGE_HEIGHT,
-                Math.max(MIN_CLIPBOARD_IMAGE_HEIGHT, base + (event.key === 'ArrowUp' ? 1 : -1)),
-              );
-              editHeight(String(next));
-            }
-          }} />
+          {...inputProps} />
         <span className="settings-input-unit">px</span>
       </div> : <span className="settings-badge">—</span>}
     </div>

@@ -102,15 +102,7 @@ export function TranslationProxySettings({ t, preferences, native, command, stor
 
   const latestSaveRef = useRef(save);
   latestSaveRef.current = save;
-  const flushRef = useRef<() => 'ok' | Promise<'ok'>>(() => {
-    if (draft !== null && changed && !credentials) {
-      return save().then(() => 'ok');
-    }
-    if (inFlight.current) {
-      return inFlight.current.then(() => 'ok');
-    }
-    return 'ok';
-  });
+  const flushRef = useRef<() => 'ok' | Promise<'ok'>>(() => 'ok');
   flushRef.current = () => {
     if (draft !== null && changed && !credentials) {
       return save().then(() => 'ok');

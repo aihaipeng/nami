@@ -129,24 +129,10 @@ unsafe fn read_optional_rich_text(
     kind: &NSString,
     limits: CaptureSizeLimits,
 ) -> Result<PasteboardData, &'static str> {
-    objc2::rc::autoreleasepool(|_| {
-        let data: Option<Retained<AnyObject>> = msg_send![item, dataForType: kind];
-        let Some(data) = data else {
-            return Ok(PasteboardData::Missing);
-        };
-        let length: usize = msg_send![&*data, length];
-        match check_pasteboard_data_limits(length, limits.max_text_bytes, MAX_RICH_TEXT_BYTES, true)
-        {
-            PasteboardLimitDecision::Empty
-            | PasteboardLimitDecision::Skip
-            | PasteboardLimitDecision::HardLimitError => Ok(PasteboardData::Missing),
-            PasteboardLimitDecision::Accept => {
-                let bytes = copy_ns_data_bytes(&data, length)?;
-                drop(data);
-                Ok(PasteboardData::Bytes(bytes))
-            }
-        }
-    })
+    match read_pasteboard_data(item, kind, limits.max_text_bytes, MAX_RICH_TEXT_BYTES, true)? {
+        PasteboardData::Skipped => Ok(PasteboardData::Missing),
+        other => Ok(other),
+    }
 }
 
 unsafe fn extract_plain_text_from_rtf_macos(bytes: &[u8]) -> Option<String> {
@@ -1258,10 +1244,10 @@ unsafe fn render_enlarged_from_source(
     })
 }
 
-pub fn clipboard_image_preview(bytes: &[u8], max_pixels: u32) -> Result<Vec<u8>, &'static str> {
-    if bytes.is_empty() || bytes.len() > LIMIT {
-        return Err("clipboard_capture_limit");
-    }
+fn with_image_source_from_bytes<T>(
+    bytes: &[u8],
+    render: impl FnOnce(*const std::ffi::c_void) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
     let result = objc2::rc::autoreleasepool(|_| unsafe {
         let data: Retained<AnyObject> =
             msg_send![class!(NSData), dataWithBytes: bytes.as_ptr(), length: bytes.len()];
@@ -1273,10 +1259,19 @@ pub fn clipboard_image_preview(bytes: &[u8], max_pixels: u32) -> Result<Vec<u8>,
             (&*data as *const AnyObject).cast(),
             (&*source_options as *const AnyObject).cast(),
         );
-        render_thumbnail_from_source(source, max_pixels)
+        render(source)
     });
     release_allocator_memory();
     result
+}
+
+pub fn clipboard_image_preview(bytes: &[u8], max_pixels: u32) -> Result<Vec<u8>, &'static str> {
+    if bytes.is_empty() || bytes.len() > LIMIT {
+        return Err("clipboard_capture_limit");
+    }
+    with_image_source_from_bytes(bytes, |source| unsafe {
+        render_thumbnail_from_source(source, max_pixels)
+    })
 }
 
 fn with_image_source_from_path<T>(
@@ -1785,51 +1780,25 @@ pub fn clipboard_image_enlarge_from_bytes(
     if u64::from(w) * u64::from(h) > MAX_DECODED_IMAGE_PIXELS {
         return Err("clipboard_image_limit");
     }
-    let result = objc2::rc::autoreleasepool(|_| unsafe {
-        let data: Retained<AnyObject> =
-            msg_send![class!(NSData), dataWithBytes: bytes.as_ptr(), length: bytes.len()];
-        let source_options: Retained<AnyObject> =
-            msg_send![class!(NSMutableDictionary), dictionary];
-        let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
-        let _: () = msg_send![&*source_options, setObject: &*no, forKey: kCGImageSourceShouldCache];
-        let source = CGImageSourceCreateWithData(
-            (&*data as *const AnyObject).cast(),
-            (&*source_options as *const AnyObject).cast(),
-        );
+    with_image_source_from_bytes(bytes, |source| unsafe {
         render_enlarged_from_source(source, max_pixels)
-    });
-    release_allocator_memory();
-    result
+    })
 }
 
 pub fn clipboard_image_enlarge_from_path(
     path: &std::path::Path,
     max_pixels: u32,
 ) -> Result<super::DecodedEnlargedImage, &'static str> {
-    let Some(path_str) = path.to_str() else {
+    if path.to_str().is_none() {
         return Err("clipboard_image_invalid");
-    };
+    }
     let (w, h) = super::image_dimensions_from_path(path).map_err(|_| "clipboard_image_invalid")?;
     if u64::from(w) * u64::from(h) > MAX_DECODED_IMAGE_PIXELS {
         return Err("clipboard_image_limit");
     }
-    let result = objc2::rc::autoreleasepool(|_| unsafe {
-        let ns_path = NSString::from_str(path_str);
-        let url: Option<Retained<AnyObject>> =
-            msg_send![class!(NSURL), fileURLWithPath: &*ns_path, isDirectory: false];
-        let url = url.ok_or("clipboard_image_invalid")?;
-        let source_options: Retained<AnyObject> =
-            msg_send![class!(NSMutableDictionary), dictionary];
-        let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
-        let _: () = msg_send![&*source_options, setObject: &*no, forKey: kCGImageSourceShouldCache];
-        let source = CGImageSourceCreateWithURL(
-            (&*url as *const AnyObject).cast(),
-            (&*source_options as *const AnyObject).cast(),
-        );
+    with_image_source_from_path(path, |source| unsafe {
         render_enlarged_from_source(source, max_pixels)
-    });
-    release_allocator_memory();
-    result
+    })
 }
 
 #[cfg(feature = "ui-tests")]

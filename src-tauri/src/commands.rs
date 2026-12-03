@@ -1416,15 +1416,7 @@ pub async fn translation_shortcut_set(
         *nami::lock_or_recover(&state.translation_preferences) = preferences.clone();
         crate::sync_global_shortcuts(&app);
         publish_preferences(&app, &preferences)?;
-        let clipboard = nami::lock_or_recover(&state.clipboard_shortcut).clone();
-        let _ = app.emit(
-            "clipboard_binding_changed",
-            serde_json::json!({
-                "binding": clipboard.binding,
-                "enabled": clipboard.enabled,
-                "shortcutErrors": nami::lock_or_recover(&state.shortcut_errors).clone(),
-            }),
-        );
+        emit_clipboard_binding_changed(&app);
         Ok::<(), String>(())
     })
     .await??;
@@ -3254,7 +3246,6 @@ pub async fn clipboard_shortcut_set(
         }
     })
     .await;
-    let result = shortcut.clone();
     on_main(&app, move |app| {
         let state = app.state::<AppState>();
         if let Err(error) = saved {
@@ -3274,14 +3265,7 @@ pub async fn clipboard_shortcut_set(
     })
     .await??;
     crate::clipboard_runtime::sync_pin_paste_keys(&app).await?;
-    let _ = app.emit(
-        "clipboard_binding_changed",
-        serde_json::json!({
-            "binding": result.binding,
-            "enabled": result.enabled,
-            "shortcutErrors": nami::lock_or_recover(&state.shortcut_errors).clone(),
-        }),
-    );
+    emit_clipboard_binding_changed(&app);
     Ok(())
 }
 

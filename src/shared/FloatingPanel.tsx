@@ -9,6 +9,19 @@ const NON_TEXT_INPUT_TYPES = new Set([
 const INTERACTIVE_CONTROL_SELECTOR = 'button, a[href], label, [role="button"], [role="menuitem"], [role="option"]';
 const PANEL_FOCUSABLE_SELECTOR = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
+function isTabLeavingDialog(container: HTMLElement, shiftKey: boolean): boolean {
+  const focusables = [...container.querySelectorAll<HTMLElement>(PANEL_FOCUSABLE_SELECTOR)]
+    .filter((el) => el.tabIndex >= 0 && !el.closest('[hidden], [inert]') && (!(el instanceof HTMLInputElement) || el.type !== 'hidden'));
+  if (focusables.length <= 1) return true;
+  const boundary = shiftKey ? focusables[0] : focusables[focusables.length - 1];
+  const activeEl = document.activeElement;
+  if (activeEl === boundary || !container.contains(activeEl)) return true;
+  if (shiftKey && activeEl === container) return true;
+  if (!(activeEl instanceof HTMLElement) || focusables.includes(activeEl)) return false;
+  const positionFlag = shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+  return Boolean(boundary.compareDocumentPosition(activeEl) & positionFlag);
+}
+
 export function isEditableOutsideTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   const field = target.closest('input, textarea, [contenteditable]');
@@ -256,28 +269,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); restoreFocus(); }
       if (event.key === 'Tab') {
-        if (role === 'dialog' && panel.current) {
-          const focusables = [...panel.current.querySelectorAll<HTMLElement>(PANEL_FOCUSABLE_SELECTOR)]
-            .filter((el) => el.tabIndex >= 0 && !el.closest('[hidden], [inert]') && (!(el instanceof HTMLInputElement) || el.type !== 'hidden'));
-          if (focusables.length > 1) {
-            const first = focusables[0];
-            const last = focusables[focusables.length - 1];
-            const activeEl = document.activeElement;
-            const outsidePanel = !panel.current.contains(activeEl);
-            const pastBackward = event.shiftKey && (
-              activeEl === first
-              || activeEl === panel.current
-              || outsidePanel
-              || (activeEl instanceof HTMLElement && !focusables.includes(activeEl) && Boolean(first.compareDocumentPosition(activeEl) & Node.DOCUMENT_POSITION_PRECEDING))
-            );
-            const pastForward = !event.shiftKey && (
-              activeEl === last
-              || outsidePanel
-              || (activeEl instanceof HTMLElement && !focusables.includes(activeEl) && Boolean(last.compareDocumentPosition(activeEl) & Node.DOCUMENT_POSITION_FOLLOWING))
-            );
-            if (!pastBackward && !pastForward) return;
-          }
-        }
+        if (role === 'dialog' && panel.current && !isTabLeavingDialog(panel.current, event.shiftKey)) return;
         if (!dismissOnSettingsScroll) event.preventDefault();
         restoreFocus();
       }

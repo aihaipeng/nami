@@ -17,16 +17,20 @@ export function useActionDone(resetKey?: string) {
   const generation = useRef(0);
   const lastReset = useRef(resetKey);
 
-  const cancelAnnouncement = useCallback(() => {
+  const clearAnnounceHandles = useCallback(() => {
     clearTimeout(announceTimer.current);
     announceTimer.current = undefined;
     if (announceFrame.current && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(announceFrame.current);
     }
     announceFrame.current = 0;
+  }, []);
+
+  const cancelAnnouncement = useCallback(() => {
+    clearAnnounceHandles();
     announcementRef.current = '';
     setAnnouncement('');
-  }, []);
+  }, [clearAnnounceHandles]);
 
   useEffect(() => {
     if (lastReset.current !== resetKey) {
@@ -42,11 +46,8 @@ export function useActionDone(resetKey?: string) {
   useEffect(() => () => {
     ++generation.current;
     clearTimeout(timer.current);
-    clearTimeout(announceTimer.current);
-    if (announceFrame.current && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(announceFrame.current);
-    }
-  }, []);
+    clearAnnounceHandles();
+  }, [clearAnnounceHandles]);
 
   const clear = useCallback((key?: string) => {
     if (key === undefined) cancelAnnouncement();
@@ -59,14 +60,12 @@ export function useActionDone(resetKey?: string) {
 
   const announce = useCallback((message: string) => {
     if (!message) return;
-    clearTimeout(announceTimer.current);
-    announceTimer.current = undefined;
-    if (announceFrame.current && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(announceFrame.current);
-    }
-    announceFrame.current = 0;
+    clearAnnounceHandles();
     const current = generation.current;
-    const scheduleClear = () => {
+    const commitAnnouncement = () => {
+      if (current !== generation.current) return;
+      announcementRef.current = message;
+      setAnnouncement(message);
       announceTimer.current = setTimeout(() => {
         announceTimer.current = undefined;
         if (current !== generation.current) return;
@@ -80,22 +79,13 @@ export function useActionDone(resetKey?: string) {
       if (typeof requestAnimationFrame === 'function') {
         announceFrame.current = requestAnimationFrame(() => {
           announceFrame.current = 0;
-          if (current !== generation.current) return;
-          announcementRef.current = message;
-          setAnnouncement(message);
-          scheduleClear();
+          commitAnnouncement();
         });
-      } else {
-        announcementRef.current = message;
-        setAnnouncement(message);
-        scheduleClear();
+        return;
       }
-      return;
     }
-    announcementRef.current = message;
-    setAnnouncement(message);
-    scheduleClear();
-  }, []);
+    commitAnnouncement();
+  }, [clearAnnounceHandles]);
 
   function finish(key: string, current: number, result: boolean | void, animate: boolean, announcementText?: string) {
     if (current !== generation.current) return;

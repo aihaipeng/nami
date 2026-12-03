@@ -86,8 +86,7 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
     if (resolveNavigation) void invoke('records_navigation_resolve', { proceed: false });
     card.current?.querySelector('input')?.focus({ preventScroll: true });
   }
-  function close(navigate = false) {
-    if (savingRef.current || closingRef.current) return;
+  function startClose(navigate = false) {
     closingRef.current = true;
     setClosing(true);
     const shouldNavigate = navigate || pendingNavigationRef.current;
@@ -97,6 +96,10 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
       if (shouldNavigate) finishNavigation();
       else { onClose(); onReturnFocus(); }
     }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140);
+  }
+  function close(navigate = false) {
+    if (savingRef.current || closingRef.current) return;
+    startClose(navigate);
   }
   async function save(navigate = false) {
     if (!detail || savingRef.current || closingRef.current) return;
@@ -112,15 +115,7 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
       await invoke('records_editor_set', { dirty: false, open: true });
       if (!mounted.current) return;
       onSaved?.({ title, text, kind: detail.kind });
-      closingRef.current = true;
-      setClosing(true);
-      const shouldNavigate = navigate || pendingNavigationRef.current;
-      pendingNavigationRef.current = false;
-      timer.current = window.setTimeout(() => {
-        void invoke('records_editor_set', { dirty: false, open: false }).catch(() => {});
-        if (shouldNavigate) finishNavigation();
-        else { onClose(); onReturnFocus(); }
-      }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140);
+      startClose(navigate);
     } catch {
       if (mounted.current) {
         setError(true);
