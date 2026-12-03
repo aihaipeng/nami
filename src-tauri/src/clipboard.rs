@@ -422,17 +422,6 @@ pub struct ClipboardQueryResult {
     pub alternate: Option<ClipboardPage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalImagePreview {
-    pub path: String,
-    pub name: String,
-    /// `"raster"` or `"svg"`.
-    pub format: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mtime_ms: Option<u64>,
-}
-
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardDetail {
@@ -458,8 +447,6 @@ pub struct ClipboardDetail {
     pub open_target_kind: Option<Option<&'static str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_language: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_image: Option<LocalImagePreview>,
     pub files: Vec<FileEntry>,
     #[serde(skip)]
     pub image_path: Option<String>,

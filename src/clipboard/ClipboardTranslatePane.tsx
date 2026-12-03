@@ -408,13 +408,13 @@ export function ClipboardDetailTranslate({
         </div>}
     </HistoryList>
     <footer className="clipboard-detail-metadata">
-      <div><span>{activeMetaRoleLabel}</span><span title={activeMetaLanguageLabel}>{activeMetaLanguageLabel}</span></div>
+      <div><span>{activeMetaRoleLabel}</span><span>{activeMetaLanguageLabel}</span></div>
       <div data-meta="characters"><span>{t('translateMetaCharacters')}</span><span>{characterCount.toLocaleString('en')}</span></div>
       <div>
         <span>{t('translateMetaService')}</span>
         <span className="history-row-heading">
           {serviceMeta.icon && <ServiceMark icon={serviceMeta.icon} monochrome={'monochrome' in serviceMeta} className="history-origin" />}
-          <span className="history-languages" title={serviceMeta.name}>{serviceMeta.name}</span>
+          <span className="history-languages">{serviceMeta.name}</span>
         </span>
       </div>
     </footer>

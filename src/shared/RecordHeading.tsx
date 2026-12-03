@@ -26,9 +26,9 @@ export const RecordHeading = memo(function RecordHeading({ date: value, label, s
   const name = sourceApp?.name ?? 'Nami';
   return <span className="history-row-heading">
     {sourceApp?.iconDataUrl && !iconFailed
-      ? <img className="history-origin" src={sourceApp.iconDataUrl} decoding="async" alt={name} title={name} onError={() => setIconFailed(true)} />
-      : <span className="history-origin history-symbol" role="img" aria-label={name} title={name} style={{ '--symbol-url': `url("${fallbackIcon}")`, borderRadius: 0 } as CSSProperties} />}
-    <span className="history-languages" title={label}>{label}</span>
+      ? <img className="history-origin" src={sourceApp.iconDataUrl} decoding="async" alt={name} onError={() => setIconFailed(true)} />
+      : <span className="history-origin history-symbol" role="img" aria-label={name} style={{ '--symbol-url': `url("${fallbackIcon}")`, borderRadius: 0 } as CSSProperties} />}
+    <span className="history-languages">{label}</span>
     <time dateTime={value}>{time}</time>
   </span>;
 });

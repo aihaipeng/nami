@@ -106,7 +106,17 @@ function formatMathNumber(value: number): { result: string; formatted: string | 
 }
 
 export function parseSmartMath(trimmed: string): SmartMath | null {
-  if (trimmed.length < 3 || trimmed.length > MAX_MATH_LEN || /[\r\n]/.test(trimmed)) return null;
+  if (trimmed.length < 3 || trimmed.length > MAX_MATH_LEN || trimmed.indexOf('\n') !== -1 || trimmed.indexOf('\r') !== -1) return null;
+  const c0 = trimmed.charCodeAt(0);
+  if (
+    !(c0 >= 48 && c0 <= 57) // '0'..'9'
+    && c0 !== 40 // '('
+    && c0 !== 43 // '+'
+    && c0 !== 45 // '-'
+    && c0 !== 46 // '.'
+  ) {
+    return null;
+  }
   if (NON_MATH_PATTERNS.some((pattern) => pattern.test(trimmed))) return null;
 
   const lexed = tokenizeMath(trimmed);
@@ -245,7 +255,9 @@ function buildSmartNumber(value: bigint, permissions: string | null, preferPermi
 }
 
 export function parseSmartNumber(trimmed: string): SmartNumber | null {
-  if (trimmed.length < 3 || trimmed.length > 96 || /[\r\n]/.test(trimmed)) return null;
+  if (trimmed.length < 3 || trimmed.length > 96 || trimmed.indexOf('\n') !== -1 || trimmed.indexOf('\r') !== -1) return null;
+  const c0 = trimmed.charCodeAt(0);
+  if (c0 !== 48 && c0 !== 99 && c0 !== 115) return null; // '0', 'c' (chmod), 's' (sudo)
 
   // chmod command with 3-4 digit octal mode, e.g. "chmod 755", "chmod -R 0644 file.txt"
   const chmodMatch = /^(?:sudo\s+)?chmod(?:\s+-[A-Za-z]+)*\s+([0-7]{3,4})(?:\s+\S.*)?$/.exec(trimmed);

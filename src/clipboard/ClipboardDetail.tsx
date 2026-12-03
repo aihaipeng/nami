@@ -29,8 +29,6 @@ import {
   ClipboardTimestampCard,
   ClipboardUrlCard,
   resolveImageDataDimensions,
-  type ImageDataViewMode,
-  type JsonViewMode,
 } from './ClipboardSmartDetail';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import {
@@ -47,19 +45,12 @@ import { countUnicodeScalars } from './previewText';
 import { resolveEmailProviderLabel } from './emailIcons';
 import { extractImagePalette } from './imagePalette';
 import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './imageDataExport';
-import { analyzeSmartDetail, formatLocalTimestamp, type SmartImageData } from './smartDetail';
+import { analyzeDetailText, analyzeSmartDetail, buildSmartImageDataSrc, formatLocalTimestamp, type SmartImageData } from './smartDetail';
 import { resolveLanguage } from '../shared/i18n';
 import { MAX_SPEECH_UTF16_LEN, type ClipboardResult } from '../shared/contracts';
 import { isSpeakableLanguage, useSpeechPlayback } from '../shared/useSpeechPlayback';
 import { classifyRecordTextSubtype, type ClipboardRecord, type ClipboardTextSubtype } from './useClipboard';
 import './clipboard.css';
-
-export interface LocalImagePreview {
-  path: string;
-  name: string;
-  format: 'raster' | 'svg';
-  mtimeMs?: number;
-}
 
 export interface ClipboardDetailData extends ClipboardRecord {
   width: number | null;
@@ -67,7 +58,6 @@ export interface ClipboardDetailData extends ClipboardRecord {
   size: number | null;
   characterCount: number | null;
   files: FileEntry[];
-  localImage?: LocalImagePreview | null;
   imageIndexStatus?: 'unindexed' | 'pending' | 'failed' | 'empty' | 'indexed';
   ocrText?: string;
   openTargetKind?: 'file' | 'link' | 'email' | null;
@@ -89,6 +79,30 @@ function estimateDetailCacheBytes(record: ClipboardDetailData): number {
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes.toLocaleString('en')} B`;
   return bytes < 1024 * 1024 ? `${(bytes / 1024).toLocaleString('en', { maximumFractionDigits: 1 })} KB` : `${(bytes / (1024 * 1024)).toLocaleString('en', { maximumFractionDigits: 1 })} MB`;
+}
+
+function resolveDetailSizeLabel(
+  record: ClipboardDetailData | null,
+  imageData: SmartImageData | null,
+  imageDataDims: { width: number; height: number } | null,
+  hidden: boolean,
+): string | null {
+  if (hidden || !record) return null;
+  let dims: { width: number; height: number } | null = null;
+  if (record.width != null && record.height != null) {
+    dims = { width: record.width, height: record.height };
+  } else if (imageData) {
+    dims = resolveImageDataDimensions(imageData, imageDataDims);
+  }
+  let bytes: string | null = null;
+  if (record.size != null) {
+    bytes = formatSize(record.size);
+  } else if (imageData) {
+    bytes = formatSize(imageData.estimatedBytes);
+  }
+  if (dims && bytes) return `${dims.width} × ${dims.height} · ${bytes}`;
+  if (dims) return `${dims.width} × ${dims.height}`;
+  return bytes;
 }
 
 function formatCopiedTime(value: string): string | null {
@@ -117,12 +131,6 @@ function sameFileEntries(a: FileEntry[], b: FileEntry[]) {
   return true;
 }
 
-function sameLocalImage(a: LocalImagePreview | null | undefined, b: LocalImagePreview | null | undefined) {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return a.path === b.path && a.name === b.name && a.format === b.format && a.mtimeMs === b.mtimeMs;
-}
-
 function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
   return a.id === b.id
     && a.kind === b.kind
@@ -141,7 +149,6 @@ function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && a.height === b.height
     && a.sourceApp?.name === b.sourceApp?.name
     && a.sourceApp?.iconDataUrl === b.sourceApp?.iconDataUrl
-    && sameLocalImage(a.localImage, b.localImage)
     && sameFileEntries(a.files, b.files);
 }
 
@@ -179,8 +186,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [busy, setBusy] = useState(false);
   const [enlarging, setEnlarging] = useState(false);
   const [imageViewMode, setImageViewMode] = useState<'image' | 'text'>('image');
-  const [jsonMode, setJsonMode] = useState<JsonViewMode>('pretty');
-  const [imageDataMode, setImageDataMode] = useState<ImageDataViewMode>('preview');
+  const [imageDataPreviewOpen, setImageDataPreviewOpen] = useState(false);
   const [imageDataDims, setImageDataDims] = useState<{ width: number; height: number } | null>(null);
   const [qrCodes, setQrCodes] = useState<string[]>([]);
   const [imagePalette, setImagePalette] = useState<string[]>([]);
@@ -209,6 +215,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const speechLanguageCacheRef = useRef(new Map<string, { len: number; sample: string; language: string | null }>());
   const retainedActionsRef = useRef<{
     openTargetKind: 'file' | 'link' | 'email' | null;
+    showPreview: boolean;
     showCopy: boolean;
     showPaste: boolean;
     showSpeak: boolean;
@@ -326,7 +333,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; previewImgRef.current = null;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
-    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setImageViewMode('image'); setJsonMode('pretty'); setImageDataMode('preview'); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
+    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setImageViewMode('image'); setImageDataPreviewOpen(false); setImageDataDims(null); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
     const cachedPalette = paletteCacheRef.current.get(id);
@@ -379,19 +386,16 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const cachedForId = active && native && id && attempt === 0 && !subFailed.current ? detailCacheRef.current.get(id)?.record ?? null : null;
   const shown = active && !failed ? (detail?.id === id ? detail : cachedForId ?? detail) : null;
   const current = shown?.id === id ? shown : null;
-  const localImageVersion = current?.kind === 'text'
-    ? (current.localImage ? `${current.localImage.path}:${current.localImage.mtimeMs ?? ''}` : null)
-    : current?.kind === 'files' && current.files.length === 1
-      ? `${current.files[0].path}:${current.files[0].mtimeMs ?? ''}:${current.files[0].previewable ?? ''}`
-      : null;
+  const localImageVersion = current?.kind === 'files' && current.files.length === 1
+    ? `${current.files[0].path}:${current.files[0].mtimeMs ?? ''}:${current.files[0].previewable ?? ''}`
+    : null;
   useEffect(() => {
     setLocalImageFailed(false);
     previewImgRef.current = null;
   }, [localImageVersion]);
   const singleImage = shown?.kind === 'image' || (shown?.kind === 'files' && isSingleImage(shown.files) && !localImageFailed);
-  const smart = useMemo(() => (current?.kind === 'text' ? analyzeSmartDetail(current.text) : null), [current?.kind, current?.text]);
-  const recognizedText = useMemo(
-    () => (current?.kind === 'text' ? recognizeClipboardText(current.text) : null),
+  const { recognized: recognizedText, smart } = useMemo(
+    () => (current?.kind === 'text' ? analyzeDetailText(current.text) : { recognized: null, smart: null }),
     [current?.kind, current?.text],
   );
   const effectiveTextSubtype: ClipboardTextSubtype | null = current?.kind === 'text'
@@ -402,19 +406,19 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const isLinkRecord = current?.kind === 'text' && effectiveTextSubtype === 'link';
   const isHttpLinkRecord = isLinkRecord
     && (recognizedText?.match.kind === 'link' ? recognizedText.match.httpPreviewable : true);
-  const textLocalImage = Boolean(
-    current?.kind === 'text'
-    && current.localImage
-    && !localImageFailed
-    && smart?.kind !== 'imageData'
-    && !isLinkRecord,
-  );
-  const hasAnyImagePreview = Boolean(singleImage || textLocalImage);
   const displayedText = current?.kind === 'text' && smart?.kind === 'json'
-    ? (jsonMode === 'pretty' ? smart.pretty : jsonMode === 'minified' ? smart.minified : current.text)
+    ? smart.pretty
     : current?.text ?? '';
-  const imageDataSrc = smart?.kind === 'imageData' ? smart.src : null;
-  useEffect(() => { setImageDataDims(null); }, [imageDataSrc]);
+  const canPreviewImageData = Boolean(current?.kind === 'text' && smart?.kind === 'imageData');
+  const showingImageDataPreview = canPreviewImageData && imageDataPreviewOpen;
+  const imageDataSrc = useMemo(
+    () => (showingImageDataPreview && current ? buildSmartImageDataSrc(current.text) : null),
+    [showingImageDataPreview, current?.text],
+  );
+  useEffect(() => {
+    if (!canPreviewImageData) setImageDataPreviewOpen(false);
+  }, [canPreviewImageData]);
+  useEffect(() => { setImageDataDims(null); }, [current?.id, current?.text]);
   useEffect(() => {
     if (!active || !native || !current || current.kind !== 'text' || !snapshot.capabilities.clipboardOpenTarget) { setOpenTargetKind(null); return; }
     if (current.openTargetKind !== undefined) {
@@ -428,8 +432,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     return () => { disposed = true; };
   }, [active, native, current?.id, current?.kind, current?.text, current?.openTargetKind, snapshot.capabilities.clipboardOpenTarget]);
   useEffect(() => {
-    if (!hasAnyImagePreview) { paletteRecord.current = null; setImagePalette([]); }
-  }, [hasAnyImagePreview]);
+    if (!singleImage) { paletteRecord.current = null; setImagePalette([]); }
+  }, [singleImage]);
   useEffect(() => {
     if (!active || !native || !current || current.kind !== 'image' || !snapshot.capabilities.imageOcr) { setQrCodes([]); return; }
     let disposed = false;
@@ -521,13 +525,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       }
     }
   }
-  async function enlargeSmartImage(imageData: SmartImageData, img: HTMLImageElement | null): Promise<boolean> {
+  async function enlargeSmartImage(imageData: SmartImageData, src: string, img: HTMLImageElement | null): Promise<boolean> {
     if (!native || !current || loading || enlargingRef.current || !snapshot.capabilities.nativeChrome) return false;
     const revision = operation.current;
     enlargingRef.current = true;
     setEnlarging(true);
     try {
-      const prepared = await prepareSmartImageForEnlarge(imageData, img);
+      const prepared = await prepareSmartImageForEnlarge(imageData, src, img);
       if (operation.current !== revision) return false;
       await invoke('clipboard_data_image_enlarge', {
         imageBase64: prepared.imageBase64,
@@ -638,18 +642,26 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const canTranslate = current?.kind === 'text'
     ? Boolean(current.text.trim()) && effectiveTextSubtype === null
     : showingImageText;
-  const ocrSmart = useMemo(
-    () => (current?.kind === 'image' && hasOcrText ? analyzeSmartDetail(ocrText) : null),
-    [current?.kind, hasOcrText, ocrText],
-  );
   const ocrRecognized = useMemo(
     () => (current?.kind === 'image' && hasOcrText ? recognizeClipboardText(ocrText) : null),
     [current?.kind, hasOcrText, ocrText],
   );
+  const ocrSmart = useMemo(
+    () => (
+      snapshot.capabilities.speech
+      && !translateActive
+      && current?.kind === 'image'
+      && hasOcrText
+      && ocrRecognized?.match.kind === 'plain'
+        ? analyzeSmartDetail(ocrText)
+        : null
+    ),
+    [snapshot.capabilities.speech, translateActive, current?.kind, hasOcrText, ocrRecognized, ocrText],
+  );
   useEffect(() => {
     if (current?.kind === 'text') translationSession.invalidateIfTextChanged(current.id, current.text);
   }, [current?.id, current?.kind, current?.text, translationSession.invalidateIfTextChanged]);
-  useEffect(() => { list.current?.scrollTo(0, 0); }, [showingImageText]);
+  useEffect(() => { list.current?.scrollTo(0, 0); }, [showingImageText, showingImageDataPreview]);
   const enlargeInteractive = native && current !== null && !loading;
   const language = resolveLanguage(snapshot.locale);
   const mac = snapshot.capabilities.platform === 'macos';
@@ -797,12 +809,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       tab: 'detail',
     });
   }
-  const showingJsonDerived = Boolean(
-    current?.kind === 'text'
-    && smart?.kind === 'json'
-    && (jsonMode === 'pretty' || jsonMode === 'minified'),
-  );
-  const derivedActionText = showingImageText ? ocrText : showingJsonDerived ? displayedText : null;
+  const derivedActionText = showingImageText ? ocrText : null;
   const derivedCopySourceId = showingImageText && current ? current.id : undefined;
   const switchingCold = Boolean(loading && !current && shown !== null && !translateActive);
   if (!active || translateActive || failed || !shown) {
@@ -810,6 +817,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   } else if (current && !loading) {
     retainedActionsRef.current = {
       openTargetKind: effectiveOpenTarget,
+      showPreview: canPreviewImageData,
       showCopy: Boolean(derivedActionText !== null && canCopyDerived),
       showPaste: Boolean(derivedActionText !== null && canPasteDerived),
       showSpeak: canSpeakDetail,
@@ -823,6 +831,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     label: toolbarOpenTargetKind === 'file' ? t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')
       : toolbarOpenTargetKind === 'link' ? t('clipboardQrOpenLink') : t('clipboardOpenEmail'),
     onClick: () => openCurrentTarget(),
+  } : undefined;
+  const showToolbarPreview = switchingCold ? Boolean(retainedActions?.showPreview) : canPreviewImageData;
+  const previewAction = shown && showToolbarPreview ? {
+    active: !switchingCold && showingImageDataPreview,
+    label: t('clipboardImagePreview'),
+    backLabel: t('back'),
+    onClick: () => { setImageDataPreviewOpen((value) => !value); },
   } : undefined;
   const showToolbarCopy = switchingCold ? Boolean(retainedActions?.showCopy) : Boolean(derivedActionText !== null && canCopyDerived);
   const showToolbarPaste = switchingCold ? Boolean(retainedActions?.showPaste) : Boolean(derivedActionText !== null && canPasteDerived);
@@ -937,52 +952,27 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
             : effectiveTextSubtype === 'color'
               ? t('clipboardFormatColor')
               : t('text');
-  const hideTextImageMeta = current?.kind === 'text' && localImageFailed;
-  const detailDimensions = showingImageText || hideTextImageMeta
-    ? null
-    : current?.width != null && current?.height != null
-      ? { width: current.width, height: current.height }
-      : smart?.kind === 'imageData'
-        ? resolveImageDataDimensions(smart, imageDataDims)
-        : null;
-  const detailBytesLabel = showingImageText || hideTextImageMeta
-    ? null
-    : current?.size != null
-      ? formatSize(current.size)
-      : smart?.kind === 'imageData'
-        ? formatSize(smart.estimatedBytes)
-        : null;
-  const detailSizeLabel = detailDimensions && detailBytesLabel
-    ? `${detailDimensions.width} × ${detailDimensions.height} · ${detailBytesLabel}`
-    : detailDimensions
-      ? `${detailDimensions.width} × ${detailDimensions.height}`
-      : detailBytesLabel;
+  const isMultiFile = current?.kind === 'files' && current.files.length > 1;
+  const detailSizeLabel = resolveDetailSizeLabel(
+    current,
+    smart?.kind === 'imageData' ? smart : null,
+    imageDataDims,
+    showingImageText || isMultiFile,
+  );
   const copiedTimeLabel = current ? formatCopiedTime(current.date) : null;
   const toolbarModeKey = current?.id ?? '';
-  const toolbarMode = smart?.kind === 'json'
-    ? <div key={`${toolbarModeKey}:json`} className="clipboard-detail-mode" role="group" aria-label="JSON" data-tauri-drag-region="false">
-      <button key="pretty" type="button" aria-pressed={jsonMode === 'pretty'} onClick={() => setJsonMode('pretty')}>{t('clipboardJsonFormat')}</button>
-      <button key="minified" type="button" aria-pressed={jsonMode === 'minified'} onClick={() => setJsonMode('minified')}>{t('clipboardJsonMinify')}</button>
-      <button key="original" type="button" aria-pressed={jsonMode === 'original'} onClick={() => setJsonMode('original')}>{t('clipboardJsonOriginal')}</button>
+  const toolbarMode = current?.kind === 'image' && hasOcrText
+    ? <div key={`${toolbarModeKey}:image`} className="clipboard-detail-mode" role="group" aria-label={t('clipboardImageViewMode')} data-tauri-drag-region="false">
+      <button key="image" type="button" data-tab="image" aria-pressed={!showingImageText} onClick={() => setImageViewMode('image')}>{t('clipboardImage')}</button>
+      <button key="text" type="button" data-tab="text" aria-pressed={showingImageText} onClick={() => setImageViewMode('text')}>{t('text')}</button>
     </div>
-    : smart?.kind === 'imageData'
-      ? <div key={`${toolbarModeKey}:imageData`} className="clipboard-detail-mode" role="group" aria-label={smart.format} data-tauri-drag-region="false">
-        <button key="preview" type="button" aria-pressed={imageDataMode === 'preview'} onClick={() => setImageDataMode('preview')}>{t('clipboardImagePreview')}</button>
-        <button key="source" type="button" aria-pressed={imageDataMode === 'source'} onClick={() => setImageDataMode('source')}>{t('clipboardImageSource')}</button>
-      </div>
-      : current?.kind === 'image' && hasOcrText
-        ? <div key={`${toolbarModeKey}:image`} className="clipboard-detail-mode" role="group" aria-label={t('clipboardImageViewMode')} data-tauri-drag-region="false">
-          <button key="image" type="button" data-tab="image" aria-pressed={!showingImageText} onClick={() => setImageViewMode('image')}>{t('clipboardImage')}</button>
-          <button key="text" type="button" data-tab="text" aria-pressed={showingImageText} onClick={() => setImageViewMode('text')}>{t('text')}</button>
-        </div>
-        : null;
+    : null;
   const ocrCharacterCount = useMemo(
     () => (showingImageText ? countUnicodeScalars(ocrText) : null),
     [showingImageText, ocrText],
   );
   const isCurrentLocalSvg = Boolean(
-    (current?.kind === 'text' && current.localImage?.format === 'svg')
-    || (current?.kind === 'files' && current.files.length === 1 && isSvgFilePath(current.files[0].path)),
+    current?.kind === 'files' && current.files.length === 1 && isSvgFilePath(current.files[0].path),
   );
   const handlePreviewImageLoad = (recordId: string, img: HTMLImageElement) => {
     previewImgRef.current = img;
@@ -1061,6 +1051,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         {toolbarMode}
         {shown && <RecordActions detailMode recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} deleteLabel={t('deleteClipboard')}
           onOpenTarget={openTargetAction}
+          onPreview={previewAction}
           onCopy={showToolbarCopy ? () => (derivedActionText !== null ? copyDerivedText(derivedActionText, derivedCopySourceId) : false) : undefined}
           onPaste={showToolbarPaste ? () => (derivedActionText !== null && current ? pasteDerivedText(derivedActionText, current.id) : false) : undefined}
           onSpeak={showToolbarSpeak ? { speaking: isSpeakingDetail, label: t('speakText'), disabled: busy, onClick: toggleDetailSpeech } : undefined}
@@ -1071,43 +1062,25 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <HistoryList scrollOnly active={active} scrollLabel={t('scrollClipboardDetailsAria')} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
         {current ? <div className="clipboard-detail-content" key={current.id}>
           {current.kind === 'text'
-            ? <>
-              {activeLinkPreviewImage && <LinkPreviewCover
-                key={activeLinkPreviewImage}
-                src={activeLinkPreviewImage}
-                alt={activeLinkPreviewTitle ?? ''}
-                onError={() => setLinkPreviewImageFailed(true)}
-              />}
-              {textLocalImage && current.localImage && <>
-                <ImagePreview
-                  key={`${current.id}:${current.localImage.mtimeMs ?? ''}`}
-                  recordId={current.id}
-                  native={native}
-                  active={active}
-                  cacheBust={current.localImage.mtimeMs}
-                  intrinsicWidth={current.width}
-                  intrinsicHeight={current.height}
-                  vector={isCurrentLocalSvg}
-                  fallback={null}
-                  t={t}
-                  enlargeLabel={t('clipboardImageEnlarge')}
-                  onEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome ? triggerCurrentImageEnlarge : undefined}
-                  onImageLoad={(img) => handlePreviewImageLoad(current.id, img)}
-                  onImageError={() => setLocalImageFailed(true)}
-                />
-                <ClipboardImagePalette colors={imagePalette} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
-              </>}
-              {smart?.kind === 'imageData' && imageDataMode === 'preview'
-                ? <ClipboardImageDataPreview
-                  imageData={smart}
-                  canEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome}
-                  onEnlarge={(img) => enlargeSmartImage(smart, img)}
-                  onDimensions={setImageDataDims}
-                  t={t}
-                />
-                : isLinkRecord
+            ? showingImageDataPreview && smart?.kind === 'imageData' && imageDataSrc
+              ? <ClipboardImageDataPreview
+                imageData={smart}
+                src={imageDataSrc}
+                canEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome}
+                onEnlarge={(img) => enlargeSmartImage(smart, imageDataSrc, img)}
+                onDimensions={setImageDataDims}
+                t={t}
+              />
+              : <>
+                {activeLinkPreviewImage && <LinkPreviewCover
+                  key={activeLinkPreviewImage}
+                  src={activeLinkPreviewImage}
+                  alt={activeLinkPreviewTitle ?? ''}
+                  onError={() => setLinkPreviewImageFailed(true)}
+                />}
+                {isLinkRecord
                   ? <ClipboardUrlCard
-                    source={<ClipboardTextPreview as="div" text={displayedText} recognized={displayedText === current.text ? recognizedText : undefined} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                    source={<ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
                     url={smart?.kind === 'url' ? smart : null}
                     title={activeLinkPreviewTitle}
                     finalUrl={activeLinkPreviewFinalUrl}
@@ -1115,16 +1088,16 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                     onCopy={copyDerivedText}
                     t={t}
                   />
-                  : <ClipboardTextPreview as="div" text={displayedText} recognized={displayedText === current.text ? recognizedText : undefined} className="clipboard-detail-text" data-tauri-drag-region="false" />}
-              {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
-              {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
-              {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
-              {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
-              {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
-              {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
-              {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
-              {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
-            </>
+                  : <ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
+                {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
+                {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
+                {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
+                {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
+                {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
+                {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
+                {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
+              </>
             : showingImageText
               ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div>
               : singleImage
@@ -1136,9 +1109,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">
         <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} /></div>
-        {detailTypeLabel !== null && <div data-meta="type"><span>{t('clipboardDetailType')}</span><span title={detailTypeLabel}>{detailTypeLabel}</span></div>}
-        {current.kind === 'files' && current.files.length > 1 && <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{current.files.length.toLocaleString('en')}</span></div>}
-        {detailSizeLabel !== null && <div data-meta="size"><span>{t('clipboardDetailSize')}</span><span title={detailSizeLabel}>{detailSizeLabel}</span></div>}
+        {detailTypeLabel !== null && <div data-meta="type"><span>{t('clipboardDetailType')}</span><span>{detailTypeLabel}</span></div>}
+        {isMultiFile && <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{current.files.length.toLocaleString('en')}</span></div>}
+        {detailSizeLabel !== null && <div data-meta="size"><span>{t('clipboardDetailSize')}</span><span>{detailSizeLabel}</span></div>}
         {((current.kind === 'text' && effectiveTextSubtype === null) || showingImageText) && <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : ocrCharacterCount)?.toLocaleString('en')}</span></div>}
         {copiedTimeLabel !== null && <div data-meta="copied"><span>{t('clipboardDetailCopied')}</span><time dateTime={current.date}>{copiedTimeLabel}</time></div>}
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /><div /></footer> : null}
@@ -1155,7 +1128,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
               text: saved.text,
               characterCount: countUnicodeScalars(saved.text),
               textSubtype: classifyRecordTextSubtype(saved.text),
-              ...(saved.text !== value.text ? { speechLanguage: undefined, localImage: null, width: null, height: null, size: null } : {}),
+              ...(saved.text !== value.text ? { speechLanguage: undefined } : {}),
             }
             : {}),
         };

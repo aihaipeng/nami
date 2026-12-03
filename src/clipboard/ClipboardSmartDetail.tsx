@@ -4,7 +4,6 @@ import type { Translate } from '../shared/i18n';
 import { useActionDone } from '../shared/useActionDone';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { FileIcon, type FileEntry } from './ClipboardMedia';
-import { decodeUtf8Base64, parseSvgIntrinsicDimensions } from './imageDataExport';
 import {
   computeNextCronRuns,
   describeCron,
@@ -61,14 +60,12 @@ export function ClipboardColorCard({ color }: { color: SmartColor }) {
     <div className="clipboard-smart-color-preview" data-alpha={color.hasAlpha || undefined} style={{ '--swatch-color': color.cssColor } as CSSProperties} aria-hidden="true" />
     <div className="clipboard-smart-rows">
       {rows.map((row) => <div className="clipboard-smart-row" key={row.key}>
-        <span className="clipboard-smart-key" title={row.label}>{row.label}</span>
-        <code className="clipboard-smart-value" title={row.value}>{row.value}</code>
+        <span className="clipboard-smart-key">{row.label}</span>
+        <code className="clipboard-smart-value">{row.value}</code>
       </div>)}
     </div>
   </div>;
 }
-
-export type JsonViewMode = 'original' | 'pretty' | 'minified';
 
 export function ClipboardTimestampCard({ timestamp, locale, t }: {
   timestamp: SmartTimestamp;
@@ -83,12 +80,12 @@ export function ClipboardTimestampCard({ timestamp, locale, t }: {
   return <div className="clipboard-smart-card" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
       {rows.map((row) => <div className="clipboard-smart-row" key={row.key}>
-        <span className="clipboard-smart-key" title={row.label}>{row.label}</span>
-        <code className="clipboard-smart-value" title={row.value}>{row.value}</code>
+        <span className="clipboard-smart-key">{row.label}</span>
+        <code className="clipboard-smart-value">{row.value}</code>
       </div>)}
       <div className="clipboard-smart-row">
-        <span className="clipboard-smart-key" title={t('clipboardTimestampRelative')}>{t('clipboardTimestampRelative')}</span>
-        <span className="clipboard-smart-value clipboard-smart-value-plain" title={relative}>{relative}</span>
+        <span className="clipboard-smart-key">{t('clipboardTimestampRelative')}</span>
+        <span className="clipboard-smart-value clipboard-smart-value-plain">{relative}</span>
       </div>
     </div>
   </div>;
@@ -108,12 +105,12 @@ export function ClipboardDateTimeCard({ dateTime, locale, t }: {
   return <div className="clipboard-smart-card" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
       {rows.map((row) => <div className="clipboard-smart-row" key={row.key}>
-        <span className="clipboard-smart-key" title={row.label}>{row.label}</span>
-        <code className="clipboard-smart-value" title={row.value}>{row.value}</code>
+        <span className="clipboard-smart-key">{row.label}</span>
+        <code className="clipboard-smart-value">{row.value}</code>
       </div>)}
       <div className="clipboard-smart-row">
-        <span className="clipboard-smart-key" title={t('clipboardTimestampRelative')}>{t('clipboardTimestampRelative')}</span>
-        <span className="clipboard-smart-value clipboard-smart-value-plain" title={relative}>{relative}</span>
+        <span className="clipboard-smart-key">{t('clipboardTimestampRelative')}</span>
+        <span className="clipboard-smart-value clipboard-smart-value-plain">{relative}</span>
       </div>
     </div>
   </div>;
@@ -196,7 +193,7 @@ export function ClipboardFilesCard({ entries, canCopy, onCopy, onReveal, revealL
       const revealDone = copied === revealKey;
       return <div className="clipboard-smart-card clipboard-smart-files clipboard-smart-file-item" key={`${index}:${entry.path}`}>
         <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-file-head">
-          <span className="clipboard-file" title={entry.exists ? entry.path : undefined} data-missing={!entry.exists}>
+          <span className="clipboard-file" data-missing={!entry.exists}>
             <FileIcon entry={entry} />
             <span className="clipboard-file-name">{entry.name}</span>
           </span>
@@ -214,7 +211,7 @@ export function ClipboardFilesCard({ entries, canCopy, onCopy, onReveal, revealL
         <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-divider clipboard-smart-file-path" data-missing={!entry.exists || undefined}>
           <FilePathIcon className="clipboard-smart-file-path-icon" />
           {entry.exists
-            ? <code className="clipboard-smart-value clipboard-smart-value-wrap" title={entry.path}>{entry.path}</code>
+            ? <code className="clipboard-smart-value clipboard-smart-value-wrap">{entry.path}</code>
             : <span className="clipboard-smart-value clipboard-smart-value-plain clipboard-smart-value-wrap clipboard-smart-value-missing">{t('clipboardFilePathUnavailable')}</span>}
           <SmartCopyButton
             active={copied === key}
@@ -250,20 +247,20 @@ export function ClipboardUrlCard({ source = null, url, title = null, finalUrl = 
     {hasMetaRows && <div className={`clipboard-smart-rows${hasSource ? ' clipboard-smart-divider' : ''}`}>
       <div className="clipboard-smart-section">
         {cleanTitle !== null && <div className="clipboard-smart-row" data-meta="title">
-          <span className="clipboard-smart-key" title={t('clipboardDetailTitle')}>{t('clipboardDetailTitle')}</span>
-          <span className="clipboard-smart-value clipboard-smart-value-plain" title={cleanTitle}>{cleanTitle}</span>
+          <span className="clipboard-smart-key">{t('clipboardDetailTitle')}</span>
+          <span className="clipboard-smart-value clipboard-smart-value-plain">{cleanTitle}</span>
           <SmartCopyButton active={copied === 'title'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardDetailTitle')}`}
             onClick={() => { void copyValue('title', cleanTitle, onCopy); }} />
         </div>}
         {displayFinalUrl !== null && <div className="clipboard-smart-row" data-meta="final-url">
-          <span className="clipboard-smart-key" title={t('clipboardUrlTarget')}>{t('clipboardUrlTarget')}</span>
-          <code className="clipboard-smart-value" title={displayFinalUrl}>{displayFinalUrl}</code>
+          <span className="clipboard-smart-key">{t('clipboardUrlTarget')}</span>
+          <code className="clipboard-smart-value">{displayFinalUrl}</code>
           <SmartCopyButton active={copied === 'final-url'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlTarget')}`}
             onClick={() => { void copyValue('final-url', displayFinalUrl, onCopy); }} />
         </div>}
         {cleanUrl !== null && <div className="clipboard-smart-row">
-          <span className="clipboard-smart-key" title={t('clipboardUrlClean')}>{t('clipboardUrlClean')}</span>
-          <code className="clipboard-smart-value" title={cleanUrl}>{cleanUrl}</code>
+          <span className="clipboard-smart-key">{t('clipboardUrlClean')}</span>
+          <code className="clipboard-smart-value">{cleanUrl}</code>
           <SmartCopyButton active={copied === 'clean'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlClean')}`}
             onClick={() => { void copyValue('clean', cleanUrl, onCopy); }} />
         </div>}
@@ -309,8 +306,8 @@ export function ClipboardJwtCard({ jwt, locale, t }: {
     </div>
     {metaRows.length > 0 && <div className="clipboard-smart-rows">
       {metaRows.map((row) => <div className="clipboard-smart-row" key={row.key}>
-        <span className="clipboard-smart-key" title={row.label}>{row.label}</span>
-        <code className="clipboard-smart-value" title={row.value}>{row.value}</code>
+        <span className="clipboard-smart-key">{row.label}</span>
+        <code className="clipboard-smart-value">{row.value}</code>
       </div>)}
     </div>}
     <pre className="clipboard-smart-code">{activeJson}</pre>
@@ -343,43 +340,23 @@ export function ClipboardDecodedCard({ decoded, t }: {
   </div>;
 }
 
-export type ImageDataViewMode = 'preview' | 'source';
-
-function formatEstimatedBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toLocaleString('en', { maximumFractionDigits: 1 })} KB`;
-  return `${(bytes / (1024 * 1024)).toLocaleString('en', { maximumFractionDigits: 1 })} MB`;
-}
-
-function resolveSvgIntrinsicDimensions(imageData: SmartImageData): { width: number; height: number } | null {
-  if (imageData.extension !== 'svg') return null;
-  const rawSvg = imageData.svgText ?? (imageData.rawBase64 ? decodeUtf8Base64(imageData.rawBase64) : null);
-  const parsed = rawSvg ? parseSvgIntrinsicDimensions(rawSvg) : null;
-  return parsed ? { width: Math.round(parsed.width), height: Math.round(parsed.height) } : null;
-}
-
 export function resolveImageDataDimensions(
   imageData: SmartImageData,
   dimensions: { width: number; height: number } | null,
 ): { width: number; height: number } | null {
-  return dimensions ?? resolveSvgIntrinsicDimensions(imageData);
-}
-
-export function formatImageDataMeta(imageData: SmartImageData, dimensions: { width: number; height: number } | null): string {
-  const effectiveDims = resolveImageDataDimensions(imageData, dimensions);
-  return effectiveDims
-    ? `${imageData.format} · ${effectiveDims.width} × ${effectiveDims.height} · ${formatEstimatedBytes(imageData.estimatedBytes)}`
-    : `${imageData.format} · ${formatEstimatedBytes(imageData.estimatedBytes)}`;
+  return imageData.intrinsicDimensions ?? dimensions;
 }
 
 export function ClipboardImageDataPreview({
   imageData,
+  src,
   canEnlarge = false,
   onEnlarge,
   onDimensions,
   t,
 }: {
   imageData: SmartImageData;
+  src: string;
   canEnlarge?: boolean;
   onEnlarge?: (img: HTMLImageElement | null) => Promise<boolean>;
   onDimensions?: (dims: { width: number; height: number } | null) => void;
@@ -387,22 +364,15 @@ export function ClipboardImageDataPreview({
 }) {
   const [failed, setFailed] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
-  const svgDims = useMemo(() => resolveSvgIntrinsicDimensions(imageData), [imageData]);
-  useEffect(() => { setFailed(false); }, [imageData.src]);
-  useEffect(() => {
-    if (svgDims) onDimensions?.(svgDims);
-  }, [svgDims, onDimensions]);
+  useEffect(() => { setFailed(false); }, [src]);
   const enlargeable = !failed && canEnlarge && Boolean(onEnlarge);
   const imgEl = <img
     ref={imgRef}
     className="clipboard-smart-image-img"
-    src={imageData.src}
+    src={src}
     alt={`${imageData.format} ${t('clipboardImagePreview')}`}
     onLoad={(event) => {
-      if (svgDims) {
-        onDimensions?.(svgDims);
-        return;
-      }
+      if (imageData.intrinsicDimensions) return;
       const { naturalWidth, naturalHeight } = event.currentTarget;
       onDimensions?.(naturalWidth > 0 && naturalHeight > 0 ? { width: naturalWidth, height: naturalHeight } : null);
     }}
@@ -439,8 +409,8 @@ export function ClipboardCronCard({ cron, locale, t }: {
   return <div className="clipboard-smart-card clipboard-smart-cron" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
       <div className="clipboard-smart-row">
-        <span className="clipboard-smart-key" title={t('clipboardCronSchedule')}>{t('clipboardCronSchedule')}</span>
-        <span className="clipboard-smart-value clipboard-smart-value-plain" title={summary}>{summary}</span>
+        <span className="clipboard-smart-key">{t('clipboardCronSchedule')}</span>
+        <span className="clipboard-smart-value clipboard-smart-value-plain">{summary}</span>
       </div>
       {runs.length > 0 && <div className="clipboard-smart-section clipboard-smart-divider">
         {runs.map((run, index) => {
@@ -449,8 +419,8 @@ export function ClipboardCronCard({ cron, locale, t }: {
           const formatted = formatCronRunTime(run);
           const display = index === 0 ? `${formatted} · ${formatRelativeTime(run.getTime(), locale, computedAt)}` : formatted;
           return <div className="clipboard-smart-row" key={key}>
-            <span className="clipboard-smart-key" title={label}>{label}</span>
-            <code className="clipboard-smart-value" title={display}>{display}</code>
+            <span className="clipboard-smart-key">{label}</span>
+            <code className="clipboard-smart-value">{display}</code>
           </div>;
         })}
       </div>}
@@ -471,8 +441,8 @@ export function ClipboardMathCard({ math, t }: {
   return <div className="clipboard-smart-card clipboard-smart-math" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
       {rows.map((row) => <div className="clipboard-smart-row" key={row.key}>
-        <span className="clipboard-smart-key" title={row.label}>{row.label}</span>
-        <code className="clipboard-smart-value" title={row.value}>{row.value}</code>
+        <span className="clipboard-smart-key">{row.label}</span>
+        <code className="clipboard-smart-value">{row.value}</code>
       </div>)}
     </div>
   </div>;
@@ -497,8 +467,8 @@ export function ClipboardNumberCard({ number, t }: {
   return <div className="clipboard-smart-card clipboard-smart-number" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
       {rows.map((row) => <div className="clipboard-smart-row" key={row.key}>
-        <span className="clipboard-smart-key" title={row.label}>{row.label}</span>
-        <code className="clipboard-smart-value" title={row.value}>{row.value}</code>
+        <span className="clipboard-smart-key">{row.label}</span>
+        <code className="clipboard-smart-value">{row.value}</code>
       </div>)}
     </div>
   </div>;
@@ -553,7 +523,7 @@ export function ClipboardImageQrBar({ codes, canCopy, canOpen, onCopy, onOpenUrl
       const openDone = copied === openKey;
       return <div className="clipboard-smart-row clipboard-smart-row-wrap" key={`${index}:${code}`}>
         <ScanQrCode className="clipboard-smart-icon" aria-hidden="true" />
-        <code className="clipboard-smart-value clipboard-smart-value-wrap" title={code}>{code}</code>
+        <code className="clipboard-smart-value clipboard-smart-value-wrap">{code}</code>
         <span className="clipboard-smart-actions">
           <SmartCopyButton active={copied === key} disabled={!canCopy} label={`${t('copy')} ${t('clipboardQrDetected')}`}
             onClick={() => { void copyValue(key, code.trim(), onCopy); }} />

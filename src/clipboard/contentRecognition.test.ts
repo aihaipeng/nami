@@ -201,12 +201,29 @@ describe('clipboard L1 text content recognition', () => {
   it('distinguishes JSON, terminal commands, SQL, code, tokens, and time/cron without false-positiving on prose', () => {
     for (const json of [
       '{"name":"nami","version":2}',
-      '{\n  "name": "nami",\n  "truncated": "long value without closing brace',
-      '[{"id": 1, "title": "demo"',
       '[1, 2, 3]',
       '["alpha"]',
+      '[{"id": 1}]',
     ]) {
       expect(recognizeClipboardText(json).match.kind, json).toBe('json');
+    }
+    for (const truncatedJson of [
+      '{\n  "name": "nami",\n  "truncated": "long value without closing brace',
+      '[{"id": 1, "title": "demo"',
+      '["alpha", "beta", "gamma"',
+      '[[1, 2], [3, 4]',
+    ]) {
+      expect(recognizeClipboardText(truncatedJson, true).match.kind, `truncated: ${truncatedJson}`).toBe('json');
+      expect(recognizeClipboardText(truncatedJson, false).match.kind, `untruncated broken: ${truncatedJson}`).not.toBe('json');
+    }
+    for (const nonJson of [
+      '{}',
+      '[]',
+      '[1]',
+      '{"broken":',
+      '{"a": 1, "b": undefined}',
+    ]) {
+      expect(recognizeClipboardText(nonJson, false).match.kind, `non-json: ${nonJson}`).not.toBe('json');
     }
 
     for (const terminal of [

@@ -715,7 +715,8 @@ describe('clipboard text processing', () => {
     expect(row('image-file').querySelector('.clipboard-files')?.getAttribute('data-file-kind')).toBe('image-file');
     expect(row('image-file').querySelector('.clipboard-file-name')?.textContent).toBe('IMG_01.png');
     expect(row('image-file').querySelector('.clipboard-file-path-dir')).toBeNull();
-    expect(row('image-file').querySelector('.clipboard-file')?.getAttribute('title')).toBe('/Users/apple/Desktop/Screenshots/IMG_01.png');
+    expect(row('image-file').querySelector('.clipboard-file')?.getAttribute('title')).toBeNull();
+    expect(row('image-file').querySelectorAll('[title]')).toHaveLength(0);
     for (const id of ['image-file', 'blank-file', 'document-file', 'multiple-files']) {
       expect(within(row(id)).queryByRole('button', { name: 'Translate' })).toBeNull();
       expect(within(row(id)).queryByRole('button', { name: 'Extract text' })).toBeNull();
@@ -3153,7 +3154,8 @@ describe('database clipboard history', () => {
     expect(singleFileStack.dataset.fileIcon).toBe('file');
     expect(singleFileStack.dataset.stackCount).toBe('1');
     expect(singleFileStack.querySelector('img.clipboard-file-icon-layer[data-layer="0"]')?.getAttribute('src')).toBe(fileIcon);
-    expect(row('single-file').querySelector('.clipboard-file')?.getAttribute('title')).toBe('/synthetic/report.pdf');
+    expect(row('single-file').querySelector('.clipboard-file')?.getAttribute('title')).toBeNull();
+    expect(row('single-file').querySelectorAll('[title]')).toHaveLength(0);
     expect(row('single-file').querySelector('.clipboard-file-name')?.textContent).toBe('report.pdf');
     expect(screen.queryByText('truncated path summary')).toBeNull();
 
@@ -3250,7 +3252,8 @@ describe('database clipboard history', () => {
     expect(row('first').querySelector('.clipboard-file-icon-stack img.clipboard-file-icon-layer')?.getAttribute('src')).toBe(fileIcon);
     expect(row('first').querySelector('.clipboard-file-thumb')).toBeNull();
     expect(row('first').querySelector('.clipboard-file-name')?.textContent).toBe(longImageName);
-    expect(row('first').querySelector('.clipboard-file')?.getAttribute('title')).toBe(`/Users/demo/Pictures/${longImageName}`);
+    expect(row('first').querySelector('.clipboard-file')?.getAttribute('title')).toBeNull();
+    expect(row('first').querySelectorAll('[title]')).toHaveLength(0);
   });
 
   it('keeps multiple images as a single-line file summary and reuses real file icons/thumbnails in collapsed noted rows with one IPC call', async () => {
