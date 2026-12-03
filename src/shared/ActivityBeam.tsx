@@ -94,6 +94,9 @@ export function ActivityBeam({
   }, [active, delay]);
 
   const visible = active && phase === 'visible';
+  if (!active && phase === 'idle') {
+    return null;
+  }
 
   return (
     <div

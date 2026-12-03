@@ -886,6 +886,8 @@ const DISABLED_WEBKIT_FEATURES: &[&str] = &[
     "SupportHDRDisplayEnabled",
     "HDRAcceleratedApplyGainMapEnabled",
     "TemporaryTileCohortRetentionEnabled",
+    // Keep overflow scroll containers on the main layer instead of promoting each into dual-buffered 3-4 MiB tile trees.
+    "AsyncOverflowScrollingEnabled",
     // Disable unused 3D/media/cache engines so audio/media sandbox helpers never spawn.
     "WebGPUEnabled",
     "WebGPUHDREnabled",
