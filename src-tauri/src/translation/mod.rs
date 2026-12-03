@@ -23,7 +23,7 @@ pub const APPLE_TRANSLATION_BUDGET: Duration = Duration::from_secs(60);
 
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const CONTEXT_REFINEMENT_BUDGET: Duration = Duration::from_secs(4);
-const MAX_CACHED_CLIENTS: usize = 8;
+const MAX_CACHED_CLIENTS: usize = 2;
 const TRANSLATION_TIMEOUT: &str = "The translation request timed out. Try again.";
 const TRANSLATION_RETRY_LIMIT: usize = 3;
 const TRANSLATION_RETRY_DELAY: Duration = Duration::from_millis(300);
@@ -374,6 +374,8 @@ fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, St
     let mut builder = Client::builder()
         .user_agent("Nami/0.1")
         .timeout(Duration::from_secs(8))
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none());
     if let Some(proxy) = configured_proxy(proxy_url, proxy_enabled)? {
         builder = builder.proxy(proxy);
@@ -393,6 +395,10 @@ fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, St
     }
     cache.push((key, client.clone()));
     Ok(client)
+}
+
+pub fn clear_idle_clients() {
+    crate::lock_or_recover(translation_client_cache()).clear();
 }
 
 fn slice_byte_range(input: &str, part: &str) -> std::ops::Range<usize> {

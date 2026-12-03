@@ -291,6 +291,12 @@ pub fn clipboard_image_enlarge_from_path(
 
 pub fn release_allocator_memory() {}
 
+#[allow(dead_code)]
+pub(crate) fn trim_icon_caches_idle() {}
+
+#[allow(dead_code)]
+pub(crate) fn clear_url_cache() {}
+
 pub(crate) fn application_presentation(_: &str) -> Option<(Option<String>, Option<String>)> {
     None
 }

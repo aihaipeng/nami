@@ -1,5 +1,5 @@
 import { clipboardOpenTarget } from './openTarget';
-import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ViewProps } from '../App';
@@ -13,7 +13,7 @@ import { useClipboardEscape } from '../shared/clipboardEscape';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardEditor } from './ClipboardEditor';
 import { ImagePreview, isSingleImage, isSvgFilePath, type FileEntry } from './ClipboardMedia';
-import { ClipboardDetailTranslate } from './ClipboardTranslatePane';
+const LazyClipboardDetailTranslate = lazy(() => import('./ClipboardTranslatePane').then((module) => ({ default: module.ClipboardDetailTranslate })));
 import { useClipboardTranslationSession } from './translationSession';
 import {
   ClipboardColorCard,
@@ -67,9 +67,9 @@ const LINK_PREVIEW_STAGE2_TIMEOUT_MS = 12_000;
 const FILE_IMAGE_OVERVIEW_HEIGHT = 240;
 const RAPID_SWITCH_THRESHOLD_MS = 120;
 const RAPID_IMAGE_LOAD_DELAY_MS = 70;
-const MAX_PALETTE_CACHE_ENTRIES = 64;
-const MAX_DETAIL_CACHE_ENTRIES = 32;
-const MAX_DETAIL_CACHE_BYTES = 8 * 1024 * 1024;
+const MAX_PALETTE_CACHE_ENTRIES = 32;
+const MAX_DETAIL_CACHE_ENTRIES = 16;
+const MAX_DETAIL_CACHE_BYTES = 2 * 1024 * 1024;
 const MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES = 8;
 const MAX_FILE_TEXT_PREVIEW_CACHE_BYTES = 512 * 1024;
 const IMAGE_VIEW_TABS = ['image', 'text'] as const;
@@ -198,7 +198,7 @@ function LinkPreviewCover({ src, alt, onError }: { src: string; alt: string; onE
   </div>;
 }
 
-export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native, t, command }: ViewProps) {
+export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native, t, command, cacheClearEpoch }: ViewProps & { cacheClearEpoch?: number }) {
   const id = snapshot.window.clipboardDetailId;
   const active = snapshot.window.clipboardVisible && snapshot.window.clipboardDetailVisible;
   const [detail, setDetail] = useState<ClipboardDetailData | null>(null);
@@ -357,8 +357,19 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       setLinkPreviewImageFailed(false);
     }
   }, [active, snapshot.window.recordsSession]);
+  const lastExternalCacheClearEpochRef = useRef(cacheClearEpoch);
   useEffect(() => {
-    if (!native) return;
+    if (cacheClearEpoch === undefined) return;
+    if (lastExternalCacheClearEpochRef.current === cacheClearEpoch) return;
+    lastExternalCacheClearEpochRef.current = cacheClearEpoch;
+    clearAllDetailCaches();
+    setLinkPreview(null);
+    setLinkPreviewLoading(false);
+    setLinkPreviewImageFailed(false);
+    setLinkPreviewCacheEpoch((value) => value + 1);
+  }, [cacheClearEpoch]);
+  useEffect(() => {
+    if (!native || cacheClearEpoch !== undefined) return;
     let disposed = false;
     const subscription = listen('clipboard_cache_cleared', () => {
       if (disposed) return;
@@ -372,7 +383,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       disposed = true;
       void subscription.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, [native]);
+  }, [native, cacheClearEpoch]);
   useEffect(() => {
     if (!linkPreviewEnabled) {
       clearDetailLinkPreviewCache();
@@ -794,7 +805,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     : openTargetKind;
   const derivedActionText = showingImageText ? ocrText : null;
   const derivedCopySourceId = showingImageText && current ? current.id : undefined;
-  const switchingCold = Boolean(loading && !current && shown !== null && !translateActive);
+  const switchingCold = Boolean((loading || (active && id !== null && !failed)) && !current && shown !== null && !translateActive);
   if (!active || translateActive || failed || !shown) {
     retainedActionsRef.current = null;
   } else if (current && !loading) {
@@ -1106,7 +1117,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         : Math.max(0, Math.min(maxTop, scroller.scrollTop + (event.key === 'PageDown' ? pageStep : -pageStep)));
     scroller.scrollTo({ top: nextTop });
   }}>
-    {translateActive ? <ClipboardDetailTranslate
+    {translateActive ? <Suspense fallback={null}><LazyClipboardDetailTranslate
       t={t}
       snapshot={snapshot}
       command={command}
@@ -1116,7 +1127,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       busy={busy}
       session={translationSession}
       onExitTranslate={exitDetailMode}
-    /> : <>
+    /></Suspense> : <>
       <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}

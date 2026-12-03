@@ -406,12 +406,31 @@ export async function mount(label: 'translation' | 'clipboard' | 'settings' = 't
     bridge.snapshot.window.clipboardExtent = bridge.snapshot.window.clipboardWidth;
     bridge.snapshot.window.rightExtent = rightExtentFor(bridge.snapshot.window);
   }
-  const previous = bridge.invoke.mock.calls.filter(([name]) => name === 'app_snapshot').length;
+  const callOffset = bridge.invoke.mock.calls.length;
   const result = render(<App />);
+  let snapshotPromise: Promise<unknown> | undefined;
   await waitFor(() => {
-    if (bridge.invoke.mock.calls.filter(([name]) => name === 'app_snapshot').length <= previous) throw new Error('App has not connected to its native snapshot');
+    const idx = bridge.invoke.mock.calls.findIndex(([name], index) => index >= callOffset && name === 'app_snapshot');
+    if (idx < 0) throw new Error('App has not connected to its native snapshot');
+    snapshotPromise = bridge.invoke.mock.results[idx]?.value as Promise<unknown> | undefined;
   });
-  await act(async () => {});
+  let snapshotSettled = false;
+  if (snapshotPromise) {
+    await Promise.race([
+      snapshotPromise.then(() => { snapshotSettled = true; }, () => { snapshotSettled = true; }),
+      Promise.resolve().then(() => Promise.resolve()),
+    ]);
+  }
+  if (snapshotSettled) {
+    await waitFor(() => {
+      if (!result.container.querySelector('main[data-connected="true"], .global-error')) {
+        throw new Error('App has not finished mounting its view');
+      }
+    });
+    await act(async () => {});
+  } else {
+    await act(async () => {});
+  }
   return result;
 }
 

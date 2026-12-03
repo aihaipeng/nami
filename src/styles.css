@@ -1,13 +1,6 @@
-@font-face {
-  font-family: 'Inter';
-  src: url('./assets/fonts/InterVariable.ttf') format('truetype');
-  font-weight: 100 900;
-  font-display: swap;
-}
-
 @layer base {
   :root {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
     font-synthesis: none;
     color-scheme: light;
     /* Structural tokens derived from theme palette (compiled from src/themes/*.json) */
@@ -172,6 +165,16 @@
     from { opacity: 0; }
     to { opacity: 1; }
   }
+  @keyframes detail-action-in {
+    from { opacity: 0; transform: translateX(6px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes detail-action-out {
+    from { opacity: 1; transform: translateX(0); }
+    to { opacity: 0; transform: translateX(4px); }
+  }
+  .history-action[data-animated=true] { animation: detail-action-in 160ms cubic-bezier(.22, 1, .36, 1); }
+  .history-action[data-exiting=true] { animation: detail-action-out 160ms ease-out forwards; pointer-events: none; }
   .translation-results-list { position: relative; flex: 0 0 36%; min-width: 188px; max-width: 280px; display: flex; flex-direction: column; gap: 2px; padding: 10px 10px 12px; overflow-y: auto; scrollbar-width: none; }
   .translation-results-list::-webkit-scrollbar { display: none; }
   .translation-results-list::after { content: ''; position: absolute; pointer-events: none; right: 0; top: 3%; height: 94%; width: var(--hairline); background: linear-gradient(to bottom, transparent, var(--divider-color) 18%, var(--divider-color) 82%, transparent); }
@@ -284,7 +287,7 @@
   .history-pinned.empty { height: 0; padding: 0; }
   .history-list-frame[data-overflow=true] { display: block; padding: 0; }
   .history-list-frame[data-overflow=true] > .history-unpinned { overflow: visible; padding: 4px 10px 8px; }
-  .history-list { position: relative; flex: 1; min-height: 0; padding: 4px 10px 8px; overflow: auto; scrollbar-width: none; -webkit-mask-image: var(--history-edge-mask); mask-image: var(--history-edge-mask); }
+  .history-list { position: relative; flex: 1; min-height: 0; padding: 4px 10px 8px; overflow: auto; scrollbar-width: none; }
   .history-unpinned { min-width: 0; }
   .history-list::-webkit-scrollbar { display: none; }
   .history-scrollbar { position: absolute; z-index: 2; right: 0; top: 0; bottom: 0; width: 12px; touch-action: none; }

@@ -332,6 +332,18 @@ describe('unified records workspace', () => {
     expect(onUpdate).toHaveBeenCalledExactlyOnceWith('delete');
   });
 
+  it('drops the delete button immediately without a phantom exit animation when switching to a protected record', () => {
+    const props = { t: translator('en'), native: true, pinned: false, deleteLabel: 'Delete', onUpdate: vi.fn() };
+    const view = render(<RecordActions {...props} recordId="rec-unprotected" favorite={false} />);
+    expect(view.container.querySelector('[data-action=delete]')).not.toBeNull();
+    view.rerender(<RecordActions {...props} recordId="rec-protected" favorite />);
+    expect(view.container.querySelector('[data-action=delete]')).toBeNull();
+    view.rerender(<RecordActions {...props} recordId="rec-unprotected-2" favorite={false} />);
+    const reappeared = view.container.querySelector('[data-action=delete]');
+    expect(reappeared).not.toBeNull();
+    expect(reappeared?.getAttribute('data-animated')).toBeNull();
+  });
+
   it('clips ordinary clipboard records below the pinned region with one active scroll owner', async () => {
     await mount('clipboard');
     const pane = panel();

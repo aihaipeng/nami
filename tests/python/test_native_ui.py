@@ -32,6 +32,7 @@ CASE_NAMES['clipboard-capture-burst'] = 'clipboard burst sampling and idle cost'
 CASE_NAMES['clipboard-image-index'] = 'clipboard local image indexing and performance'
 CASE_NAMES['clipboard-details'] = 'clipboard full details and hover navigation'
 CASE_NAMES['cross-app'] = 'cross-process selection and clipboard safety'
+CASE_NAMES['memory-reclaim'] = 'idle 20s memory reclaim, 10x settings lifecycle, and interactive performance'
 SMOKE_CASES = (
     ('clipboard-shortcuts', True), ('clipboard-translate-shortcut', False), ('clipboard-menu-paste', False), ('selection-open', True),
     # This case measures standalone master-detail layout and DOM controls, not visible presentation frames.
@@ -341,7 +342,7 @@ def valid_report():
 
 
 @pytest.mark.dfx_diagnostics
-@pytest.mark.parametrize('selected', ['clipboard-shortcuts', 'clipboard-translate-shortcut', 'clipboard-menu-paste', 'record-display-shortcuts', 'clipboard-kind-text', 'clipboard-translate', 'clipboard-details', 'clipboard-settings', 'translation-settings', 'records-open', 'selection-open', 'records-pinned'])
+@pytest.mark.parametrize('selected', ['clipboard-shortcuts', 'clipboard-translate-shortcut', 'clipboard-menu-paste', 'record-display-shortcuts', 'clipboard-kind-text', 'clipboard-translate', 'clipboard-details', 'clipboard-settings', 'translation-settings', 'records-open', 'selection-open', 'records-pinned', 'memory-reclaim'])
 def test_selected_report_accepts_only_its_current_complete_case(selected):
     name = CASE_NAMES[selected]
     result = {'runId': 'current', 'testCase': selected, 'passed': True,

@@ -51,6 +51,12 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "objc2-co
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString"] }
 objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "CGImageProperties"] }
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNTypes", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNDetectBarcodesRequest", "VNObservation", "objc2-image-io"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebViewConfiguration", "WKWebsiteDataStore", "WKProcessPool", "WKPreferences", "WKWebView", "WKUserContentController"] }
 
 [dev-dependencies]
 flate2 = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

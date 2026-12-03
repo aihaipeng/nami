@@ -1,6 +1,5 @@
 // Adapted from EcoPaste NoteContentSwitcher; retains Nami's lazy content loading. See licenses/EcoPaste.txt.
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import type { Translate } from '../shared/i18n';
@@ -120,11 +119,9 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     : (cached?.key === stateKey ? cached.text : notePreviewCache.get(cacheKey));
   const ready = record.kind !== 'text' || resolvedText !== undefined || failedKey === stateKey;
   const expanded = revealed && ready;
-  const reduceMotion = useReducedMotion();
   const title = useRef<HTMLSpanElement>(null);
   const content = useRef<HTMLSpanElement>(null);
   const [height, setHeight] = useState<number | 'auto'>('auto');
-  const transition = { duration: reduceMotion ? 0 : .18, ease: 'easeOut' } as const;
   useLayoutEffect(() => {
     const node = expanded ? content.current : title.current;
     if (!node) return;
@@ -178,7 +175,7 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
       : shouldMountMedia ? <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} t={t} /> : null))
     : null;
   return <span ref={useSharedFiles ? filesPreview.element : undefined} className="clipboard-record-body" data-expanded={expanded} style={height === 'auto' ? undefined : { height }}>
-    <motion.span ref={title} className="clipboard-record-title" aria-hidden={expanded} initial={false} animate={{ opacity: expanded ? 0 : 1 }} transition={transition}>
+    <span ref={title} className="clipboard-record-title" aria-hidden={expanded}>
       <span className="clipboard-row-entry">
         {useSharedFiles
           ? <FilesPreviewIconSlot
@@ -203,10 +200,10 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
           />}
         <span className="clipboard-row-entry-text">{renderMiddleTruncatedTitle(formatListTitle(record.title ?? ''))}</span>
       </span>
-    </motion.span>
+    </span>
     <ActivityBeam label={t ? t('working') : 'Working'} active={revealed && !ready} />
-    <motion.span ref={content} className="clipboard-record-content" aria-hidden={!expanded} initial={false} animate={{ opacity: expanded ? 1 : 0, clipPath: expanded ? 'inset(0 0 0% 0)' : 'inset(0 0 100% 0)' }} transition={transition}><span className="clipboard-record-original">
+    <span ref={content} className="clipboard-record-content" aria-hidden={!expanded}><span className="clipboard-record-original">
       {failedKey === stateKey ? <span role="alert">{t ? t('clipboardNoteLoadError') : 'Could not load content. Hover again to retry.'}</span> : record.kind !== 'text' ? resolvedMedia : <ClipboardTextPreview text={text} className="history-preview history-text-preview" />}
-    </span></motion.span>
+    </span></span>
   </span>;
 });

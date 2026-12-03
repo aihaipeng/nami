@@ -1129,9 +1129,10 @@ impl HistoryDatabase {
         if !needle.is_empty() {
             if indexed && !broad {
                 filter.push_str(&format!(" AND sequence IN ({candidates})"));
+            } else {
+                let literals = search.projections().map(|(table, _, original)| format!("EXISTS (SELECT 1 FROM {table} p WHERE p.sequence=clipboard_records.sequence AND {})", search.predicate(original))).collect::<Vec<_>>().join(" OR ");
+                filter.push_str(&format!(" AND ({literals})"));
             }
-            let literals = search.projections().map(|(table, _, original)| format!("EXISTS (SELECT 1 FROM {table} p WHERE p.sequence=clipboard_records.sequence AND {})", search.predicate(original))).collect::<Vec<_>>().join(" OR ");
-            filter.push_str(&format!(" AND ({literals})"));
         }
         let image_text_match = if !needle.is_empty() && search.options.image_text {
             format!(
@@ -1180,27 +1181,21 @@ impl HistoryDatabase {
         } else {
             "NULL"
         };
-        let sql = format!("SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},r.pin_paste_key,{text_subtype_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE (is_pinned,created_at,sequence)<(:pinned,:created,:sequence){favorite}{kind_filter}{pin}{filter} ORDER BY is_pinned DESC,created_at DESC,sequence DESC LIMIT :limit) ORDER BY r.is_pinned DESC,r.created_at DESC,r.sequence DESC");
-        let mut statement = self
-            .connection
-            .prepare_cached(&sql)
-            .map_err(storage_error)?;
-        let pinned = cursor.map_or(2i64, |cursor| i64::from(cursor.pinned));
-        let created = cursor.map_or(i64::MAX, |cursor| cursor.created_at);
-        let sequence = cursor.map_or(i64::MAX, |cursor| cursor.sequence);
-        let take = limit as i64 + 1;
-        let mut filters: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
+        let mut base_filters: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
         if let Some(kind) = &kind {
             if is_text_subtype_filter {
                 if schema.has_text_subtype {
-                    filters.push((":subtype", kind));
+                    base_filters.push((":subtype", kind));
                 }
             } else if !is_pure_text_filter {
-                filters.push((":kind", kind));
+                base_filters.push((":kind", kind));
             }
         }
+        let mut filters = base_filters.clone();
         if !needle.is_empty() {
-            if !search.advanced {
+            let needs_needle_in_page =
+                !search.advanced && (!indexed || broad || search.options.image_text);
+            if needs_needle_in_page {
                 filters.push((":needle", &needle));
             }
             if indexed && !broad {
@@ -1210,23 +1205,40 @@ impl HistoryDatabase {
         let total_records = if needle.is_empty() && unfiltered {
             self.clipboard_total_records
         } else {
-            let matches = (!needle.is_empty() && !search.advanced).then(|| search.projections().map(|(table, index, original)| {
-                let predicate = search.predicate(original);
+            let matches = (!needle.is_empty() && !search.advanced).then(|| {
+                search
+                    .projections()
+                    .map(|(table, index, original)| {
+                        if indexed {
+                            format!(
+                                "SELECT rowid AS sequence FROM {index} WHERE {index} MATCH :match"
+                            )
+                        } else {
+                            let predicate = search.predicate(original);
+                            format!("SELECT p.sequence FROM {table} p WHERE {predicate}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" UNION ALL ")
+            });
+            let mut count_filters = base_filters;
+            if !needle.is_empty() && !search.advanced {
                 if indexed {
-                    format!("SELECT p.sequence FROM {index} JOIN {table} p ON p.sequence={index}.rowid WHERE {index} MATCH :match AND {predicate}")
+                    count_filters.push((":match", &matched));
                 } else {
-                    format!("SELECT p.sequence FROM {table} p WHERE {predicate}")
+                    count_filters.push((":needle", &needle));
                 }
-            }).collect::<Vec<_>>().join(" UNION ALL "));
-            let mut count_filters = filters.clone();
-            if indexed && broad {
-                count_filters.push((":match", &matched));
             }
             let sql = match matches {
-                Some(matches) if unfiltered =>
-                    format!("SELECT count(DISTINCT sequence) FROM ({matches})"),
-                Some(matches) => format!("SELECT count(*) FROM clipboard_records WHERE sequence IN ({matches}){favorite}{kind_filter}{pin}"),
-                None => format!("SELECT count(*) FROM clipboard_records WHERE 1=1{favorite}{kind_filter}{pin}{filter}"),
+                Some(matches) if unfiltered => {
+                    format!("SELECT count(DISTINCT sequence) FROM ({matches})")
+                }
+                Some(matches) => format!(
+                    "SELECT count(*) FROM clipboard_records WHERE sequence IN ({matches}){favorite}{kind_filter}{pin}"
+                ),
+                None => format!(
+                    "SELECT count(*) FROM clipboard_records WHERE 1=1{favorite}{kind_filter}{pin}{filter}"
+                ),
             };
             self.connection
                 .prepare_cached(&sql)
@@ -1234,6 +1246,25 @@ impl HistoryDatabase {
                 .query_row(count_filters.as_slice(), |row| row.get::<_, i64>(0))
                 .map_err(storage_error)? as usize
         };
+        if total_records == 0 {
+            return Ok(ClipboardPage {
+                records: Vec::new(),
+                sources: std::collections::BTreeMap::new(),
+                cursor: None,
+                has_more: false,
+                total_records: 0,
+                pin_paste_keys: self.clipboard_pin_paste_keys()?,
+            });
+        }
+        let sql = format!("SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},r.pin_paste_key,{text_subtype_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE (is_pinned,created_at,sequence)<(:pinned,:created,:sequence){favorite}{kind_filter}{pin}{filter} ORDER BY is_pinned DESC,created_at DESC,sequence DESC LIMIT :limit) ORDER BY r.is_pinned DESC,r.created_at DESC,r.sequence DESC");
+        let mut statement = self
+            .connection
+            .prepare_cached(&sql)
+            .map_err(storage_error)?;
+        let pinned = cursor.map_or(2i64, |cursor| i64::from(cursor.pinned));
+        let created = cursor.map_or(i64::MAX, |cursor| cursor.created_at);
+        let sequence = cursor.map_or(i64::MAX, |cursor| cursor.sequence);
+        let take = limit as i64 + 1;
         let mut bindings: Vec<(&str, &dyn rusqlite::ToSql)> = vec![
             (":pinned", &pinned),
             (":created", &created),
@@ -6493,6 +6524,99 @@ mod tests {
             db.clipboard_page_for_mode("text", options, scope, &fresh_budget)
                 .unwrap_err(),
             "storage_unavailable"
+        );
+    }
+
+    #[test]
+    fn shrink_memory_and_exact_fts_trigram_preserve_counts_pagination_and_edge_cases() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        for index in 0..12 {
+            let suffix = match index {
+                0 => "café OR AND NEAR * ^ + -",
+                1 => "cafe 🎉🚀🔥\tline1\nline2",
+                _ => "plain",
+            };
+            let mut item = record(
+                &format!("rec-{index}"),
+                &format!("alpha 海浪 \"quote\" {suffix} item-{index}"),
+            );
+            if index % 4 == 0 {
+                item.is_pinned = true;
+            }
+            if index % 3 == 0 {
+                item.is_favorite = true;
+            }
+            db.clipboard_insert(&item).unwrap();
+        }
+        // Shrink memory should be safe and preserve all subsequent queries.
+        db.shrink_memory();
+
+        for (query, favorites_only, expected_total) in [
+            ("a", false, 12),
+            ("海浪", false, 12),
+            ("海浪", true, 4),
+            ("alpha", false, 12),
+            ("\"quote\"", false, 12),
+            ("café", false, 1),
+            ("cafe", false, 1),
+            ("OR AND NEAR", false, 1),
+            ("* ^ + -", false, 1),
+            ("🎉🚀🔥", false, 1),
+            ("line1\nline2", false, 1),
+            ("zx", false, 0),
+            ("nonexistent-xyz", false, 0),
+        ] {
+            let first = db.clipboard_page(query, favorites_only, None, 5).unwrap();
+            assert_eq!(first.total_records, expected_total, "query={query}");
+            if expected_total > 5 {
+                assert_eq!(first.records.len(), 5);
+                assert!(first.has_more);
+                let second = db
+                    .clipboard_page(query, favorites_only, first.cursor.as_ref(), 5)
+                    .unwrap();
+                assert_eq!(second.total_records, expected_total, "page2 query={query}");
+                assert_eq!(
+                    second.records.len(),
+                    (expected_total - 5).min(5),
+                    "page2 len query={query}"
+                );
+                let ids: std::collections::HashSet<&str> = first
+                    .records
+                    .iter()
+                    .chain(second.records.iter())
+                    .map(|r| r.id.as_str())
+                    .collect();
+                assert_eq!(ids.len(), first.records.len() + second.records.len());
+            } else {
+                assert_eq!(first.records.len(), expected_total);
+                assert!(!first.has_more);
+                if expected_total == 0 {
+                    assert!(first.cursor.is_none());
+                    assert!(first.sources.is_empty());
+                }
+            }
+        }
+        // Max-length (4096-char) exact query must succeed without FTS5 phrase overflow.
+        let long_needle = "abc12345".repeat(512);
+        assert_eq!(long_needle.chars().count(), 4096);
+        let mut long_item = record("rec-long", &format!("prefix-{long_needle}-suffix"));
+        long_item.date = "2026-11-15T12:01:00Z".into();
+        db.clipboard_insert(&long_item).unwrap();
+        let long_hit = db.clipboard_page(&long_needle, false, None, 5).unwrap();
+        assert_eq!(long_hit.total_records, 1);
+        assert_eq!(long_hit.records[0].id, "rec-long");
+        let long_miss = db
+            .clipboard_page(&format!("{}x", &long_needle[..4095]), false, None, 5)
+            .unwrap();
+        assert_eq!(long_miss.total_records, 0);
+        assert!(long_miss.records.is_empty());
+
+        db.shrink_memory();
+        assert_eq!(
+            db.clipboard_page("", false, None, 20)
+                .unwrap()
+                .total_records,
+            13
         );
     }
 

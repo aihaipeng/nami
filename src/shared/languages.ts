@@ -3,13 +3,18 @@ import edge from './languages/edge.json';
 import apple from './languages/apple.json';
 import zhNamesJson from './languages/zh-CN.json';
 import type { ResolvedLocale, Translate } from './i18n';
+import {
+  getRuntimeProviderLanguages,
+  normalizeSearchText,
+  onRuntimeProviderLanguagesChange,
+  resetRuntimeProviderLanguages,
+  setRuntimeProviderLanguages,
+  type CatalogLanguage,
+  type TranslationEngine,
+} from './runtimeLanguages';
 
-export interface CatalogLanguage {
-  code: string;
-  name: string;
-  source: boolean;
-  target: boolean;
-}
+export { normalizeSearchText, resetRuntimeProviderLanguages, setRuntimeProviderLanguages };
+export type { CatalogLanguage, TranslationEngine };
 
 export interface LanguageOption {
   code: string;
@@ -18,7 +23,6 @@ export interface LanguageOption {
 }
 
 const staticCatalog: Record<TranslationEngine, readonly CatalogLanguage[]> = { google, edge, apple };
-const runtimeCatalog: Partial<Record<TranslationEngine, readonly CatalogLanguage[]>> = {};
 
 export const languages = [
   ['ar', 'Arabic'], ['zh-CN', 'Chinese (Simplified)'], ['zh-TW', 'Chinese (Traditional)'],
@@ -153,13 +157,12 @@ function languageSearchText(code: string, primaryName: string, extraEnglishName?
   return parts.size > 0 ? [...parts].join(' ') : undefined;
 }
 
-export type TranslationEngine = 'google' | 'edge' | 'apple';
 export type LanguageSide = 'source' | 'target';
 
 const providerLanguageCache = new Map<string, readonly LanguageOption[]>();
 
 function activeCatalog(engine: TranslationEngine): readonly CatalogLanguage[] {
-  return runtimeCatalog[engine] ?? staticCatalog[engine];
+  return getRuntimeProviderLanguages(engine) ?? staticCatalog[engine];
 }
 
 function clearEngineCache(engine: TranslationEngine) {
@@ -169,28 +172,27 @@ function clearEngineCache(engine: TranslationEngine) {
   }
 }
 
-export function setRuntimeProviderLanguages(
-  engine: TranslationEngine,
-  items: readonly CatalogLanguage[] | undefined,
-) {
-  if (items && items.length > 0) {
-    runtimeCatalog[engine] = items;
-    for (const item of items) {
-      if (!names.has(item.code)) names.set(item.code, item.name);
-      recordEnglishAlias(item.code, item.name);
-    }
-  } else {
-    delete runtimeCatalog[engine];
+function registerRuntimeAliases(engine: TranslationEngine) {
+  const items = getRuntimeProviderLanguages(engine);
+  if (!items) return;
+  for (const item of items) {
+    if (!names.has(item.code)) names.set(item.code, item.name);
+    recordEnglishAlias(item.code, item.name);
   }
-  clearEngineCache(engine);
 }
 
-export function resetRuntimeProviderLanguages() {
-  for (const engine of ['google', 'edge', 'apple'] as const) {
-    delete runtimeCatalog[engine];
-  }
-  providerLanguageCache.clear();
+for (const engine of ['google', 'edge', 'apple'] as const) {
+  registerRuntimeAliases(engine);
 }
+
+onRuntimeProviderLanguagesChange((engine) => {
+  if (engine === null) {
+    providerLanguageCache.clear();
+    return;
+  }
+  registerRuntimeAliases(engine);
+  clearEngineCache(engine);
+});
 
 export function autoDetectOption(t: Translate): LanguageOption {
   return { code: 'auto', name: t('autoDetect'), searchText: 'Auto-Detect 自动检测' };
@@ -243,17 +245,6 @@ export function supportsLanguage(engine: TranslationEngine, side: LanguageSide, 
 
 export function supportsTranslation(engine: TranslationEngine, source: string, targets: string[]) {
   return supportsLanguage(engine, 'source', source) && targets.every((target) => supportsLanguage(engine, 'target', target));
-}
-
-const normalizedCache = new Map<string, string>();
-
-export function normalizeSearchText(value: string) {
-  let normalized = normalizedCache.get(value);
-  if (normalized === undefined) {
-    normalized = value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    if (normalizedCache.size < 2048) normalizedCache.set(value, normalized);
-  }
-  return normalized;
 }
 
 export function matchesLanguage(code: string, name: string, query: string, searchText?: string) {

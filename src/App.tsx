@@ -1,39 +1,20 @@
 import { editsText, listenForModifierTaps, matchesBinding } from './shared/shortcuts';
 import { installWindowMoveGuard } from './shared/windowMoveGuard';
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useState, type ComponentType } from 'react';
+import { Suspense, useCallback, useEffect, useEffectEvent, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { initialSnapshot, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type ThemeId, type TranslationPreferences, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
 import { normalizeThemeId } from './themes';
-import { setRuntimeProviderLanguages } from './shared/languages';
+import { setRuntimeProviderLanguages } from './shared/runtimeLanguages';
 import { resolveLanguage, translator } from './shared/i18n';
 import { Waves } from 'lucide-react';
 import { cn } from './lib/utils';
 import { ActivityBeam, type ActivityTracker } from './shared/ActivityBeam';
-
-function lazyView(loader: () => Promise<{ default: ComponentType<ViewProps> }>) {
-  let promise: Promise<{ default: ComponentType<ViewProps> }> | null = null;
-  let Resolved: ComponentType<ViewProps> | null = null;
-  const load = () => (promise ??= loader()
-    .then((module) => {
-      Resolved = module.default;
-      return module;
-    })
-    .catch((err) => {
-      promise = null;
-      throw err;
-    }));
-  const Lazy = lazy(load);
-  function View(props: ViewProps) {
-    return Resolved ? <Resolved {...props} /> : <Lazy {...props} />;
-  }
-  return [View, load] as const;
-}
+import { lazyView, loadRecordsWorkspace, RecordsWorkspace } from './shared/lazyView';
 
 const [Translation, loadTranslation] = lazyView(() => import('./translation/Translation').then((module) => ({ default: module.Translation })));
-const [RecordsWorkspace, loadRecordsWorkspace] = lazyView(() => import('./shared/RecordsWorkspace').then((module) => ({ default: module.RecordsWorkspace })));
 const [Settings, loadSettings] = lazyView(() => import('./settings/Settings').then((module) => ({ default: module.Settings })));
 
 function preloadTarget(target: ViewTarget) {
@@ -165,6 +146,9 @@ export default function App() {
       try {
         await viewChunk;
         const data = await invoke<AppSnapshot>('app_snapshot');
+        if (currentTarget() === 'translation' && !data.capabilities.nativeHistory) {
+          await loadRecordsWorkspace();
+        }
         if (!disposed) {
           setRuntimeProviderLanguages('apple', data.appleLanguages);
           document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
@@ -338,7 +322,7 @@ export default function App() {
       <span>{t('nativeError')}</span>
       {!connected && <button type="button" onClick={() => { setError(false); setConnectAttempt((value) => value + 1); }}>{t('retry')}</button>}
     </div>}
-    <main className={cn('app-surface', target)}>
+    <main className={cn('app-surface', target)} data-connected={connected || undefined}>
       <ActivityBeam label={t('working')} active={((!connected && !error) || pending > 0) && beamSuppressed === 0} />
       <Suspense fallback={null}>
         {connected && target === 'translation' && <Translation {...common} />}

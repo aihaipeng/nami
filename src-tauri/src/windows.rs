@@ -867,6 +867,370 @@ fn update_translation_stage(window: &Window, geometry: StageGeometry) -> Result<
     Ok(())
 }
 
+const DISABLED_WEBKIT_FEATURES: &[&str] = &[
+    // Note: Keep UseGPUProcessForDOMRenderingEnabled enabled on macOS.
+    // `com.apple.WebProcess.sb` hardcodes `webcontent_gpu_sandbox_extensions_blocking? = #t`,
+    // denying `IOSurfaceRootUserClient` and `IOAccelerator` inside WebContent; disabling
+    // DOM GPU rendering leaves WKCompositingLayer.contents = nil (completely blank UI).
+    // Disable unused GPU/media/3D/capture sub-engines so only lightweight DOM compositing uses WebKit.GPU.
+    "UseGPUProcessForCanvasRenderingEnabled",
+    "UseGPUProcessForMediaEnabled",
+    "UseGPUProcessForWebGLEnabled",
+    "UseGPUProcessForDisplayCapture",
+    "CaptureAudioInGPUProcessEnabled",
+    "CaptureVideoInGPUProcessEnabled",
+    "WebRTCPlatformCodecsInGPUProcessEnabled",
+    // Disable 64bpp half-float HDR surfaces, GPU accelerated tile backing (CGImage via GPU process
+    // cuts WebKit.GPU + WebContent tile buffers drastically for Nami's compact text UI), & temporary scroll tile cohorts.
+    "AcceleratedDrawingEnabled",
+    "SupportHDRDisplayEnabled",
+    "HDRAcceleratedApplyGainMapEnabled",
+    "TemporaryTileCohortRetentionEnabled",
+    // Disable unused 3D/media/cache engines so audio/media sandbox helpers never spawn.
+    "WebGPUEnabled",
+    "WebGPUHDREnabled",
+    "WebGLEnabled",
+    "AllowWebGLInWorkers",
+    "WebAudioEnabled",
+    "MediaEnabled",
+    "MediaPlaybackEnabled",
+    "MediaSourceEnabled",
+    "MediaSourceInWorkerEnabled",
+    "MediaSessionEnabled",
+    "MediaRecorderEnabled",
+    "MediaRecorderEnabledWebM",
+    "ManagedMediaSourceEnabled",
+    "RemotePlaybackEnabled",
+    "WebCodecsAudioEnabled",
+    "WebCodecsVideoEnabled",
+    "EncryptedMediaAPIEnabled",
+    "LegacyEncryptedMediaAPIEnabled",
+    "AllowsAirPlayForMediaPlayback",
+    "AllowsInlineMediaPlayback",
+    "MediaDataLoadsAutomatically",
+    "MediaCapabilitiesEnabled",
+    "MediaCapabilitiesExtensionsEnabled",
+    "ImageCaptureEnabled",
+    "TextRecognitionInVideosEnabled",
+    "OffscreenCanvasEnabled",
+    "OffscreenCanvasInWorkersEnabled",
+    "CacheAPIEnabled",
+    "UsesBackForwardCache",
+    "ProcessSwapOnCrossSiteNavigationEnabled",
+    // Prevent queuing multiple full-window layer trees during rapid resize.
+    "AllowMultipleCommitLayerTreePending",
+    // Disable unused browser platform APIs / credential / worker subsystems.
+    "WebAuthenticationEnabled",
+    "WebAuthenticationASEnabled",
+    "ApplePayCapabilityDisclosureAllowed",
+    "ServiceWorkersEnabled",
+    "ServiceWorkerInstallEventEnabled",
+    "ServiceWorkerNavigationPreloadEnabled",
+    "ServiceWorkersUserGestureEnabled",
+    "SharedWorkerEnabled",
+    "NotificationsEnabled",
+    "NotificationEventEnabled",
+    "DeclarativeWebPush",
+    "SpeechRecognitionEnabled",
+    "SpeechSynthesisAPIEnabled",
+    "GamepadsEnabled",
+    "GamepadVibrationActuatorEnabled",
+    "WebShareEnabled",
+    "WebShareFileAPIEnabled",
+    "BeaconAPIEnabled",
+];
+
+unsafe fn configure_low_memory_webview_preferences(config: &objc2_web_kit::WKWebViewConfiguration) {
+    let config_obj: *const AnyObject =
+        (config as *const objc2_web_kit::WKWebViewConfiguration).cast();
+    let airplay_sel = objc2::sel!(setAllowsAirPlayForMediaPlayback:);
+    if objc2::msg_send![config_obj, respondsToSelector: airplay_sel] {
+        let _: () = objc2::msg_send![config_obj, setAllowsAirPlayForMediaPlayback: false];
+    }
+    if objc2::msg_send![config_obj, respondsToSelector: objc2::sel!(_setMediaCaptureEnabled:)] {
+        let _: () = objc2::msg_send![config_obj, _setMediaCaptureEnabled: false];
+    }
+    if objc2::msg_send![config_obj, respondsToSelector: objc2::sel!(_setMediaDataLoadsAutomatically:)]
+    {
+        let _: () = objc2::msg_send![config_obj, _setMediaDataLoadsAutomatically: false];
+    }
+    if objc2::msg_send![config_obj, respondsToSelector: objc2::sel!(_setImageControlsEnabled:)] {
+        let _: () = objc2::msg_send![config_obj, _setImageControlsEnabled: false];
+    }
+    if objc2::msg_send![config_obj, respondsToSelector: objc2::sel!(_setBackgroundTextExtractionEnabled:)]
+    {
+        let _: () = objc2::msg_send![config_obj, _setBackgroundTextExtractionEnabled: false];
+    }
+    if objc2::msg_send![config_obj, respondsToSelector: objc2::sel!(_setSystemTextExtractionEnabled:)]
+    {
+        let _: () = objc2::msg_send![config_obj, _setSystemTextExtractionEnabled: false];
+    }
+    let writing_tools_sel = objc2::sel!(setWritingToolsBehavior:);
+    if objc2::msg_send![config_obj, respondsToSelector: writing_tools_sel] {
+        // NSWritingToolsBehaviorNone = 0
+        let _: () = objc2::msg_send![config_obj, setWritingToolsBehavior: 0isize];
+    }
+    let _: () =
+        objc2::msg_send![config_obj, setMediaTypesRequiringUserActionForPlayback: usize::MAX];
+
+    let prefs: *mut AnyObject = objc2::msg_send![config_obj, preferences];
+    if prefs.is_null() {
+        return;
+    }
+    let disable_media_sel = objc2::sel!(_disableMediaPlaybackRelatedFeatures);
+    if objc2::msg_send![prefs, respondsToSelector: disable_media_sel] {
+        let _: () = objc2::msg_send![prefs, _disableMediaPlaybackRelatedFeatures];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setWebAudioEnabled:)] {
+        let _: () = objc2::msg_send![prefs, _setWebAudioEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setWebGLEnabled:)] {
+        let _: () = objc2::msg_send![prefs, _setWebGLEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setCanvasUsesAcceleratedDrawing:)] {
+        let _: () = objc2::msg_send![prefs, _setCanvasUsesAcceleratedDrawing: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setAggressiveTileRetentionEnabled:)]
+    {
+        let _: () = objc2::msg_send![prefs, _setAggressiveTileRetentionEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setUseGiantTiles:)] {
+        let _: () = objc2::msg_send![prefs, _setUseGiantTiles: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setUsesPageCache:)] {
+        let _: () = objc2::msg_send![prefs, _setUsesPageCache: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setOfflineApplicationCacheIsEnabled:)]
+    {
+        let _: () = objc2::msg_send![prefs, _setOfflineApplicationCacheIsEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setModelProcessEnabled:)] {
+        let _: () = objc2::msg_send![prefs, _setModelProcessEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setAllowsPictureInPictureMediaPlayback:)]
+    {
+        let _: () = objc2::msg_send![prefs, _setAllowsPictureInPictureMediaPlayback: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setMediaDevicesEnabled:)] {
+        let _: () = objc2::msg_send![prefs, _setMediaDevicesEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setMediaSourceEnabled:)] {
+        let _: () = objc2::msg_send![prefs, _setMediaSourceEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setMediaStreamEnabled:)] {
+        let _: () = objc2::msg_send![prefs, _setMediaStreamEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setMediaSessionEnabled:)] {
+        let _: () = objc2::msg_send![prefs, _setMediaSessionEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setRemotePlaybackEnabled:)] {
+        let _: () = objc2::msg_send![prefs, _setRemotePlaybackEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setManagedMediaSourceEnabled:)] {
+        let _: () = objc2::msg_send![prefs, _setManagedMediaSourceEnabled: false];
+    }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setTextExtractionEnabled:)] {
+        let _: () = objc2::msg_send![prefs, _setTextExtractionEnabled: false];
+    }
+
+    // Apply feature-flag overrides via WKPreferences._features + _setEnabled:forFeature:.
+    let prefs_cls = objc2::class!(WKPreferences);
+    if objc2::msg_send![prefs_cls, respondsToSelector: objc2::sel!(_features)]
+        && objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setEnabled:forFeature:)]
+    {
+        let features: *mut AnyObject = objc2::msg_send![prefs_cls, _features];
+        if !features.is_null() {
+            let count: usize = objc2::msg_send![features, count];
+            for idx in 0..count {
+                let feature: *mut AnyObject = objc2::msg_send![features, objectAtIndex: idx];
+                if feature.is_null() {
+                    continue;
+                }
+                let key_obj: *mut AnyObject = objc2::msg_send![feature, key];
+                if key_obj.is_null() {
+                    continue;
+                }
+                let utf8: *const std::ffi::c_char = objc2::msg_send![key_obj, UTF8String];
+                if utf8.is_null() {
+                    continue;
+                }
+                if let Ok(key) = std::ffi::CStr::from_ptr(utf8).to_str() {
+                    if DISABLED_WEBKIT_FEATURES.contains(&key) {
+                        let _: () =
+                            objc2::msg_send![prefs, _setEnabled: false, forFeature: feature];
+                    }
+                }
+            }
+        }
+    }
+}
+
+unsafe fn build_low_memory_process_pool() -> Option<Retained<AnyObject>> {
+    let pool_cfg_cls = objc2::runtime::AnyClass::get(c"_WKProcessPoolConfiguration")?;
+    let pool_cls = objc2::class!(WKProcessPool);
+    let pool_cfg: *mut AnyObject = objc2::msg_send![pool_cfg_cls, alloc];
+    let pool_cfg: Option<Retained<AnyObject>> =
+        Retained::from_raw(objc2::msg_send![pool_cfg, init]);
+    let pool_cfg = pool_cfg?;
+
+    if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setUsesSingleWebProcess:)] {
+        let _: () = objc2::msg_send![&*pool_cfg, setUsesSingleWebProcess: true];
+    }
+    if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setPrewarmsProcessesAutomatically:)]
+    {
+        let _: () = objc2::msg_send![&*pool_cfg, setPrewarmsProcessesAutomatically: false];
+    }
+    if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setUsesWebProcessCache:)] {
+        let _: () = objc2::msg_send![&*pool_cfg, setUsesWebProcessCache: false];
+    }
+    if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setPageCacheEnabled:)] {
+        let _: () = objc2::msg_send![&*pool_cfg, setPageCacheEnabled: false];
+    }
+    if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setProcessSwapsOnNavigation:)] {
+        let _: () = objc2::msg_send![&*pool_cfg, setProcessSwapsOnNavigation: false];
+    }
+    if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setSuspendsWebProcessesAggressivelyOnMemoryPressure:)]
+    {
+        let _: () =
+            objc2::msg_send![&*pool_cfg, setSuspendsWebProcessesAggressivelyOnMemoryPressure: true];
+    }
+    if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setDiskCacheSizeOverride:)] {
+        let _: () = objc2::msg_send![&*pool_cfg, setDiskCacheSizeOverride: 0i64];
+    }
+    if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setDiskCacheSpeculativeValidationEnabled:)]
+    {
+        let _: () = objc2::msg_send![&*pool_cfg, setDiskCacheSpeculativeValidationEnabled: false];
+    }
+    if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setMaximumProcessCount:)] {
+        let _: () = objc2::msg_send![&*pool_cfg, setMaximumProcessCount: 1usize];
+    }
+
+    let pool_alloc: *mut AnyObject = objc2::msg_send![pool_cls, alloc];
+    if objc2::msg_send![pool_alloc, respondsToSelector: objc2::sel!(_initWithConfiguration:)] {
+        Retained::from_raw(objc2::msg_send![pool_alloc, _initWithConfiguration: &*pool_cfg])
+    } else {
+        Retained::from_raw(objc2::msg_send![pool_alloc, init])
+    }
+}
+
+unsafe fn build_tuned_webview_config(
+    marker: objc2::MainThreadMarker,
+    related_translation_wk: Option<*mut AnyObject>,
+) -> Retained<objc2_web_kit::WKWebViewConfiguration> {
+    let config = objc2_web_kit::WKWebViewConfiguration::new(marker);
+    let mut configured_pool = false;
+    let mut configured_store = false;
+    if let Some(translation_wk) = related_translation_wk {
+        if !translation_wk.is_null() {
+            let parent_config: *mut AnyObject = objc2::msg_send![translation_wk, configuration];
+            if !parent_config.is_null() {
+                let pool: *mut AnyObject = objc2::msg_send![parent_config, processPool];
+                if !pool.is_null() {
+                    let _: () = objc2::msg_send![&*config, setProcessPool: pool];
+                    configured_pool = true;
+                }
+                let data_store: *mut AnyObject = objc2::msg_send![parent_config, websiteDataStore];
+                if !data_store.is_null() {
+                    let _: () = objc2::msg_send![&*config, setWebsiteDataStore: data_store];
+                    configured_store = true;
+                }
+                if objc2::msg_send![&*config, respondsToSelector: objc2::sel!(_setRelatedWebView:)]
+                {
+                    let _: () = objc2::msg_send![&*config, _setRelatedWebView: translation_wk];
+                }
+            }
+        }
+    }
+    if !configured_pool {
+        if let Some(pool) = build_low_memory_process_pool() {
+            let _: () = objc2::msg_send![&*config, setProcessPool: &*pool];
+        }
+    }
+    if !configured_store {
+        let store = objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(marker);
+        config.setWebsiteDataStore(&store);
+    }
+    configure_low_memory_webview_preferences(&config);
+    config
+}
+
+fn cancel_idle_memory_reclaim(app: &AppHandle) -> u64 {
+    let state = app.state::<AppState>();
+    let generation = state.hide_reclaim_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(handle) = nami::lock_or_recover(&state.hide_reclaim_task).take() {
+        handle.abort();
+    }
+    generation
+}
+
+fn schedule_idle_memory_reclaim(app: &AppHandle) {
+    let generation = cancel_idle_memory_reclaim(app);
+    let task_app = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        let shrink_app = task_app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let state = shrink_app.state::<AppState>();
+            if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
+                db.shrink_memory();
+            }
+            platform::release_allocator_memory();
+        })
+        .await;
+
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        let still_hidden = {
+            let state = task_app.state::<AppState>();
+            state.hide_reclaim_generation.load(Ordering::SeqCst) == generation
+                && !nami::lock_or_recover(&state.windows).any_visible()
+        };
+        if !still_hidden {
+            return;
+        }
+        let purge_app = task_app.clone();
+        let _ = task_app.run_on_main_thread(move || {
+            let state = purge_app.state::<AppState>();
+            if state.hide_reclaim_generation.load(Ordering::SeqCst) != generation
+                || nami::lock_or_recover(&state.windows).any_visible()
+            {
+                return;
+            }
+            if let Some(view) = purge_app.get_webview("clipboard") {
+                let _ = view.with_webview(|webview| unsafe {
+                    platform::clear_webview_back_forward_cache(webview.inner().cast::<AnyObject>());
+                });
+            }
+            if let Some(view) = purge_app.get_webview("translation") {
+                let _ = view.with_webview(|webview| unsafe {
+                    platform::purge_webview_memory_cache(webview.inner().cast::<AnyObject>());
+                });
+            }
+            platform::clear_url_cache();
+        });
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let state = task_app.state::<AppState>();
+            if state.hide_reclaim_generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            nami::translation::clear_idle_clients();
+            platform::trim_icon_caches_idle();
+            if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
+                db.shrink_memory();
+            }
+            platform::release_allocator_memory();
+        })
+        .await;
+    });
+    let state = app.state::<AppState>();
+    let mut slot = nami::lock_or_recover(&state.hide_reclaim_task);
+    if state.hide_reclaim_generation.load(Ordering::SeqCst) == generation {
+        if let Some(previous) = slot.replace(handle) {
+            previous.abort();
+        }
+    } else {
+        handle.abort();
+    }
+}
+
 fn install_translation_surface(window: &Window) -> Result<(), String> {
     let marker = objc2::MainThreadMarker::new().ok_or("window_geometry")?;
     let native = window
@@ -927,11 +1291,20 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
         let windows = nami::lock_or_recover(&state.windows);
         (windows.clipboard_width, windows.clipboard_height)
     };
+    let shared_config = unsafe {
+        build_tuned_webview_config(
+            marker,
+            Some(stage.ivars().translation_view.get() as *mut AnyObject),
+        )
+    };
+    let clipboard_builder =
+        tauri::webview::WebviewBuilder::new("clipboard", WebviewUrl::App("index.html".into()))
+            .transparent(true)
+            .focused(false)
+            .with_webview_configuration(shared_config);
     let clipboard = window
         .add_child(
-            tauri::webview::WebviewBuilder::new("clipboard", WebviewUrl::App("index.html".into()))
-                .transparent(true)
-                .focused(false),
+            clipboard_builder,
             tauri::LogicalPosition::new(-initial_clipboard_width, 0.0),
             LogicalSize::new(initial_clipboard_width, initial_clipboard_height),
         )
@@ -944,6 +1317,10 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
             let view = webview.inner().cast::<AnyObject>();
             let _: () = objc2::msg_send![view, setAutoresizingMask: 0usize];
             let _: () = objc2::msg_send![view, setFocusRingType: 1usize];
+            if objc2::msg_send![view, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)]
+            {
+                let _: () = objc2::msg_send![view, _setCanUseCredentialStorage: false];
+            }
             let stage = stage_pointer as *mut TranslationStage;
             let _: () = objc2::msg_send![stage, addSubview: view];
             let _: () = objc2::msg_send![stage, setStageView: view, forTag: STAGE_CLIPBOARD_TAG];
@@ -1179,6 +1556,31 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     if let Some(window) = app.get_window(label) {
         return Ok(window);
     }
+    if let Some(marker) = objc2::MainThreadMarker::new() {
+        return create_on_main(app, label, marker);
+    }
+    let handle = app.clone();
+    let owned_label = label.to_owned();
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        let result = match objc2::MainThreadMarker::new() {
+            Some(marker) => create_on_main(&handle, &owned_label, marker),
+            None => Err("window_create".into()),
+        };
+        let _ = send.send(result);
+    })
+    .map_err(|_| "window_create".to_owned())?;
+    receive.recv().map_err(|_| "window_create".to_owned())?
+}
+
+fn create_on_main(
+    app: &AppHandle,
+    label: &str,
+    marker: objc2::MainThreadMarker,
+) -> Result<Window, String> {
+    if let Some(window) = app.get_window(label) {
+        return Ok(window);
+    }
     let (width, height) = match label {
         "translation" => {
             let state = app.state::<AppState>();
@@ -1193,7 +1595,16 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         "settings" => (840.0, 640.0),
         _ => return Err("invalid_argument".into()),
     };
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+    let related_translation_wk = if label == "settings" {
+        app.get_window("translation")
+            .and_then(|window| translation_stage(&window).ok())
+            .map(|stage| stage.ivars().translation_view.get() as *mut AnyObject)
+            .filter(|ptr| !ptr.is_null())
+    } else {
+        None
+    };
+    let config = unsafe { build_tuned_webview_config(marker, related_translation_wk) };
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(if label == "settings" {
             settings_title(app)
         } else {
@@ -1230,8 +1641,8 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         .visible(false)
         .focused(false)
         .center()
-        .build()
-        .map_err(|_| "window_create")?;
+        .with_webview_configuration(config);
+    let window = builder.build().map_err(|_| "window_create")?;
     let window = window.as_ref().window();
     if label != "settings" {
         let native = window.ns_window().map_err(|_| "window_create")?;
@@ -1254,8 +1665,13 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         {
             let view = app.get_webview("translation").ok_or("window_create")?;
             view.with_webview(|webview| unsafe {
+                let wk = webview.inner().cast::<objc2::runtime::AnyObject>();
                 // Internal WebViews use the controls' CSS focus indicators, not viewport outlines.
-                let _: () = objc2::msg_send![webview.inner().cast::<objc2::runtime::AnyObject>(), setFocusRingType: 1usize];
+                let _: () = objc2::msg_send![wk, setFocusRingType: 1usize];
+                if objc2::msg_send![wk, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)]
+                {
+                    let _: () = objc2::msg_send![wk, _setCanUseCredentialStorage: false];
+                }
             }).map_err(|_| "window_create")?;
         }
         install_translation_surface(&window)?;
@@ -1284,6 +1700,8 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(&handle);
             }
+            platform::clear_url_cache();
+            platform::release_allocator_memory();
             if state.settings_reopen_pending.swap(false, Ordering::SeqCst) {
                 // Hop off the main thread before posting back via run_on_main_thread so the
                 // reopen executes on a subsequent event-loop turn, strictly after Tauri's
@@ -2239,6 +2657,9 @@ fn layout_translation_with_visibility(
                     }
                 }
             }
+            platform::clear_url_cache();
+            nami::translation::clear_idle_clients();
+            schedule_idle_memory_reclaim(app);
             platform::release_allocator_memory();
             return emit_state(app);
         }
@@ -2648,6 +3069,7 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     let defer_unhide =
         target != "settings" && !window.is_visible().map_err(|_| "window_geometry")?;
     if target != "settings" {
+        let _ = cancel_idle_memory_reclaim(app);
         let left_standalone = {
             let state = app.state::<AppState>();
             let mut regions = nami::lock_or_recover(&state.windows);
@@ -2757,6 +3179,7 @@ pub fn focus_records_view(app: &AppHandle, preferred: Option<&str>) -> Result<()
 }
 
 pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
+    let _ = cancel_idle_memory_reclaim(app);
     nami::lock_or_recover(&app.state::<AppState>().windows).show_clipboard();
     let defer_unhide = app
         .get_window("translation")
@@ -2823,6 +3246,53 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                     return Ok(());
                 }
                 state.settings_reopen_pending.store(false, Ordering::SeqCst);
+                if let Some(view) = app.get_webview("settings") {
+                    // Wry's InnerWebView::drop retains the WKWebView on macOS, which would keep
+                    // its WebContent process alive forever unless we explicitly close the page first.
+                    let _ = view.with_webview(|webview| unsafe {
+                        let view = webview.inner().cast::<AnyObject>();
+                        let config: *mut AnyObject = objc2::msg_send![view, configuration];
+                        let (pool, controller): (*mut AnyObject, *mut AnyObject) = if config.is_null() {
+                            (std::ptr::null_mut(), std::ptr::null_mut())
+                        } else {
+                            (
+                                objc2::msg_send![config, processPool],
+                                objc2::msg_send![config, userContentController],
+                            )
+                        };
+                        if !controller.is_null() {
+                            let _: () = objc2::msg_send![controller, removeAllUserScripts];
+                            if objc2::msg_send![
+                                controller,
+                                respondsToSelector: objc2::sel!(removeAllScriptMessageHandlers)
+                            ] {
+                                let _: () = objc2::msg_send![
+                                    controller,
+                                    removeAllScriptMessageHandlers
+                                ];
+                            }
+                        }
+                        let _: () = objc2::msg_send![view, stopLoading];
+                        let close_sel = objc2::sel!(_close);
+                        let supports_close: bool =
+                            objc2::msg_send![view, respondsToSelector: close_sel];
+                        if supports_close {
+                            let _: () = objc2::msg_send![view, _close];
+                        } else {
+                            let empty = objc2_foundation::ns_string!("");
+                            let _: *mut AnyObject = objc2::msg_send![
+                                view,
+                                loadHTMLString: empty,
+                                baseURL: std::ptr::null::<AnyObject>()
+                            ];
+                        }
+                        if !pool.is_null()
+                            && objc2::msg_send![pool, respondsToSelector: objc2::sel!(_clearWebProcessCache)]
+                        {
+                            let _: () = objc2::msg_send![pool, _clearWebProcessCache];
+                        }
+                    });
+                }
                 if let Ok(native) = window.ns_window() {
                     // Hide the NSWindow and its TaoView before tao's async close so an immediate
                     // NSApp appearance change or display pass cannot invoke -[TaoView drawRect:]
@@ -2839,6 +3309,8 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                         state.settings_destroying.store(false, Ordering::SeqCst);
                         return Err("window_hide".into());
                     }
+                } else {
+                    state.settings_destroying.store(false, Ordering::SeqCst);
                 }
             } else {
                 state.settings_destroying.store(false, Ordering::SeqCst);
