@@ -3260,7 +3260,62 @@ pub fn test_move_pointer(x: f64, y: f64) -> Result<(), String> {
     })
 }
 
-const MAX_FILE_ICON_CACHE_ENTRIES: usize = 512;
+const MAX_FILE_ICON_CACHE_ENTRIES: usize = 128;
+const MAX_FILE_ICON_EXT_CACHE_ENTRIES: usize = 64;
+
+/// Common text/code/config extensions whose macOS `NSWorkspace` icons are pure UTType icons
+/// without per-file thumbnails; routing them through `by_ext` avoids redundant `stat()`,
+/// CoreGraphics rasterization, and duplicated Base64 entries across hundreds of files.
+fn is_uttype_only_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "txt"
+            | "md"
+            | "markdown"
+            | "json"
+            | "jsonl"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "xml"
+            | "csv"
+            | "tsv"
+            | "log"
+            | "ini"
+            | "conf"
+            | "cfg"
+            | "env"
+            | "lock"
+            | "rs"
+            | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "css"
+            | "scss"
+            | "less"
+            | "html"
+            | "htm"
+            | "py"
+            | "sh"
+            | "zsh"
+            | "bash"
+            | "sql"
+            | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "hpp"
+            | "go"
+            | "java"
+            | "kt"
+            | "swift"
+            | "rb"
+            | "php"
+    )
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct FileIconCacheKey {
@@ -3287,11 +3342,15 @@ fn file_icon_cache() -> &'static Mutex<FileIconCache> {
 pub(crate) fn clear_icon_caches() {
     if let Ok(mut app_icons) = app_icon_cache().lock() {
         app_icons.entries.clear();
+        app_icons.entries.shrink_to_fit();
     }
     if let Ok(mut file_icons) = file_icon_cache().lock() {
         file_icons.entries.clear();
+        file_icons.entries.shrink_to_fit();
         file_icons.order.clear();
+        file_icons.order.shrink_to_fit();
         file_icons.by_ext.clear();
+        file_icons.by_ext.shrink_to_fit();
     }
 }
 
@@ -3350,8 +3409,9 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
             .as_deref()
             .map(png_bytes_data_url)
     });
+    super::release_allocator_memory();
     if let Ok(mut cache) = file_icon_cache().lock() {
-        if cache.by_ext.len() < 256 {
+        if cache.by_ext.len() < MAX_FILE_ICON_EXT_CACHE_ENTRIES {
             cache.by_ext.insert(ext, rendered.clone());
         }
     }
@@ -3370,6 +3430,24 @@ pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<Stri
             .unwrap_or_default();
         return file_icon_data_url_for_extension(ext, false);
     }
+    if !is_dir {
+        if let Some(ext) = std::path::Path::new(path)
+            .extension()
+            .and_then(|value| value.to_str())
+        {
+            if ext.is_ascii() && ext.len() <= 8 {
+                let mut buf = [0u8; 8];
+                for (dst, src) in buf.iter_mut().zip(ext.bytes()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                if let Ok(lower) = std::str::from_utf8(&buf[..ext.len()]) {
+                    if is_uttype_only_extension(lower) {
+                        return file_icon_data_url_for_extension(lower, false);
+                    }
+                }
+            }
+        }
+    }
     let key = file_icon_cache_key(path, exists, is_dir);
     if let Ok(cache) = file_icon_cache().lock() {
         if let Some(hit) = cache.entries.get(&key) {
@@ -3386,6 +3464,7 @@ pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<Stri
             bitmap_png(&*bitmap?).map(|data| png_data_url(&data))
         })
     });
+    super::release_allocator_memory();
     if let Ok(mut cache) = file_icon_cache().lock() {
         if cache
             .entries

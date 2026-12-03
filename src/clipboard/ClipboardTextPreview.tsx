@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { Braces, Clock, Code2, Database, Folder, Image, KeyRound, Link2, Terminal, Type } from 'lucide-react';
-import { BuiltinBrandIcon, isBuiltinBrandBadge, resolveBuiltinBrand } from './BrandIcons';
+import { BuiltinBrandIcon, resolveBuiltinSite } from './BrandIcons';
 import {
   classifyPlainTextKind,
   recognizeClipboardText,
@@ -8,7 +8,7 @@ import {
   type RecognizedText,
   type TextRecognitionResult,
 } from './contentRecognition';
-import { resolveEmailIconSpec } from './emailIcons';
+import { EMAIL_ICON_SPECS, resolveEmailIconSpec } from './emailIcons';
 import {
   canonicalFaviconHost,
   getFaviconEpoch,
@@ -207,9 +207,8 @@ const LinkRowIcon = memo(function LinkRowIcon({
     () => (httpPreviewable && rawHost ? canonicalFaviconHost(rawHost) : null),
     [httpPreviewable, rawHost],
   );
-  const allowVisual = httpPreviewable && linkPreviewEnabled;
-  const builtinBrand = allowVisual ? resolveBuiltinBrand(canonicalHost) : null;
-  const shouldFetchRemote = allowVisual && !builtinBrand && native && active && canonicalHost !== null;
+  const builtinSite = useMemo(() => resolveBuiltinSite(canonicalHost), [canonicalHost]);
+  const shouldFetchRemote = httpPreviewable && linkPreviewEnabled && !builtinSite && native && active && canonicalHost !== null;
   const { ref, visible } = useIconVisible(shouldFetchRemote);
   const status = useFaviconStatus(shouldFetchRemote ? canonicalHost : null);
 
@@ -219,14 +218,35 @@ const LinkRowIcon = memo(function LinkRowIcon({
     }
   }, [shouldFetchRemote, visible, canonicalHost, status]);
 
-  if (builtinBrand) {
-    const brandBadge = isBuiltinBrandBadge(builtinBrand);
-    const wrapperClass = brandBadge
-      ? 'clipboard-row-icon clipboard-row-icon-brand'
-      : 'clipboard-row-icon clipboard-row-icon-tinted clipboard-row-icon-brand';
+  if (builtinSite) {
+    if (builtinSite.kind === 'email') {
+      const emailSpec = EMAIL_ICON_SPECS[builtinSite.provider];
+      return (
+        <span
+          className="clipboard-row-icon clipboard-row-icon-brand"
+          data-icon-kind="brand"
+          data-brand={builtinSite.provider}
+          aria-hidden="true"
+        >
+          <img
+            src={emailSpec.src}
+            alt=""
+            width={22}
+            height={22}
+            decoding="async"
+            draggable={false}
+            className="clipboard-email-img"
+          />
+        </span>
+      );
+    }
     return (
-      <span className={wrapperClass} data-icon-kind="brand" aria-hidden="true">
-        <BuiltinBrandIcon brand={builtinBrand} />
+      <span
+        className="clipboard-row-icon clipboard-row-icon-brand"
+        data-icon-kind="brand"
+        aria-hidden="true"
+      >
+        <BuiltinBrandIcon brand={builtinSite.id} />
       </span>
     );
   }
@@ -259,25 +279,18 @@ const LinkRowIcon = memo(function LinkRowIcon({
   }
 
   return (
-    <span ref={ref} className="clipboard-row-icon clipboard-row-icon-tinted clipboard-row-icon-link" data-icon-kind="link" aria-hidden="true">
+    <span ref={ref} className="clipboard-row-icon clipboard-row-icon-link" data-icon-kind="link" aria-hidden="true">
       <Link2 className="clipboard-row-icon-svg clipboard-link-svg" />
     </span>
   );
 });
 
 const EmailRowIcon = memo(function EmailRowIcon({ domain }: { domain: string | null }) {
-  const { provider, src, badge } = resolveEmailIconSpec(domain);
-  const size = badge ? 22 : 16;
-  const wrapperClass = badge
-    ? 'clipboard-row-icon clipboard-row-icon-email-badge'
-    : 'clipboard-row-icon clipboard-row-icon-tinted clipboard-row-icon-email';
-  const imgClass = badge
-    ? 'clipboard-email-img clipboard-email-badge'
-    : 'clipboard-email-img';
+  const { provider, src } = resolveEmailIconSpec(domain);
 
   return (
     <span
-      className={wrapperClass}
+      className="clipboard-row-icon clipboard-row-icon-email"
       data-icon-kind="email"
       data-email-provider={provider ?? undefined}
       aria-hidden="true"
@@ -285,11 +298,11 @@ const EmailRowIcon = memo(function EmailRowIcon({ domain }: { domain: string | n
       <img
         src={src}
         alt=""
-        width={size}
-        height={size}
+        width={22}
+        height={22}
         decoding="async"
         draggable={false}
-        className={imgClass}
+        className="clipboard-email-img"
       />
     </span>
   );
@@ -325,14 +338,14 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
 }) {
   if (kind === 'image') {
     return (
-      <span className="clipboard-row-icon clipboard-row-icon-tinted" data-icon-kind="image" aria-hidden="true">
+      <span className="clipboard-row-icon" data-icon-kind="image" aria-hidden="true">
         <Image className="clipboard-row-icon-svg" />
       </span>
     );
   }
   if (kind === 'files') {
     return (
-      <span className="clipboard-row-icon clipboard-row-icon-tinted" data-icon-kind="files" aria-hidden="true">
+      <span className="clipboard-row-icon" data-icon-kind="files" aria-hidden="true">
         <Folder className="clipboard-row-icon-svg" />
       </span>
     );
@@ -374,14 +387,14 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
     const kindKey = match.kind as Exclude<PlainTextVisualKind, 'plain'>;
     const Icon = TEXT_KIND_ICONS[kindKey];
     return (
-      <span className="clipboard-row-icon clipboard-row-icon-tinted" data-icon-kind={kindKey} aria-hidden="true">
+      <span className="clipboard-row-icon" data-icon-kind={kindKey} aria-hidden="true">
         <Icon className="clipboard-row-icon-svg" />
       </span>
     );
   }
 
   return (
-    <span className="clipboard-row-icon clipboard-row-icon-tinted" data-icon-kind="text" aria-hidden="true">
+    <span className="clipboard-row-icon" data-icon-kind="text" aria-hidden="true">
       <Type className="clipboard-row-icon-svg" />
     </span>
   );
