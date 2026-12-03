@@ -133,7 +133,7 @@ describe('clipboard detail translate view', () => {
     fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     const firstTabs = translateView().querySelector<HTMLElement>('.clipboard-translate-tabs')!;
-    const firstPrimaryTab = within(firstTabs).getByRole('button', { name: 'Primary' });
+    const firstPrimaryTab = within(firstTabs).getByRole('tab', { name: 'Primary' });
     clickRowMenu('second', 'Translate');
     await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ text: 'Good morning', scope: 'clipboard' }));
     expect(bridge.snapshot.window.clipboardDetailId).toBe('second');
@@ -145,8 +145,8 @@ describe('clipboard detail translate view', () => {
 
     // Triggering second record's Translate again re-translates instead of exiting back to preview,
     // resetting to the Primary tab and closing any open translate dropdown.
-    fireEvent.click(within(translateView()).getByRole('button', { name: 'Original' }));
-    expect(within(translateView()).getByRole('button', { name: 'Original' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(within(translateView()).getByRole('tab', { name: 'Original' }));
+    expect(within(translateView()).getByRole('tab', { name: 'Original' }).getAttribute('aria-selected')).toBe('true');
     fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-action="engine"] button')!);
     expect(document.querySelector('.language-popover')).toBeTruthy();
     const runsBeforeRetranslate = calls('translation_run').length;
@@ -158,7 +158,7 @@ describe('clipboard detail translate view', () => {
     expect(bridge.snapshot.window.clipboardDetailTranslate).toBe(true);
     expect(calls('clipboard_detail_mode_exit')).toHaveLength(exitsBeforeRetranslate);
     expect(document.querySelector('.language-popover')).toBeNull();
-    expect(within(translateView()).getByRole('button', { name: 'Primary' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(translateView()).getByRole('tab', { name: 'Primary' }).getAttribute('aria-selected')).toBe('true');
 
     // Exiting translation is handled by Detail's Back button (via clipboard_detail_mode_exit).
     fireEvent.click(detailBack());
@@ -175,7 +175,7 @@ describe('clipboard detail translate view', () => {
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
     // Switch to Secondary tab on first record to verify tab state is also restored.
-    fireEvent.click(within(translateView()).getByRole('button', { name: 'Secondary' }));
+    fireEvent.click(within(translateView()).getByRole('tab', { name: 'Secondary' }));
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy());
     const runsAfterFirst = calls('translation_run').length;
     const cancelsBefore = calls('translation_cancel').length;
@@ -192,7 +192,7 @@ describe('clipboard detail translate view', () => {
     fireEvent.mouseMove(listRow('first'), { clientX: 40, clientY: 40 });
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy();
-    expect(within(translateView()).getByRole('button', { name: 'Secondary' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(translateView()).getByRole('tab', { name: 'Secondary' }).getAttribute('aria-selected')).toBe('true');
     expect(calls('translation_run')).toHaveLength(runsAfterFirst);
 
     // Arrow-navigating to second record shows normal preview; navigating back restores cached translate view with 0 extra requests.
@@ -324,7 +324,7 @@ describe('clipboard detail translate view', () => {
     // Image translation keeps the exact 3 standard tabs (Primary / Secondary / Original) with no Image tab.
     const tabs = [...translateView().querySelectorAll<HTMLButtonElement>('.clipboard-translate-tabs button')];
     expect(tabs.map((btn) => btn.textContent)).toEqual(['Primary', 'Secondary', 'Original']);
-    expect(tabs[0].getAttribute('aria-pressed')).toBe('true');
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true');
     expect(translateView().querySelector('[data-tab="image"]')).toBeNull();
 
     // Original tab shows the OCR text.
@@ -335,7 +335,7 @@ describe('clipboard detail translate view', () => {
     fireEvent.click(within(translateView()).getByRole('button', { name: 'Back' }));
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     expect(within(detailPane()).getByText('Recognized banner text')).toBeTruthy();
-    expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="text"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="text"]')?.getAttribute('aria-selected')).toBe('true');
   });
 
   it('shows Primary/Secondary/Original tabs, exact 6-button single-row toolbar, targeted language switching, and read-only source', async () => {
@@ -356,9 +356,9 @@ describe('clipboard detail translate view', () => {
     expect(within(metadata).getByText('English')).toBeTruthy();
 
     // Top tabs show Primary/Secondary/Original in order with Primary active by default and no hover tooltip bubble
-    const tabs = within(translateView()).getByRole('group', { name: 'Translation view' });
-    expect(within(tabs).getAllByRole('button').map((button) => button.dataset.tab)).toEqual(['primary', 'secondary', 'source']);
-    expect(within(tabs).getAllByRole('button').map((button) => button.textContent)).toEqual(['Primary', 'Secondary', 'Original']);
+    const tabs = within(translateView()).getByRole('tablist', { name: 'Translation view' });
+    expect(within(tabs).getAllByRole('tab').map((button) => button.dataset.tab)).toEqual(['primary', 'secondary', 'source']);
+    expect(within(tabs).getAllByRole('tab').map((button) => button.textContent)).toEqual(['Primary', 'Secondary', 'Original']);
     const sourceTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     const primaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
@@ -368,7 +368,10 @@ describe('clipboard detail translate view', () => {
     expect(primaryTab().textContent).toBe('Primary');
     expect(primaryTab().dataset.tooltip).toBeUndefined();
     expect(primaryTab().getAttribute('aria-description')).toBe('English');
-    expect(primaryTab().getAttribute('aria-pressed')).toBe('true');
+    expect(primaryTab().getAttribute('aria-selected')).toBe('true');
+    expect(primaryTab().tabIndex).toBe(0);
+    expect(secondaryTab().tabIndex).toBe(-1);
+    expect(sourceTab().tabIndex).toBe(-1);
     expect(secondaryTab().textContent).toBe('Secondary');
     expect(secondaryTab().dataset.tooltip).toBeUndefined();
     expect(secondaryTab().getAttribute('aria-description')).toBe('Chinese (Simplified)');
@@ -441,7 +444,7 @@ describe('clipboard detail translate view', () => {
     expect(screen.queryByRole('option', { name: 'None' })).toBeNull();
     await user.click(screen.getByRole('option', { name: 'Japanese' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(5));
-    expect(within(tabs).getAllByRole('button').map((button) => button.dataset.tab)).toEqual(['primary', 'secondary', 'source']);
+    expect(within(tabs).getAllByRole('tab').map((button) => button.dataset.tab)).toEqual(['primary', 'secondary', 'source']);
     expect(primaryTab().getAttribute('aria-description')).toBe('French');
     expect(secondaryTab().getAttribute('aria-description')).toBe('Japanese');
   });
@@ -692,7 +695,7 @@ describe('clipboard detail translate view', () => {
     const appleServiceIcon = appleMetadata.querySelector('.history-origin');
     expect(appleServiceIcon?.classList.contains('history-symbol')).toBe(true);
     expect(appleServiceIcon?.getAttribute('style')).toContain('url(');
-    const appleSecondaryTab = within(translateView()).getByRole('button', { name: 'Secondary' });
+    const appleSecondaryTab = within(translateView()).getByRole('tab', { name: 'Secondary' });
     expect(appleSecondaryTab.getAttribute('aria-description')).toBe('Esperanto (unavailable)');
     await user.click(appleSecondaryTab);
     expect(within(translateView()).getByText(/not supported/)).toBeTruthy();
@@ -725,7 +728,7 @@ describe('clipboard detail translate view', () => {
     expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy();
     expect(within(translateView()).queryByText(/not supported/)).toBeNull();
 
-    const edgeSecondaryTab = within(translateView()).getByRole('button', { name: 'Secondary' });
+    const edgeSecondaryTab = within(translateView()).getByRole('tab', { name: 'Secondary' });
     expect(edgeSecondaryTab.getAttribute('aria-description')).toBe('Esperanto (unavailable)');
     await user.click(edgeSecondaryTab);
     expect(within(translateView()).getByText(/not supported/)).toBeTruthy();
@@ -1000,7 +1003,7 @@ describe('clipboard detail translate view', () => {
     fireEvent.click(detailBackInTranslate());
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     expect(within(detailPane()).getByText('Recognized banner text')).toBeTruthy();
-    expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="text"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="text"]')?.getAttribute('aria-selected')).toBe('true');
 
     // 2. Re-entering Translate from the Text tab turns directly into Back icon with no green checkmark.
     fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
@@ -1019,7 +1022,7 @@ describe('clipboard detail translate view', () => {
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     expect(within(detailPane()).getByText('Recognized banner text')).toBeTruthy();
-    expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="text"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="text"]')?.getAttribute('aria-selected')).toBe('true');
     expect(bridge.snapshot.window.clipboardDetailTranslate).toBe(false);
     expect(calls('window_hide')).toHaveLength(0);
 
@@ -1313,5 +1316,62 @@ describe('clipboard detail translate view', () => {
     await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="primary"]')!);
     expect(within(translateView()).getByText('Primary ready')).toBeTruthy();
     expect(within(translateView()).queryByText('Single-column Japanese error')).toBeNull();
+  });
+
+  it('supports Primary/Secondary/Original tablist keyboard navigation with roving tabindex and focus retention', async () => {
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+
+    const tablist = within(translateView()).getByRole('tablist', { name: 'Translation view' });
+    const primary = within(tablist).getByRole('tab', { name: 'Primary' });
+    const secondary = within(tablist).getByRole('tab', { name: 'Secondary' });
+    const source = within(tablist).getByRole('tab', { name: 'Original' });
+
+    expect(primary.tabIndex).toBe(0);
+    expect(secondary.tabIndex).toBe(-1);
+    expect(source.tabIndex).toBe(-1);
+
+    // Mousedown on a translate tab or toolbar Back button does not steal focus to detail container.
+    const tabDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    secondary.dispatchEvent(tabDown);
+    expect(tabDown.defaultPrevented).toBe(false);
+    expect(document.activeElement).not.toBe(detailPane());
+
+    act(() => primary.focus());
+    expect(document.activeElement).toBe(primary);
+
+    // ArrowRight wraps Primary -> Secondary -> Original -> Primary, moving selection and DOM focus.
+    fireEvent.keyDown(primary, { key: 'ArrowRight', code: 'ArrowRight' });
+    expect(document.activeElement).toBe(secondary);
+    expect(secondary.getAttribute('aria-selected')).toBe('true');
+    expect(secondary.tabIndex).toBe(0);
+    expect(primary.tabIndex).toBe(-1);
+    expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy();
+    expect(document.querySelector<HTMLElement>('.history-filter-trigger')?.dataset.filter).toBe('all');
+
+    fireEvent.keyDown(secondary, { key: 'ArrowRight', code: 'ArrowRight' });
+    expect(document.activeElement).toBe(source);
+    expect(source.getAttribute('aria-selected')).toBe('true');
+    expect(within(translateView()).getByText('Hello world')).toBeTruthy();
+
+    fireEvent.keyDown(source, { key: 'ArrowRight', code: 'ArrowRight' });
+    expect(document.activeElement).toBe(primary);
+    expect(primary.getAttribute('aria-selected')).toBe('true');
+
+    // ArrowLeft wraps Primary -> Original; Home -> Primary; End -> Original.
+    fireEvent.keyDown(primary, { key: 'ArrowLeft', code: 'ArrowLeft' });
+    expect(document.activeElement).toBe(source);
+    expect(source.getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(source, { key: 'Home', code: 'Home' });
+    expect(document.activeElement).toBe(primary);
+    expect(primary.getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(primary, { key: 'End', code: 'End' });
+    expect(document.activeElement).toBe(source);
+    expect(source.getAttribute('aria-selected')).toBe('true');
   });
 });

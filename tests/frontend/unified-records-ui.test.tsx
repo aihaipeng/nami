@@ -36,7 +36,26 @@ beforeEach(() => {
       };
       return { page: page(favoritesOnly), alternate: page(!favoritesOnly) };
     }
-    if (name === 'clipboard_record_detail') return { title: '', text: savedText, kind: 'text' };
+    if (name === 'clipboard_record_detail') {
+      const id = (args as { recordId?: string })?.recordId ?? 'clip-first';
+      const found = clipboardRecords.find((record) => record.id === id);
+      const text = id === 'clip-first' ? savedText : (found?.text ?? savedText);
+      return {
+        id,
+        title: found?.title ?? '',
+        text,
+        kind: found?.kind ?? 'text',
+        date: found?.date ?? '2026-11-15T12:00:00Z',
+        isFavorite: found?.isFavorite ?? false,
+        isPinned: found?.isPinned ?? false,
+        sourceApp: null,
+        width: null,
+        height: null,
+        size: null,
+        characterCount: text.length,
+        files: [],
+      };
+    }
     if (name === 'clipboard_record_update') { if (failSave) throw new Error('save_failed'); savedText = (args as { text: string }).text; }
     return original(name, args);
   });
@@ -389,29 +408,56 @@ describe('unified records workspace', () => {
     expect(trigger.dataset.filter).toBe('all');
   });
 
-  it('ignores unbound Tab and Shift-Tab while arrows still navigate the records', async () => {
+  it('allows Tab and Shift-Tab traversal across toolbar, active record row, footer, and detail pane while arrows navigate records', async () => {
     bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     const user = userEvent.setup();
-    await mount('clipboard');
-    const [first, second] = panel().querySelectorAll<HTMLButtonElement>('.history-row-select');
+    await mount('translation');
+    const first = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
     const trigger = filterTrigger();
+    const pin = within(panel()).getByRole('button', { name: 'Pin records' });
+    const detailsToggle = within(panel()).getByRole('button', { name: 'Expand details' });
+    const shortcutsBtn = within(panel()).getByRole('button', { name: 'HotKey' });
     await waitFor(() => expect(document.activeElement).toBe(first));
-    await user.tab();
-    expect(document.activeElement).toBe(first);
-    expect(trigger.dataset.filter).toBe('all');
-    await user.keyboard('{ArrowDown}');
-    expect(document.activeElement).toBe(second);
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(second);
-    trigger.focus();
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(trigger);
-    await user.keyboard('{ArrowUp}');
-    expect(document.activeElement).toBe(first);
+
+    // Tab and Shift-Tab are not swallowed by the clipboard key handler.
+    expect(fireEvent.keyDown(first, { key: 'Tab', code: 'Tab' })).toBe(true);
+    expect(fireEvent.keyDown(first, { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(true);
+
+    // Search -> Filter -> Pin -> Details -> Active Row -> Shortcuts footer -> back via Shift+Tab.
     const input = search();
     input.focus();
     await user.tab();
-    expect(document.activeElement).toBe(input);
+    expect(document.activeElement).toBe(trigger);
+    await user.tab();
+    expect(document.activeElement).toBe(pin);
+    await user.tab();
+    expect(document.activeElement).toBe(detailsToggle);
+    await user.tab();
+    expect(document.activeElement).toBe(first);
+    await user.tab();
+    expect(document.activeElement).toBe(shortcutsBtn);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(first);
+    expect(trigger.dataset.filter).toBe('all');
+
+    // ArrowDown updates the roving tabIndex to the second row, and Tab moves cleanly into the expanded Detail pane.
+    await user.keyboard('{ArrowDown}');
+    const second = panel().querySelectorAll<HTMLButtonElement>('.history-row-select')[1];
+    expect(document.activeElement).toBe(second);
+    expect(first.tabIndex).toBe(-1);
+    expect(second.tabIndex).toBe(0);
+
+    fireEvent.click(detailsToggle);
+    const detailPane = await screen.findByRole('region', { name: 'Clipboard details' });
+    const detailTranslate = await within(detailPane).findByRole('button', { name: 'Translate' });
+    shortcutsBtn.focus();
+    await user.tab();
+    expect(detailPane.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(detailTranslate);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(shortcutsBtn);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(second);
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
@@ -431,6 +477,8 @@ describe('unified records workspace', () => {
     row.focus();
     expect(fireEvent.keyDown(row, { key: 'Enter', code: 'Enter', shiftKey: true })).toBe(false);
     expect(fireEvent.keyDown(row, { key: 'r', code: 'KeyR', metaKey: true })).toBe(false);
+    expect(fireEvent.keyDown(row, { key: 'F5', code: 'F5' })).toBe(false);
+    expect(fireEvent.keyDown(row, { key: 'F3', code: 'F3' })).toBe(false);
     expect(fireEvent.keyDown(row, { key: 'ArrowDown', code: 'ArrowDown', isComposing: true })).toBe(true);
     expect(document.activeElement).toBe(row);
     expect(calls('clipboard_record_use')).toHaveLength(0);
@@ -440,13 +488,13 @@ describe('unified records workspace', () => {
     await user.keyboard('{ContextMenu}');
     const menu = await screen.findByRole('menu', { name: 'Actions' });
     expect(menu.contains(document.activeElement)).toBe(true);
-    const focusedItem = document.activeElement;
     await user.tab();
-    expect(document.activeElement).toBe(focusedItem);
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(focusedItem);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(document.activeElement).toBe(row);
+    await user.keyboard('{ContextMenu}');
+    const reopenedMenu = await screen.findByRole('menu', { name: 'Actions' });
     await user.keyboard('{ArrowDown}');
-    expect(menu.contains(document.activeElement)).toBe(true);
+    expect(reopenedMenu.contains(document.activeElement)).toBe(true);
     await user.keyboard('{Escape}');
     expect(document.activeElement).toBe(row);
     expect(calls('window_hide')).toHaveLength(0);

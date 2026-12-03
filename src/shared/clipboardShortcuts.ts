@@ -118,7 +118,7 @@ const blockedBrowserPrimaryCodes = new Set([
 
 export function isRecordBrowserDefaultNavigation(event: KeyboardEvent) {
   return !event.metaKey && !event.ctrlKey && !event.altKey
-    && (event.key === 'Tab' || (event.shiftKey && event.key === 'F10'));
+    && event.shiftKey && event.key === 'F10';
 }
 
 export function isNonNamiClipboardBrowserKey(
@@ -126,7 +126,7 @@ export function isNonNamiClipboardBrowserKey(
   primaryModifier: 'meta' | 'control',
   inSearchInput: boolean,
 ) {
-  if (isRecordBrowserDefaultNavigation(event) || event.key === 'F5' || event.code === 'F5') return true;
+  if (isRecordBrowserDefaultNavigation(event) || event.key === 'F5' || event.code === 'F5' || event.key === 'F3' || event.code === 'F3') return true;
   if (!inSearchInput && (event.key === ' ' || event.code === 'Space')) return true;
   if (!inSearchInput && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
     && (event.key === 'Backspace' || event.key === 'Delete')) return true;

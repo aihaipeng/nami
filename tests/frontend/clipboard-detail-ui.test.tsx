@@ -80,31 +80,31 @@ describe('clipboard details', () => {
     await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
-    expect(within(pane()).queryByRole('group', { name: 'Image view' })).toBeNull();
+    expect(within(pane()).queryByRole('tablist', { name: 'Image view' })).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Index image text' })).toBeNull();
     expect(within(pane()).queryByText('Image text not indexed')).toBeNull();
     first().imageIndexStatus = 'failed';
     await emit('clipboard_changed', 30);
     await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull());
-    expect(within(pane()).queryByRole('group', { name: 'Image view' })).toBeNull();
+    expect(within(pane()).queryByRole('tablist', { name: 'Image view' })).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(within(pane()).queryByText('Could not index image text')).toBeNull();
     first().imageIndexStatus = 'empty';
     await emit('clipboard_changed', 31);
     await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull());
-    expect(within(pane()).queryByRole('group', { name: 'Image view' })).toBeNull();
+    expect(within(pane()).queryByRole('tablist', { name: 'Image view' })).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(within(pane()).queryByText('No text recognized')).toBeNull();
     first().imageIndexStatus = 'indexed';
     first().ocrText = 'Recognized text';
     await emit('clipboard_changed', 32);
-    expect(await within(pane()).findByRole('group', { name: 'Image view' })).toBeTruthy();
+    expect(await within(pane()).findByRole('tablist', { name: 'Image view' })).toBeTruthy();
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(pane()).queryByText('Image text is searchable')).toBeNull();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
-    fireEvent.click(within(pane()).getByRole('button', { name: 'Text' }));
+    fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
     expect(await within(pane()).findByRole('button', { name: 'Translate' })).toBeTruthy();
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
@@ -133,7 +133,7 @@ describe('clipboard details', () => {
     fireEvent.mouseMove(row('image-text'));
     await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('image-text'));
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
-    fireEvent.click(await within(pane()).findByRole('button', { name: 'Text' }));
+    fireEvent.click(await within(pane()).findByRole('tab', { name: 'Text' }));
     fireEvent.click(await within(pane()).findByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'image-text', action: 'translate' }));
     fireEvent.focus(row('first').querySelector('button')!);
@@ -388,12 +388,12 @@ describe('clipboard details', () => {
     expect(within(pane()).getByText('Size')).toBeTruthy();
     expect(within(pane()).queryByText('Dimensions')).toBeNull();
     if (hasText) {
-      fireEvent.click(within(pane()).getByRole('button', { name: 'Text' }));
+      fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
       expect(await within(pane()).findByRole('button', { name: 'Translate' })).toBeTruthy();
       const actions = [...pane().querySelectorAll('[data-action]')].map((element) => (element as HTMLElement).dataset.action);
       expect(actions.indexOf('note')).toBe(actions.indexOf('translate') + 1);
     } else {
-      expect(within(pane()).queryByRole('group', { name: 'Image view' })).toBeNull();
+      expect(within(pane()).queryByRole('tablist', { name: 'Image view' })).toBeNull();
     }
   });
 
@@ -407,7 +407,7 @@ describe('clipboard details', () => {
     direct();
     await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
-    fireEvent.click(within(pane()).getByRole('button', { name: 'Text' }));
+    fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
     fireEvent.click(await within(pane()).findByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(calls('clipboard_record_process')).toHaveLength(1));
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
@@ -1639,18 +1639,18 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   await waitFor(() => expect(row('first')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
-
-  // Default Image tab: no standalone Extract text, Copy, Paste, or Translate buttons; Image/Text tabs shown with Image pressed.
   expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
   expect(within(row('first')).queryByRole('button', { name: 'Extract text' })).toBeNull();
   expect(within(row('first')).queryByRole('button', { name: 'Translate' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
-  const modeGroup = within(pane()).getByRole('group', { name: 'Image view' });
-  const modeButtons = within(modeGroup).getAllByRole('button');
+  const modeGroup = within(pane()).getByRole('tablist', { name: 'Image view' });
+  const modeButtons = within(modeGroup).getAllByRole('tab');
   expect(modeButtons.map((btn) => btn.textContent)).toEqual(['Image', 'Text']);
   const [imageTab, textTab] = modeButtons;
-  expect(imageTab.getAttribute('aria-pressed')).toBe('true');
-  expect(textTab.getAttribute('aria-pressed')).toBe('false');
+  expect(imageTab.getAttribute('aria-selected')).toBe('true');
+  expect(textTab.getAttribute('aria-selected')).toBe('false');
+  expect(imageTab.tabIndex).toBe(0);
+  expect(textTab.tabIndex).toBe(-1);
   expect(imageTab.dataset.tooltip).toBeUndefined();
   expect(textTab.dataset.tooltip).toBeUndefined();
   expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
@@ -1664,8 +1664,10 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   fireEvent.click(textTab);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Recognized line 1\nRecognized line 2'));
   expect(pane().querySelector('.clipboard-image-preview')).toBeNull();
-  expect(imageTab.getAttribute('aria-pressed')).toBe('false');
-  expect(textTab.getAttribute('aria-pressed')).toBe('true');
+  expect(imageTab.getAttribute('aria-selected')).toBe('false');
+  expect(textTab.getAttribute('aria-selected')).toBe('true');
+  expect(imageTab.tabIndex).toBe(-1);
+  expect(textTab.tabIndex).toBe(0);
   expect(within(pane()).queryByRole('button', { name: 'Back' })).toBeNull();
   const actions = [...pane().querySelectorAll('[data-action]')].map((el) => (el as HTMLElement).dataset.action);
   expect(actions.slice(0, 3)).toEqual(['copy', 'paste', 'translate']);
@@ -1728,12 +1730,12 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Second text'));
   fireEvent.mouseMove(row('first'), { clientX: 40, clientY: 40 });
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
-  expect(within(within(pane()).getByRole('group', { name: 'Image view' })).getByRole('button', { name: 'Image' }).getAttribute('aria-pressed')).toBe('true');
+  expect(within(within(pane()).getByRole('tablist', { name: 'Image view' })).getByRole('tab', { name: 'Image' }).getAttribute('aria-selected')).toBe('true');
 
   // Localized Chinese labels ("图片" / "文本").
   await emit('locale_changed', 'zh-CN');
   const zhPane = () => screen.getByRole('region', { name: '剪贴板详情' });
-  const zhButtons = within(within(zhPane()).getByRole('group', { name: '图片视图' })).getAllByRole('button');
+  const zhButtons = within(within(zhPane()).getByRole('tablist', { name: '图片视图' })).getAllByRole('tab');
   expect(zhButtons.map((btn) => btn.textContent)).toEqual(['图片', '文本']);
 });
 
@@ -2291,14 +2293,20 @@ it('formats byte sizes cleanly, guards loading detail actions, and traps Tab in 
   fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('512 B'));
 
-  // 3) Clicking a non-dialog toolbar button OR an SVG icon child inside a smart-detail button focuses the detail section.
+  // 3) Interactive toolbar and smart-detail buttons keep focus on mousedown instead of stealing it to the detail section,
+  //    while clicking non-interactive panel background focuses the detail section.
   const pinBtn = within(pane()).getByRole('button', { name: 'Unpin record' });
+  act(() => pinBtn.focus());
+  expect(document.activeElement).toBe(pinBtn);
   fireEvent.mouseDown(pinBtn);
-  expect(document.activeElement).toBe(pane());
-  const revealSvg = within(pane()).getByRole('button', { name: 'Show in Finder: tiny.txt' }).querySelector('svg')!;
+  expect(document.activeElement).toBe(pinBtn);
+  const revealBtn = within(pane()).getByRole('button', { name: 'Show in Finder: tiny.txt' });
+  const revealSvg = revealBtn.querySelector('svg')!;
   const svgDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
   revealSvg.dispatchEvent(svgDown);
-  expect(svgDown.defaultPrevented).toBe(true);
+  expect(svgDown.defaultPrevented).toBe(false);
+  expect(document.activeElement).not.toBe(pane());
+  fireEvent.mouseDown(pane().querySelector('.clipboard-detail-metadata')!);
   expect(document.activeElement).toBe(pane());
 
   // 4) Scoped delete confirm traps Tab/Shift+Tab between Cancel and Delete.
@@ -2520,7 +2528,7 @@ it('displays full local Copied timestamp row at the bottom of detail metadata ac
   await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Size', 'Copied']));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toBe('640 × 480 · 4 KB');
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(formatLocalTimestamp(new Date(imageDate)));
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Text' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
   await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Characters', 'Copied']));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(formatLocalTimestamp(new Date(imageDate)));
 
@@ -4117,4 +4125,93 @@ it('locks single image file overview stage and palette slot height while keeping
     nowSpy.mockRestore();
     Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: prevDpr });
   }
+});
+
+it('supports Image/Text tablist arrow/Home/End navigation, keyboard image enlarge, and detail PageUp/PageDown/Home/End scrolling', async () => {
+  bridge.snapshot.capabilities.nativeChrome = true;
+  const user = (await import('@testing-library/user-event')).default.setup();
+  const original = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_image_enlarge') return null;
+    return original(name, args);
+  });
+  records[1] = {
+    ...first(),
+    kind: 'image',
+    text: 'Image',
+    width: 800,
+    height: 600,
+    size: 4096,
+    characterCount: null,
+    imageIndexStatus: 'indexed',
+    ocrText: 'Scrollable OCR line\n'.repeat(40),
+  };
+
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
+
+  // Default Image tab: no standalone Extract text, Copy, Paste, or Translate buttons; Image/Text tabs shown with Image selected.
+  const detail = pane();
+  const tablist = within(detail).getByRole('tablist', { name: 'Image view' });
+  const imageTab = within(tablist).getByRole('tab', { name: 'Image' });
+  const textTab = within(tablist).getByRole('tab', { name: 'Text' });
+
+  // Clicking/mousedown on [role=tab] does not steal focus to detail container.
+  const tabDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  textTab.dispatchEvent(tabDown);
+  expect(tabDown.defaultPrevented).toBe(false);
+  expect(document.activeElement).not.toBe(detail);
+
+  // Image enlarge trigger is Tab-reachable and activates on Enter/Space.
+  const enlargeBtn = await waitFor(() => {
+    const btn = detail.querySelector<HTMLButtonElement>('.clipboard-image-trigger');
+    expect(btn).toBeTruthy();
+    return btn!;
+  });
+  expect(enlargeBtn.tabIndex).toBe(0);
+  act(() => enlargeBtn.focus());
+  expect(document.activeElement).toBe(enlargeBtn);
+  await user.keyboard('{Enter}');
+  await waitFor(() => expect(calls('clipboard_image_enlarge')).toHaveLength(1));
+  await act(async () => {});
+  await user.keyboard(' ');
+  await waitFor(() => expect(calls('clipboard_image_enlarge')).toHaveLength(2));
+
+  // Roving tabindex + ArrowRight / ArrowLeft / Home / End on Image/Text tablist without switching list category.
+  act(() => imageTab.focus());
+  expect(document.activeElement).toBe(imageTab);
+  expect(imageTab.tabIndex).toBe(0);
+  expect(textTab.tabIndex).toBe(-1);
+  fireEvent.keyDown(imageTab, { key: 'ArrowRight', code: 'ArrowRight' });
+  expect(document.activeElement).toBe(textTab);
+  expect(textTab.getAttribute('aria-selected')).toBe('true');
+  expect(textTab.tabIndex).toBe(0);
+  expect(imageTab.tabIndex).toBe(-1);
+  expect(document.querySelector<HTMLElement>('.history-filter-trigger')?.dataset.filter).toBe('all');
+
+  fireEvent.keyDown(textTab, { key: 'Home', code: 'Home' });
+  expect(document.activeElement).toBe(imageTab);
+  expect(imageTab.getAttribute('aria-selected')).toBe('true');
+
+  fireEvent.keyDown(imageTab, { key: 'End', code: 'End' });
+  expect(document.activeElement).toBe(textTab);
+  expect(textTab.getAttribute('aria-selected')).toBe('true');
+
+  // Focusing the detail container lets PageDown / PageUp / End / Home scroll detail text.
+  const scroller = detail.querySelector<HTMLElement>('.history-list')!;
+  Object.defineProperties(scroller, {
+    clientHeight: { value: 120, configurable: true },
+    scrollHeight: { value: 720, configurable: true },
+  });
+  act(() => detail.focus());
+  fireEvent.keyDown(detail, { key: 'PageDown', code: 'PageDown' });
+  expect(scroller.scrollTop).toBe(120);
+  fireEvent.keyDown(detail, { key: 'End', code: 'End' });
+  expect(scroller.scrollTop).toBe(600);
+  fireEvent.keyDown(detail, { key: 'PageUp', code: 'PageUp' });
+  expect(scroller.scrollTop).toBe(480);
+  fireEvent.keyDown(detail, { key: 'Home', code: 'Home' });
+  expect(scroller.scrollTop).toBe(0);
 });

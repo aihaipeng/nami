@@ -38,7 +38,17 @@ pub(crate) struct ImageTextCache {
     qr: VecDeque<(String, Vec<String>)>,
 }
 
+static IMAGE_TEXT_CACHE: std::sync::Mutex<ImageTextCache> =
+    std::sync::Mutex::new(ImageTextCache::new());
+
 impl ImageTextCache {
+    const fn new() -> Self {
+        Self {
+            ocr: VecDeque::new(),
+            qr: VecDeque::new(),
+        }
+    }
+
     fn get(&mut self, key: &str) -> Option<String> {
         let index = self.ocr.iter().position(|(stored, _)| stored == key)?;
         let entry = self.ocr.remove(index)?;
@@ -94,6 +104,26 @@ impl ImageTextCache {
         self.ocr.clear();
         self.qr.clear();
     }
+}
+
+fn cache_get_ocr(key: &str) -> Option<String> {
+    nami::lock_or_recover(&IMAGE_TEXT_CACHE).get(key)
+}
+
+fn cache_insert_ocr(key: String, text: String) {
+    nami::lock_or_recover(&IMAGE_TEXT_CACHE).insert(key, text);
+}
+
+fn cache_get_qr(key: &str) -> Option<Vec<String>> {
+    nami::lock_or_recover(&IMAGE_TEXT_CACHE).get_qr(key)
+}
+
+fn cache_insert_qr(key: String, codes: Vec<String>) {
+    nami::lock_or_recover(&IMAGE_TEXT_CACHE).insert_qr(key, codes);
+}
+
+pub(crate) fn clear_image_text_cache() {
+    nami::lock_or_recover(&IMAGE_TEXT_CACHE).clear();
 }
 
 #[cfg(all(
@@ -182,7 +212,7 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
     let Some(request) = PreviewQr::begin(&state, id) else {
         return Ok(Vec::new());
     };
-    let Some(mut turn) = request.acquire(&state).await else {
+    let Some(_turn) = request.acquire(&state).await else {
         return Ok(Vec::new());
     };
     let id = request.id.clone();
@@ -190,7 +220,8 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
     let root = clipboard_runtime::image_root(app)?;
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // Keep the permit with the actual work even if the IPC waiter goes away.
+        // Keep the Vision execution permit with the actual work even if the IPC waiter goes away.
+        let _vision_turn = _turn;
         let state = app.state::<AppState>();
         if !request.is_current(&state) || record.kind != "image" {
             return Ok(Vec::new());
@@ -202,14 +233,14 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
             return Ok(Vec::new());
         }
         let fingerprint = nami::clipboard::fingerprint("image", &bytes);
-        if let Some(cached) = turn.get_qr(&fingerprint) {
+        if let Some(cached) = cache_get_qr(&fingerprint) {
             return Ok(cached);
         }
         let detected = platform::detect_image_qr_codes(&bytes);
         drop(bytes);
         match detected {
             Ok(codes) => {
-                turn.insert_qr(fingerprint, codes.clone());
+                cache_insert_qr(fingerprint, codes.clone());
                 Ok(codes)
             }
             Err(_) => Ok(Vec::new()),
@@ -261,6 +292,29 @@ pub(crate) async fn index_image(app: &AppHandle, id: String) -> Result<(), Strin
     text(app, id, true).await.map(|_| ())
 }
 
+async fn run_ocr_and_optionally_persist<O, P, OFut, PFut>(
+    state: &AppState,
+    index: bool,
+    run_ocr: O,
+    persist: P,
+) -> Result<String, String>
+where
+    O: FnOnce() -> OFut,
+    OFut: std::future::Future<Output = Result<String, String>>,
+    P: FnOnce(String) -> PFut,
+    PFut: std::future::Future<Output = Result<(), String>>,
+{
+    // Hold vision_work strictly during OCR/cache work and release it before clipboard_writes.
+    let vision_turn = state.vision_work.lock().await;
+    let result = run_ocr().await?;
+    drop(vision_turn);
+    if index {
+        let _write = state.clipboard_writes.lock().await;
+        persist(result.clone()).await?;
+    }
+    Ok(result)
+}
+
 async fn text(
     app: &AppHandle,
     id: String,
@@ -290,56 +344,58 @@ async fn text(
         return Ok((record, text));
     }
     let state = app.state::<AppState>();
-    // One Vision worker, shared by indexing and explicit actions; never hold the database mutex here.
-    let mut cache = state.vision_work.lock().await;
-    if record.kind == "image" {
-        let id = record.id.clone();
-        if let Some(text) =
-            clipboard_runtime::database(app, move |db| db.clipboard_ocr_text(&id)).await?
-        {
-            return Ok((record, text));
-        }
-    }
-    let root = clipboard_runtime::image_root(app)?;
-    let source = record.clone();
-    let (bytes, fingerprint) = tauri::async_runtime::spawn_blocking(move || {
-        image_bytes(&source, &root).map(|bytes| {
-            let fingerprint = nami::clipboard::fingerprint("image", &bytes);
-            (bytes, fingerprint)
-        })
-    })
-    .await
-    .map_err(|_| "storage_worker")??;
-    let result = if let Some(text) = cache.get(&fingerprint) {
-        drop(bytes);
-        text
-    } else {
-        let result = tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(all(
-                feature = "ui-tests",
-                target_os = "macos",
-                not(feature = "portable-ui")
-            ))]
-            VISION_CALLS.fetch_add(1, Ordering::SeqCst);
-            platform::recognize_image_text(&bytes)
-        })
-        .await
-        .map_err(|_| "storage_worker")??;
-        cache.insert(fingerprint, result.clone());
-        result
-    };
-    if index {
-        let _write = state.clipboard_writes.lock().await;
-        let (id, fingerprint, text) = (
-            record.id.clone(),
-            record.fingerprint.clone(),
-            result.clone(),
-        );
-        clipboard_runtime::database(app, move |db| {
-            db.clipboard_index_image(&id, &fingerprint, &text)
-        })
-        .await?;
-    }
+    let record_for_ocr = record.clone();
+    let record_for_persist = record.clone();
+    let result = run_ocr_and_optionally_persist(
+        &state,
+        index,
+        || async move {
+            if record_for_ocr.kind == "image" {
+                let id = record_for_ocr.id.clone();
+                if let Some(text) =
+                    clipboard_runtime::database(app, move |db| db.clipboard_ocr_text(&id)).await?
+                {
+                    return Ok(text);
+                }
+            }
+            let root = clipboard_runtime::image_root(app)?;
+            let source = record_for_ocr;
+            let (bytes, fingerprint) = tauri::async_runtime::spawn_blocking(move || {
+                image_bytes(&source, &root).map(|bytes| {
+                    let fingerprint = nami::clipboard::fingerprint("image", &bytes);
+                    (bytes, fingerprint)
+                })
+            })
+            .await
+            .map_err(|_| "storage_worker")??;
+            if let Some(text) = cache_get_ocr(&fingerprint) {
+                drop(bytes);
+                return Ok(text);
+            }
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                #[cfg(all(
+                    feature = "ui-tests",
+                    target_os = "macos",
+                    not(feature = "portable-ui")
+                ))]
+                VISION_CALLS.fetch_add(1, Ordering::SeqCst);
+                platform::recognize_image_text(&bytes)
+            })
+            .await
+            .map_err(|_| "storage_worker")??;
+            cache_insert_ocr(fingerprint, result.clone());
+            Ok(result)
+        },
+        |ocr_text| async move {
+            let (id, fingerprint) = (record_for_persist.id, record_for_persist.fingerprint);
+            clipboard_runtime::database(app, move |db| {
+                db.clipboard_index_image(&id, &fingerprint, &ocr_text)
+            })
+            .await
+            .map(|_| ())
+        },
+    )
+    .await?;
     Ok((record, result))
 }
 
@@ -424,7 +480,7 @@ pub(crate) async fn extract_for_paste(
         return Ok(Some(text));
     }
     let state = app.state::<AppState>();
-    let mut cache = state.vision_work.lock().await;
+    let vision_turn = state.vision_work.lock().await;
     if !is_paste_current(app, operation, session, started_visible) {
         return Err("cancelled".into());
     }
@@ -450,7 +506,7 @@ pub(crate) async fn extract_for_paste(
     .map_err(|_| "storage_worker")??;
     let mut bytes = Some(bytes);
     if !already_indexed_empty {
-        let ocr_text = if let Some(text) = cache.get(&fingerprint) {
+        let ocr_text = if let Some(text) = cache_get_ocr(&fingerprint) {
             text
         } else {
             let image_data = bytes.take().unwrap();
@@ -468,12 +524,12 @@ pub(crate) async fn extract_for_paste(
             .map_err(|_| "storage_worker")?;
             bytes = Some(image_data);
             let recognized = recognized?;
-            cache.insert(fingerprint.clone(), recognized.clone());
+            cache_insert_ocr(fingerprint.clone(), recognized.clone());
             recognized
         };
         if !ocr_text.trim().is_empty() {
             bytes.take();
-            drop(cache);
+            drop(vision_turn);
             persist_ocr_index(
                 app,
                 record.id.clone(),
@@ -490,7 +546,7 @@ pub(crate) async fn extract_for_paste(
     if !is_paste_current(app, operation, session, started_visible) {
         return Err("cancelled".into());
     }
-    let qr_codes = if let Some(cached) = cache.get_qr(&fingerprint) {
+    let qr_codes = if let Some(cached) = cache_get_qr(&fingerprint) {
         bytes.take();
         cached
     } else {
@@ -502,13 +558,13 @@ pub(crate) async fn extract_for_paste(
         .map_err(|_| "storage_worker")?;
         match detected {
             Ok(codes) => {
-                cache.insert_qr(fingerprint.clone(), codes.clone());
+                cache_insert_qr(fingerprint.clone(), codes.clone());
                 codes
             }
             Err(_) => Vec::new(),
         }
     };
-    drop(cache);
+    drop(vision_turn);
     if !already_indexed_empty {
         persist_ocr_index(
             app,
@@ -881,5 +937,75 @@ mod tests {
         assert!(!should_persist_image_index("image", "translate", false));
         assert!(!should_persist_image_index("text", "translate", true));
         assert!(!should_persist_image_index("image", "index", true));
+    }
+
+    #[tokio::test]
+    async fn cache_clear_and_text_lock_ordering_prevent_vision_clipboard_deadlock() {
+        let state = std::sync::Arc::new(AppState::default());
+
+        // 1. Clearing the image text cache must never acquire or block on vision_work or clipboard_writes.
+        cache_insert_ocr("fp-ocr".into(), "cached ocr".into());
+        cache_insert_qr("fp-qr".into(), vec!["https://example.test".into()]);
+        {
+            let _vision_guard = state.vision_work.lock().await;
+            let _writes_guard = state.clipboard_writes.lock().await;
+            tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                tokio::task::spawn_blocking(clear_image_text_cache),
+            )
+            .await
+            .expect("clearing image text cache must not block on vision_work")
+            .expect("clear task panicked");
+            assert_eq!(cache_get_ocr("fp-ocr"), None);
+            assert_eq!(cache_get_qr("fp-qr"), None);
+        }
+
+        // 2. text()'s OCR + persist sequence must drop vision_work BEFORE acquiring clipboard_writes.
+        let writes_guard = state.clipboard_writes.lock().await;
+        let (ocr_done_tx, ocr_done_rx) = tokio::sync::oneshot::channel();
+        let (persist_done_tx, persist_done_rx) = tokio::sync::oneshot::channel();
+        let state_for_task = std::sync::Arc::clone(&state);
+        let task = tokio::spawn(async move {
+            run_ocr_and_optionally_persist(
+                &state_for_task,
+                true,
+                || async {
+                    cache_insert_ocr("fp-live".into(), "live ocr".into());
+                    let _ = ocr_done_tx.send(());
+                    Ok("live ocr".into())
+                },
+                |text| async move {
+                    let _ = persist_done_tx.send(text);
+                    Ok(())
+                },
+            )
+            .await
+        });
+
+        ocr_done_rx.await.expect("OCR phase should complete");
+        // Yield once so run_ocr_and_optionally_persist drops vision_turn and blocks on clipboard_writes.
+        tokio::task::yield_now().await;
+        assert!(
+            state.vision_work.try_lock().is_ok(),
+            "vision_work must be released before acquiring clipboard_writes"
+        );
+        // Even while clipboard_writes is held by another caller AND vision_work is re-acquired,
+        // clearing caches must still succeed immediately without deadlocking.
+        {
+            let _vision_reacquired = state.vision_work.lock().await;
+            clear_image_text_cache();
+            assert_eq!(cache_get_ocr("fp-live"), None);
+        }
+        drop(writes_guard);
+
+        let persisted = tokio::time::timeout(std::time::Duration::from_secs(2), persist_done_rx)
+            .await
+            .expect("persist phase should unblock once clipboard_writes is released")
+            .expect("persist channel closed");
+        assert_eq!(persisted, "live ocr");
+        assert_eq!(
+            task.await.expect("task panicked").as_deref(),
+            Ok("live ocr")
+        );
     }
 }

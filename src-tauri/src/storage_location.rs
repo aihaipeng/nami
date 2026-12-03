@@ -7,6 +7,7 @@ use nami::database::HistoryDatabase;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
     time::Duration,
@@ -39,13 +40,72 @@ pub(crate) fn default_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 pub(crate) fn active_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let state = app.state::<AppState>();
-    if let Some(dir) = state.data_dir.lock().unwrap().clone() {
+    if let Some(dir) = nami::lock_or_recover(&state.data_dir).clone() {
         return Ok(dir);
     }
     default_data_dir(app)
 }
 
+fn sync_file(path: &Path, err_code: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    let file = fs::File::open(path).map_err(|_| err_code.to_owned())?;
+    #[cfg(not(unix))]
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|_| err_code.to_owned())?;
+    file.sync_all().map_err(|_| err_code.to_owned())
+}
+
+fn sync_dir(dir: &Path, err_code: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let dir_file = fs::File::open(dir).map_err(|_| err_code.to_owned())?;
+        dir_file.sync_all().map_err(|_| err_code.to_owned())?;
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, err_code);
+    Ok(())
+}
+
+fn remove_migrated_trash_entries(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().contains(".migrated-trash-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else if meta.is_file() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+pub(crate) fn cleanup_migrated_trash_in(dir: &Path) {
+    remove_migrated_trash_entries(dir);
+    let resources = dir.join("resources");
+    remove_migrated_trash_entries(&resources);
+    if fs::read_dir(&resources)
+        .ok()
+        .is_some_and(|mut it| it.next().is_none())
+    {
+        let _ = fs::remove_dir(&resources);
+    }
+}
+
 pub(crate) fn resolve_startup_data_dir(default_dir: &Path) -> PathBuf {
+    cleanup_migrated_trash_in(default_dir);
     let pointer_path = default_dir.join(LOCATION_POINTER_FILE);
     let Ok(raw) = fs::read_to_string(&pointer_path) else {
         return default_dir.to_path_buf();
@@ -61,6 +121,9 @@ pub(crate) fn resolve_startup_data_dir(default_dir: &Path) -> PathBuf {
     if !path.is_absolute() {
         return default_dir.to_path_buf();
     }
+    if path != default_dir {
+        cleanup_migrated_trash_in(&path);
+    }
     path
 }
 
@@ -68,10 +131,12 @@ fn persist_custom_data_dir(default_dir: &Path, custom_dir: Option<&Path>) -> Res
     let pointer_path = default_dir.join(LOCATION_POINTER_FILE);
     match custom_dir {
         None => {
-            if let Err(error) = fs::remove_file(&pointer_path) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    return Err("storage_unavailable".into());
+            match fs::remove_file(&pointer_path) {
+                Ok(()) => {
+                    sync_dir(default_dir, "storage_unavailable")?;
                 }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err("storage_unavailable".into()),
             }
             Ok(())
         }
@@ -85,11 +150,26 @@ fn persist_custom_data_dir(default_dir: &Path, custom_dir: Option<&Path>) -> Res
                 ".{LOCATION_POINTER_FILE}.{}.tmp",
                 uuid::Uuid::new_v4().simple()
             ));
-            fs::write(&temp, payload).map_err(|_| "storage_unavailable")?;
+            let write_res = (|| -> Result<(), String> {
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)
+                    .map_err(|_| "storage_unavailable")?;
+                file.write_all(payload.as_bytes())
+                    .map_err(|_| "storage_unavailable")?;
+                file.sync_all().map_err(|_| "storage_unavailable")?;
+                Ok(())
+            })();
+            if let Err(err) = write_res {
+                let _ = fs::remove_file(&temp);
+                return Err(err);
+            }
             if fs::rename(&temp, &pointer_path).is_err() {
                 let _ = fs::remove_file(&temp);
                 return Err("storage_unavailable".into());
             }
+            sync_dir(default_dir, "storage_unavailable")?;
             Ok(())
         }
     }
@@ -183,7 +263,11 @@ fn copy_images_tree(
         Err(_) => return Err("storage_unavailable".into()),
     }
     *touched_target = true;
-    copy_dir_recursive(source_images, target_images)
+    copy_dir_recursive(source_images, target_images)?;
+    if let Some(resources_dir) = target_images.parent() {
+        sync_dir(resources_dir, "storage_migrate_failed")?;
+    }
+    Ok(())
 }
 
 fn copy_dir_recursive(source: &Path, target: &Path) -> Result<(), String> {
@@ -201,8 +285,10 @@ fn copy_dir_recursive(source: &Path, target: &Path) -> Result<(), String> {
             copy_dir_recursive(&src_path, &dst_path)?;
         } else if meta.is_file() {
             fs::copy(&src_path, &dst_path).map_err(|_| "storage_migrate_failed")?;
+            sync_file(&dst_path, "storage_migrate_failed")?;
         }
     }
+    sync_dir(target, "storage_migrate_failed")?;
     Ok(())
 }
 
@@ -225,32 +311,64 @@ fn cleanup_target_rollback(target: &Path, temp_db: &Path, copied_images: bool) {
 }
 
 pub(crate) fn cleanup_migrated_source(source: &Path) {
-    let _ = fs::remove_file(source.join(DB_FILENAME));
-    let _ = fs::remove_file(source.join(format!("{DB_FILENAME}-wal")));
-    let _ = fs::remove_file(source.join(format!("{DB_FILENAME}-shm")));
-    let images = source.join("resources").join("clipboard-images");
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let mut trash_paths = Vec::new();
+    for name in [
+        DB_FILENAME.to_owned(),
+        format!("{DB_FILENAME}-wal"),
+        format!("{DB_FILENAME}-shm"),
+    ] {
+        let path = source.join(&name);
+        if fs::symlink_metadata(&path).is_ok() {
+            let trash = source.join(format!("{name}.migrated-trash-{tag}"));
+            if fs::rename(&path, &trash).is_ok() {
+                trash_paths.push(trash);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    let resources = source.join("resources");
+    let images = resources.join("clipboard-images");
     if fs::symlink_metadata(&images)
         .ok()
         .is_some_and(|meta| meta.is_dir())
     {
-        let _ = fs::remove_dir_all(&images);
+        let trash = source.join(format!("clipboard-images.migrated-trash-{tag}"));
+        if fs::rename(&images, &trash).is_ok() {
+            trash_paths.push(trash);
+        } else {
+            let _ = fs::remove_dir_all(&images);
+        }
     }
-    let resources = source.join("resources");
     if fs::read_dir(&resources)
         .ok()
         .is_some_and(|mut it| it.next().is_none())
     {
         let _ = fs::remove_dir(&resources);
     }
+    for trash in trash_paths {
+        if let Ok(meta) = fs::symlink_metadata(&trash) {
+            if meta.is_dir() {
+                let _ = fs::remove_dir_all(&trash);
+            } else if meta.is_file() {
+                let _ = fs::remove_file(&trash);
+            }
+        }
+    }
 }
 
-pub(crate) fn migrate_database_and_images(
+fn migrate_database_and_images_with_hook<F>(
     db: &HistoryDatabase,
     source_dir: &Path,
     target_dir: &Path,
     default_dir: &Path,
     forbidden_roots: &[PathBuf],
-) -> Result<(HistoryDatabase, PathBuf), String> {
+    post_rename_hook: F,
+) -> Result<(HistoryDatabase, PathBuf), String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
     let target = validate_migration_target(source_dir, target_dir, forbidden_roots)?;
     let temp_db = target.join(format!(
         ".nami-migrate-{}.sqlite3",
@@ -264,7 +382,10 @@ pub(crate) fn migrate_database_and_images(
         copy_images_tree(&source_images, &target_images, &mut copied_images)?;
         let target_db_path = target.join(DB_FILENAME);
         fs::rename(&temp_db, &target_db_path).map_err(|_| "storage_migrate_failed")?;
+        sync_dir(&target, "storage_migrate_failed")?;
+        post_rename_hook(&target_db_path)?;
         let new_db = HistoryDatabase::open(&target_db_path)?;
+        new_db.quick_check()?;
         let custom = (!same_directory(&target, default_dir)).then_some(target.as_path());
         persist_custom_data_dir(default_dir, custom)?;
         Ok(new_db)
@@ -276,6 +397,23 @@ pub(crate) fn migrate_database_and_images(
             Err(error)
         }
     }
+}
+
+pub(crate) fn migrate_database_and_images(
+    db: &HistoryDatabase,
+    source_dir: &Path,
+    target_dir: &Path,
+    default_dir: &Path,
+    forbidden_roots: &[PathBuf],
+) -> Result<(HistoryDatabase, PathBuf), String> {
+    migrate_database_and_images_with_hook(
+        db,
+        source_dir,
+        target_dir,
+        default_dir,
+        forbidden_roots,
+        |_| Ok(()),
+    )
 }
 
 fn build_location_info(app: &AppHandle) -> Result<StorageLocationInfo, String> {
@@ -319,10 +457,10 @@ async fn perform_data_dir_migration(
     let migrated_target =
         tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf, String> {
             let state = app_clone.state::<AppState>();
-            if let Some(error) = state.storage_error.lock().unwrap().clone() {
+            if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
                 return Err(error);
             }
-            let mut db_guard = state.database.lock().unwrap();
+            let mut db_guard = nami::lock_or_recover(&state.database);
             let db = db_guard.as_ref().ok_or("storage_unavailable")?;
             let (new_db, canonical_target) = migrate_database_and_images(
                 db,
@@ -334,7 +472,7 @@ async fn perform_data_dir_migration(
             // Swap database handle first so the old SQLite connection closes cleanly.
             *db_guard = Some(new_db);
             drop(db_guard);
-            *state.data_dir.lock().unwrap() = Some(canonical_target.clone());
+            *nami::lock_or_recover(&state.data_dir) = Some(canonical_target.clone());
             cleanup_migrated_source(&source_for_worker);
             Ok(canonical_target)
         })
@@ -706,5 +844,102 @@ mod tests {
             .join(&second)
             .exists());
         drop(migrated_db);
+    }
+
+    #[test]
+    fn quick_check_failure_rejects_migration_rolls_back_target_and_preserves_source() {
+        let root = TempRoot::new("quick-check-fail");
+        let default_dir = root.0.join("default");
+        let target_dir = root.0.join("target");
+        fs::create_dir_all(&default_dir).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let mut db = HistoryDatabase::open(&default_dir.join(DB_FILENAME)).unwrap();
+        let img_root = default_dir.join("resources").join("clipboard-images");
+        let png = b"\x89PNG\r\n\x1a\nsource-must-remain-intact";
+        let rel = clipboard::store_image(&img_root, png, "png").unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "rec-keep-1".into(),
+            kind: "image".into(),
+            text: String::new(),
+            date: "2026-12-04T00:00:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(rel.clone()),
+            fingerprint: clipboard::fingerprint("image", png),
+        })
+        .unwrap();
+
+        let failed = migrate_database_and_images_with_hook(
+            &db,
+            &default_dir,
+            &target_dir,
+            &default_dir,
+            &[],
+            |target_db_path| {
+                // Inject an integrity violation after rename so HistoryDatabase::open succeeds
+                // and PRAGMA quick_check catches the corruption before pointer persistence.
+                let conn = rusqlite::Connection::open(target_db_path).unwrap();
+                conn.execute_batch(
+                    "PRAGMA ignore_check_constraints = ON;
+                     UPDATE clipboard_records SET text_subtype = 'invalid_subtype' WHERE id = 'rec-keep-1';",
+                )
+                .unwrap();
+                Ok(())
+            },
+        );
+
+        assert_eq!(failed.err().as_deref(), Some("storage_corrupt"));
+        // Pointer must NOT be written, target artifacts must be rolled back, and source stays untouched.
+        assert!(!default_dir.join(LOCATION_POINTER_FILE).exists());
+        assert_eq!(resolve_startup_data_dir(&default_dir), default_dir);
+        assert!(!target_dir.join(DB_FILENAME).exists());
+        assert!(!target_dir
+            .join("resources")
+            .join("clipboard-images")
+            .exists());
+        assert!(default_dir.join(DB_FILENAME).exists());
+        assert_eq!(clipboard::read_image(&img_root, &rel).unwrap(), png);
+        assert_eq!(db.clipboard_record("rec-keep-1").unwrap().id, "rec-keep-1");
+    }
+
+    #[test]
+    fn resolve_startup_data_dir_cleans_leftover_migrated_trash_safely() {
+        let root = TempRoot::new("trash-cleanup");
+        let default_dir = root.0.join("default");
+        let custom_dir = root.0.join("custom");
+        fs::create_dir_all(&default_dir).unwrap();
+        fs::create_dir_all(&custom_dir).unwrap();
+
+        persist_custom_data_dir(&default_dir, Some(&custom_dir)).unwrap();
+
+        let default_trash_file = default_dir.join("nami.sqlite3.migrated-trash-111");
+        let default_trash_dir = default_dir.join("clipboard-images.migrated-trash-111");
+        let default_res_trash_dir = default_dir
+            .join("resources")
+            .join("clipboard-images.migrated-trash-222");
+        let keep_file = default_dir.join("keep.txt");
+        fs::write(&default_trash_file, b"stale-db").unwrap();
+        fs::create_dir_all(&default_trash_dir).unwrap();
+        fs::write(default_trash_dir.join("a.png"), b"stale-img").unwrap();
+        fs::create_dir_all(&default_res_trash_dir).unwrap();
+        fs::write(default_res_trash_dir.join("b.png"), b"stale-img-2").unwrap();
+        fs::write(&keep_file, b"keep").unwrap();
+
+        let custom_trash_file = custom_dir.join("nami.sqlite3-wal.migrated-trash-333");
+        let custom_keep_db = custom_dir.join(DB_FILENAME);
+        fs::write(&custom_trash_file, b"stale-wal").unwrap();
+        fs::write(&custom_keep_db, b"active-db").unwrap();
+
+        let resolved = resolve_startup_data_dir(&default_dir);
+        assert_eq!(resolved, custom_dir);
+        assert!(!default_trash_file.exists());
+        assert!(!default_trash_dir.exists());
+        assert!(!default_res_trash_dir.exists());
+        assert!(!default_dir.join("resources").exists());
+        assert!(!custom_trash_file.exists());
+        assert!(keep_file.exists());
+        assert!(custom_keep_db.exists());
     }
 }
