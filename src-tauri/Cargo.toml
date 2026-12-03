@@ -60,3 +60,9 @@ flate2 = "1"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[lints.clippy]
+await_holding_lock = "deny"
+redundant_clone = "warn"
+needless_collect = "warn"
+dbg_macro = "warn"

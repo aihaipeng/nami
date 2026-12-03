@@ -3459,7 +3459,7 @@ mod tests {
             },
             WindowState {
                 records_session: 4,
-                ..window.clone()
+                ..window
             },
         ] {
             assert!(!handoff.still_owned(&changed, 7, 9));

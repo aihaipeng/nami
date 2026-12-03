@@ -538,7 +538,7 @@ mod tests {
         let defaults = Preferences::defaults(primary);
         assert_eq!(defaults.engine, "edge");
         assert_eq!(defaults.shortcuts.selection.as_ref().unwrap().code, "KeyT");
-        let mut stored = defaults.clone();
+        let mut stored = defaults;
         stored.engine = "google".into();
         stored.primary_language = "de".into();
         let entries = stored.entries();

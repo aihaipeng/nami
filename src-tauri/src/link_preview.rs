@@ -5585,7 +5585,7 @@ mod tests {
         let (tx, rx) = watch::channel(0);
         let outcome = tauri::async_runtime::block_on(run_cancellable_bg_refresh(
             BgRefreshJob {
-                url: url.clone(),
+                url,
                 origin_hash: origin_hash.clone(),
                 root: root.clone(),
                 proxy: None,
@@ -6270,7 +6270,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("expected previewable url: {raw}"));
             let origin_hash = meta_url_hash(&url);
             let stage1 = tauri::async_runtime::block_on(fetch_detail_stage1(
-                url.clone(),
+                url,
                 &origin_hash,
                 &root,
                 None,

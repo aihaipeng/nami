@@ -1843,6 +1843,10 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("nami-image-race-{}", uuid::Uuid::new_v4()));
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        #[expect(
+            clippy::needless_collect,
+            reason = "spawn both threads before joining so barrier.wait() runs concurrently"
+        )]
         let workers: Vec<_> = (0..2)
             .map(|_| {
                 let root = directory.clone();
@@ -1944,18 +1948,18 @@ mod file_display_tests {
         std::fs::write(&file, b"synthetic").unwrap();
         let folder_path = folder.to_string_lossy().into_owned();
         let file_path = file.to_string_lossy().into_owned();
-        let paths = vec![folder_path.clone(), file_path.clone()];
+        let paths = vec![folder_path, file_path];
         let text = serde_json::to_string(&paths).unwrap();
 
         let detected = detect_directory_paths(&paths);
-        assert_eq!(detected, vec![folder_path.clone()]);
+        assert_eq!(detected, vec![paths[0].clone()]);
 
         // Simulate backfilling a legacy record that had no saved directory_paths yet.
         let live_entries = file_entries_with_dirs(&text, &[]).unwrap();
         assert!(live_entries[0].exists && live_entries[0].is_dir && !live_entries[0].is_image);
         assert_eq!(
             merge_observed_directory_paths(&[], &live_entries),
-            Some(vec![folder_path.clone()])
+            Some(vec![paths[0].clone()])
         );
         assert_eq!(
             merge_observed_directory_paths(&detected, &live_entries),
