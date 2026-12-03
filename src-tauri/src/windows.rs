@@ -392,7 +392,8 @@ fn divider_accessibility_label_for_locale(locale: &str) -> &'static str {
 }
 
 fn divider_accessibility_label(app: &AppHandle) -> &'static str {
-    let locale = app.state::<AppState>().locale.lock().unwrap().clone();
+    let state = app.state::<AppState>();
+    let locale = nami::lock_or_recover(&state.locale);
     divider_accessibility_label_for_locale(&locale)
 }
 
@@ -463,7 +464,7 @@ objc2::define_class!(
                 let mouse: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation];
                 let (start_width, left_detail) = {
                     let state = self.ivars().app.state::<AppState>();
-                    let windows = state.windows.lock().unwrap();
+                    let windows = nami::lock_or_recover(&state.windows);
                     (
                         windows.clipboard_width,
                         !windows.standalone_translation_visible
@@ -501,16 +502,17 @@ objc2::define_class!(
         #[unsafe(method(mouseUp:))]
         fn up(&self, _: *mut AnyObject) {
             if self.ivars().dragging.replace(false) {
-                let width = self.ivars().app.state::<AppState>().windows.lock().unwrap().clipboard_width;
+                let width = nami::lock_or_recover(&self.ivars().app.state::<AppState>().windows)
+                    .clipboard_width;
                 let _ = split_clipboard_divider(&self.ivars().app, width, true);
             }
         }
         #[unsafe(method(resetCursorRects))]
         fn cursor(&self) { unsafe { let bounds: NSRect = objc2::msg_send![self, bounds]; let cursor: *mut AnyObject = objc2::msg_send![objc2::class!(NSCursor), resizeLeftRightCursor]; let _: () = objc2::msg_send![self, addCursorRect: bounds, cursor: cursor]; } }
         #[unsafe(method(accessibilityPerformIncrement))]
-        fn increment(&self) -> bool { let width = self.ivars().app.state::<AppState>().windows.lock().unwrap().clipboard_width; resize_clipboard(&self.ivars().app, width + 24.0, false).is_ok() }
+        fn increment(&self) -> bool { let width = nami::lock_or_recover(&self.ivars().app.state::<AppState>().windows).clipboard_width; resize_clipboard(&self.ivars().app, width + 24.0, false).is_ok() }
         #[unsafe(method(accessibilityPerformDecrement))]
-        fn decrement(&self) -> bool { let width = self.ivars().app.state::<AppState>().windows.lock().unwrap().clipboard_width; resize_clipboard(&self.ivars().app, width - 24.0, false).is_ok() }
+        fn decrement(&self) -> bool { let width = nami::lock_or_recover(&self.ivars().app.state::<AppState>().windows).clipboard_width; resize_clipboard(&self.ivars().app, width - 24.0, false).is_ok() }
     }
 );
 
@@ -551,6 +553,21 @@ impl StageState {
     }
 }
 
+const SPRING_MAX_FPS: f64 = 60.0;
+// Allow 0.5 ms VSync jitter so a 60 Hz display does not drop to 30 Hz while still
+// skipping intermediate 120 Hz (8.33 ms) and 240 Hz (4.17 ms) display-link ticks.
+const SPRING_MIN_STEP_SECS: f64 = (1.0 / SPRING_MAX_FPS) - 0.0005;
+
+fn should_step_spring_tick(last_step_elapsed: Option<f64>, elapsed: f64, settled: bool) -> bool {
+    if settled {
+        return true;
+    }
+    match last_step_elapsed {
+        None => true,
+        Some(last) => elapsed - last >= SPRING_MIN_STEP_SECS,
+    }
+}
+
 struct MotionDriverState {
     app: AppHandle,
     window: Window,
@@ -562,6 +579,7 @@ struct MotionDriverState {
     height: f64,
     left_detail: bool,
     began: std::time::Instant,
+    last_step_elapsed: Cell<Option<f64>>,
 }
 
 objc2::define_class!(
@@ -574,17 +592,29 @@ objc2::define_class!(
         #[unsafe(method(step:))]
         fn step(&self, link: *mut AnyObject) {
             let driver = self.ivars();
-            match advance_motion(
+            let elapsed = driver.began.elapsed().as_secs_f64();
+            let (raw_frame, raw_speed) = driver.start.spring_for_side(
+                driver.target,
+                driver.velocity,
+                elapsed,
+                driver.left_detail,
+            );
+            let raw_settled = raw_frame.settled(driver.target, raw_speed);
+            if !should_step_spring_tick(driver.last_step_elapsed.get(), elapsed, raw_settled) {
+                return;
+            }
+            driver.last_step_elapsed.set(Some(elapsed));
+            match advance_motion_sample(
                 &driver.app,
                 &driver.window,
                 driver.start,
                 driver.target,
-                driver.velocity,
+                raw_frame,
+                raw_speed,
                 driver.revision,
                 driver.ns_y,
                 driver.height,
                 driver.left_detail,
-                driver.began.elapsed().as_secs_f64(),
             ) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -894,7 +924,7 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
 
     let (initial_clipboard_width, initial_clipboard_height) = {
         let state = window.app_handle().state::<AppState>();
-        let windows = state.windows.lock().unwrap();
+        let windows = nami::lock_or_recover(&state.windows);
         (windows.clipboard_width, windows.clipboard_height)
     };
     let clipboard = window
@@ -939,19 +969,17 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
         let _: () = objc2::msg_send![&*stage, addSubview: &*divider];
     }
     native_resize::install(window.app_handle(), &stage)?;
-    let state = window
-        .app_handle()
-        .state::<AppState>()
-        .windows
-        .lock()
-        .unwrap()
-        .clone();
-    stage.configure(StageGeometry::explicit(
-        &state,
-        state.clipboard_extent,
-        state.right_extent,
-        state.right_target_width().max(state.right_extent),
-    ));
+    let geometry = {
+        let state = window.app_handle().state::<AppState>();
+        let windows = nami::lock_or_recover(&state.windows);
+        StageGeometry::explicit(
+            &windows,
+            windows.clipboard_extent,
+            windows.right_extent,
+            windows.right_target_width().max(windows.right_extent),
+        )
+    };
+    stage.configure(geometry);
     stage.finish_layout();
     Ok(())
 }
@@ -970,7 +998,7 @@ fn sync_predicted_detail_side(app: &AppHandle) {
     };
     let should_check = {
         let state = app.state::<AppState>();
-        let windows = state.windows.lock().unwrap();
+        let windows = nami::lock_or_recover(&state.windows);
         windows.clipboard_visible
             && !windows.standalone_translation_visible
             && !windows.clipboard_detail_visible
@@ -988,7 +1016,7 @@ fn sync_predicted_detail_side(app: &AppHandle) {
     };
     let changed = {
         let state = app.state::<AppState>();
-        let mut windows = state.windows.lock().unwrap();
+        let mut windows = nami::lock_or_recover(&state.windows);
         !windows.native_resizing
             && windows.motion_anchor.is_none()
             && windows.update_predicted_detail_side(frame.origin.x, vf)
@@ -1067,7 +1095,8 @@ pub fn prewarm_records(app: &AppHandle) -> Result<(), String> {
 }
 
 pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
-    let locale = app.state::<AppState>().locale.lock().unwrap().clone();
+    let state = app.state::<AppState>();
+    let locale = nami::lock_or_recover(&state.locale);
     if crate::tray_menu::is_zh_locale(&locale) {
         "Nami · 设置"
     } else {
@@ -1153,12 +1182,12 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     let (width, height) = match label {
         "translation" => {
             let state = app.state::<AppState>();
-            let windows = state.windows.lock().unwrap();
+            let windows = nami::lock_or_recover(&state.windows);
             (windows.translation_width, windows.clipboard_height)
         }
         "clipboard" => {
             let state = app.state::<AppState>();
-            let windows = state.windows.lock().unwrap();
+            let windows = nami::lock_or_recover(&state.windows);
             (windows.clipboard_width, windows.clipboard_height)
         }
         "settings" => (840.0, 640.0),
@@ -1271,12 +1300,8 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         WindowEvent::Resized(_) if owned_label == "translation" => {
             // Native live resize is laid out by the stage's own layout pass.
             // React/native state is synchronized once, when the drag ends.
-            let resizing = handle
-                .state::<AppState>()
-                .windows
-                .lock()
-                .unwrap()
-                .native_resizing;
+            let resizing =
+                nami::lock_or_recover(&handle.state::<AppState>().windows).native_resizing;
             if !resizing {
                 if let Some(window) = handle.get_window("translation") {
                     let _ = track_translation_resize(&handle, &window);
@@ -1307,7 +1332,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             if owned_label == "translation" {
                 let state = handle.state::<AppState>();
                 let left_standalone = {
-                    let mut regions = state.windows.lock().unwrap();
+                    let mut regions = nami::lock_or_recover(&state.windows);
                     let was_standalone = regions.standalone_translation_visible;
                     regions.blur();
                     was_standalone && !regions.standalone_translation_visible
@@ -1317,12 +1342,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 }
                 let _ = apply_translation(&handle);
             } else if owned_label == "clipboard"
-                && !handle
-                    .state::<AppState>()
-                    .windows
-                    .lock()
-                    .unwrap()
-                    .clipboard_pinned
+                && !nami::lock_or_recover(&handle.state::<AppState>().windows).clipboard_pinned
             {
                 if let Some(window) = handle.get_window("clipboard") {
                     // Losing focus also follows an automatic paste; keep its operation token valid.
@@ -1336,17 +1356,97 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     Ok(window)
 }
 
-fn sync_webview_visibility(app: &AppHandle, state: &WindowState) -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PanelLayoutSnapshot {
+    clipboard_extent: f64,
+    right_extent: f64,
+    clipboard_width: f64,
+    clipboard_detail_width: f64,
+    translation_width: f64,
+    clipboard_visible: bool,
+    clipboard_detail_visible: bool,
+    standalone_translation_visible: bool,
+    clipboard_detail_side: ClipboardDetailSide,
+    native_resizing: bool,
+    native_resize_pane: NativeResizePane,
+}
+
+impl PanelLayoutSnapshot {
+    fn from_window_state(state: &WindowState) -> Self {
+        Self {
+            clipboard_extent: state.clipboard_extent,
+            right_extent: state.right_extent,
+            clipboard_width: state.clipboard_width,
+            clipboard_detail_width: state.clipboard_detail_width,
+            translation_width: state.translation_width,
+            clipboard_visible: state.clipboard_visible,
+            clipboard_detail_visible: state.clipboard_detail_visible,
+            standalone_translation_visible: state.standalone_translation_visible,
+            clipboard_detail_side: state.clipboard_detail_side,
+            native_resizing: state.native_resizing,
+            native_resize_pane: state.native_resize_pane,
+        }
+    }
+
+    fn right_visible(self) -> bool {
+        self.standalone_translation_visible
+            || (self.clipboard_visible && self.clipboard_detail_visible)
+    }
+
+    fn any_visible(self) -> bool {
+        self.standalone_translation_visible || self.clipboard_visible
+    }
+
+    fn right_target_width(self) -> f64 {
+        if self.standalone_translation_visible {
+            self.translation_width
+        } else if self.clipboard_visible && self.clipboard_detail_visible {
+            self.clipboard_detail_width
+        } else {
+            0.0
+        }
+    }
+
+    fn stage_geometry(self, frame: Option<PanelFrame>) -> StageGeometry {
+        let clipboard_extent = frame.map(|f| f.clipboard).unwrap_or(self.clipboard_extent);
+        let detail_extent = frame.map(|f| f.right).unwrap_or(self.right_extent);
+        let right_visible = self.right_visible();
+        let right_width = if right_visible {
+            self.right_target_width()
+        } else {
+            detail_extent.max(self.clipboard_detail_width)
+        };
+        StageGeometry {
+            mode: if self.native_resizing {
+                StageMode::NativeResize
+            } else {
+                StageMode::Explicit
+            },
+            clipboard_extent,
+            detail_extent,
+            clipboard_width: self.clipboard_width,
+            right_width,
+            clipboard_visible: self.clipboard_visible,
+            right_visible,
+            standalone_translation: self.standalone_translation_visible,
+            detail_side: self.clipboard_detail_side,
+            resize_pane: self.native_resize_pane,
+        }
+    }
+}
+
+fn sync_webview_visibility(app: &AppHandle, layout: PanelLayoutSnapshot) -> Result<(), String> {
     if let Some(view) = app.get_webview("clipboard") {
         let hidden =
-            !state.any_visible() || (!state.clipboard_visible && state.clipboard_extent <= 0.0);
+            !layout.any_visible() || (!layout.clipboard_visible && layout.clipboard_extent <= 0.0);
         view.with_webview(move |webview| unsafe {
             let _: () = objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
         })
         .map_err(|_| "window_geometry")?;
     }
     if let Some(view) = app.get_webview("translation") {
-        let hidden = !state.any_visible() || (!state.right_visible() && state.right_extent <= 0.0);
+        let hidden =
+            !layout.any_visible() || (!layout.right_visible() && layout.right_extent <= 0.0);
         view.with_webview(move |webview| unsafe {
             let _: () = objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
         })
@@ -1360,11 +1460,12 @@ pub fn emit_state(app: &AppHandle) -> Result<(), String> {
 }
 
 fn emit_state_with_visibility(app: &AppHandle, sync_webviews: bool) -> Result<(), String> {
-    let (state, ended) = {
+    let (state, layout, ended) = {
         let state = app.state::<AppState>();
-        let mut regions = state.windows.lock().unwrap();
+        let mut regions = nami::lock_or_recover(&state.windows);
         let ended = regions.sync_records_session();
-        (regions.clone(), ended)
+        let layout = PanelLayoutSnapshot::from_window_state(&regions);
+        (regions.clone(), layout, ended)
     };
     if ended {
         let app_state = app.state::<AppState>();
@@ -1373,13 +1474,13 @@ fn emit_state_with_visibility(app: &AppHandle, sync_webviews: bool) -> Result<()
             .fetch_add(1, Ordering::SeqCst);
         platform::hide_enlarged_qr();
         app_state.clipboard_side_translation.clear();
-        app_state.clipboard_translation.lock().unwrap().take();
+        nami::lock_or_recover(&app_state.clipboard_translation).take();
         app_state.records_dirty.store(false, Ordering::SeqCst);
-        app_state.records_navigation.lock().unwrap().take();
+        nami::lock_or_recover(&app_state.records_navigation).take();
         crate::clipboard_runtime::visibility(app, false)?;
     }
     if sync_webviews {
-        sync_webview_visibility(app, &state)?;
+        sync_webview_visibility(app, layout)?;
     }
     for label in ["translation", "clipboard", "settings"] {
         if let Some(window) = app.get_webview(label) {
@@ -1401,21 +1502,26 @@ fn window_visible_screen_rect(window: &Window) -> Option<ScreenRect> {
 }
 
 fn update_size_limits(app: &AppHandle, window: &Window) -> Result<(), String> {
-    let state = app.state::<AppState>().windows.lock().unwrap().clone();
-    let right_visible = state.right_visible();
-    let (minimum, maximum) = if !right_visible {
-        (CLIPBOARD_MIN_WIDTH, Some(CLIPBOARD_MAX_WIDTH))
-    } else if state.standalone_translation_visible {
-        (state.standalone_translation_min_width(), None)
-    } else if state.native_resizing && state.native_resize_pane == NativeResizePane::Clipboard {
-        (
-            CLIPBOARD_MIN_WIDTH + state.clipboard_detail_width,
-            Some(CLIPBOARD_MAX_WIDTH + state.clipboard_detail_width),
-        )
-    } else {
-        (state.clipboard_width + CLIPBOARD_DETAIL_MIN_WIDTH, None)
+    let (minimum, maximum, min_height) = {
+        let state = app.state::<AppState>();
+        let windows = nami::lock_or_recover(&state.windows);
+        let right_visible = windows.right_visible();
+        let (minimum, maximum) = if !right_visible {
+            (CLIPBOARD_MIN_WIDTH, Some(CLIPBOARD_MAX_WIDTH))
+        } else if windows.standalone_translation_visible {
+            (windows.standalone_translation_min_width(), None)
+        } else if windows.native_resizing
+            && windows.native_resize_pane == NativeResizePane::Clipboard
+        {
+            (
+                CLIPBOARD_MIN_WIDTH + windows.clipboard_detail_width,
+                Some(CLIPBOARD_MAX_WIDTH + windows.clipboard_detail_width),
+            )
+        } else {
+            (windows.clipboard_width + CLIPBOARD_DETAIL_MIN_WIDTH, None)
+        };
+        (minimum, maximum, windows.active_min_height())
     };
-    let min_height = state.active_min_height();
     window
         .set_min_size(Some(LogicalSize::new(minimum, min_height)))
         .map_err(|_| "window_geometry")?;
@@ -1497,11 +1603,7 @@ fn begin_translation_resize_for_direction(
 ) -> Result<(), String> {
     notify_window_moving(app);
     // Complete any interrupted extension before the native drag establishes its limits.
-    let animating = app
-        .state::<AppState>()
-        .windows
-        .lock()
-        .unwrap()
+    let animating = nami::lock_or_recover(&app.state::<AppState>().windows)
         .motion_anchor
         .is_some();
     if animating {
@@ -1510,7 +1612,7 @@ fn begin_translation_resize_for_direction(
     let window = app.get_window("translation").ok_or("window_unavailable")?;
     let geometry = {
         let state = app.state::<AppState>();
-        let mut state = state.windows.lock().unwrap();
+        let mut state = nami::lock_or_recover(&state.windows);
         let pane = resolve_native_resize_pane(&window, &state, direction);
         state.native_resizing = true;
         state.native_resize_pane = pane;
@@ -1605,7 +1707,7 @@ fn end_translation_resize(app: &AppHandle, window: &Window) -> Result<(), String
     let visible_frame = window_visible_screen_rect(window);
     let persist = {
         let state = app.state::<AppState>();
-        let mut state = state.windows.lock().unwrap();
+        let mut state = nami::lock_or_recover(&state.windows);
         if state.motion_anchor.is_some() || !state.any_visible() {
             state.native_resizing = false;
             state.native_resize_pane = NativeResizePane::Detail;
@@ -1638,7 +1740,7 @@ fn track_translation_resize(app: &AppHandle, window: &Window) -> Result<(), Stri
     let size = translation_window_size(window)?;
     let persist = {
         let state = app.state::<AppState>();
-        let mut state = state.windows.lock().unwrap();
+        let mut state = nami::lock_or_recover(&state.windows);
         if state.motion_anchor.is_some() || !state.any_visible() {
             return Ok(());
         }
@@ -1664,9 +1766,9 @@ fn split_clipboard_divider(app: &AppHandle, width: f64, finished: bool) -> Resul
     let Some(window) = app.get_window("translation") else {
         return Err("window_unavailable".into());
     };
-    let (snapshot, persist) = {
+    let (layout, persist) = {
         let state = app.state::<AppState>();
-        let mut windows = state.windows.lock().unwrap();
+        let mut windows = nami::lock_or_recover(&state.windows);
         if windows.motion_anchor.is_some()
             || !windows.clipboard_visible
             || !windows.clipboard_detail_visible
@@ -1684,10 +1786,10 @@ fn split_clipboard_divider(app: &AppHandle, width: f64, finished: bool) -> Resul
         } else {
             WindowSizePersistPlan::default()
         };
-        (windows.clone(), persist)
+        (PanelLayoutSnapshot::from_window_state(&windows), persist)
     };
     let height = translation_window_size(&window)?.height;
-    set_native_frame(&window, None, &snapshot, height, false)?;
+    set_native_frame(&window, None, layout, height, false)?;
     if finished {
         persist.commit();
         update_size_limits(app, &window)?;
@@ -1707,7 +1809,7 @@ fn resize_clipboard_inner(
     }
     let two_pane_split = {
         let state = app.state::<AppState>();
-        let windows = state.windows.lock().unwrap();
+        let windows = nami::lock_or_recover(&state.windows);
         !initialize && windows.clipboard_visible && windows.clipboard_detail_visible
     };
     if two_pane_split {
@@ -1722,7 +1824,7 @@ fn resize_clipboard_inner(
     let mut width = width.clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
     let (frame, revision) = {
         let state = app.state::<AppState>();
-        let mut state = state.windows.lock().unwrap();
+        let mut state = nami::lock_or_recover(&state.windows);
         if (initialize && state.clipboard_width_initialized)
             || (!initialize && state.motion_anchor.is_some())
         {
@@ -1792,20 +1894,20 @@ fn resize_clipboard_inner(
         finished,
     );
     if !finished {
-        app.state::<AppState>()
-            .windows
-            .lock()
-            .unwrap()
-            .motion_anchor = None;
+        nami::lock_or_recover(&app.state::<AppState>().windows).motion_anchor = None;
     }
     result?;
     Ok(())
 }
 
 fn sync_translation_views(app: &AppHandle, window: &Window) -> Result<(), String> {
-    let state = app.state::<AppState>().windows.lock().unwrap().clone();
+    let layout = {
+        let state = app.state::<AppState>();
+        let windows = nami::lock_or_recover(&state.windows);
+        PanelLayoutSnapshot::from_window_state(&windows)
+    };
     let height = translation_window_size(window)?.height;
-    set_native_frame(window, None, &state, height, false)
+    set_native_frame(window, None, layout, height, false)
 }
 
 fn ns_origin_y(window: &Window, top: f64, height: f64) -> Result<f64, String> {
@@ -1821,39 +1923,13 @@ fn ns_origin_y(window: &Window, top: f64, height: f64) -> Result<f64, String> {
 fn set_native_frame(
     window: &Window,
     frame: Option<(PanelFrame, f64)>,
-    state: &WindowState,
+    layout: PanelLayoutSnapshot,
     height: f64,
     finished: bool,
 ) -> Result<(), String> {
     let stage = translation_stage(window)?;
-    let clipboard_extent = frame
-        .map(|(frame, _)| frame.clipboard)
-        .unwrap_or(state.clipboard_extent);
-    let detail_extent = frame
-        .map(|(frame, _)| frame.right)
-        .unwrap_or(state.right_extent);
-    let right_width = if state.right_visible() {
-        state.right_target_width()
-    } else {
-        detail_extent.max(state.clipboard_detail_width)
-    };
     stage.configure_with_motion(
-        StageGeometry {
-            mode: if state.native_resizing {
-                StageMode::NativeResize
-            } else {
-                StageMode::Explicit
-            },
-            clipboard_extent,
-            detail_extent,
-            clipboard_width: state.clipboard_width,
-            right_width,
-            clipboard_visible: state.clipboard_visible,
-            right_visible: state.right_visible(),
-            standalone_translation: state.standalone_translation_visible,
-            detail_side: state.clipboard_detail_side,
-            resize_pane: state.native_resize_pane,
-        },
+        layout.stage_geometry(frame.map(|(frame, _)| frame)),
         frame.is_some() && !finished,
     );
     if let Some((frame, ns_y)) = frame {
@@ -1888,21 +1964,40 @@ fn set_panel_frame(
     finished: bool,
 ) -> Result<bool, String> {
     let ns_y = ns_origin_y(window, top, height)?;
-    set_panel_frame_ns_y(app, window, revision, motion, ns_y, height, finished)
-}
-
-fn set_panel_frame_ns_y(
-    app: &AppHandle,
-    window: &Window,
-    revision: u64,
-    motion: (PanelFrame, PanelFrame),
-    ns_y: f64,
-    height: f64,
-    finished: bool,
-) -> Result<bool, String> {
     set_panel_frame_ns_y_with_visibility(
         app, window, revision, motion, ns_y, height, finished, true,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_panel_frame_ns_y(
+    app: &AppHandle,
+    window: &Window,
+    layout: PanelLayoutSnapshot,
+    frame: PanelFrame,
+    ns_y: f64,
+    height: f64,
+    finished: bool,
+    sync_webviews: bool,
+) -> Result<bool, String> {
+    set_native_frame(window, Some((frame, ns_y)), layout, height, finished)?;
+    if finished {
+        update_size_limits(app, window)?;
+        let visible_frame = window_visible_screen_rect(window);
+        {
+            let state = app.state::<AppState>();
+            let mut windows = nami::lock_or_recover(&state.windows);
+            windows.motion_anchor = None;
+            if let Some(vf) = visible_frame {
+                windows.update_predicted_detail_side(frame.left, vf);
+            }
+        }
+        if let Ok(stage) = translation_stage(window) {
+            stage.invalidate_resize_cursors();
+        }
+        emit_state_with_visibility(app, sync_webviews)?;
+    }
+    Ok(!finished)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1917,37 +2012,109 @@ fn set_panel_frame_ns_y_with_visibility(
     sync_webviews: bool,
 ) -> Result<bool, String> {
     let (frame, velocity) = motion;
-    {
+    let layout = {
         let state = app.state::<AppState>();
-        let mut state = state.windows.lock().unwrap();
-        if state.motion_revision != revision {
+        let mut windows = nami::lock_or_recover(&state.windows);
+        if windows.motion_revision != revision {
             return Ok(false);
         }
-        state.clipboard_extent = frame.clipboard;
-        state.right_extent = frame.right;
-        state.motion_velocity = velocity;
-    }
-    let state = app.state::<AppState>().windows.lock().unwrap().clone();
-    set_native_frame(window, Some((frame, ns_y)), &state, height, finished)?;
-    if finished {
-        update_size_limits(app, window)?;
-        let visible_frame = window_visible_screen_rect(window);
-        {
-            let state = app.state::<AppState>();
-            let mut windows = state.windows.lock().unwrap();
-            windows.motion_anchor = None;
-            if let Some(vf) = visible_frame {
-                windows.update_predicted_detail_side(frame.left, vf);
-            }
+        windows.clipboard_extent = frame.clipboard;
+        windows.right_extent = frame.right;
+        windows.motion_velocity = velocity;
+        PanelLayoutSnapshot::from_window_state(&windows)
+    };
+    apply_panel_frame_ns_y(
+        app,
+        window,
+        layout,
+        frame,
+        ns_y,
+        height,
+        finished,
+        sync_webviews,
+    )
+}
+
+fn clamp_spring_frame(
+    mut frame: PanelFrame,
+    mut speed: PanelFrame,
+    start: PanelFrame,
+    target: PanelFrame,
+    left_detail: bool,
+    clipboard_width: f64,
+) -> (PanelFrame, PanelFrame, bool) {
+    let right_limit = target.right.max(start.right);
+    if left_detail {
+        let anchor = frame.left + frame.right + frame.clipboard;
+        if frame.clipboard < 0.0 || frame.clipboard > clipboard_width {
+            frame.clipboard = frame.clipboard.clamp(0.0, clipboard_width);
+            speed.left += speed.clipboard;
+            speed.clipboard = 0.0;
         }
-        if let Ok(stage) = translation_stage(window) {
-            stage.invalidate_resize_cursors();
+        if frame.right < 0.0 || frame.right > right_limit {
+            frame.right = frame.right.clamp(0.0, right_limit);
+            speed.left += speed.right;
+            speed.right = 0.0;
+        }
+        frame.left = anchor - frame.right - frame.clipboard;
+    } else {
+        let anchor = frame.left + frame.clipboard;
+        if frame.clipboard < 0.0 || frame.clipboard > clipboard_width {
+            frame.clipboard = frame.clipboard.clamp(0.0, clipboard_width);
+            speed.left += speed.clipboard;
+            speed.clipboard = 0.0;
+        }
+        frame.left = anchor - frame.clipboard;
+        if frame.right < 0.0 || frame.right > right_limit {
+            frame.right = frame.right.clamp(0.0, right_limit);
+            speed.right = 0.0;
         }
     }
+    let finished = frame.settled(target, speed);
     if finished {
-        emit_state_with_visibility(app, sync_webviews)?;
+        (target, PanelFrame::default(), true)
+    } else {
+        (frame, speed, false)
     }
-    Ok(!finished)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn advance_motion_sample(
+    app: &AppHandle,
+    window: &Window,
+    start: PanelFrame,
+    target: PanelFrame,
+    raw_frame: PanelFrame,
+    raw_speed: PanelFrame,
+    revision: u64,
+    ns_y: f64,
+    height: f64,
+    left_detail: bool,
+) -> Result<bool, String> {
+    let (frame, layout, finished) = {
+        let state = app.state::<AppState>();
+        let mut windows = nami::lock_or_recover(&state.windows);
+        if windows.motion_revision != revision {
+            return Ok(false);
+        }
+        let (frame, speed, finished) = clamp_spring_frame(
+            raw_frame,
+            raw_speed,
+            start,
+            target,
+            left_detail,
+            windows.clipboard_width,
+        );
+        windows.clipboard_extent = frame.clipboard;
+        windows.right_extent = frame.right;
+        windows.motion_velocity = speed;
+        (
+            frame,
+            PanelLayoutSnapshot::from_window_state(&windows),
+            finished,
+        )
+    };
+    apply_panel_frame_ns_y(app, window, layout, frame, ns_y, height, finished, true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1963,48 +2130,18 @@ fn advance_motion(
     left_detail: bool,
     elapsed: f64,
 ) -> Result<bool, String> {
-    let (mut frame, mut speed) = start.spring_for_side(target, velocity, elapsed, left_detail);
-    let state = app.state::<AppState>().windows.lock().unwrap().clone();
-    let right_limit = target.right.max(start.right);
-    if left_detail {
-        let anchor = frame.left + frame.right + frame.clipboard;
-        if frame.clipboard < 0.0 || frame.clipboard > state.clipboard_width {
-            frame.clipboard = frame.clipboard.clamp(0.0, state.clipboard_width);
-            speed.left += speed.clipboard;
-            speed.clipboard = 0.0;
-        }
-        if frame.right < 0.0 || frame.right > right_limit {
-            frame.right = frame.right.clamp(0.0, right_limit);
-            speed.left += speed.right;
-            speed.right = 0.0;
-        }
-        frame.left = anchor - frame.right - frame.clipboard;
-    } else {
-        let anchor = frame.left + frame.clipboard;
-        if frame.clipboard < 0.0 || frame.clipboard > state.clipboard_width {
-            frame.clipboard = frame.clipboard.clamp(0.0, state.clipboard_width);
-            speed.left += speed.clipboard;
-            speed.clipboard = 0.0;
-        }
-        frame.left = anchor - frame.clipboard;
-        if frame.right < 0.0 || frame.right > right_limit {
-            frame.right = frame.right.clamp(0.0, right_limit);
-            speed.right = 0.0;
-        }
-    }
-    let finished = frame.settled(target, speed);
-    set_panel_frame_ns_y(
+    let (raw_frame, raw_speed) = start.spring_for_side(target, velocity, elapsed, left_detail);
+    advance_motion_sample(
         app,
         window,
+        start,
+        target,
+        raw_frame,
+        raw_speed,
         revision,
-        if finished {
-            (target, PanelFrame::default())
-        } else {
-            (frame, speed)
-        },
         ns_y,
         height,
-        finished,
+        left_detail,
     )
 }
 
@@ -2042,13 +2179,9 @@ fn layout_translation_with_visibility(
     let native_visible_frame = window_visible_screen_rect(&window);
     let visible = window.is_visible().map_err(|_| "window_geometry")?;
     let placement_anchor = if !visible {
-        let mode = *app.state::<AppState>().window_position_mode.lock().unwrap();
-        let pending_anchor = app
-            .state::<AppState>()
-            .pending_window_anchor
-            .lock()
-            .unwrap()
-            .take();
+        let state = app.state::<AppState>();
+        let mode = *nami::lock_or_recover(&state.window_position_mode);
+        let pending_anchor = nami::lock_or_recover(&state.pending_window_anchor).take();
         if mode != nami::model::WindowPositionMode::LastPosition {
             pending_anchor
                 .or_else(|| platform::capture_window_anchor(mode))
@@ -2064,7 +2197,7 @@ fn layout_translation_with_visibility(
         .or(native_visible_frame);
     let (start, velocity, mut target, target_height, min_height, revision, left_detail) = {
         let state = app.state::<AppState>();
-        let mut state = state.windows.lock().unwrap();
+        let mut state = nami::lock_or_recover(&state.windows);
         state.motion_revision += 1;
         if !state.any_visible() {
             // If the clipboard window was hidden while detail was open on the left, park the
@@ -2217,7 +2350,7 @@ fn layout_translation_with_visibility(
     };
     if let Some(vf) = screen_visible {
         let state = app.state::<AppState>();
-        let mut windows = state.windows.lock().unwrap();
+        let mut windows = nami::lock_or_recover(&state.windows);
         windows.update_predicted_detail_side(target.left, vf);
     }
     window
@@ -2264,11 +2397,11 @@ fn layout_translation_with_visibility(
             }
         }
     };
-    let period = std::time::Duration::from_secs_f64(1.0 / refresh_rate);
+    let period = std::time::Duration::from_secs_f64(1.0 / refresh_rate.min(SPRING_MAX_FPS));
     let now = std::time::Instant::now();
     let detail_only =
         start.clipboard == target.clipboard && (start.right - target.right).abs() >= 0.5;
-    let (began, next_tick) = if detail_only {
+    let (began, next_tick, initial_last_step) = if detail_only {
         // Present the first detail frame before publishing selection and window changes.
         if !advance_motion(
             app,
@@ -2284,9 +2417,9 @@ fn layout_translation_with_visibility(
         )? {
             return Ok(());
         }
-        (now - period, now + period)
+        (now - period, now + period, Some(period.as_secs_f64()))
     } else {
-        (now, now)
+        (now, now, None)
     };
     let started_display_link = if let (Some(marker), Ok(stage), Ok(native)) = (
         objc2::MainThreadMarker::new(),
@@ -2309,6 +2442,7 @@ fn layout_translation_with_visibility(
                 height,
                 left_detail,
                 began,
+                last_step_elapsed: Cell::new(initial_last_step),
             });
             let driver: Retained<MotionDisplayLinkTarget> =
                 unsafe { objc2::msg_send![super(driver), init] };
@@ -2381,9 +2515,12 @@ fn layout_translation_with_visibility(
 }
 
 fn sync_translation_level(app: &AppHandle, window: &Window) -> Result<(), String> {
-    let state = app.state::<AppState>().windows.lock().unwrap().clone();
-    let pinned = (state.standalone_translation_visible && state.translation_pinned)
-        || (state.clipboard_visible && state.clipboard_pinned);
+    let pinned = {
+        let state = app.state::<AppState>();
+        let windows = nami::lock_or_recover(&state.windows);
+        (windows.standalone_translation_visible && windows.translation_pinned)
+            || (windows.clipboard_visible && windows.clipboard_pinned)
+    };
     if window.is_always_on_top().map_err(|_| "window_pin")? != pinned {
         window.set_always_on_top(pinned).map_err(|_| "window_pin")?;
     }
@@ -2400,7 +2537,7 @@ pub fn update_translation_level(app: &AppHandle) -> Result<(), String> {
 pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Result<(), String> {
     let invalidate_preview = {
         let state = app.state::<AppState>();
-        let mut regions = state.windows.lock().unwrap();
+        let mut regions = nami::lock_or_recover(&state.windows);
         let before_visible = regions.clipboard_detail_visible;
         let before_id = regions.clipboard_detail_id.clone();
         if let Some(record_id) = record_id {
@@ -2430,21 +2567,13 @@ pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Resu
 }
 
 pub fn open_clipboard_translation(app: &AppHandle, record_id: String) -> Result<(), String> {
-    app.state::<AppState>()
-        .windows
-        .lock()
-        .unwrap()
-        .open_clipboard_translation(record_id);
+    nami::lock_or_recover(&app.state::<AppState>().windows).open_clipboard_translation(record_id);
     apply_translation(app)
 }
 
 #[cfg(feature = "ui-tests")]
 pub fn close_clipboard_translation(app: &AppHandle) -> Result<(), String> {
-    app.state::<AppState>()
-        .windows
-        .lock()
-        .unwrap()
-        .close_clipboard_translation();
+    nami::lock_or_recover(&app.state::<AppState>().windows).close_clipboard_translation();
     emit_state(app)
 }
 
@@ -2467,9 +2596,9 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
             != Some(true);
         if hidden {
             let state = app.state::<AppState>();
-            let mode = *state.window_position_mode.lock().unwrap();
+            let mode = *nami::lock_or_recover(&state.window_position_mode);
             if mode != nami::model::WindowPositionMode::LastPosition {
-                let mut slot = state.pending_window_anchor.lock().unwrap();
+                let mut slot = nami::lock_or_recover(&state.pending_window_anchor);
                 if slot.is_none() {
                     *slot = platform::capture_window_anchor(mode);
                 }
@@ -2485,7 +2614,7 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     if let Some(paste_target) = paste_target {
         let state = app.state::<AppState>();
         state.operation.fetch_add(1, Ordering::SeqCst);
-        *state.target.lock().unwrap() = paste_target;
+        *nami::lock_or_recover(&state.target) = paste_target;
     }
     if target == "settings" {
         let state = app.state::<AppState>();
@@ -2513,7 +2642,7 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     if target != "settings" {
         let left_standalone = {
             let state = app.state::<AppState>();
-            let mut regions = state.windows.lock().unwrap();
+            let mut regions = nami::lock_or_recover(&state.windows);
             let was_standalone = regions.standalone_translation_visible;
             if target == "translation" {
                 regions.summon_standalone_translation();
@@ -2536,8 +2665,10 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     window.set_focus().map_err(|_| "window_focus")?;
     activate_application();
     if defer_unhide {
-        let state = app.state::<AppState>().windows.lock().unwrap().clone();
-        sync_webview_visibility(app, &state)?;
+        let layout = PanelLayoutSnapshot::from_window_state(&nami::lock_or_recover(
+            &app.state::<AppState>().windows,
+        ));
+        sync_webview_visibility(app, layout)?;
     }
     if let Some(view) = app.get_webview(target) {
         view.set_focus().map_err(|_| "window_focus")?;
@@ -2557,7 +2688,7 @@ pub enum ClipboardFocusPane {
 
 pub fn clipboard_workspace_focus(app: &AppHandle) -> Option<ClipboardFocusPane> {
     let state = app.state::<AppState>();
-    let regions = state.windows.lock().unwrap();
+    let regions = nami::lock_or_recover(&state.windows);
     if !regions.clipboard_visible || regions.standalone_translation_visible {
         return None;
     }
@@ -2621,11 +2752,7 @@ pub fn focus_records_view(app: &AppHandle, preferred: Option<&str>) -> Result<()
 }
 
 pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
-    app.state::<AppState>()
-        .windows
-        .lock()
-        .unwrap()
-        .show_clipboard();
+    nami::lock_or_recover(&app.state::<AppState>().windows).show_clipboard();
     let defer_unhide = app
         .get_window("translation")
         .is_some_and(|window| !window.is_visible().unwrap_or(true));
@@ -2634,8 +2761,10 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
         reveal_without_focus(&window)?;
     }
     if defer_unhide {
-        let state = app.state::<AppState>().windows.lock().unwrap().clone();
-        sync_webview_visibility(app, &state)?;
+        let layout = PanelLayoutSnapshot::from_window_state(&nami::lock_or_recover(
+            &app.state::<AppState>().windows,
+        ));
+        sync_webview_visibility(app, layout)?;
     }
     Ok(())
 }
@@ -2643,7 +2772,7 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
 pub fn hide_after_clipboard_use(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     state.standalone_translation.bump_revision();
-    state.windows.lock().unwrap().dismiss();
+    nami::lock_or_recover(&state.windows).dismiss();
     apply_translation(app)
 }
 
@@ -2674,7 +2803,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                 state.operation.fetch_add(1, Ordering::SeqCst);
                 state.link_preview.on_clipboard_hidden();
             }
-            state.windows.lock().unwrap().dismiss();
+            nami::lock_or_recover(&state.windows).dismiss();
             apply_translation(app)
         }
         "settings" => {
@@ -3119,5 +3248,84 @@ mod stage_layout_tests {
         assert_eq!(divider_hairline_width(1.0), 1.0);
         assert_eq!(divider_hairline_width(2.0), 0.5);
         assert_eq!(divider_hairline_width(0.0), 1.0);
+    }
+
+    #[test]
+    fn spring_step_coalescer_caps_high_refresh_ticks_until_settled() {
+        assert!(should_step_spring_tick(None, 0.004, false));
+        // 240Hz (4.17ms) and 120Hz (8.33ms) intermediate ticks are skipped.
+        assert!(!should_step_spring_tick(
+            Some(0.010),
+            0.010 + 1.0 / 240.0,
+            false
+        ));
+        assert!(!should_step_spring_tick(
+            Some(0.010),
+            0.010 + 1.0 / 120.0,
+            false
+        ));
+        assert!(!should_step_spring_tick(Some(0.010), 0.010 + 0.0125, false));
+        // 60Hz ticks (~16.67ms, including slight VSync jitter) advance.
+        assert!(should_step_spring_tick(
+            Some(0.010),
+            0.010 + 1.0 / 60.0,
+            false
+        ));
+        assert!(should_step_spring_tick(Some(0.010), 0.010 + 0.0163, false));
+        // Final settled frame is never skipped regardless of interval.
+        assert!(should_step_spring_tick(Some(0.278), 0.280, true));
+    }
+
+    #[test]
+    fn panel_layout_snapshot_matches_stage_geometry_and_clamp_spring_preserves_anchor() {
+        let mut state = WindowState::default();
+        state.show_clipboard();
+        state.clipboard_width = 380.0;
+        state.clipboard_extent = 380.0;
+        state.open_clipboard_translation("rec-1".into());
+        state.clipboard_detail_side = ClipboardDetailSide::Left;
+        state.right_extent = 240.0;
+
+        let snapshot = PanelLayoutSnapshot::from_window_state(&state);
+        assert_eq!(
+            snapshot.stage_geometry(None),
+            StageGeometry::explicit(
+                &state,
+                state.clipboard_extent,
+                state.right_extent,
+                state.right_target_width(),
+            )
+        );
+
+        let start = PanelFrame {
+            left: 200.0,
+            clipboard: 380.0,
+            right: 0.0,
+        };
+        let target = PanelFrame {
+            left: 200.0 - 480.0,
+            clipboard: 380.0,
+            right: 480.0,
+        };
+        let raw_frame = PanelFrame {
+            left: -50.0,
+            clipboard: 420.0, // exceeds clipboard_width 380
+            right: 510.0,     // exceeds right_limit 480
+        };
+        let raw_speed = PanelFrame {
+            left: 10.0,
+            clipboard: 20.0,
+            right: 30.0,
+        };
+        let expected_anchor = raw_frame.left + raw_frame.right + raw_frame.clipboard;
+        let (clamped, speed, finished) =
+            clamp_spring_frame(raw_frame, raw_speed, start, target, true, 380.0);
+        assert!(!finished);
+        assert_eq!(clamped.clipboard, 380.0);
+        assert_eq!(clamped.right, 480.0);
+        assert!((clamped.left + clamped.right + clamped.clipboard - expected_anchor).abs() < 1e-9);
+        assert_eq!(speed.clipboard, 0.0);
+        assert_eq!(speed.right, 0.0);
+        assert_eq!(speed.left, 60.0);
     }
 }

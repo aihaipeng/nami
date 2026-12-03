@@ -16,10 +16,10 @@ pub(crate) async fn database<T: Send + 'static>(
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        if let Some(error) = state.storage_error.lock().unwrap().clone() {
+        if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
             return Err(error);
         }
-        let mut database = state.database.lock().unwrap();
+        let mut database = nami::lock_or_recover(&state.database);
         work(database.as_mut().ok_or("storage_unavailable")?)
     })
     .await
@@ -506,6 +506,23 @@ fn text_matches_ocr_excerpt(copied: &str, ocr_text: &str) -> bool {
     normalized_ocr.contains(excerpt)
 }
 
+const MAX_IMAGE_INDEX_QUEUE: usize = 32;
+
+fn enqueue_image_index_job(
+    jobs: &std::sync::Mutex<crate::clipboard_text::IndexJobs>,
+    index_tx: &tokio::sync::mpsc::Sender<String>,
+    id: &str,
+) -> bool {
+    if !nami::lock_or_recover(jobs).start(id) {
+        return false;
+    }
+    if index_tx.try_send(id.to_owned()).is_err() {
+        nami::lock_or_recover(jobs).finish(id.to_owned(), &Err("cancelled".into()));
+        return false;
+    }
+    true
+}
+
 pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Duration) {
     if !platform::capabilities().clipboard_write {
         return;
@@ -523,13 +540,10 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
             crate::clipboard_preferences::enforce_history(&maintenance, true).await;
         }
         loop {
-            let interval_hours = maintenance
-                .state::<AppState>()
-                .clipboard_options
-                .lock()
-                .unwrap()
-                .history_policy
-                .auto_cleanup_interval_hours;
+            let interval_hours =
+                nami::lock_or_recover(&maintenance.state::<AppState>().clipboard_options)
+                    .history_policy
+                    .auto_cleanup_interval_hours;
             if interval_hours == 0 {
                 maintenance
                     .state::<AppState>()
@@ -563,16 +577,13 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
             tokio::time::sleep(CACHE_CLEANUP_INTERVAL).await;
         }
     });
-    let (index_tx, mut index_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (index_tx, mut index_rx) = tokio::sync::mpsc::channel::<String>(MAX_IMAGE_INDEX_QUEUE);
     if platform::capabilities().image_ocr {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             while let Some(id) = index_rx.recv().await {
                 let result = crate::clipboard_text::index_image(&app, id.clone()).await;
-                app.state::<AppState>()
-                    .image_index_jobs
-                    .lock()
-                    .unwrap()
+                nami::lock_or_recover(&app.state::<AppState>().image_index_jobs)
                     .finish(id, &result);
                 let _ = changed(&app);
             }
@@ -617,9 +628,9 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                 if !state.clipboard_enabled.load(Ordering::SeqCst) {
                     return Ok(PollReadOutcome::Idle);
                 }
-                if state.clipboard_recording_types.lock().unwrap().any() {
+                if nami::lock_or_recover(&state.clipboard_recording_types).any() {
                     let probe = {
-                        let options = state.clipboard_options.lock().unwrap();
+                        let options = nami::lock_or_recover(&state.clipboard_options);
                         platform::probe_clipboard_rich_settle(
                             |kind| options.ignores_pasteboard_type(kind),
                             settle_snapshot.as_ref().map(|state| state.last_probe),
@@ -640,7 +651,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     }
                 }
                 let self_ocr_source_id = if platform::frontmost_is_self() {
-                    let regions = state.windows.lock().unwrap();
+                    let regions = nami::lock_or_recover(&state.windows);
                     (regions.clipboard_visible
                         && regions.clipboard_detail_visible
                         && !regions.records_editor_open)
@@ -654,8 +665,8 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     platform::clipboard_version(),
                     state.selection_copy_busy.load(Ordering::SeqCst),
                     || {
-                        if state.clipboard_recording_types.lock().unwrap().any() {
-                            let options = state.clipboard_options.lock().unwrap();
+                        if nami::lock_or_recover(&state.clipboard_recording_types).any() {
+                            let options = nami::lock_or_recover(&state.clipboard_options);
                             platform::read_clipboard_filtered(
                                 |bundle_id| options.excludes(bundle_id),
                                 |kind| options.ignores_pasteboard_type(kind),
@@ -702,7 +713,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                 continue;
             }
             let (capture_limits, ignore_secrets, ignore_regexps) = {
-                let options = state.clipboard_options.lock().unwrap();
+                let options = nami::lock_or_recover(&state.clipboard_options);
                 let (ignore_secrets, ignore_regexps) = options.text_filter_snapshot();
                 (
                     options.capture_size_limits(),
@@ -733,7 +744,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                 }
             };
             let captured_version = capture.version;
-            let types = *state.clipboard_recording_types.lock().unwrap();
+            let types = *nami::lock_or_recover(&state.clipboard_recording_types);
             let worker = app.clone();
             let auto_index = platform::capabilities().image_ocr;
             let result = tauri::async_runtime::spawn_blocking(move || {
@@ -750,10 +761,10 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     types,
                     |record, representation, formatting, directory_paths| {
                         let state = worker.state::<AppState>();
-                        if let Some(error) = state.storage_error.lock().unwrap().clone() {
+                        if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
                             return Err(error);
                         }
-                        let mut database = state.database.lock().unwrap();
+                        let mut database = nami::lock_or_recover(&state.database);
                         let db = database.as_mut().ok_or("storage_unavailable")?;
                         let mut record_override = None;
                         if record.source_app.is_none() {
@@ -797,9 +808,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                 crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
             }
             if let Ok((_, Some(id))) = &result {
-                if state.image_index_jobs.lock().unwrap().start(id) {
-                    let _ = index_tx.send(id.clone());
-                }
+                enqueue_image_index_job(&state.image_index_jobs, &index_tx, id);
             }
             drop(_write);
             match result {
@@ -2687,5 +2696,35 @@ mod tests {
             &stuck,
             base + std::time::Duration::from_millis(RICH_SETTLE_MAX_WAIT_MS)
         ));
+    }
+
+    #[test]
+    fn image_index_queue_is_bounded_and_coalesces_when_full() {
+        let jobs = std::sync::Mutex::new(crate::clipboard_text::IndexJobs::default());
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(MAX_IMAGE_INDEX_QUEUE);
+
+        for index in 0..MAX_IMAGE_INDEX_QUEUE {
+            let id = format!("img-{index}");
+            assert!(enqueue_image_index_job(&jobs, &tx, &id));
+            assert_eq!(nami::lock_or_recover(&jobs).status(&id), "pending");
+            // Duplicate while queued is coalesced without taking another slot.
+            assert!(!enqueue_image_index_job(&jobs, &tx, &id));
+        }
+
+        // Once full, additional jobs are dropped without blocking and stay unindexed (not stuck pending).
+        assert!(!enqueue_image_index_job(&jobs, &tx, "img-overflow"));
+        assert_eq!(
+            nami::lock_or_recover(&jobs).status("img-overflow"),
+            "unindexed"
+        );
+
+        let drained = rx.try_recv().unwrap();
+        assert_eq!(drained, "img-0");
+        nami::lock_or_recover(&jobs).finish(drained, &Ok(()));
+        assert!(enqueue_image_index_job(&jobs, &tx, "img-overflow"));
+        assert_eq!(
+            nami::lock_or_recover(&jobs).status("img-overflow"),
+            "pending"
+        );
     }
 }

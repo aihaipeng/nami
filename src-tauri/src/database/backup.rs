@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const BACKUP_FORMAT_VERSION: &str = "1";
 const MAX_BACKUP_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -40,6 +40,43 @@ impl Drop for TempFileGuard {
     }
 }
 
+struct TempStagingDirGuard(PathBuf);
+
+impl TempStagingDirGuard {
+    fn create(prefix: &str) -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&dir)
+                .map_err(|_| "backup_import_failed")?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir(&dir).map_err(|_| "backup_import_failed")?;
+        }
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempStagingDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn enforce_file_mode_0600(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
 pub fn create_restricted_temp_file(path: &Path) -> Result<std::fs::File, String> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -48,9 +85,22 @@ pub fn create_restricted_temp_file(path: &Path) -> Result<std::fs::File, String>
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options
+    let file = options
         .open(path)
-        .map_err(|_| "backup_export_failed".into())
+        .map_err(|_| "backup_export_failed".to_owned())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .is_err()
+        {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err("backup_export_failed".into());
+        }
+    }
+    Ok(file)
 }
 
 pub fn is_encrypted_backup(path: &Path) -> Result<bool, String> {
@@ -179,7 +229,7 @@ fn encrypt_backup_file_with_params(
         let mut total_written = ENCRYPTED_HEADER_LEN as u64;
         let mut remaining = plaintext_len;
         let mut chunk_index = 0u64;
-        let mut buffer = Vec::with_capacity(chunk_size as usize + AEAD_TAG_LEN);
+        let mut buffer = Zeroizing::new(Vec::with_capacity(chunk_size as usize + AEAD_TAG_LEN));
 
         while remaining > 0 {
             let take = remaining.min(u64::from(chunk_size)) as usize;
@@ -188,12 +238,13 @@ fn encrypt_backup_file_with_params(
                 .map_err(|_| "backup_export_failed")?;
             let nonce = Nonce::assume_unique_for_key(chunk_nonce(&base_nonce, chunk_index));
             let aad = chunk_aad(&header, chunk_index);
-            key.seal_in_place_append_tag(nonce, Aad::from(&aad), &mut buffer)
+            key.seal_in_place_append_tag(nonce, Aad::from(&aad), &mut *buffer)
                 .map_err(|_| "backup_export_failed")?;
             dst.write_all(&buffer).map_err(|_| "backup_export_failed")?;
             total_written = total_written
                 .checked_add(buffer.len() as u64)
                 .ok_or("backup_export_failed")?;
+            buffer.zeroize();
             remaining -= take as u64;
             chunk_index += 1;
         }
@@ -270,7 +321,7 @@ pub fn decrypt_backup_file(
     let decrypt_result = (|| -> Result<(), String> {
         let mut remaining = plaintext_len;
         let mut chunk_index = 0u64;
-        let mut buffer = Vec::with_capacity(chunk_size as usize + AEAD_TAG_LEN);
+        let mut buffer = Zeroizing::new(Vec::with_capacity(chunk_size as usize + AEAD_TAG_LEN));
 
         while remaining > 0 {
             let plain_take = remaining.min(u64::from(chunk_size)) as usize;
@@ -287,6 +338,7 @@ pub fn decrypt_backup_file(
             }
             dst.write_all(plaintext)
                 .map_err(|_| "backup_import_failed")?;
+            buffer.zeroize();
             remaining -= plain_take as u64;
             chunk_index += 1;
         }
@@ -311,10 +363,8 @@ pub fn inspect_backup_with_password(
         let encrypted_size = std::fs::symlink_metadata(path)
             .map_err(|_| "backup_invalid")?
             .len();
-        let staging = TempFileGuard(std::env::temp_dir().join(format!(
-            "nami-backup-inspect-{}.sqlite3",
-            uuid::Uuid::new_v4().simple()
-        )));
+        let staging_dir = TempStagingDirGuard::create("nami-backup-inspect")?;
+        let staging = TempFileGuard(staging_dir.path().join("inspect.sqlite3"));
         decrypt_backup_file(path, &staging.0, password)?;
         let mut summary = inspect_backup(&staging.0)?;
         summary.file_size = encrypted_size;
@@ -351,13 +401,21 @@ pub struct BackupImportReport {
 
 fn backup_error(error: rusqlite::Error) -> String {
     match error.sqlite_error_code() {
-        Some(
-            rusqlite::ErrorCode::NotADatabase
-            | rusqlite::ErrorCode::DatabaseCorrupt
-            | rusqlite::ErrorCode::SchemaChanged,
-        ) => "backup_invalid".into(),
-        _ => storage_error(error),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            "storage_busy".into()
+        }
+        _ => "backup_invalid".into(),
     }
+}
+
+fn backup_has_column(backup: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    super::clipboard::has_column(backup, table, column).map_err(|error| {
+        if error == "storage_busy" {
+            error
+        } else {
+            "backup_invalid".into()
+        }
+    })
 }
 
 fn open_validated_backup(path: &Path) -> Result<(Connection, u64), String> {
@@ -474,12 +532,19 @@ fn load_source_map(conn: &Connection) -> Result<HashMap<i64, String>, String> {
     let mut map = HashMap::new();
     for row in rows {
         let (id, payload) = row.map_err(backup_error)?;
+        if payload.is_empty()
+            || payload.len() > 64 * 1024
+            || payload.contains('\0')
+            || serde_json::from_str::<serde_json::Value>(&payload).is_err()
+        {
+            return Err("backup_invalid".into());
+        }
         map.insert(id, payload);
     }
     Ok(map)
 }
 
-fn validate_backup_images(backup: &Connection) -> Result<(), String> {
+fn validate_backup_images(backup: &Connection) -> Result<HashSet<String>, String> {
     let mut stmt = backup
         .prepare("SELECT image_path, sha256, data FROM _nami_backup_images")
         .map_err(backup_error)?;
@@ -492,6 +557,7 @@ fn validate_backup_images(backup: &Connection) -> Result<(), String> {
             ))
         })
         .map_err(backup_error)?;
+    let mut valid_images = HashSet::new();
     for row in rows {
         let (image_path, sha256, data) = row.map_err(backup_error)?;
         if data.len() > clipboard::MAX_IMAGE_BYTES {
@@ -510,8 +576,9 @@ fn validate_backup_images(backup: &Connection) -> Result<(), String> {
         if expected_path != image_path {
             return Err("backup_invalid".into());
         }
+        valid_images.insert(image_path);
     }
-    Ok(())
+    Ok(valid_images)
 }
 
 fn restore_backup_images(backup: &Connection, image_root: &Path) -> Result<Vec<String>, String> {
@@ -561,9 +628,11 @@ fn restore_backup_images(backup: &Connection, image_root: &Path) -> Result<Vec<S
 }
 
 pub struct PreparedBackupImport {
-    _temp_file: Option<TempFileGuard>,
     backup: Connection,
+    _temp_file: Option<TempFileGuard>,
+    _temp_dir: Option<TempStagingDirGuard>,
     source_map: HashMap<i64, String>,
+    valid_images: HashSet<String>,
     restored_images: usize,
     created_images: Vec<String>,
     restored_root: Option<PathBuf>,
@@ -694,33 +763,212 @@ pub fn prepare_backup_import(
     backup_path: &Path,
     password: Option<&str>,
 ) -> Result<PreparedBackupImport, String> {
-    let temp_file = if is_encrypted_backup(backup_path)? {
+    let (temp_dir, temp_file) = if is_encrypted_backup(backup_path)? {
         let password = password
             .filter(|p| !p.is_empty())
             .ok_or("backup_password_required")?;
-        let staging = TempFileGuard(std::env::temp_dir().join(format!(
-            "nami-backup-import-{}.sqlite3",
-            uuid::Uuid::new_v4().simple()
-        )));
+        let staging_dir = TempStagingDirGuard::create("nami-backup-import")?;
+        let staging = TempFileGuard(staging_dir.path().join("import.sqlite3"));
         decrypt_backup_file(backup_path, &staging.0, password)?;
-        Some(staging)
+        (Some(staging_dir), Some(staging))
     } else {
-        None
+        (None, None)
     };
     let effective_path = temp_file
         .as_ref()
         .map_or(backup_path, |guard| guard.0.as_path());
     let (backup, _) = open_validated_backup(effective_path)?;
-    validate_backup_images(&backup)?;
+    let valid_images = validate_backup_images(&backup)?;
     let source_map = load_source_map(&backup)?;
     Ok(PreparedBackupImport {
-        _temp_file: temp_file,
         backup,
+        _temp_file: temp_file,
+        _temp_dir: temp_dir,
         source_map,
+        valid_images,
         restored_images: 0,
         created_images: Vec::new(),
         restored_root: None,
     })
+}
+
+fn is_valid_hex_64(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn parse_valid_path_list(json: &str, allow_empty: bool) -> Result<Vec<String>, String> {
+    if json.len() > clipboard::MAX_TEXT_BYTES || json.contains('\0') {
+        return Err("backup_invalid".into());
+    }
+    let paths: Vec<String> = serde_json::from_str(json).map_err(|_| "backup_invalid")?;
+    if (!allow_empty && paths.is_empty())
+        || paths.len() > clipboard::MAX_FILE_COUNT
+        || paths
+            .iter()
+            .any(|path| !Path::new(path).is_absolute() || path.contains('\0'))
+    {
+        return Err("backup_invalid".into());
+    }
+    Ok(paths)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_imported_record_row(
+    seen_ids: &mut HashSet<String>,
+    valid_images: &HashSet<String>,
+    id: &str,
+    kind: &str,
+    summary: &str,
+    title: &str,
+    date: &str,
+    is_favorite: i64,
+    is_pinned: i64,
+    image_path: Option<&str>,
+    fingerprint: &str,
+    text: &str,
+    search_folded: &str,
+    directory_paths: Option<&str>,
+    rep_paths: Option<&str>,
+    rep_image_path: Option<&str>,
+    title_folded: Option<&str>,
+    ocr_original: Option<&str>,
+    ocr_folded: Option<&str>,
+    html: Option<&[u8]>,
+    rtf: Option<&[u8]>,
+    pin_paste_key: Option<&str>,
+) -> Result<(), String> {
+    if id.is_empty() || id.len() > 256 || id.contains('\0') || !seen_ids.insert(id.to_owned()) {
+        return Err("backup_invalid".into());
+    }
+    if !matches!(kind, "text" | "image" | "files") {
+        return Err("backup_invalid".into());
+    }
+    if text.len() > clipboard::MAX_TEXT_BYTES || text.contains('\0') {
+        return Err("backup_invalid".into());
+    }
+    if summary.len() > clipboard::MAX_TEXT_BYTES || summary.contains('\0') {
+        return Err("backup_invalid".into());
+    }
+    if search_folded.len() > clipboard::MAX_TEXT_BYTES || search_folded.contains('\0') {
+        return Err("backup_invalid".into());
+    }
+    if title.chars().count() > 200 || title.contains('\0') {
+        return Err("backup_invalid".into());
+    }
+    if title_folded.is_some_and(|tf| tf.contains('\0') || tf.len() > 4096) {
+        return Err("backup_invalid".into());
+    }
+    if !(0..=1).contains(&is_favorite) || !(0..=1).contains(&is_pinned) {
+        return Err("backup_invalid".into());
+    }
+    if !is_valid_hex_64(fingerprint) {
+        return Err("backup_invalid".into());
+    }
+    if date.contains('\0') || chrono::DateTime::parse_from_rfc3339(date).is_err() {
+        return Err("backup_invalid".into());
+    }
+    if let Some(key) = pin_paste_key {
+        if is_pinned != 1
+            || key.contains('\0')
+            || crate::shortcuts::normalize_pin_paste_letter(key).is_none()
+        {
+            return Err("backup_invalid".into());
+        }
+    }
+
+    let parsed_file_paths = match kind {
+        "text" => {
+            if text.is_empty() || image_path.is_some() {
+                return Err("backup_invalid".into());
+            }
+            None
+        }
+        "files" => {
+            if text.is_empty() || image_path.is_some() {
+                return Err("backup_invalid".into());
+            }
+            Some(parse_valid_path_list(text, false)?)
+        }
+        "image" => {
+            let Some(path) = image_path else {
+                return Err("backup_invalid".into());
+            };
+            if !clipboard::valid_image_name(path) || !valid_images.contains(path) {
+                return Err("backup_invalid".into());
+            }
+            None
+        }
+        _ => return Err("backup_invalid".into()),
+    };
+
+    match (rep_paths, rep_image_path) {
+        (None, None) => {}
+        (Some(paths_json), Some(rep_img)) => {
+            if !clipboard::valid_image_name(rep_img) || !valid_images.contains(rep_img) {
+                return Err("backup_invalid".into());
+            }
+            let rep_list = parse_valid_path_list(paths_json, false)?;
+            match kind {
+                "image" => {
+                    if rep_list.len() != 1 || image_path != Some(rep_img) {
+                        return Err("backup_invalid".into());
+                    }
+                }
+                "files" => {
+                    if parsed_file_paths.as_ref() != Some(&rep_list) {
+                        return Err("backup_invalid".into());
+                    }
+                }
+                _ => return Err("backup_invalid".into()),
+            }
+        }
+        _ => return Err("backup_invalid".into()),
+    }
+
+    if let Some(dirs_json) = directory_paths {
+        let Some(ref file_paths) = parsed_file_paths else {
+            return Err("backup_invalid".into());
+        };
+        let dirs = parse_valid_path_list(dirs_json, true)?;
+        if dirs
+            .iter()
+            .any(|dir| !file_paths.iter().any(|path| path == dir))
+        {
+            return Err("backup_invalid".into());
+        }
+    }
+
+    if ocr_original.is_some() && ocr_folded.is_none() {
+        return Err("backup_invalid".into());
+    }
+    if ocr_folded.is_some() || ocr_original.is_some() {
+        if kind == "text" {
+            return Err("backup_invalid".into());
+        }
+        if kind == "files"
+            && (parsed_file_paths.as_ref().is_none_or(|p| p.len() != 1) || ocr_original.is_some())
+        {
+            return Err("backup_invalid".into());
+        }
+        if ocr_folded.is_some_and(|s| s.len() > clipboard::MAX_TEXT_BYTES || s.contains('\0'))
+            || ocr_original.is_some_and(|s| s.len() > clipboard::MAX_TEXT_BYTES || s.contains('\0'))
+        {
+            return Err("backup_invalid".into());
+        }
+    }
+
+    if html.is_some() || rtf.is_some() {
+        if kind != "text" || text.trim().is_empty() {
+            return Err("backup_invalid".into());
+        }
+        for blob in html.into_iter().chain(rtf) {
+            if blob.is_empty() || blob.len() > clipboard::MAX_RICH_TEXT_BYTES {
+                return Err("backup_invalid".into());
+            }
+        }
+    }
+
+    Ok(())
 }
 
 impl HistoryDatabase {
@@ -732,6 +980,11 @@ impl HistoryDatabase {
         self.connection
             .execute("VACUUM INTO ?1", params![staging_str])
             .map_err(storage_error)?;
+        #[cfg(unix)]
+        if enforce_file_mode_0600(staging_path).is_err() {
+            let _ = std::fs::remove_file(staging_path);
+            return Err("backup_export_failed".into());
+        }
         Ok(())
     }
 
@@ -774,6 +1027,7 @@ impl HistoryDatabase {
     ) -> Result<BackupImportReport, String> {
         let backup = &prepared.backup;
         let source_map = &prepared.source_map;
+        let valid_images = &prepared.valid_images;
         let restored_images = prepared.restored_images;
         let old_images = if mode == BackupImportMode::Replace {
             collect_referenced_images(&self.connection)?
@@ -796,14 +1050,20 @@ impl HistoryDatabase {
         }
 
         let mut imported_clipboard = 0usize;
-        let has_dir_paths =
-            super::clipboard::has_column(backup, "clipboard_contents", "directory_paths")?;
+        let has_dir_paths = backup_has_column(backup, "clipboard_contents", "directory_paths")?;
+        let has_pin_paste_key = backup_has_column(backup, "clipboard_records", "pin_paste_key")?;
         let dir_paths_col = if has_dir_paths {
             "c.directory_paths"
         } else {
             "NULL"
         };
+        let pin_paste_col = if has_pin_paste_key {
+            "r.pin_paste_key"
+        } else {
+            "NULL"
+        };
         let mut skipped_clipboard = 0usize;
+        let mut seen_ids = HashSet::new();
         {
             let sql = format!(
                 "SELECT r.sequence, r.id, r.kind, r.summary, r.title, r.date, r.created_at, r.is_favorite, r.is_pinned, r.source_app_id, r.image_path, r.fingerprint,
@@ -811,7 +1071,8 @@ impl HistoryDatabase {
                         f.paths, f.image_path,
                         t.search_folded,
                         o.original_text, o.search_folded,
-                        fmt.html, fmt.rtf
+                        fmt.html, fmt.rtf,
+                        {pin_paste_col}
                  FROM clipboard_records r
                  JOIN clipboard_contents c ON c.sequence = r.sequence
                  LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
@@ -845,6 +1106,7 @@ impl HistoryDatabase {
                         row.get::<_, Option<String>>(19)?,
                         row.get::<_, Option<Vec<u8>>>(20)?,
                         row.get::<_, Option<Vec<u8>>>(21)?,
+                        row.get::<_, Option<String>>(22)?,
                     ))
                 })
                 .map_err(backup_error)?;
@@ -871,7 +1133,33 @@ impl HistoryDatabase {
                     ocr_folded,
                     html,
                     rtf,
+                    pin_paste_key,
                 ) = row.map_err(backup_error)?;
+
+                validate_imported_record_row(
+                    &mut seen_ids,
+                    valid_images,
+                    &id,
+                    &kind,
+                    &summary,
+                    &title,
+                    &date,
+                    is_favorite,
+                    is_pinned,
+                    image_path.as_deref(),
+                    &fingerprint,
+                    &text,
+                    &search_folded,
+                    directory_paths.as_deref(),
+                    rep_paths.as_deref(),
+                    rep_image_path.as_deref(),
+                    title_folded.as_deref(),
+                    ocr_original.as_deref(),
+                    ocr_folded.as_deref(),
+                    html.as_deref(),
+                    rtf.as_deref(),
+                    pin_paste_key.as_deref(),
+                )?;
 
                 if mode == BackupImportMode::Merge {
                     let dup_by_id: bool = tx
@@ -978,6 +1266,14 @@ impl HistoryDatabase {
                 .map_err(backup_error)?;
             for row in rows {
                 let (key, value) = row.map_err(backup_error)?;
+                if key.is_empty()
+                    || key.len() > 256
+                    || key.contains('\0')
+                    || value.contains('\0')
+                    || value.len() > clipboard::MAX_TEXT_BYTES
+                {
+                    return Err("backup_invalid".into());
+                }
                 if key == "translation_proxy_url"
                     && crate::translation::proxy_contains_credentials(&value)
                 {
@@ -1010,9 +1306,7 @@ impl HistoryDatabase {
             }
         }
 
-        if mode == BackupImportMode::Replace
-            && super::clipboard::has_column(backup, "clipboard_records", "pin_paste_key")?
-        {
+        if mode == BackupImportMode::Replace && has_pin_paste_key {
             let mut stmt = backup
                 .prepare(
                     "SELECT id, pin_paste_key FROM clipboard_records WHERE pin_paste_key IS NOT NULL",
@@ -1523,6 +1817,261 @@ mod tests {
         );
         assert_eq!(dst.preference("theme").unwrap().as_deref(), Some("fjord"));
 
+        drop(dst);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_files_enforce_0600_and_private_staging_dir_cleans_up() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root =
+            std::env::temp_dir().join(format!("nami-backup-perms-test-{}", uuid::Uuid::new_v4()));
+        let src_images = root.join("src_images");
+        std::fs::create_dir_all(&src_images).unwrap();
+
+        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        src.clipboard_insert(&clip_text("perm-1", "sensitive clipboard item"))
+            .unwrap();
+
+        let snapshot_path = root.join("snapshot.sqlite3");
+        src.snapshot_for_backup(&snapshot_path).unwrap();
+        let snap_mode = std::fs::symlink_metadata(&snapshot_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(snap_mode, 0o600);
+
+        finalize_backup_snapshot(&snapshot_path, &src_images).unwrap();
+
+        let restricted_path = root.join("restricted.namibak");
+        let file = create_restricted_temp_file(&restricted_path).unwrap();
+        drop(file);
+        let restricted_mode = std::fs::symlink_metadata(&restricted_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(restricted_mode, 0o600);
+
+        let encrypted_path = root.join("encrypted.namibak");
+        encrypt_backup_file_with_params(
+            &snapshot_path,
+            &encrypted_path,
+            "perm-pass",
+            MIN_PBKDF2_ITERATIONS,
+            4096,
+        )
+        .unwrap();
+        let enc_mode = std::fs::symlink_metadata(&encrypted_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(enc_mode, 0o600);
+
+        let prepared = prepare_backup_import(&encrypted_path, Some("perm-pass")).unwrap();
+        let staging_dir = prepared
+            ._temp_dir
+            .as_ref()
+            .expect("encrypted prepare must create private staging dir")
+            .path()
+            .to_path_buf();
+        let staging_file = prepared
+            ._temp_file
+            .as_ref()
+            .expect("encrypted prepare must create staging file")
+            .0
+            .clone();
+        let dir_mode = std::fs::symlink_metadata(&staging_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = std::fs::symlink_metadata(&staging_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+        drop(prepared);
+        assert!(!staging_file.exists());
+        assert!(!staging_dir.exists());
+
+        drop(src);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn import_rejects_malformed_record_rows_with_backup_invalid_and_rolls_back_atomically() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-backup-validation-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let src_images = root.join("src_images");
+        let dst_images = root.join("dst_images");
+        std::fs::create_dir_all(&src_images).unwrap();
+        std::fs::create_dir_all(&dst_images).unwrap();
+
+        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        src.clipboard_insert(&clip_text("base-text", "valid base record"))
+            .unwrap();
+        let png = sample_png();
+        let rel_img = clipboard::store_image(&src_images, &png, "png").unwrap();
+        src.clipboard_insert(&clip_image("base-img", &rel_img, &png))
+            .unwrap();
+
+        let valid_backup = root.join("valid.namibak");
+        src.export_backup(&src_images, &valid_backup).unwrap();
+
+        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+        dst.clipboard_insert(&clip_text("live-keep", "must survive failed replace"))
+            .unwrap();
+
+        let mut assert_rejected = |label: &str, tamper: &dyn Fn(&Connection)| {
+            let case_bak = root.join(format!("bad-{label}.namibak"));
+            std::fs::copy(&valid_backup, &case_bak).unwrap();
+            {
+                let conn = Connection::open(&case_bak).unwrap();
+                tamper(&conn);
+            }
+            let err = dst
+                .import_backup(&case_bak, &dst_images, BackupImportMode::Replace)
+                .unwrap_err();
+            assert_eq!(
+                err, "backup_invalid",
+                "case {label} must return backup_invalid"
+            );
+            // Live DB must remain untouched after atomic rollback.
+            assert_eq!(
+                dst.clipboard_record("live-keep").unwrap().text,
+                "must survive failed replace",
+                "case {label} must roll back live DB atomically"
+            );
+            assert!(dst.clipboard_record("base-text").is_err());
+        };
+
+        // 1. Oversized text (> MAX_TEXT_BYTES)
+        assert_rejected("oversized-text", &|conn| {
+            let huge = "a".repeat(clipboard::MAX_TEXT_BYTES + 1);
+            conn.execute(
+                "UPDATE clipboard_contents SET text = ?1 WHERE sequence = (SELECT sequence FROM clipboard_records WHERE id = 'base-text')",
+                params![huge],
+            )
+            .unwrap();
+        });
+
+        // 2. NUL byte in text
+        assert_rejected("nul-text", &|conn| {
+            conn.execute(
+                "UPDATE clipboard_contents SET text = ?1 WHERE sequence = (SELECT sequence FROM clipboard_records WHERE id = 'base-text')",
+                params!["abc\0def"],
+            )
+            .unwrap();
+        });
+
+        // 3. Dangling image_path (well-formed format, but not present in _nami_backup_images)
+        assert_rejected("dangling-image-path", &|conn| {
+            let missing = format!("origin/00/{}.png", "0".repeat(64));
+            conn.execute(
+                "UPDATE clipboard_records SET image_path = ?1 WHERE id = 'base-img'",
+                params![missing],
+            )
+            .unwrap();
+        });
+
+        // 4. Invalid kind (drop CHECK constraint via table recreation)
+        assert_rejected("invalid-kind", &|conn| {
+            conn.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 CREATE TABLE clipboard_records_new AS SELECT * FROM clipboard_records;
+                 UPDATE clipboard_records_new SET kind = 'video' WHERE id = 'base-text';
+                 DROP TABLE clipboard_records;
+                 ALTER TABLE clipboard_records_new RENAME TO clipboard_records;",
+            )
+            .unwrap();
+        });
+
+        // 5. Invalid is_favorite (out of 0..=1 range and non-integer type)
+        assert_rejected("invalid-is-favorite-range", &|conn| {
+            conn.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 CREATE TABLE clipboard_records_new AS SELECT * FROM clipboard_records;
+                 UPDATE clipboard_records_new SET is_favorite = 2 WHERE id = 'base-text';
+                 DROP TABLE clipboard_records;
+                 ALTER TABLE clipboard_records_new RENAME TO clipboard_records;",
+            )
+            .unwrap();
+        });
+        assert_rejected("invalid-is-favorite-type", &|conn| {
+            conn.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 CREATE TABLE clipboard_records_new AS SELECT * FROM clipboard_records;
+                 UPDATE clipboard_records_new SET is_favorite = 'yes' WHERE id = 'base-text';
+                 DROP TABLE clipboard_records;
+                 ALTER TABLE clipboard_records_new RENAME TO clipboard_records;",
+            )
+            .unwrap();
+        });
+
+        // 6. Oversized title (> 200 scalars) & NUL byte in title
+        assert_rejected("oversized-title", &|conn| {
+            conn.execute(
+                "UPDATE clipboard_records SET title = ?1 WHERE id = 'base-text'",
+                params!["x".repeat(201)],
+            )
+            .unwrap();
+        });
+        assert_rejected("nul-title", &|conn| {
+            conn.execute(
+                "UPDATE clipboard_records SET title = ?1 WHERE id = 'base-text'",
+                params!["bad\0title"],
+            )
+            .unwrap();
+        });
+
+        // 7. Invalid fingerprint & invalid RFC3339 date
+        assert_rejected("bad-fingerprint", &|conn| {
+            conn.execute(
+                "UPDATE clipboard_records SET fingerprint = 'not-a-hex64' WHERE id = 'base-text'",
+                [],
+            )
+            .unwrap();
+        });
+        assert_rejected("bad-date", &|conn| {
+            conn.execute(
+                "UPDATE clipboard_records SET date = 'not-a-date' WHERE id = 'base-text'",
+                [],
+            )
+            .unwrap();
+        });
+
+        // 8. Text record with non-null image_path and image record with invalid pin_paste_key
+        assert_rejected("text-with-image-path", &|conn| {
+            conn.execute(
+                "UPDATE clipboard_records SET image_path = ?1 WHERE id = 'base-text'",
+                params![&rel_img],
+            )
+            .unwrap();
+        });
+        assert_rejected("bad-pin-paste-key", &|conn| {
+            conn.execute(
+                "UPDATE clipboard_records SET is_pinned = 0, pin_paste_key = 'A' WHERE id = 'base-img'",
+                [],
+            )
+            .unwrap();
+        });
+
+        // 9. Missing required table returns backup_invalid (not storage_unavailable)
+        assert_rejected("missing-contents-table", &|conn| {
+            conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE clipboard_contents;")
+                .unwrap();
+        });
+
+        drop(src);
         drop(dst);
         let _ = std::fs::remove_dir_all(root);
     }
