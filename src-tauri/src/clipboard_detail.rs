@@ -34,10 +34,19 @@ pub(crate) struct VerifiedImageMeta {
     pub(crate) height: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProbedLocalImage {
+    pub(crate) width: Option<u32>,
+    pub(crate) height: Option<u32>,
+    pub(crate) mtime_ms: Option<u64>,
+}
+
 #[derive(Default)]
 struct VerifiedImageCacheInner {
     entries: HashMap<VerifiedFileStamp, VerifiedImageMeta>,
     order: VecDeque<VerifiedFileStamp>,
+    local_probes: HashMap<VerifiedFileStamp, Option<ProbedLocalImage>>,
+    local_order: VecDeque<VerifiedFileStamp>,
 }
 
 #[derive(Default)]
@@ -102,6 +111,23 @@ impl VerifiedImageCache {
         Some(root.join(relative))
     }
 
+    fn insert_bounded<V>(
+        map: &mut HashMap<VerifiedFileStamp, V>,
+        order: &mut VecDeque<VerifiedFileStamp>,
+        stamp: VerifiedFileStamp,
+        value: V,
+    ) {
+        if map.insert(stamp.clone(), value).is_none() {
+            order.push_back(stamp);
+            while map.len() > MAX_VERIFIED_IMAGE_CACHE {
+                let Some(oldest) = order.pop_front() else {
+                    break;
+                };
+                map.remove(&oldest);
+            }
+        }
+    }
+
     pub(crate) fn insert(&self, root: &Path, relative: &str, meta: VerifiedImageMeta) {
         if !clipboard::valid_image_name(relative) {
             return;
@@ -114,22 +140,42 @@ impl VerifiedImageCache {
             return;
         }
         let mut inner = self.inner.lock().unwrap();
-        if inner.entries.insert(stamp.clone(), meta).is_none() {
-            inner.order.push_back(stamp);
-            while inner.entries.len() > MAX_VERIFIED_IMAGE_CACHE {
-                if let Some(oldest) = inner.order.pop_front() {
-                    inner.entries.remove(&oldest);
-                } else {
-                    break;
-                }
-            }
+        let inner = &mut *inner;
+        Self::insert_bounded(&mut inner.entries, &mut inner.order, stamp, meta);
+    }
+
+    pub(crate) fn lookup_local_image(&self, path: &Path) -> Option<Option<ProbedLocalImage>> {
+        let (stamp, cacheable) = Self::file_stamp(path)?;
+        if !cacheable {
+            return None;
         }
+        let inner = self.inner.lock().unwrap();
+        inner.local_probes.get(&stamp).copied()
+    }
+
+    pub(crate) fn insert_local_image(&self, path: &Path, probed: Option<ProbedLocalImage>) {
+        let Some((stamp, cacheable)) = Self::file_stamp(path) else {
+            return;
+        };
+        if !cacheable {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let inner = &mut *inner;
+        Self::insert_bounded(
+            &mut inner.local_probes,
+            &mut inner.local_order,
+            stamp,
+            probed,
+        );
     }
 
     pub(crate) fn clear(&self) {
         let mut inner = self.inner.lock().unwrap();
         inner.entries.clear();
         inner.order.clear();
+        inner.local_probes.clear();
+        inner.local_order.clear();
     }
 }
 
@@ -150,12 +196,6 @@ pub(crate) fn enrich(
         None,
         false,
     )
-}
-
-struct ProbedLocalImage {
-    width: Option<u32>,
-    height: Option<u32>,
-    mtime_ms: Option<u64>,
 }
 
 fn probe_local_image(path: &Path, metadata: &std::fs::Metadata) -> Option<ProbedLocalImage> {
@@ -342,12 +382,22 @@ pub(crate) fn enrich_with_options(
                         detail.size = Some(metadata.len());
                     }
                 }
+                let should_probe_image =
+                    entry.exists && !entry.is_dir && (entry.is_image || path.extension().is_none());
                 let probed = metadata.as_ref().and_then(|metadata| {
-                    (entry.exists
-                        && !entry.is_dir
-                        && (entry.is_image || path.extension().is_none()))
-                    .then(|| probe_local_image(path, metadata))
-                    .flatten()
+                    if !should_probe_image {
+                        return None;
+                    }
+                    if let Some(cached) =
+                        verified_cache.and_then(|cache| cache.lookup_local_image(path))
+                    {
+                        return cached;
+                    }
+                    let probed = probe_local_image(path, metadata);
+                    if let Some(cache) = verified_cache {
+                        cache.insert_local_image(path, probed);
+                    }
+                    probed
                 });
                 if let Some(probed) = probed {
                     entry.is_image = true;
@@ -927,6 +977,55 @@ mod tests {
             read_single_file_text_preview(&missing).unwrap_err(),
             "clipboard_file_missing"
         );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn local_image_probe_cache_hits_invalidates_on_change_and_clears() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-local-probe-cache-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("photo.png");
+        std::fs::write(&path, WIDE_PNG).unwrap();
+        // Move mtime 5 seconds into the past so the 1s racy-clean guard allows caching.
+        let past = SystemTime::now() - Duration::from_secs(5);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        let cache = VerifiedImageCache::default();
+        let single_text = serde_json::to_string(&[path.to_string_lossy().to_string()]).unwrap();
+        let first = enrich_with_options(
+            detail("files", &single_text),
+            &root,
+            true,
+            None,
+            &[],
+            Some(&cache),
+            false,
+        )
+        .unwrap();
+        assert_eq!((first.width, first.height), WIDE_DIMENSIONS);
+        assert_eq!(first.files[0].previewable, Some(true));
+
+        let cached = cache.lookup_local_image(&path);
+        assert!(cached.is_some());
+        assert_eq!(
+            cached.unwrap().map(|item| (item.width, item.height)),
+            Some(WIDE_DIMENSIONS)
+        );
+        // Modifying the file invalidates the cached stamp immediately.
+        std::fs::write(&path, b"not-an-image").unwrap();
+        assert!(cache.lookup_local_image(&path).is_none());
+        // Clearing empties the local probe map cleanly.
+        cache.clear();
+        assert!(cache.lookup_local_image(&path).is_none());
 
         std::fs::remove_dir_all(root).unwrap();
     }

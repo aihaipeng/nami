@@ -1121,12 +1121,34 @@ unsafe fn create_thumbnail_cg_image(
     create_thumbnail_cg_image_at_index(source.0, 0, max_pixels)
 }
 
+const PREVIEW_THUMB_JPEG_QUALITY: f64 = 0.82;
+
 unsafe fn render_thumbnail_from_source(
     source: *const std::ffi::c_void,
     max_pixels: u32,
 ) -> Result<Vec<u8>, &'static str> {
     let image = create_thumbnail_cg_image(source, max_pixels)?;
     encode_cg_image_png(image.0)
+}
+
+unsafe fn render_thumbnail_encoded_from_source(
+    source: *const std::ffi::c_void,
+    max_pixels: u32,
+) -> Result<super::EncodedPreviewImage, &'static str> {
+    let image = create_thumbnail_cg_image(source, max_pixels)?;
+    if cg_image_has_transparency(image.0) {
+        let bytes = encode_cg_image_png(image.0)?;
+        Ok(super::EncodedPreviewImage {
+            bytes,
+            mime: "image/png",
+        })
+    } else {
+        let bytes = encode_cg_image_jpeg(image.0, PREVIEW_THUMB_JPEG_QUALITY)?;
+        Ok(super::EncodedPreviewImage {
+            bytes,
+            mime: "image/jpeg",
+        })
+    }
 }
 
 unsafe fn render_enlarged_from_source(
@@ -1170,12 +1192,10 @@ pub fn clipboard_image_preview(bytes: &[u8], max_pixels: u32) -> Result<Vec<u8>,
     result
 }
 
-/// Generate a thumbnail directly from a validated disk image path without loading the whole file
-/// into a Rust heap buffer.
-pub fn clipboard_image_preview_from_path(
+fn with_image_source_from_path<T>(
     path: &std::path::Path,
-    max_pixels: u32,
-) -> Result<Vec<u8>, &'static str> {
+    render: impl FnOnce(*const std::ffi::c_void) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
     let Some(path_str) = path.to_str() else {
         return Err("clipboard_image_invalid");
     };
@@ -1192,10 +1212,33 @@ pub fn clipboard_image_preview_from_path(
             (&*url as *const AnyObject).cast(),
             (&*source_options as *const AnyObject).cast(),
         );
-        render_thumbnail_from_source(source, max_pixels)
+        render(source)
     });
     release_allocator_memory();
     result
+}
+
+/// Generate a compact thumbnail directly from a validated disk image path without loading
+/// the whole file into a Rust heap buffer. Encodes opaque images as JPEG (q=82) and preserves
+/// alpha-bearing images as PNG.
+pub fn clipboard_image_preview_encoded_from_path(
+    path: &std::path::Path,
+    max_pixels: u32,
+) -> Result<super::EncodedPreviewImage, &'static str> {
+    with_image_source_from_path(path, |source| unsafe {
+        render_thumbnail_encoded_from_source(source, max_pixels)
+    })
+}
+
+/// Generate a thumbnail directly from a validated disk image path without loading the whole file
+/// into a Rust heap buffer.
+pub fn clipboard_image_preview_from_path(
+    path: &std::path::Path,
+    max_pixels: u32,
+) -> Result<Vec<u8>, &'static str> {
+    with_image_source_from_path(path, |source| unsafe {
+        render_thumbnail_from_source(source, max_pixels)
+    })
 }
 
 const MAX_DECODED_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
