@@ -20,7 +20,20 @@ export default defineConfig({
   ],
   clearScreen: false,
   envPrefix: ['VITE_', 'TAURI_ENV_'],
-  build: { target: 'safari16' },
+  build: {
+    target: 'safari16',
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'react-vendor', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 20 },
+            { name: 'motion', test: /node_modules[\\/](motion|framer-motion)[\\/]/, priority: 15 },
+            { name: 'brand-icons', test: /src[\\/]clipboard[\\/]BrandIcons\.tsx$/, priority: 10 },
+          ],
+        },
+      },
+    },
+  },
   server: { watch: { ignored: ['**/src-tauri/**'] } },
   test: {
     projects: [

@@ -18,7 +18,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
   onUpdate: (action: 'favorite' | 'pin' | 'delete') => ActionOutcome;
   onTranslate?: () => ActionOutcome; translateActive?: boolean; onNote?: () => void; busy?: boolean; deleteBusy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; detailMode?: boolean; tabIndex?: number; recordId?: string;
 }) {
-  const { doneKey, run, clear } = useActionDone(recordId);
+  const { doneKey, announcement, run, clear } = useActionDone(recordId);
   const wasTranslateActive = useRef(translateActive);
   useEffect(() => {
     if (wasTranslateActive.current && !translateActive) clear('translate');
@@ -57,15 +57,15 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
       pressed: onPreview.active,
       onClick: onPreview.onClick,
     }] : []),
-    ...(onCopy ? [{ id: 'copy', label: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true }); } }] : []),
-    ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true }); } }] : []),
+    ...(onCopy ? [{ id: 'copy', label: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true, announcement: t('copiedToClipboard') }); } }] : []),
+    ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true, announcement: t('pastedToApp') }); } }] : []),
     ...(detailMode ? translateAction : []),
   ];
   const trailingActions = [
     ...(!detailMode ? translateAction : []),
     ...(onNote ? [{ id: 'note', label: t('noteActionAria'), icon: 'note' as const, onClick: onNote }] : []),
-    { id: 'favorite', label: favorite ? t('unfavorite') : t('favorite'), icon: 'star' as const, pressed: favorite, onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite }); } },
-    { id: 'pin', label: pinned ? t('unpinRecord') : t('pinRecord'), icon: pinned ? 'pin.fill' as const : 'pin' as const, pressed: pinned, onClick: () => { void run('pin', () => onUpdate('pin'), { animate: !pinned }); } },
+    { id: 'favorite', label: favorite ? t('unfavorite') : t('favorite'), icon: 'star' as const, pressed: favorite, onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite, announcement: favorite ? t('unfavorite') : t('favorite') }); } },
+    { id: 'pin', label: pinned ? t('unpinRecord') : t('pinRecord'), icon: pinned ? 'pin.fill' as const : 'pin' as const, pressed: pinned, onClick: () => { void run('pin', () => onUpdate('pin'), { animate: !pinned, announcement: pinned ? t('unpinRecord') : t('pinRecord') }); } },
     ...(!animatedDelete && (!protectedRecord || retainDelete) ? [{ id: 'delete', label: deleteLabel, icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } }] : []),
   ];
   type AnyAction = typeof leadingActions[number] | typeof trailingActions[number];
@@ -98,11 +98,12 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
     {trailingButtons}
     {animatedDelete && <AnimatePresence initial={false}>
       {!protectedRecord && <motion.span key="delete" className="history-action" data-action="delete"
-        initial={reduceMotion ? false : { opacity: 0, scale: .9, width: 0, x: 4 }}
-        animate={{ opacity: 1, scale: 1, width: 24, x: 0 }}
-        exit={reduceMotion ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: .9, width: 0, x: 4 }}
-        transition={{ duration: reduceMotion ? 0 : .16, ease: 'easeOut' }}>{renderButton({ id: 'delete', label: deleteLabel, icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } })}</motion.span>}
+        initial={reduceMotion ? false : { opacity: 0, scale: 0.9, x: 4 }}
+        animate={{ opacity: 1, scale: 1, x: 0 }}
+        exit={reduceMotion ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: 0.9, x: 4 }}
+        transition={{ duration: reduceMotion ? 0 : 0.16, ease: 'easeOut' }}>{renderButton({ id: 'delete', label: deleteLabel, icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } })}</motion.span>}
     </AnimatePresence>}
+    <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
 }
 
@@ -120,11 +121,11 @@ export function AnimatedDetailAction({
     className="history-action"
     data-action={actionId}
     aria-hidden={!present || undefined}
-    initial={reduceMotion ? false : { opacity: 0, scale: 0.88, width: 0, marginRight: -1, x: 6 }}
-    animate={{ opacity: 1, scale: 1, width: 24, marginRight: 0, x: 0 }}
+    initial={reduceMotion ? false : { opacity: 0, scale: 0.88, x: 6 }}
+    animate={{ opacity: 1, scale: 1, x: 0 }}
     exit={reduceMotion
       ? { opacity: 0, transition: { duration: 0 } }
-      : { opacity: 0, scale: 0.88, width: 0, marginRight: -1, x: 6, transition: { duration: 0.12, ease: 'easeOut' } }}
+      : { opacity: 0, scale: 0.88, x: 6, transition: { duration: 0.12, ease: 'easeOut' } }}
     transition={{ duration: reduceMotion ? 0 : 0.16, ease: DETAIL_ACTION_EASE }}>
     {children}
   </motion.span>;

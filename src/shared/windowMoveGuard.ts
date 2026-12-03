@@ -67,8 +67,14 @@ export function isDragRegionEvent(event: Event): boolean {
 
 function syncAttribute() {
   if (typeof document === 'undefined') return;
-  if (active) document.documentElement.dataset.windowMoving = 'true';
-  else delete document.documentElement.dataset.windowMoving;
+  const { dataset } = document.documentElement;
+  if (active) {
+    if (dataset.windowMoving !== 'true') {
+      dataset.windowMoving = 'true';
+    }
+  } else if ('windowMoving' in dataset) {
+    delete dataset.windowMoving;
+  }
 }
 
 function enterMoving(moved: boolean) {
@@ -76,8 +82,8 @@ function enterMoving(moved: boolean) {
   const changed = !active;
   dragPress = !moved;
   active = true;
-  syncAttribute();
-  if (changed || moved) {
+  if (changed) {
+    syncAttribute();
     listeners.forEach((listener) => listener(true, null));
   }
 }

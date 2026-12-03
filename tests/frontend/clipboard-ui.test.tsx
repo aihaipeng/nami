@@ -1173,17 +1173,20 @@ describe('database clipboard history', () => {
     fireEvent.click(remove);
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
     expect(row('pinned')).toBeTruthy();
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }));
     fireEvent.keyDown(dialog, { key: 'Enter', code: 'Enter', metaKey: true });
     expect(screen.getByRole('alertdialog', { name: 'Delete this record?' })).toBe(dialog);
     expect(calls('clipboard_record_update').filter(([, args]) => (args as { action?: string }).action === 'delete')).toHaveLength(0);
     const user = userEvent.setup();
-    within(dialog).getByRole('button', { name: 'Cancel' }).focus();
     await user.keyboard('{Enter}');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(row('pinned')).toBeTruthy();
     fireEvent.contextMenu(row('pinned'));
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Delete' }));
-    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Enter', code: 'Enter' });
+    const reopened = await screen.findByRole('alertdialog');
+    await user.tab();
+    expect(document.activeElement).toBe(within(reopened).getByRole('button', { name: 'Delete' }));
+    await user.keyboard('{Enter}');
     await waitFor(() => expect(row('pinned')).toBeNull());
     expect(screen.queryByRole('menu')).toBeNull();
     expect(calls('window_hide')).toHaveLength(0);
@@ -2396,7 +2399,11 @@ describe('database clipboard history', () => {
     remove(search);
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
     expect(calls('clipboard_record_update')).toHaveLength(0);
-    fireEvent.keyDown(dialog, { key: 'Enter', code: 'Enter' });
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }));
+    const user = userEvent.setup();
+    await user.tab();
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Delete' }));
+    await user.keyboard('{Enter}');
     await waitFor(() => expect(row('pinned')).toBeNull());
     expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'delete' });
     expect(document.activeElement).toBe(search);
@@ -2419,15 +2426,27 @@ describe('database clipboard history', () => {
     expect(confirm.querySelector('kbd')?.textContent).toBe('↵');
     expect(cancel.getAttribute('aria-keyshortcuts')).toBe('Escape');
     expect(confirm.getAttribute('aria-keyshortcuts')).toBe('Enter');
-    expect(document.activeElement).not.toBe(cancel);
+    expect(document.activeElement).toBe(cancel);
     fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls('clipboard_record_update')).toHaveLength(0);
     clickRowMenu(id, 'Delete');
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
     expect(calls('clipboard_record_update')).toHaveLength(0);
+    const user = userEvent.setup();
     fireEvent.keyDown(row(id).querySelector('.history-row-select')!, { key: 'Backspace', code: 'Backspace', metaKey: true });
-    fireEvent.keyDown(await screen.findByRole('alertdialog'), { key: 'Enter', code: 'Enter' });
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(document.activeElement).toBe(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    fireEvent.keyDown(confirmDialog, { key: 'Enter', code: 'Enter' });
+    expect(calls('clipboard_record_update')).toHaveLength(0);
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls('clipboard_record_update')).toHaveLength(0);
+    fireEvent.keyDown(row(id).querySelector('.history-row-select')!, { key: 'Backspace', code: 'Backspace', metaKey: true });
+    const reopenedDialog = await screen.findByRole('alertdialog');
+    await user.tab();
+    expect(document.activeElement).toBe(within(reopenedDialog).getByRole('button', { name: 'Delete' }));
+    await user.keyboard('{Enter}');
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: id, action: 'delete' }));
   });
 
@@ -4216,6 +4235,7 @@ describe('clipboard open target', () => {
   });
 
   it('exposes VoiceOver live announcements, pinned landmark, row metadata and focus restoration for menu and inline actions', async () => {
+    const user = userEvent.setup();
     records = [
       { ...records[1], id: 'pinned-file', kind: 'files', text: 'report.pdf', title: 'Quarterly report', isPinned: true, isFavorite: true },
       { ...records[0], id: 'first-text', kind: 'text', text: 'First entry', isPinned: false, isFavorite: false },
@@ -4249,7 +4269,11 @@ describe('clipboard open target', () => {
 
     // Context-menu delete activation restores focus cleanly to the neighboring record.
     clickRowMenu('first-text', 'Delete');
-    fireEvent.keyDown(await screen.findByRole('alertdialog', { name: 'Delete this record?' }), { key: 'Enter', code: 'Enter' });
+    const deleteConfirmDialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    expect(document.activeElement).toBe(within(deleteConfirmDialog).getByRole('button', { name: 'Cancel' }));
+    await user.tab();
+    expect(document.activeElement).toBe(within(deleteConfirmDialog).getByRole('button', { name: 'Delete' }));
+    await user.keyboard('{Enter}');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     expect(document.activeElement).toBe(within(row('second-text')).getByRole('button', { name: 'Clipboard: Second entry' }));
   });
@@ -6095,5 +6119,22 @@ describe('clipboard open target', () => {
 
     await windowState({ clipboardVisible: true, clipboardDetailVisible: true, clipboardDetailId: 'first', clipboardDetailSide: 'left' });
     await waitFor(() => expect(iconName()).toBe('chevron.right'));
+  });
+
+  it('shows the no-content-types empty state message when capture is enabled with all recording types disabled', async () => {
+    records = [];
+    bridge.snapshot.clipboardCaptureEnabled = true;
+    bridge.snapshot.clipboardRecordingTypes = { text: false, image: false, files: false };
+    await mount('clipboard');
+
+    const empty = await screen.findByRole('status');
+    expect(empty.textContent).toContain('No content types selected. New copies won’t be recorded.');
+    expect(empty.textContent).not.toContain('Copied text, images, and files will appear here');
+
+    await emit('clipboard_recording_types_changed', { text: true, image: false, files: false });
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Copied text, images, and files will appear here'));
+
+    await emit('clipboard_recording_types_changed', { text: false, image: false, files: false });
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('No content types selected. New copies won’t be recorded.'));
   });
 });

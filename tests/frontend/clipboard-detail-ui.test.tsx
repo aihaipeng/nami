@@ -430,20 +430,38 @@ describe('clipboard details', () => {
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
   });
 
-  it('asks before deleting a pinned detail record and accepts Esc or Enter', async () => {
+  it('asks before deleting a pinned detail record, focuses Cancel first, and only confirms deletion when Delete is activated', async () => {
+    const user = (await import('@testing-library/user-event')).default.setup();
     first().isFavorite = true;
     direct();
     fireEvent.click(await within(pane()).findByRole('button', { name: 'Delete clipboard record' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
     expect(dialog.textContent).toContain('This record is favorited and cannot be recovered.');
-    expect(document.activeElement).not.toBe(within(dialog).getByRole('button', { name: 'Cancel' }));
-    expect(within(dialog).getByRole('button', { name: 'Cancel' }).querySelector('kbd')?.textContent).toBe('Esc');
-    expect(within(dialog).getByRole('button', { name: 'Delete' }).querySelector('kbd')?.textContent).toBe('↵');
-    fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' });
+    const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
+    const deleteBtn = within(dialog).getByRole('button', { name: 'Delete' });
+    expect(document.activeElement).toBe(cancelBtn);
+    expect(cancelBtn.querySelector('kbd')?.textContent).toBe('Esc');
+    expect(deleteBtn.querySelector('kbd')?.textContent).toBe('↵');
+
+    // Dispatching Enter on the dialog container or pressing Enter on initial Cancel focus must NOT delete.
+    fireEvent.keyDown(dialog, { key: 'Enter', code: 'Enter' });
+    expect(calls('clipboard_record_update')).toHaveLength(0);
+    await user.keyboard('{Enter}');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls('clipboard_record_update')).toHaveLength(0);
+
+    // Escape also dismisses cleanly without deleting.
     fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
-    fireEvent.keyDown(await screen.findByRole('alertdialog'), { key: 'Enter', code: 'Enter' });
+    fireEvent.keyDown(await screen.findByRole('alertdialog'), { key: 'Escape', code: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls('clipboard_record_update')).toHaveLength(0);
+
+    // Moving focus to Delete and pressing Enter confirms deletion.
+    fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+    const reopened = await screen.findByRole('alertdialog');
+    await user.tab();
+    expect(document.activeElement).toBe(within(reopened).getByRole('button', { name: 'Delete' }));
+    await user.keyboard('{Enter}');
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'delete' }));
   });
 
@@ -4214,4 +4232,60 @@ it('supports Image/Text tablist arrow/Home/End navigation, keyboard image enlarg
   expect(scroller.scrollTop).toBe(480);
   fireEvent.keyDown(detail, { key: 'Home', code: 'Home' });
   expect(scroller.scrollTop).toBe(0);
+});
+
+it('preserves unrelated cached detail entries across external captures while invalidating on unscoped immediate mutations', async () => {
+  records = [
+    { ...first(), id: 'first', text: 'Record A detail body', openTargetKind: null },
+    { ...first(), id: 'second', text: 'Record B detail body', openTargetKind: null },
+    { ...first(), id: 'third', text: 'Record C detail body', openTargetKind: null },
+  ];
+  await mount('translation');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Record A detail body'));
+
+  // Cache record B, then switch to record C.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Record B detail body'));
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'third' });
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Record C detail body'));
+
+  // 1) Targeted clipboard_changed for 'first' while viewing 'third' must not trigger redundant IPC for 'third' or evict 'second'.
+  const detailCallsBeforeTargeted = calls('clipboard_record_detail').length;
+  await emit('clipboard_changed', { revision: 10, id: 'first' });
+  expect(calls('clipboard_record_detail')).toHaveLength(detailCallsBeforeTargeted);
+
+  // 2) Bare numeric clipboard_changed (external copy) while viewing 'third' refreshes 'third' silently without evicting 'second'.
+  await emit('clipboard_changed', 11);
+  await waitFor(() => expect(calls('clipboard_record_detail').length).toBeGreaterThan(detailCallsBeforeTargeted));
+
+  // Switching back to 'second' hits the warm SWR cache immediately with zero cold-load state.
+  let resolveRevalidate: ((value: ClipboardDetailData) => void) | null = null;
+  fetchDetail = () => new Promise((resolve) => { resolveRevalidate = resolve; });
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Record B detail body');
+  expect(pane().hasAttribute('data-switching')).toBe(false);
+  expect(pane().getAttribute('aria-busy')).toBe('false');
+  await act(async () => { resolveRevalidate?.(structuredClone(records[1])); });
+  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Record B detail body');
+
+  // 3) Unscoped { revision, immediate: true } (e.g., list mutation/cleanup) while viewing 'third' MUST invalidate 'second' so stale data is never served.
+  fetchDetail = undefined;
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'third' });
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Record C detail body'));
+
+  records[1].text = 'Record B mutated from list';
+  const callsBeforeImmediate = calls('clipboard_record_detail').length;
+  await emit('clipboard_changed', { revision: 12, immediate: true });
+  await waitFor(() => expect(calls('clipboard_record_detail').length).toBeGreaterThan(callsBeforeImmediate));
+
+  let resolveColdReload: ((value: ClipboardDetailData) => void) | null = null;
+  fetchDetail = () => new Promise((resolve) => { resolveColdReload = resolve; });
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+  expect(pane().getAttribute('data-switching')).toBe('true');
+  expect(pane().getAttribute('aria-busy')).toBe('true');
+  expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
+  await act(async () => { resolveColdReload?.(structuredClone(records[1])); });
+  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Record B mutated from list');
 });
