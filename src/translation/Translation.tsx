@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
@@ -82,6 +82,7 @@ function expandPartial(partial: PartialTranslation, mapping?: TargetMapping): Pa
 
 export function Translation({ t, snapshot, command, native, activity }: ViewProps) {
   const [draft, setDraft] = useState('');
+  const [draftRevision, setDraftRevision] = useState(0);
   const [source, setSource] = useState(snapshot.translationPreferences.sourceLanguage);
   const [detectedSource, setDetectedSource] = useState<string | null>(null);
   const [primary, setPrimary] = useState(snapshot.translationPreferences.primaryLanguage);
@@ -151,6 +152,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   draftRef.current = draft;
   sessionEngineRef.current = sessionEngine;
   preferencesRef.current = snapshot.translationPreferences;
+
+  function updateDraft(next: string) {
+    if (next !== draftRef.current) {
+      setDraftRevision((revision) => revision + 1);
+    }
+    draftRef.current = next;
+    setDraft(next);
+  }
 
   const state = snapshot.window;
   const standaloneVisible = state.standaloneTranslationVisible;
@@ -231,7 +240,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     if (shortcutsOpen || shortcutsClosing) closeShortcuts(immediate);
   }
 
-  const { doneKey, run: runAction } = useActionDone(`${standaloneVisible}:${activeItem}:${draft}`);
+  const { doneKey, run: runAction } = useActionDone(`${standaloneVisible}:${activeItem}:${draftRevision}`);
 
   useRecordsPreviewShortcut({
     active: clipboardRightVisible,
@@ -718,14 +727,13 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     setSessionEngine(null);
     sessionEngineRef.current = null;
     const preferred = preferencesRef.current;
-    setDraft(context.text);
+    updateDraft(context.text);
     setSource(preferred.sourceLanguage);
     setDetectedSource(null);
     setPrimary(preferred.primaryLanguage);
     setSecondary(preferred.secondaryLanguage);
     setCachedResults([]);
     setNotice(null);
-    draftRef.current = context.text;
     sourceRef.current = preferred.sourceLanguage;
     primaryRef.current = preferred.primaryLanguage;
     secondaryRef.current = preferred.secondaryLanguage;
@@ -834,8 +842,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     setCachedResults([]);
     userPickedItem.current = false;
     setActiveItem('primary');
-    setDraft('');
-    draftRef.current = '';
+    updateDraft('');
     input.current?.focus({ preventScroll: true });
   }
 
@@ -1158,32 +1165,63 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     ? `${t('detectedLanguage')}: ${languageName(detectedSource, t)}`
     : undefined;
 
+  const resultsPreviewVisible = standaloneVisible && showResultsBody;
+  const primaryResultText = cachedResults[0] ?? '';
+  const secondaryResultText = cachedResults[1] ?? '';
+  const primaryPreview = useMemo(
+    () => (resultsPreviewVisible && !notice ? previewSingleLine(primaryResultText) : ''),
+    [resultsPreviewVisible, notice, primaryResultText],
+  );
+  const secondaryPreview = useMemo(
+    () => (resultsPreviewVisible && !notice ? previewSingleLine(secondaryResultText) : ''),
+    [resultsPreviewVisible, notice, secondaryResultText],
+  );
+  const sourcePreview = useMemo(
+    () => (resultsPreviewVisible ? previewSingleLine(draft) : ''),
+    [resultsPreviewVisible, draft],
+  );
   const slotServiceError = (slotIndex: number) => Boolean(
     serviceError
     && !cachedResults[slotIndex]
     && (failedRequest?.reuseTargetIndex === undefined || failedRequest.reuseTargetIndex === slotIndex)
     && (failedRequest?.mapping === undefined || failedRequest.mapping.slotIndices.includes(slotIndex)),
   );
-  const listRows: { id: ResultItem; preview: string; tag: string; errored: boolean }[] = [
-    {
-      id: 'primary',
-      preview: notice ? '' : previewSingleLine(cachedResults[0] ?? ''),
-      tag: primaryLabel,
-      errored: Boolean(partial?.errors[0] || slotServiceError(0) || (!primarySupported && draft.trim())),
-    },
-    {
-      id: 'secondary',
-      preview: notice ? '' : previewSingleLine(cachedResults[1] ?? ''),
-      tag: secondaryLabel,
-      errored: Boolean(partial?.errors[1] || slotServiceError(1) || (!secondarySupported && draft.trim())),
-    },
-    {
-      id: 'source',
-      preview: previewSingleLine(draft),
-      tag: t('translateTabSource'),
-      errored: false,
-    },
-  ];
+  const primaryErrored = Boolean(showResultsBody && (partial?.errors[0] || slotServiceError(0) || (!primarySupported && hasNonEmptyDraft)));
+  const secondaryErrored = Boolean(showResultsBody && (partial?.errors[1] || slotServiceError(1) || (!secondarySupported && hasNonEmptyDraft)));
+  const sourceTabLabel = t('translateTabSource');
+  const listRows = useMemo<{ id: ResultItem; preview: string; tag: string; errored: boolean }[]>(() => {
+    if (!resultsPreviewVisible) return [];
+    return [
+      {
+        id: 'primary',
+        preview: primaryPreview,
+        tag: primaryLabel,
+        errored: primaryErrored,
+      },
+      {
+        id: 'secondary',
+        preview: secondaryPreview,
+        tag: secondaryLabel,
+        errored: secondaryErrored,
+      },
+      {
+        id: 'source',
+        preview: sourcePreview,
+        tag: sourceTabLabel,
+        errored: false,
+      },
+    ];
+  }, [
+    resultsPreviewVisible,
+    primaryPreview,
+    primaryLabel,
+    primaryErrored,
+    secondaryPreview,
+    secondaryLabel,
+    secondaryErrored,
+    sourcePreview,
+    sourceTabLabel,
+  ]);
 
   const keyLabels = (binding: KeyBinding) => keycapLabels(binding, mac, t);
   const showShortcutsBinding = shortcutBinding('showShortcuts');
@@ -1291,8 +1329,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               if (!edited.trim()) {
                 setActiveItem('primary');
               }
-              setDraft(edited);
-              draftRef.current = edited;
+              updateDraft(edited);
               scheduleAutoTranslate(edited);
             }}
             onCompositionStart={() => {
@@ -1380,7 +1417,16 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               ))}
             </div>
             <div className="translation-detail history-panel" data-translate-view="true">
-              <HistoryList scrollOnly active={standaloneVisible} scrollLabel={activeItem === 'source' ? t('scrollSourceAria') : t('scrollTranslationAria')} list={detailList} pinnedList={detailPinned} pinned={[]} onNearEnd={() => {}}>
+              <HistoryList
+                scrollOnly
+                active={standaloneVisible}
+                contentKey={`${activeItem}:${activeColumnPending}:${completedOutputState?.id ?? ''}:${partial?.id ?? ''}:${activePartialError ?? ''}:${taskStatus ?? ''}:${notice ?? ''}:${displayedText.length}:${draftRevision}`}
+                scrollLabel={activeItem === 'source' ? t('scrollSourceAria') : t('scrollTranslationAria')}
+                list={detailList}
+                pinnedList={detailPinned}
+                pinned={[]}
+                onNearEnd={() => {}}
+              >
                 <div className="clipboard-translate-result" role="region" aria-busy={activeColumnPending || undefined} aria-label={activeItem === 'source' ? t('sourceLabel') : activeItem === 'secondary' ? t('secondaryLanguage') : t('primaryLanguage')}>
                   {displayedText && <div className="clipboard-detail-text" data-tauri-drag-region="false">{displayedText}</div>}
                   {activeColumnPending && <div className="translation-detail-skeleton" aria-hidden="true"><span /><span /><span /></div>}

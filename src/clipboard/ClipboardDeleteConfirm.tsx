@@ -52,7 +52,7 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
     deleteConfirmOutsideSwallower.clear();
     const trigger = document.activeElement;
     if (!scoped && element instanceof HTMLDialogElement) element.showModal();
-    element.focus({ preventScroll: true });
+    (element.querySelector<HTMLElement>('[data-initial-focus]') ?? element).focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Tab') {
@@ -75,14 +75,12 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
         }
         return;
       }
-      if (event.key !== 'Escape' && event.key !== 'Enter') return;
+      if (event.key !== 'Escape') return;
       const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
-      if (event.key === 'Enter' && !modified && !event.repeat && event.target instanceof HTMLButtonElement && element.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat || modified) return;
-      if (event.key === 'Escape') cancelRef.current();
-      else confirmRef.current();
+      cancelRef.current();
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
@@ -103,7 +101,7 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
     <strong id={titleId}>{t('clipboardDeleteMarkedTitle')}</strong>
     <p id={descriptionId}>{description}</p>
     <div className="clipboard-delete-confirm-actions">
-      <button type="button" aria-keyshortcuts="Escape" onClick={onCancel}>{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button>
+      <button type="button" data-initial-focus aria-keyshortcuts="Escape" onClick={onCancel}>{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button>
       <button type="button" className="clipboard-delete-confirm-action" aria-keyshortcuts="Enter" onClick={onConfirm}>{t('clipboardDeleteConfirm')}<span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span></button>
     </div>
   </>;

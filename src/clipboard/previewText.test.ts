@@ -9,6 +9,7 @@ import {
   stripUnsafeTitleScalars,
   truncatePreviewByParagraphBytes,
 } from './previewText';
+import { truncateScalars } from './useClipboard';
 
 describe('previewText (Maccy 2.8.0 alignment)', () => {
   it('returns short text untouched via fast path and keeps multi-paragraph documents when each paragraph fits', () => {
@@ -133,5 +134,31 @@ describe('previewText (Maccy 2.8.0 alignment)', () => {
     expect(countUnicodeScalars(exact256)).toBe(256);
     expect(hasAtLeastUnicodeScalars(exact256, 256)).toBe(true);
     expect(hasAtLeastUnicodeScalars(exact256.slice(0, -1), 256)).toBe(false);
+  });
+
+  it('truncates large Unicode strings to 256 scalars without intermediate array allocation (RC-03)', () => {
+    expect(truncateScalars('', 256)).toBe('');
+    expect(truncateScalars('hello', 0)).toBe('');
+    expect(truncateScalars('hello', 256)).toBe('hello');
+
+    const exact256 = '😀'.repeat(128) + 'a'.repeat(128);
+    expect(truncateScalars(exact256, 256)).toBe(exact256);
+    expect(truncateScalars(`${exact256}extra`, 256)).toBe(exact256);
+
+    // Astral emoji at scalar index 255 must stay intact without splitting its surrogate pair.
+    const straddle = `${'x'.repeat(255)}🚀tail`;
+    const truncatedStraddle = truncateScalars(straddle, 256);
+    expect(truncatedStraddle).toBe(`${'x'.repeat(255)}🚀`);
+    expect(countUnicodeScalars(truncatedStraddle)).toBe(256);
+
+    // 200,000+ scalar input including surrogate pairs returns quickly and matches scalar prefix.
+    const huge = `${'🌊a'.repeat(105_000)}`;
+    const expectedPrefix = `${'🌊a'.repeat(128)}`;
+    const start = performance.now();
+    const result = truncateScalars(huge, 256);
+    const elapsedMs = performance.now() - start;
+    expect(result).toBe(expectedPrefix);
+    expect(countUnicodeScalars(result)).toBe(256);
+    expect(elapsedMs).toBeLessThan(20);
   });
 });

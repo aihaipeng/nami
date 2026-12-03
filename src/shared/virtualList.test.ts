@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { createElement, createRef } from 'react';
+import { act, render } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { HistoryList } from './HistoryList';
 import {
   averageRowHeight,
   buildOffsets,
@@ -111,5 +115,130 @@ describe('virtualList', () => {
     expect(win.visibleStart).toBe(50);
     expect(win.paddingTop).toBe(offsets[win.start]);
     expect(win.totalHeight).toBe(offsets[ids.length]);
+  });
+
+  it('does not re-run getComputedStyle when re-rendering a scrollOnly HistoryList with fresh children JSX (RC-01)', () => {
+    const originalRO = globalThis.ResizeObserver;
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const getComputedStyleSpy = vi.spyOn(window, 'getComputedStyle');
+    try {
+      const listRef = createRef<HTMLDivElement>();
+      const pinnedRef = createRef<HTMLDivElement>();
+      const view = render(
+        createElement(
+          HistoryList,
+          { scrollOnly: true, list: listRef, pinnedList: pinnedRef, pinned: [], onNearEnd: () => {} },
+          createElement('div', { key: 'a' }, 'Initial content'),
+        ),
+      );
+      const callsAfterMount = getComputedStyleSpy.mock.calls.length;
+      expect(callsAfterMount).toBeGreaterThan(0);
+
+      for (let i = 0; i < 5; i += 1) {
+        view.rerender(
+          createElement(
+            HistoryList,
+            { scrollOnly: true, list: listRef, pinnedList: pinnedRef, pinned: [], onNearEnd: () => {} },
+            createElement('div', { key: `re-${i}` }, `Updated JSX ${i}`),
+          ),
+        );
+      }
+      expect(getComputedStyleSpy).toHaveBeenCalledTimes(callsAfterMount);
+      view.unmount();
+    } finally {
+      getComputedStyleSpy.mockRestore();
+      vi.stubGlobal('ResizeObserver', originalRO);
+    }
+  });
+
+  it('coalesces ResizeObserver updates and defers height rebuilds while a row is animating (AP-01)', () => {
+    vi.useFakeTimers();
+    const originalRO = globalThis.ResizeObserver;
+    const observers: Array<{ callback: ResizeObserverCallback }> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.callback = cb;
+        observers.push(this);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    try {
+      const listRef = createRef<HTMLDivElement>();
+      const pinnedRef = createRef<HTMLDivElement>();
+      const items = Array.from({ length: VIRTUALIZE_THRESHOLD + 20 }, (_, i) => ({ id: `row-${i}`, text: `Item ${i}` }));
+      type RowItem = { id: string; text: string };
+      const TypedHistoryList = HistoryList<RowItem>;
+      const view = render(
+        createElement(TypedHistoryList, {
+          list: listRef,
+          pinnedList: pinnedRef,
+          pinned: [],
+          onNearEnd: () => {},
+          virtualItems: {
+            items,
+            itemKey: (item: RowItem) => item.id,
+            renderItem: (item: RowItem) =>
+              createElement(
+                'article',
+                { key: item.id, 'data-record-id': item.id, className: 'history-row' },
+                createElement('span', { className: 'clipboard-record-body', 'data-animating': item.id === 'row-0' ? 'true' : undefined }, item.text),
+              ),
+          },
+        }),
+      );
+      const itemsBox = view.container.querySelector<HTMLElement>('.history-items')!;
+      const row0 = view.container.querySelector<HTMLElement>('[data-record-id="row-0"]')!;
+      let currentHeight = 40;
+      Object.defineProperty(row0, 'offsetHeight', { configurable: true, get: () => currentHeight });
+
+      const initialPaddingBottom = itemsBox.style.paddingBottom;
+      const fireAllObservers = () => {
+        for (const entry of observers) entry.callback([], {} as ResizeObserver);
+      };
+
+      // Simulate 10 mid-animation frames resizing row-0 while data-animating="true" is active.
+      for (let frame = 1; frame <= 10; frame += 1) {
+        currentHeight = 40 + frame * 8;
+        act(() => {
+          fireAllObservers();
+          vi.advanceTimersByTime(16);
+        });
+        expect(itemsBox.style.paddingBottom).toBe(initialPaddingBottom);
+      }
+
+      // Once animation settles and data-animating is cleared, the deferred rebuild applies the final height (120 + 4 = 124).
+      row0.querySelector('.clipboard-record-body')!.removeAttribute('data-animating');
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(itemsBox.style.paddingBottom).not.toBe(initialPaddingBottom);
+      const settledPadding = parseFloat(itemsBox.style.paddingBottom);
+      // With only row-0 measured at 124px, averageRowHeight becomes 124 (vs default 72).
+      expect(settledPadding % 124).toBe(0);
+
+      // Without data-animating, multiple synchronous ResizeObserver callbacks coalesce into the next frame.
+      currentHeight = 160;
+      act(() => {
+        fireAllObservers();
+        fireAllObservers();
+        fireAllObservers();
+      });
+      expect(parseFloat(itemsBox.style.paddingBottom)).toBe(settledPadding);
+      act(() => {
+        vi.advanceTimersByTime(20);
+      });
+      expect(parseFloat(itemsBox.style.paddingBottom) % 164).toBe(0);
+      view.unmount();
+    } finally {
+      vi.stubGlobal('ResizeObserver', originalRO);
+      vi.useRealTimers();
+    }
   });
 });

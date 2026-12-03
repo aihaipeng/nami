@@ -1183,16 +1183,24 @@ describe('clipboard privacy, retention and behavior', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ hoverPreviewDelayMs: 450 });
 
-      // Out-of-range values mark the input invalid without saving or shifting layout, and blur restores the last saved value.
+      // Out-of-range values show an inline range alert linked via aria-describedby without saving, and blur explains the restored value.
       const countBeforeInvalid = calls('clipboard_behavior_set').length;
       fireEvent.change(delay, { target: { value: '5001' } });
       expect(delay.getAttribute('aria-invalid')).toBe('true');
-      expect(within(behavior).queryByRole('alert')).toBeNull();
+      const delayAlert = within(behavior).getByRole('alert');
+      expect(delay.getAttribute('aria-describedby')).toBe(delayAlert.id);
+      expect(delayAlert.textContent).toBe('Enter a number from 0 to 5,000.');
       await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
       expect(calls('clipboard_behavior_set')).toHaveLength(countBeforeInvalid);
       fireEvent.blur(delay);
       expect(delay.value).toBe('450');
       expect(delay.getAttribute('aria-invalid')).toBeNull();
+      expect(within(behavior).queryByRole('alert')).toBeNull();
+      const delayRestored = within(behavior).getByRole('status');
+      expect(delay.getAttribute('aria-describedby')).toBe(delayRestored.id);
+      expect(delayRestored.textContent).toBe('Restored previous value (allowed: 0–5,000).');
+      fireEvent.focus(delay);
+      expect(within(behavior).queryByRole('status')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -2199,5 +2207,78 @@ describe('clipboard privacy, retention and behavior', () => {
       resolveExport({ exportedAt: '2026-12-04T00:00:00Z', clipboardCount: 1, imageCount: 0, fileSize: 512 });
     });
     await waitFor(() => expect(mainBeam().getAttribute('role')).toBeNull());
+  });
+
+  it('shows accessible range alerts and blur restore explanations for capture size limits and storage retention fields (UX-06)', async () => {
+    await openSettings();
+    const textInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
+    const imageInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' });
+    vi.useFakeTimers();
+    try {
+      // CaptureSizeLimitRow: out-of-range text size shows role="alert" + aria-describedby, blur explains restore + clears after timeout.
+      fireEvent.change(textInput, { target: { value: '17' } });
+      expect(textInput.getAttribute('aria-invalid')).toBe('true');
+      const textAlert = screen.getByRole('alert');
+      expect(textInput.getAttribute('aria-describedby')).toBe(textAlert.id);
+      expect(textAlert.textContent).toBe('Enter a number from 1 to 16.');
+      fireEvent.blur(textInput);
+      expect(textInput.value).toBe('4');
+      expect(textInput.getAttribute('aria-invalid')).toBeNull();
+      const textRestored = screen.getByRole('status');
+      expect(textInput.getAttribute('aria-describedby')).toBe(textRestored.id);
+      expect(textRestored.textContent).toBe('Restored previous value (allowed: 1–16).');
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(textInput.getAttribute('aria-describedby')).toBeNull();
+
+      // Non-numeric image size shows role="alert" and clears on next valid edit.
+      fireEvent.change(imageInput, { target: { value: 'abc' } });
+      expect(screen.getByRole('alert').textContent).toBe('Enter a number from 1 to 64.');
+      fireEvent.change(imageInput, { target: { value: '32' } });
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(imageInput.getAttribute('aria-describedby')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Storage retention & interval fields: invalid range shows role="alert" + aria-describedby, blur keeps restored explanation across sibling focus.
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const age = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
+    const limit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' });
+    const storageLimit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Storage Limit' });
+    const interval = screen.getByRole<HTMLInputElement>('textbox', { name: 'Auto Cleanup Interval' });
+
+    fireEvent.change(age, { target: { value: '3651' } });
+    const ageAlert = screen.getByRole('alert');
+    expect(age.getAttribute('aria-describedby')).toBe(ageAlert.id);
+    expect(ageAlert.textContent).toBe('Enter a number from 0 to 3,650.');
+
+    fireEvent.blur(age, { relatedTarget: limit });
+    fireEvent.focus(limit);
+    expect(age.value).toBe('0');
+    const ageRestored = screen.getByRole('status');
+    expect(age.getAttribute('aria-describedby')).toBe(ageRestored.id);
+    expect(ageRestored.textContent).toBe('Restored previous value (allowed: 0–3,650).');
+
+    fireEvent.focus(age);
+    expect(screen.queryByRole('status')).toBeNull();
+
+    // Check remaining storage fields & zh-CN localization.
+    fireEvent.change(limit, { target: { value: '1000001' } });
+    expect(screen.getByRole('alert').textContent).toBe('Enter a number from 0 to 1,000,000.');
+    fireEvent.keyDown(limit, { key: 'Escape' });
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    fireEvent.change(storageLimit, { target: { value: '100001' } });
+    expect(screen.getByRole('alert').textContent).toBe('Enter a number from 0 to 100,000.');
+    fireEvent.keyDown(storageLimit, { key: 'Escape' });
+
+    await emit('locale_changed', 'zh-CN');
+    const zhInterval = screen.getByRole<HTMLInputElement>('textbox', { name: '自动清理周期' });
+    fireEvent.change(zhInterval, { target: { value: '721' } });
+    expect(screen.getByRole('alert').textContent).toBe('请输入 0 到 720 之间的整数。');
+    fireEvent.blur(zhInterval);
+    expect(zhInterval.value).toBe('1');
+    expect(screen.getByRole('status').textContent).toBe('已恢复为原值（允许范围：0–720）。');
   });
 });

@@ -6237,10 +6237,29 @@ const search=document.querySelector('.clipboard-panel input[type=search]');Objec
             press(51, CMD, "\u{7f}", "\u{7f}")?;
             if kind != "normal" {
                 check(
-                    &format!("Delete confirmation opens for {label}"),
+                    &format!("Delete confirmation opens on Cancel for {label}"),
                     &format!(
-                        "!!document.querySelector('.clipboard-delete-confirm')&&count==={before:?}"
+                        "!!document.querySelector('.clipboard-delete-confirm')&&document.activeElement===document.querySelector('.clipboard-delete-confirm-actions button:not(.clipboard-delete-confirm-action)')&&count==={before:?}"
                     ),
+                )?;
+                press(36, 0, "\r", "\r")?;
+                check(
+                    &format!("Immediate Return cancels delete confirmation for {label}"),
+                    &format!(
+                        "!document.querySelector('.clipboard-delete-confirm')&&focused&&count==={before:?}"
+                    ),
+                )?;
+                press(51, CMD, "\u{7f}", "\u{7f}")?;
+                check(
+                    &format!("Delete confirmation reopens on Cancel for {label}"),
+                    &format!(
+                        "!!document.querySelector('.clipboard-delete-confirm')&&document.activeElement===document.querySelector('.clipboard-delete-confirm-actions button:not(.clipboard-delete-confirm-action)')&&count==={before:?}"
+                    ),
+                )?;
+                press(48, 0, "\t", "\t")?;
+                check(
+                    &format!("Tab focuses Delete button for {label}"),
+                    "document.activeElement===document.querySelector('.clipboard-delete-confirm-action')",
                 )?;
                 press(36, 0, "\r", "\r")?;
             }

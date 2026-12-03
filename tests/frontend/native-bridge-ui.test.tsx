@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { subscribeWindowMove } from '../../src/shared/windowMoveGuard';
 import { bridge, calls, emit, mount, windowState } from './harness';
 
 const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
@@ -171,6 +172,7 @@ describe('native view connection and feedback', () => {
     expect(bridge.listeners.get('storage_error')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_capture_changed')?.size).toBe(1);
     expect(bridge.listeners.get('launch_at_login_changed')?.size).toBe(1);
+    expect(bridge.listeners.get('clipboard_recording_types_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_binding_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_controls_changed')?.size).toBe(1);
     expect(bridge.listeners.get('appearance_changed')?.size).toBe(1);
@@ -180,7 +182,7 @@ describe('native view connection and feedback', () => {
     expect(bridge.listeners.get('clipboard_cache_cleared')?.size).toBe(1);
     expect(bridge.moved).toHaveBeenCalledTimes(1);
     expect(bridge.resized).toHaveBeenCalledTimes(1);
-    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(16);
+    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(17);
     view.unmount(); await act(async () => {});
     expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(0);
     expect(document.documentElement.dataset.windowMoving).toBeUndefined();
@@ -210,5 +212,150 @@ describe('native view connection and feedback', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_preferences_set')).toHaveLength(1));
     expect(calls('app_snapshot')).toHaveLength(snapshotsBefore + 1);
+  });
+
+  it('registers clipboard_recording_types_changed in non-settings windows', async () => {
+    const view = await mount('clipboard');
+    expect(bridge.listeners.get('clipboard_recording_types_changed')?.size).toBe(1);
+    await emit('clipboard_recording_types_changed', {
+      text: false,
+      image: false,
+      files: false,
+    });
+    expect(bridge.listeners.get('clipboard_recording_types_changed')?.size).toBe(1);
+    view.unmount();
+    await act(async () => {});
+  });
+
+  it('coalesces repeated window motion events without redundant DOM mutations or subscriber notifications', async () => {
+    await mount();
+    const subscriber = vi.fn();
+    const unsubscribe = subscribeWindowMove(subscriber);
+    let attributeMutations = 0;
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === 'attributes' && record.attributeName === 'data-window-moving') {
+          attributeMutations += 1;
+        }
+      }
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-window-moving'] });
+
+    try {
+      fireEvent(window, new Event('resize'));
+      fireEvent(window, new Event('nami:window-resized'));
+      fireEvent(window, new Event('nami:window-moved'));
+      fireEvent(window, new Event('resize'));
+      await act(async () => {});
+
+      expect(document.documentElement.dataset.windowMoving).toBe('true');
+      expect(subscriber).toHaveBeenCalledTimes(1);
+      expect(subscriber).toHaveBeenLastCalledWith(true, null);
+      expect(attributeMutations).toBe(1);
+
+      fireEvent.pointerMove(document.body, { buttons: 0, clientX: 24, clientY: 24 });
+      await act(async () => {});
+
+      expect(document.documentElement.dataset.windowMoving).toBeUndefined();
+      expect(subscriber).toHaveBeenCalledTimes(2);
+      expect(subscriber).toHaveBeenLastCalledWith(false, document.body);
+      expect(attributeMutations).toBe(2);
+
+      fireEvent(window, new Event('nami:window-resized'));
+      await act(async () => {});
+      expect(subscriber).toHaveBeenCalledTimes(3);
+      expect(attributeMutations).toBe(3);
+    } finally {
+      observer.disconnect();
+      unsubscribe();
+    }
+  });
+
+  it('stops the scanning ActivityBeam on initial snapshot failure and reconnects on Retry', async () => {
+    const original = bridge.invoke.getMockImplementation()!;
+    let shouldFail = true;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'app_snapshot' && shouldFail) throw new Error('snapshot_unavailable');
+      return original(name, args);
+    });
+
+    await mount();
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The operation did not complete'));
+    expect(screen.queryByRole('progressbar')).toBeNull();
+
+    shouldFail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Source text' })).toBeTruthy());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('recovers on Retry after a failed view preload and avoids unhandled rejections when onMoved also rejects', async () => {
+    let failSettings = true;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    const onWindowUnhandled = (event: PromiseRejectionEvent) => {
+      unhandled.push(event.reason);
+    };
+    const nodeProcess = (globalThis as { process?: { on(event: string, listener: (reason: unknown) => void): void; off(event: string, listener: (reason: unknown) => void): void } }).process;
+    nodeProcess?.on('unhandledRejection', onUnhandled);
+    window.addEventListener('unhandledrejection', onWindowUnhandled);
+    vi.resetModules();
+    vi.doMock('../../src/settings/Settings', () => ({
+      get Settings() {
+        if (failSettings) throw new Error('chunk_load_failed');
+        return function MockedSettings() {
+          return <div role="region" aria-label="Mocked Settings">Settings ready</div>;
+        };
+      },
+    }));
+
+    try {
+      const { default: FreshApp } = await import('../../src/App');
+      bridge.label = 'settings';
+
+      // (a) View preload fails -> error banner shown, ActivityBeam stops, Retry reloads chunk and recovers.
+      render(<FreshApp />);
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The operation did not complete'));
+      expect(screen.queryByRole('progressbar')).toBeNull();
+
+      failSettings = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(screen.getByRole('region', { name: 'Mocked Settings' })).toBeTruthy());
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      // (b) Both onMoved and view preload reject -> early subscription abort leaves no unhandled rejection.
+      cleanup();
+      vi.resetModules();
+      failSettings = true;
+      vi.doMock('../../src/settings/Settings', () => ({
+        get Settings() {
+          if (failSettings) throw new Error('chunk_load_failed');
+          return function MockedSettingsAfterMoved() {
+            return <div role="region" aria-label="Mocked Settings">Settings recovered</div>;
+          };
+        },
+      }));
+      const { default: FreshApp2 } = await import('../../src/App');
+      bridge.moved.mockRejectedValueOnce(new Error('on_moved_failed'));
+
+      render(<FreshApp2 />);
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The operation did not complete'));
+      expect(screen.queryByRole('progressbar')).toBeNull();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(unhandled).toHaveLength(0);
+
+      failSettings = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(screen.getByRole('region', { name: 'Mocked Settings' })).toBeTruthy());
+    } finally {
+      nodeProcess?.off('unhandledRejection', onUnhandled);
+      window.removeEventListener('unhandledrejection', onWindowUnhandled);
+      vi.doUnmock('../../src/settings/Settings');
+      vi.resetModules();
+    }
   });
 });

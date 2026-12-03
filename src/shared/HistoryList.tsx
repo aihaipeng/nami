@@ -39,6 +39,7 @@ export function HistoryList<T = never>({
   onScrollOwnerChange,
   active = true,
   scrollOnly = false,
+  contentKey,
   scrollLabel = 'Scroll records',
   pinnedLabel = 'Pinned records',
 }: {
@@ -54,6 +55,7 @@ export function HistoryList<T = never>({
   onScrollOwnerChange?: () => void;
   active?: boolean;
   scrollOnly?: boolean;
+  contentKey?: string | number | boolean;
   scrollLabel?: string;
   pinnedLabel?: string;
 }) {
@@ -359,6 +361,59 @@ export function HistoryList<T = never>({
     },
   }), [virtualItems, virtual.virtualized, virtual.start, virtual.end, idToIndex, ids, memoizedOffsets, fallbackHeight, virtualThreshold, itemsOffsetTop, list, pinnedList]);
 
+  const rowMeasureRafRef = useRef<number | null>(null);
+  const rowSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const layoutResizeRafRef = useRef<number | null>(null);
+
+  function hasAnimatingRow() {
+    return Boolean(itemsRef.current?.querySelector('[data-animating="true"], [data-note-animating="true"]'));
+  }
+
+  function cancelPendingRowMeasure() {
+    if (rowMeasureRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rowMeasureRafRef.current);
+    }
+    rowMeasureRafRef.current = null;
+    if (rowSettleTimerRef.current !== null) {
+      clearTimeout(rowSettleTimerRef.current);
+      rowSettleTimerRef.current = null;
+    }
+  }
+
+  function flushOrDeferRowMeasure() {
+    if (hasAnimatingRow()) {
+      if (rowSettleTimerRef.current === null) {
+        rowSettleTimerRef.current = setTimeout(() => {
+          rowSettleTimerRef.current = null;
+          flushOrDeferRowMeasure();
+        }, 40);
+      }
+      return;
+    }
+    if (rowSettleTimerRef.current !== null) {
+      clearTimeout(rowSettleTimerRef.current);
+      rowSettleTimerRef.current = null;
+    }
+    measureRowsRef.current();
+  }
+
+  function scheduleRowMeasure() {
+    if (rowMeasureRafRef.current !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      rowMeasureRafRef.current = requestAnimationFrame(() => {
+        rowMeasureRafRef.current = null;
+        flushOrDeferRowMeasure();
+      });
+    } else {
+      flushOrDeferRowMeasure();
+    }
+  }
+
+  const scheduleRowMeasureRef = useRef(scheduleRowMeasure);
+  scheduleRowMeasureRef.current = scheduleRowMeasure;
+  const cancelPendingRowMeasureRef = useRef(cancelPendingRowMeasure);
+  cancelPendingRowMeasureRef.current = cancelPendingRowMeasure;
+
   useLayoutEffect(() => {
     syncContentPadding();
     const owner = layout.overflow ? frame.current : content.current;
@@ -369,21 +424,43 @@ export function HistoryList<T = never>({
     }
     if (!layout.overflow && frame.current) frame.current.scrollTop = 0;
     if (layout.overflow && content.current) content.current.scrollTop = 0;
+  }, [active, layout.overflow, resetKey, scrollOnly]);
+
+  useLayoutEffect(() => {
     measureRef.current();
     if (!scrollOnly) measureRowsRef.current();
-  }, [active, layout.overflow, visibleList, ids, virtual.start, virtual.end, virtual.virtualized, pinnedCount, resetKey, scrollOnly, scrollOnly ? children : null]);
+  }, [active, layout.overflow, visibleList, ids, virtual.start, virtual.end, virtual.virtualized, pinnedCount, resetKey, contentKey, scrollOnly]);
 
   useLayoutEffect(() => {
     syncContentPadding();
     const observer = new ResizeObserver(() => {
-      syncContentPadding();
-      measureRef.current();
-      measureRowsRef.current();
+      if (layoutResizeRafRef.current !== null) return;
+      const run = () => {
+        layoutResizeRafRef.current = null;
+        syncContentPadding();
+        measureRef.current();
+        if (!hasAnimatingRow()) {
+          measureRowsRef.current();
+        } else {
+          scheduleRowMeasureRef.current();
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        layoutResizeRafRef.current = requestAnimationFrame(run);
+      } else {
+        run();
+      }
     });
     for (const element of [viewport.current, frame.current, content.current, pinnedList.current, itemsRef.current]) {
       if (element) observer.observe(element);
     }
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (layoutResizeRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(layoutResizeRafRef.current);
+      }
+      layoutResizeRafRef.current = null;
+    };
   }, [active, layout.overflow]);
 
   const rowObserverRef = useRef<ResizeObserver | null>(null);
@@ -392,6 +469,7 @@ export function HistoryList<T = never>({
     rowObserverRef.current?.disconnect();
     rowObserverRef.current = null;
     observedRowsRef.current.clear();
+    cancelPendingRowMeasureRef.current();
   }, []);
   useLayoutEffect(() => {
     if (!virtualItems || !itemsRef.current) {
@@ -400,10 +478,11 @@ export function HistoryList<T = never>({
         rowObserverRef.current = null;
         observedRowsRef.current.clear();
       }
+      cancelPendingRowMeasureRef.current();
       return;
     }
     if (!rowObserverRef.current) {
-      rowObserverRef.current = new ResizeObserver(() => measureRowsRef.current());
+      rowObserverRef.current = new ResizeObserver(() => scheduleRowMeasureRef.current());
     }
     const observer = rowObserverRef.current;
     const observed = observedRowsRef.current;

@@ -1,9 +1,17 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount, windowState } from './harness';
 import type { ClipboardDetailData } from '../../src/clipboard/ClipboardDetail';
+import {
+  ClipboardFilesCard,
+  ClipboardImagePalette,
+  ClipboardImageQrBar,
+  ClipboardUrlCard,
+} from '../../src/clipboard/ClipboardSmartDetail';
+import { translator } from '../../src/shared/i18n';
+import { RecordActions } from '../../src/shared/RecordActions';
 
 let records: ClipboardDetailData[];
 let pendingContext: { recordId: string; text: string; error: string | null } | null;
@@ -1373,5 +1381,117 @@ describe('clipboard detail translate view', () => {
     fireEvent.keyDown(primary, { key: 'End', code: 'End' });
     expect(document.activeElement).toBe(source);
     expect(source.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('announces copy, paste, favorite, and pin completion via sr-only aria-live regions without .record-feedback (UX-09)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await mount('translation');
+      await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+      clickRowMenu('first', 'Translate');
+      await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+
+      const pane = translateView();
+      const liveRegion = () => pane.querySelector<HTMLElement>('.sr-only[aria-live="polite"][aria-atomic="true"]')!;
+      expect(liveRegion()).toBeTruthy();
+      expect(liveRegion().textContent).toBe('');
+      expect(document.querySelector('.record-feedback')).toBeNull();
+
+      // Copy primary translation announces Copied to Clipboard and clears after 1600ms.
+      const copyBtn = pane.querySelector<HTMLButtonElement>('[data-action="copy"] button')!;
+      fireEvent.click(copyBtn);
+      await waitFor(() => expect(liveRegion().textContent).toBe('Copied to Clipboard'));
+      expect(document.querySelector('.record-feedback')).toBeNull();
+
+      act(() => { vi.advanceTimersByTime(1600); });
+      expect(liveRegion().textContent).toBe('');
+
+      // Dispatched paste announces Pasted; failed paste remains silent.
+      const pasteBtn = pane.querySelector<HTMLButtonElement>('[data-action="paste"] button')!;
+      pasteOutcome = { status: 'failed', copyStatus: 'not_written', code: 'permission_required' };
+      fireEvent.click(pasteBtn);
+      await waitFor(() => expect(calls('clipboard_text_paste')).toHaveLength(1));
+      expect(liveRegion().textContent).toBe('');
+      expect(document.querySelector('.record-feedback')).toBeNull();
+
+      pasteOutcome = { status: 'dispatched', copyStatus: 'current', code: null };
+      fireEvent.click(pasteBtn);
+      await waitFor(() => expect(liveRegion().textContent).toBe('Pasted'));
+
+      // RecordActions announces copy, favorite/unfavorite, and pin/unpin without .record-feedback.
+      const en = translator('en');
+      const onCopy = vi.fn().mockResolvedValue(true);
+      const onUpdate = vi.fn().mockResolvedValue(true);
+      const actionsView = render(
+        <RecordActions t={en} native favorite={false} pinned={false} deleteLabel="Delete" onCopy={onCopy} onUpdate={onUpdate} />,
+      );
+      const actionsLive = () => actionsView.container.querySelector<HTMLElement>('.sr-only[aria-live="polite"][aria-atomic="true"]')!;
+      expect(actionsLive()).toBeTruthy();
+
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Copy' }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Copied to Clipboard'));
+      expect(actionsView.container.querySelector('.record-feedback')).toBeNull();
+
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Favorite' }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Favorite'));
+      actionsView.rerender(<RecordActions t={en} native favorite pinned={false} deleteLabel="Delete" onCopy={onCopy} onUpdate={onUpdate} />);
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Remove favorite' }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Remove favorite'));
+
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Pin record' }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Pin record'));
+      actionsView.rerender(<RecordActions t={en} native favorite pinned deleteLabel="Delete" onCopy={onCopy} onUpdate={onUpdate} />);
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Unpin record' }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Unpin record'));
+      expect(actionsView.container.querySelector('.record-feedback')).toBeNull();
+      actionsView.unmount();
+
+      // Smart detail copy cards announce Copied to Clipboard via sr-only aria-live without .record-feedback.
+      const smartCopy = vi.fn().mockResolvedValue(true);
+      const urlView = render(
+        <ClipboardUrlCard
+          url={{ kind: 'url', cleanUrl: 'https://example.test/clean', removedTrackingCount: 1 }}
+          canCopy
+          onCopy={smartCopy}
+          t={en}
+        />,
+      );
+      fireEvent.click(within(urlView.container).getByRole('button', { name: 'Copy Clean URL' }));
+      await waitFor(() => expect(urlView.container.querySelector('.sr-only[aria-live="polite"][aria-atomic="true"]')?.textContent).toBe('Copied to Clipboard'));
+      expect(urlView.container.querySelector('.record-feedback')).toBeNull();
+      urlView.unmount();
+
+      const filesView = render(
+        <ClipboardFilesCard
+          entries={[{ path: '/tmp/a.txt', name: 'a.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }]}
+          canCopy
+          onCopy={smartCopy}
+          t={en}
+        />,
+      );
+      fireEvent.click(within(filesView.container).getByRole('button', { name: 'Copy a.txt' }));
+      await waitFor(() => expect(filesView.container.querySelector('.sr-only[aria-live="polite"][aria-atomic="true"]')?.textContent).toBe('Copied to Clipboard'));
+      expect(filesView.container.querySelector('.record-feedback')).toBeNull();
+      filesView.unmount();
+
+      const paletteView = render(
+        <ClipboardImagePalette colors={['#38BDF8']} canCopy onCopy={smartCopy} t={en} />,
+      );
+      fireEvent.click(within(paletteView.container).getByRole('button', { name: 'Copy #38BDF8' }));
+      await waitFor(() => expect(paletteView.container.querySelector('.sr-only[aria-live="polite"][aria-atomic="true"]')?.textContent).toBe('Copied to Clipboard'));
+      expect(paletteView.container.querySelector('.record-feedback')).toBeNull();
+      paletteView.unmount();
+
+      const qrView = render(
+        <ClipboardImageQrBar codes={['https://example.test']} canCopy canOpen={false} onCopy={smartCopy} onOpenUrl={vi.fn()} t={en} />,
+      );
+      fireEvent.click(within(qrView.container).getByRole('button', { name: 'Copy QR Code' }));
+      await waitFor(() => expect(qrView.container.querySelector('.sr-only[aria-live="polite"][aria-atomic="true"]')?.textContent).toBe('Copied to Clipboard'));
+      expect(qrView.container.querySelector('.record-feedback')).toBeNull();
+      qrView.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

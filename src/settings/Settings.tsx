@@ -38,6 +38,20 @@ function resolveSettingsPage(candidate?: string): SettingsPage {
   return pages.some(({ value }) => value === candidate) ? (candidate as SettingsPage) : 'general';
 }
 
+const RESTORED_NOTICE_MS = 4000;
+
+function formatNumberRangeNote(
+  t: Translate,
+  key: 'settingsNumberRangeError' | 'settingsNumberRestored',
+  min: number,
+  max: number,
+) {
+  const formatter = new Intl.NumberFormat(t.locale ?? 'en');
+  return t(key)
+    .replace('{min}', formatter.format(min))
+    .replace('{max}', formatter.format(max));
+}
+
 function ImageHeightField({ t, savedHeight, available, locale }: {
   t: Translate;
   savedHeight: number;
@@ -47,10 +61,12 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
   const [localSaved, setLocalSaved] = useState(savedHeight);
   const [draft, setDraft] = useState<string | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [restored, setRestored] = useState(false);
   const saving = useRef(false);
   const pending = useRef<number | null>(null);
   const inFlight = useRef<Promise<void> | null>(null);
   const autoSaveTimer = useRef<number | null>(null);
+  const restoreTimer = useRef<number | null>(null);
   const draftSeq = useRef(0);
   const savedRef = useRef(savedHeight);
   useEffect(() => {
@@ -72,7 +88,32 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
     }
   }
 
-  useEffect(() => () => clearAutoSave(), []);
+  function clearRestored() {
+    if (restoreTimer.current !== null) {
+      window.clearTimeout(restoreTimer.current);
+      restoreTimer.current = null;
+    }
+    setRestored(false);
+  }
+
+  function showRestored() {
+    if (restoreTimer.current !== null) {
+      window.clearTimeout(restoreTimer.current);
+    }
+    setRestored(true);
+    restoreTimer.current = window.setTimeout(() => {
+      restoreTimer.current = null;
+      setRestored(false);
+    }, RESTORED_NOTICE_MS);
+  }
+
+  useEffect(() => () => {
+    clearAutoSave();
+    if (restoreTimer.current !== null) {
+      window.clearTimeout(restoreTimer.current);
+      restoreTimer.current = null;
+    }
+  }, []);
   useEffect(() => { setSaveFailed(false); }, [locale]);
 
   async function flushHeight() {
@@ -127,6 +168,7 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
     draftSeq.current += 1;
     setDraft(raw);
     setSaveFailed(false);
+    clearRestored();
     clearAutoSave();
     const nextTrimmed = raw.trim();
     if (!/^\d+$/.test(nextTrimmed)) return;
@@ -140,6 +182,8 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
     }, SETTINGS_AUTO_SAVE_DELAY_MS);
   }
 
+  const noteId = 'clipboard-image-height-note';
+
   return <>
     <div className="settings-field">
       <div className="settings-shortcut-name">
@@ -148,12 +192,18 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
       </div>
       {available ? <div className="settings-history-limit">
         <input id="clipboard-image-height" type="text" inputMode="numeric" pattern="[0-9]+" maxLength={4} className="settings-text-input"
-          value={draft ?? String(localSaved)} aria-invalid={invalid || undefined} aria-description={t('clipboardImageHeightHelp')}
+          value={draft ?? String(localSaved)} aria-invalid={invalid || undefined}
+          aria-describedby={invalid || restored ? noteId : undefined}
+          aria-description={t('clipboardImageHeightHelp')}
+          onFocus={() => { if (restored) clearRestored(); }}
           onChange={(event) => editHeight(event.target.value)}
           onBlur={() => {
             if (draft === null) return;
             clearAutoSave();
-            if (!valid || parsed === savedRef.current) {
+            if (!valid) {
+              setDraft(null);
+              showRestored();
+            } else if (parsed === savedRef.current) {
               setDraft(null);
             } else {
               pending.current = parsed;
@@ -165,6 +215,7 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
               clearAutoSave();
               setDraft(null);
               setSaveFailed(false);
+              clearRestored();
             } else if (event.key === 'Enter' && valid && parsed !== savedRef.current) {
               event.preventDefault();
               clearAutoSave();
@@ -189,6 +240,9 @@ function ImageHeightField({ t, savedHeight, available, locale }: {
         <span className="settings-input-unit">px</span>
       </div> : <span className="settings-badge">—</span>}
     </div>
+    {(invalid || restored) && <p id={noteId} className="settings-field-note" role={invalid ? 'alert' : 'status'}>
+      {formatNumberRangeNote(t, invalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', MIN_CLIPBOARD_IMAGE_HEIGHT, MAX_CLIPBOARD_IMAGE_HEIGHT)}
+    </p>}
     {saveFailed && <p className="settings-field-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
   </>;
 }

@@ -67,7 +67,7 @@ export function ClipboardDetailTranslate({
   const setPopup = (kind: 'language' | 'engine' | null) => {
     setPopupState({ key: popupResetKey, kind });
   };
-  const { doneKey, run } = useActionDone(`${recordId ?? ''}:${currentTab}`);
+  const { doneKey, announcement, run } = useActionDone(`${recordId ?? ''}:${currentTab}`);
   const effectiveEngine: Engine = sessionEngine ?? snapshot.translationEngine;
   const sourceSupported = supportsLanguage(effectiveEngine, 'source', source);
   const primarySupported = supportsLanguage(effectiveEngine, 'target', primary);
@@ -249,7 +249,7 @@ export function ClipboardDetailTranslate({
             <TranslateContentActionButton
               className={doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
               label={activeCopyTooltip}
-              onClick={() => { void run('copy', copyCurrentText, { lockWhileDone: true }); }}>
+              onClick={() => { void run('copy', copyCurrentText, { lockWhileDone: true, announcement: t('copiedToClipboard') }); }}>
               {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
             </TranslateContentActionButton>
           </AnimatedDetailAction>}
@@ -257,7 +257,7 @@ export function ClipboardDetailTranslate({
             <TranslateContentActionButton
               className={doneKey === 'paste' ? 'icon-button record-copied' : 'icon-button'}
               label={activePasteTooltip}
-              onClick={() => { void run('paste', pasteCurrentText, { lockWhileDone: true }); }}>
+              onClick={() => { void run('paste', pasteCurrentText, { lockWhileDone: true, announcement: t('pastedToApp') }); }}>
               {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
             </TranslateContentActionButton>
           </AnimatedDetailAction>}
@@ -314,7 +314,16 @@ export function ClipboardDetailTranslate({
         </span>
       </div>
     </header>
-    <HistoryList scrollOnly active={active} scrollLabel={currentTab === 'source' ? t('scrollSourceAria') : t('scrollTranslationAria')} list={resultList} pinnedList={resultPinned} pinned={[]} onNearEnd={() => {}}>
+    <HistoryList
+      scrollOnly
+      active={active}
+      contentKey={`${recordId ?? ''}:${currentTab}:${completedOutput?.id ?? ''}:${partial?.id ?? ''}:${activeResult.length}:${draft.length}:${activePartialError ?? ''}:${taskStatus ?? ''}:${activeColumnPending}`}
+      scrollLabel={currentTab === 'source' ? t('scrollSourceAria') : t('scrollTranslationAria')}
+      list={resultList}
+      pinnedList={resultPinned}
+      pinned={[]}
+      onNearEnd={() => {}}
+    >
       {currentTab === 'source'
         ? <div className="clipboard-translate-result" role="region" aria-label={t('sourceLabel')}>
           {draft && <div className="clipboard-detail-text">{draft}</div>}
@@ -359,6 +368,7 @@ export function ClipboardDetailTranslate({
         </span>
       </div>
     </footer>
+    <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </>;
 }
 

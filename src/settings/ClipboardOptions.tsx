@@ -559,6 +559,20 @@ export function ClipboardSettingTip({ label, text }: { label: string; text: stri
   return <SettingHintTip label={label} text={text} className="clipboard-tip-trigger" width={220} />;
 }
 
+const RESTORED_NOTICE_MS = 4000;
+
+function formatNumberRangeNote(
+  t: Translate,
+  key: 'settingsNumberRangeError' | 'settingsNumberRestored',
+  min: number,
+  max: number,
+) {
+  const formatter = new Intl.NumberFormat(t.locale ?? 'en');
+  return t(key)
+    .replace('{min}', formatter.format(min))
+    .replace('{max}', formatter.format(max));
+}
+
 function CaptureSizeLimitRow({
   id,
   icon: Icon,
@@ -589,10 +603,12 @@ function CaptureSizeLimitRow({
   onError: (failed: boolean) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const [restored, setRestored] = useState(false);
   const saving = useRef(false);
   const pending = useRef<number | null>(null);
   const inFlight = useRef<Promise<void> | null>(null);
   const autoSaveTimer = useRef<number | null>(null);
+  const restoreTimer = useRef<number | null>(null);
   const draftSeq = useRef(0);
   const savedRef = useRef(saved);
   savedRef.current = saved;
@@ -613,7 +629,32 @@ function CaptureSizeLimitRow({
     }
   }
 
-  useEffect(() => () => clearAutoSave(), []);
+  function clearRestored() {
+    if (restoreTimer.current !== null) {
+      window.clearTimeout(restoreTimer.current);
+      restoreTimer.current = null;
+    }
+    setRestored(false);
+  }
+
+  function showRestored() {
+    if (restoreTimer.current !== null) {
+      window.clearTimeout(restoreTimer.current);
+    }
+    setRestored(true);
+    restoreTimer.current = window.setTimeout(() => {
+      restoreTimer.current = null;
+      setRestored(false);
+    }, RESTORED_NOTICE_MS);
+  }
+
+  useEffect(() => () => {
+    clearAutoSave();
+    if (restoreTimer.current !== null) {
+      window.clearTimeout(restoreTimer.current);
+      restoreTimer.current = null;
+    }
+  }, []);
 
   async function flush() {
     if (saving.current) {
@@ -666,6 +707,7 @@ function CaptureSizeLimitRow({
     draftSeq.current += 1;
     setDraft(raw);
     onError(false);
+    clearRestored();
     clearAutoSave();
     const nextTrimmed = raw.trim();
     if (!/^\d+$/.test(nextTrimmed)) return;
@@ -679,52 +721,66 @@ function CaptureSizeLimitRow({
     }, SETTINGS_AUTO_SAVE_DELAY_MS);
   }
 
-  return <div className="settings-field">
-    <Icon className="clipboard-setting-icon" aria-hidden="true" />
-    <div className="settings-shortcut-name">
-      <label className="settings-field-content" htmlFor={id}>{label}</label>
-      <SettingHintTip label={t('shortcutHintLabel').replace('{title}', label)} text={help} />
+  const noteId = `${id}-note`;
+
+  return <>
+    <div className="settings-field">
+      <Icon className="clipboard-setting-icon" aria-hidden="true" />
+      <div className="settings-shortcut-name">
+        <label className="settings-field-content" htmlFor={id}>{label}</label>
+        <SettingHintTip label={t('shortcutHintLabel').replace('{title}', label)} text={help} />
+      </div>
+      {available && ready ? <div className="settings-history-limit">
+        <input id={id} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={3} className="settings-text-input"
+          value={draft ?? String(saved)} aria-invalid={invalid || undefined}
+          aria-describedby={invalid || restored ? noteId : undefined}
+          aria-description={help}
+          onFocus={() => { if (restored) clearRestored(); }}
+          onChange={(event) => edit(event.target.value)}
+          onBlur={() => {
+            if (draft === null) return;
+            clearAutoSave();
+            if (!valid) {
+              setDraft(null);
+              showRestored();
+            } else if (parsed === savedRef.current) {
+              setDraft(null);
+            } else {
+              pending.current = parsed;
+              void flush();
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              clearAutoSave();
+              setDraft(null);
+              onError(false);
+              clearRestored();
+            } else if (event.key === 'Enter' && valid && parsed !== savedRef.current) {
+              event.preventDefault();
+              clearAutoSave();
+              pending.current = parsed;
+              void flush();
+            } else if (
+              (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+              && !event.shiftKey
+              && !event.altKey
+              && !event.ctrlKey
+              && !event.metaKey
+            ) {
+              event.preventDefault();
+              const base = valid ? parsed : savedRef.current;
+              const next = Math.min(max, Math.max(min, base + (event.key === 'ArrowUp' ? 1 : -1)));
+              edit(String(next));
+            }
+          }} />
+        <span className="settings-input-unit">{unit}</span>
+      </div> : <span className="settings-badge">—</span>}
     </div>
-    {available && ready ? <div className="settings-history-limit">
-      <input id={id} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={3} className="settings-text-input"
-        value={draft ?? String(saved)} aria-invalid={invalid || undefined} aria-description={help}
-        onChange={(event) => edit(event.target.value)}
-        onBlur={() => {
-          if (draft === null) return;
-          clearAutoSave();
-          if (!valid || parsed === savedRef.current) {
-            setDraft(null);
-          } else {
-            pending.current = parsed;
-            void flush();
-          }
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            clearAutoSave();
-            setDraft(null);
-            onError(false);
-          } else if (event.key === 'Enter' && valid && parsed !== savedRef.current) {
-            event.preventDefault();
-            clearAutoSave();
-            pending.current = parsed;
-            void flush();
-          } else if (
-            (event.key === 'ArrowUp' || event.key === 'ArrowDown')
-            && !event.shiftKey
-            && !event.altKey
-            && !event.ctrlKey
-            && !event.metaKey
-          ) {
-            event.preventDefault();
-            const base = valid ? parsed : savedRef.current;
-            const next = Math.min(max, Math.max(min, base + (event.key === 'ArrowUp' ? 1 : -1)));
-            edit(String(next));
-          }
-        }} />
-      <span className="settings-input-unit">{unit}</span>
-    </div> : <span className="settings-badge">—</span>}
-  </div>;
+    {(invalid || restored) && <p id={noteId} className="clipboard-setting-note" role={invalid ? 'alert' : 'status'}>
+      {formatNumberRangeNote(t, invalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', min, max)}
+    </p>}
+  </>;
 }
 
 export function ClipboardCaptureSizeLimits({ t, state, available, locale }: {
@@ -791,11 +847,13 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
   const [savingField, setSavingField] = useState<'pasteFormat' | 'autoPreview' | 'linkPreview' | null>(null);
   const [behaviorError, setBehaviorError] = useState(false);
   const [delayDraft, setDelayDraft] = useState<string | null>(null);
+  const [delayRestored, setDelayRestored] = useState(false);
   const behaviorPending = useRef(false);
   const delaySaving = useRef(false);
   const inFlightDelay = useRef<Promise<void> | null>(null);
   const pendingDelay = useRef<number | null>(null);
   const delayAutoSaveTimer = useRef<number | null>(null);
+  const delayRestoreTimer = useRef<number | null>(null);
   const delayDraftSeq = useRef(0);
   const id = useId();
   const options = state.options;
@@ -817,7 +875,32 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
     }
   }
 
-  useEffect(() => () => clearDelayAutoSave(), []);
+  function clearDelayRestored() {
+    if (delayRestoreTimer.current !== null) {
+      window.clearTimeout(delayRestoreTimer.current);
+      delayRestoreTimer.current = null;
+    }
+    setDelayRestored(false);
+  }
+
+  function showDelayRestored() {
+    if (delayRestoreTimer.current !== null) {
+      window.clearTimeout(delayRestoreTimer.current);
+    }
+    setDelayRestored(true);
+    delayRestoreTimer.current = window.setTimeout(() => {
+      delayRestoreTimer.current = null;
+      setDelayRestored(false);
+    }, RESTORED_NOTICE_MS);
+  }
+
+  useEffect(() => () => {
+    clearDelayAutoSave();
+    if (delayRestoreTimer.current !== null) {
+      window.clearTimeout(delayRestoreTimer.current);
+      delayRestoreTimer.current = null;
+    }
+  }, []);
   useEffect(() => { setPasteFormatOpen(false); }, [locale]);
 
   const delayFlushRef = useRef<() => 'ok' | Promise<'ok'>>(() => {
@@ -882,6 +965,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
     delayDraftSeq.current += 1;
     setDelayDraft(raw);
     setBehaviorError(false);
+    clearDelayRestored();
     clearDelayAutoSave();
     const trimmed = raw.trim();
     if (!/^\d+$/.test(trimmed)) return;
@@ -910,6 +994,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
       state.setOptions((previous) => previous && { ...previous, ...next });
       if ('hoverPreviewEnabled' in next && !next.hoverPreviewEnabled) {
         clearDelayAutoSave();
+        clearDelayRestored();
         setDelayDraft(null);
       }
     } catch { setBehaviorError(true); }
@@ -970,12 +1055,18 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
           {canConfigurePreview && options ? <div className="settings-history-limit">
             <input id={`${id}-preview-delay`} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={5} className="settings-text-input"
               value={delayDraft ?? String(savedDelay)} disabled={!hoverPreviewEnabled}
-              aria-invalid={delayInvalid || undefined} aria-description={t('clipboardPreviewDelayHelp')}
+              aria-invalid={delayInvalid || undefined}
+              aria-describedby={delayInvalid || delayRestored ? `${id}-preview-delay-note` : undefined}
+              aria-description={t('clipboardPreviewDelayHelp')}
+              onFocus={() => { if (delayRestored) clearDelayRestored(); }}
               onChange={(event) => editDelay(event.target.value)}
               onBlur={() => {
                 if (delayDraft === null) return;
                 clearDelayAutoSave();
-                if (!delayValid || parsedDelay === savedDelayRef.current) {
+                if (!delayValid) {
+                  setDelayDraft(null);
+                  showDelayRestored();
+                } else if (parsedDelay === savedDelayRef.current) {
                   setDelayDraft(null);
                 } else {
                   pendingDelay.current = parsedDelay;
@@ -987,6 +1078,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
                   clearDelayAutoSave();
                   setDelayDraft(null);
                   setBehaviorError(false);
+                  clearDelayRestored();
                 } else if (event.key === 'Enter' && delayValid && parsedDelay !== savedDelayRef.current) {
                   event.preventDefault();
                   clearDelayAutoSave();
@@ -1011,6 +1103,9 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
             <span className="settings-input-unit">ms</span>
           </div> : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
         </div>
+        {(delayInvalid || delayRestored) && <p id={`${id}-preview-delay-note`} className="clipboard-setting-note" role={delayInvalid ? 'alert' : 'status'}>
+          {formatNumberRangeNote(t, delayInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, MAX_HOVER_PREVIEW_DELAY_MS)}
+        </p>}
         {behaviorError && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
       </div>
     </section>;

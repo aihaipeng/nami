@@ -23,12 +23,13 @@ import {
   type SmartUrl,
 } from './smartDetail';
 
-function useCopiedKey() {
-  const { doneKey, run } = useActionDone();
+function useCopiedKey(t: Translate) {
+  const { doneKey, announcement, run } = useActionDone();
   return {
     copied: doneKey,
+    announcement,
     copyValue: (key: string, value: string, onCopy: (text: string) => Promise<boolean>) =>
-      run(key, () => onCopy(value), { lockWhileDone: true }),
+      run(key, () => onCopy(value), { lockWhileDone: true, announcement: t('copiedToClipboard') }),
     runAction: (key: string, action: () => boolean | void | Promise<boolean | void>) => run(key, action),
   };
 }
@@ -184,7 +185,7 @@ export function ClipboardFilesCard({ entries, canCopy, onCopy, onReveal, revealL
   revealLabel?: string;
   t: Translate;
 }) {
-  const { copied, copyValue, runAction } = useCopiedKey();
+  const { copied, announcement, copyValue, runAction } = useCopiedKey(t);
   if (entries.length === 0) return null;
   return <div className="clipboard-smart-files-list" data-tauri-drag-region="false">
     {entries.map((entry, index) => {
@@ -222,6 +223,7 @@ export function ClipboardFilesCard({ entries, canCopy, onCopy, onReveal, revealL
         </div>
       </div>;
     })}
+    <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
 }
 
@@ -234,7 +236,7 @@ export function ClipboardUrlCard({ source = null, url, title = null, finalUrl = 
   onCopy: (text: string) => Promise<boolean>;
   t: Translate;
 }) {
-  const { copied, copyValue } = useCopiedKey();
+  const { copied, announcement, copyValue } = useCopiedKey(t);
   const cleanTitle = title?.trim() || null;
   const cleanUrl = url?.cleanUrl ?? null;
   const cleanFinalUrl = finalUrl?.trim() || null;
@@ -266,6 +268,7 @@ export function ClipboardUrlCard({ source = null, url, title = null, finalUrl = 
         </div>}
       </div>
     </div>}
+    <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
 }
 
@@ -466,7 +469,7 @@ export function ClipboardImagePalette({ colors, canCopy, onCopy, reserveSlot = f
   reserveSlot?: boolean;
   t: Translate;
 }) {
-  const { copied, copyValue } = useCopiedKey();
+  const { copied, announcement, copyValue } = useCopiedKey(t);
   if (!colors.length) {
     if (!reserveSlot) return null;
     return <div className="clipboard-smart-card clipboard-smart-palette" data-placeholder="true" aria-hidden="true" data-tauri-drag-region="false">
@@ -497,6 +500,7 @@ export function ClipboardImagePalette({ colors, canCopy, onCopy, reserveSlot = f
         </button>;
       })}
     </div>
+    <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
 }
 
@@ -508,7 +512,7 @@ export function ClipboardImageQrBar({ codes, canCopy, canOpen, onCopy, onOpenUrl
   onOpenUrl: (url: string) => Promise<boolean | void>;
   t: Translate;
 }) {
-  const { copied, copyValue, runAction } = useCopiedKey();
+  const { copied, announcement, copyValue, runAction } = useCopiedKey(t);
   if (!codes.length) return null;
   return <div className="clipboard-smart-card clipboard-smart-qr-list" data-tauri-drag-region="false">
     {codes.map((code, index) => {
@@ -531,5 +535,6 @@ export function ClipboardImageQrBar({ codes, canCopy, canOpen, onCopy, onOpenUrl
         </span>
       </div>;
     })}
+    <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
 }

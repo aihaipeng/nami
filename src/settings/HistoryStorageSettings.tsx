@@ -87,7 +87,21 @@ const breakdownKinds = [
   { key: 'files', label: 'clipboardFiles', icon: Folder },
 ] as const;
 const TOAST_DURATION_MS = 3000;
+const RESTORED_NOTICE_MS = 4000;
 const MAX_STORAGE_MB = 100_000;
+type PolicyField = 'age' | 'limit' | 'storageLimit' | 'interval';
+
+function formatNumberRangeNote(
+  t: Translate,
+  key: 'settingsNumberRangeError' | 'settingsNumberRestored',
+  min: number,
+  max: number,
+  formatter: Intl.NumberFormat,
+) {
+  return t(key)
+    .replace('{min}', formatter.format(min))
+    .replace('{max}', formatter.format(max));
+}
 
 function storageSize(bytes: number, locale: string) {
   if (bytes < 1000) return `${bytes} B`;
@@ -145,6 +159,7 @@ export function HistoryStorageSettings({
   const [storageLimitDraft, setStorageLimitDraft] = useState<string | null>(null);
   const [intervalDraft, setIntervalDraft] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState(0);
+  const [restoredField, setRestoredField] = useState<PolicyField | null>(null);
   const [cleanup, setCleanup] = useState<(Preview & { policy: Policy | null })>();
   const [mask, setMask] = useState(0);
   const [clearCache, setClearCache] = useState(false);
@@ -155,6 +170,7 @@ export function HistoryStorageSettings({
   const latestStorageEventSeq = useRef(0);
   const latestStorageEvent = useRef<StorageUpdate | null>(null);
   const policyAutoSaveTimer = useRef<number | null>(null);
+  const restoreTimer = useRef<number | null>(null);
   const manualCleanupButton = useRef<HTMLButtonElement>(null);
   const clickingManualCleanup = useRef(false);
   const activityRef = useRef(activity);
@@ -198,6 +214,26 @@ export function HistoryStorageSettings({
       window.clearTimeout(policyAutoSaveTimer.current);
       policyAutoSaveTimer.current = null;
     }
+  }
+
+  function clearRestoredField(field?: PolicyField) {
+    if (field && restoredField !== field) return;
+    if (restoreTimer.current !== null) {
+      window.clearTimeout(restoreTimer.current);
+      restoreTimer.current = null;
+    }
+    setRestoredField(null);
+  }
+
+  function showRestoredField(field: PolicyField) {
+    if (restoreTimer.current !== null) {
+      window.clearTimeout(restoreTimer.current);
+    }
+    setRestoredField(field);
+    restoreTimer.current = window.setTimeout(() => {
+      restoreTimer.current = null;
+      setRestoredField(null);
+    }, RESTORED_NOTICE_MS);
   }
 
   const number = new Intl.NumberFormat(locale);
@@ -326,6 +362,7 @@ export function HistoryStorageSettings({
       setAgeDraft(null);
       setStorageLimitDraft(null);
       setIntervalDraft(null);
+      clearRestoredField();
     } else {
       const toastText = formatManualCleanupToast(result, locale, number, t);
       if (toastText) showToast(toastText);
@@ -392,7 +429,13 @@ export function HistoryStorageSettings({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftRevision]);
 
-  useEffect(() => clearPolicyAutoSave, []);
+  useEffect(() => () => {
+    clearPolicyAutoSave();
+    if (restoreTimer.current !== null) {
+      window.clearTimeout(restoreTimer.current);
+      restoreTimer.current = null;
+    }
+  }, []);
 
   const policyFlushRef = useRef<() => 'ok' | 'blocked' | Promise<'ok' | 'blocked'>>(() => {
     clearPolicyAutoSave();
@@ -419,6 +462,7 @@ export function HistoryStorageSettings({
       setAgeDraft(null);
       setStorageLimitDraft(null);
       setIntervalDraft(null);
+      clearRestoredField();
     }
     setClearCache(false);
     setCleanup(undefined);
@@ -514,6 +558,7 @@ export function HistoryStorageSettings({
 
   function stepPolicyInput(
     event: KeyboardEvent<HTMLInputElement>,
+    field: PolicyField,
     valid: boolean,
     parsed: number,
     current: number,
@@ -523,6 +568,7 @@ export function HistoryStorageSettings({
     if (event.key === 'Escape' && !busy) {
       clearPolicyAutoSave();
       setDraft(null);
+      clearRestoredField(field);
       setDraftRevision((v) => v + 1);
       return;
     }
@@ -538,6 +584,7 @@ export function HistoryStorageSettings({
       const base = valid ? parsed : current;
       const next = Math.min(max, Math.max(0, base + (event.key === 'ArrowUp' ? 1 : -1)));
       setDraft(String(next));
+      clearRestoredField(field);
       setDraftRevision((v) => v + 1);
     }
   }
@@ -668,13 +715,29 @@ export function HistoryStorageSettings({
           </div>
           {available && storage ? <div className="settings-history-limit">
             <input id={`${id}-retention`} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={4} className="settings-text-input"
-              value={ageDraft ?? String(currentAge)} readOnly={busy} aria-invalid={ageInvalid || undefined} aria-description={t('clipboardHistoryAgeHelp')}
-              onChange={(event) => { setAgeDraft(event.target.value); setDraftRevision((v) => v + 1); }}
-              onBlur={() => { if (ageDraft !== null && (!ageValid || parsedAge === currentAge)) { setAgeDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => stepPolicyInput(event, ageValid, parsedAge, currentAge, 3650, setAgeDraft)} />
+              value={ageDraft ?? String(currentAge)} readOnly={busy} aria-invalid={ageInvalid || undefined}
+              aria-describedby={ageInvalid || restoredField === 'age' ? `${id}-retention-note` : undefined}
+              aria-description={t('clipboardHistoryAgeHelp')}
+              onFocus={() => clearRestoredField('age')}
+              onChange={(event) => { setAgeDraft(event.target.value); clearRestoredField('age'); setDraftRevision((v) => v + 1); }}
+              onBlur={() => {
+                if (ageDraft === null) return;
+                if (!ageValid) {
+                  setAgeDraft(null);
+                  setDraftRevision((v) => v + 1);
+                  showRestoredField('age');
+                } else if (parsedAge === currentAge) {
+                  setAgeDraft(null);
+                  setDraftRevision((v) => v + 1);
+                }
+              }}
+              onKeyDown={(event) => stepPolicyInput(event, 'age', ageValid, parsedAge, currentAge, 3650, setAgeDraft)} />
             <span className="settings-input-unit">{t('storageUnitDays')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
+        {(ageInvalid || restoredField === 'age') && <p id={`${id}-retention-note`} className="settings-field-note" role={ageInvalid ? 'alert' : 'status'}>
+          {formatNumberRangeNote(t, ageInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, 3650, number)}
+        </p>}
         <form noValidate className="settings-field" onSubmit={(event) => {
           event.preventDefault();
           clearPolicyAutoSave();
@@ -687,13 +750,29 @@ export function HistoryStorageSettings({
           </div>
           {available && storage ? <div className="settings-history-limit">
             <input id={`${id}-limit`} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={7} className="settings-text-input"
-              value={limitDraft ?? String(currentLimit)} readOnly={busy} aria-invalid={limitInvalid || undefined} aria-description={t('clipboardHistoryLimitHelp')}
-              onChange={(event) => { setLimitDraft(event.target.value); setDraftRevision((v) => v + 1); }}
-              onBlur={() => { if (limitDraft !== null && (!limitValid || parsedLimit === currentLimit)) { setLimitDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => stepPolicyInput(event, limitValid, parsedLimit, currentLimit, 1_000_000, setLimitDraft)} />
+              value={limitDraft ?? String(currentLimit)} readOnly={busy} aria-invalid={limitInvalid || undefined}
+              aria-describedby={limitInvalid || restoredField === 'limit' ? `${id}-limit-note` : undefined}
+              aria-description={t('clipboardHistoryLimitHelp')}
+              onFocus={() => clearRestoredField('limit')}
+              onChange={(event) => { setLimitDraft(event.target.value); clearRestoredField('limit'); setDraftRevision((v) => v + 1); }}
+              onBlur={() => {
+                if (limitDraft === null) return;
+                if (!limitValid) {
+                  setLimitDraft(null);
+                  setDraftRevision((v) => v + 1);
+                  showRestoredField('limit');
+                } else if (parsedLimit === currentLimit) {
+                  setLimitDraft(null);
+                  setDraftRevision((v) => v + 1);
+                }
+              }}
+              onKeyDown={(event) => stepPolicyInput(event, 'limit', limitValid, parsedLimit, currentLimit, 1_000_000, setLimitDraft)} />
             <span className="settings-input-unit">{t('storageUnitItems')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
+        {(limitInvalid || restoredField === 'limit') && <p id={`${id}-limit-note`} className="settings-field-note" role={limitInvalid ? 'alert' : 'status'}>
+          {formatNumberRangeNote(t, limitInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, 1_000_000, number)}
+        </p>}
         <form noValidate className="settings-field" onSubmit={(event) => {
           event.preventDefault();
           clearPolicyAutoSave();
@@ -706,13 +785,29 @@ export function HistoryStorageSettings({
           </div>
           {available && storage ? <div className="settings-history-limit">
             <input id={`${id}-storage-limit`} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={6} className="settings-text-input"
-              value={storageLimitDraft ?? String(currentStorageMb)} readOnly={busy} aria-invalid={storageMbInvalid || undefined} aria-description={t('clipboardStorageLimitHelp')}
-              onChange={(event) => { setStorageLimitDraft(event.target.value); setDraftRevision((v) => v + 1); }}
-              onBlur={() => { if (storageLimitDraft !== null && (!storageMbValid || parsedStorageMb === currentStorageMb)) { setStorageLimitDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => stepPolicyInput(event, storageMbValid, parsedStorageMb, currentStorageMb, MAX_STORAGE_MB, setStorageLimitDraft)} />
+              value={storageLimitDraft ?? String(currentStorageMb)} readOnly={busy} aria-invalid={storageMbInvalid || undefined}
+              aria-describedby={storageMbInvalid || restoredField === 'storageLimit' ? `${id}-storage-limit-note` : undefined}
+              aria-description={t('clipboardStorageLimitHelp')}
+              onFocus={() => clearRestoredField('storageLimit')}
+              onChange={(event) => { setStorageLimitDraft(event.target.value); clearRestoredField('storageLimit'); setDraftRevision((v) => v + 1); }}
+              onBlur={() => {
+                if (storageLimitDraft === null) return;
+                if (!storageMbValid) {
+                  setStorageLimitDraft(null);
+                  setDraftRevision((v) => v + 1);
+                  showRestoredField('storageLimit');
+                } else if (parsedStorageMb === currentStorageMb) {
+                  setStorageLimitDraft(null);
+                  setDraftRevision((v) => v + 1);
+                }
+              }}
+              onKeyDown={(event) => stepPolicyInput(event, 'storageLimit', storageMbValid, parsedStorageMb, currentStorageMb, MAX_STORAGE_MB, setStorageLimitDraft)} />
             <span className="settings-input-unit">{t('storageUnitMb')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
+        {(storageMbInvalid || restoredField === 'storageLimit') && <p id={`${id}-storage-limit-note`} className="settings-field-note" role={storageMbInvalid ? 'alert' : 'status'}>
+          {formatNumberRangeNote(t, storageMbInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, MAX_STORAGE_MB, number)}
+        </p>}
         <form noValidate className="settings-field" onSubmit={(event) => {
           event.preventDefault();
           clearPolicyAutoSave();
@@ -725,13 +820,29 @@ export function HistoryStorageSettings({
           </div>
           {available && storage ? <div className="settings-history-limit">
             <input id={`${id}-cleanup-interval`} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={3} className="settings-text-input"
-              value={intervalDraft ?? String(currentInterval)} readOnly={busy} aria-invalid={intervalInvalid || undefined} aria-description={t('storageAutoCleanupIntervalHelp')}
-              onChange={(event) => { setIntervalDraft(event.target.value); setDraftRevision((v) => v + 1); }}
-              onBlur={() => { if (intervalDraft !== null && (!intervalValid || parsedInterval === currentInterval)) { setIntervalDraft(null); setDraftRevision((v) => v + 1); } }}
-              onKeyDown={(event) => stepPolicyInput(event, intervalValid, parsedInterval, currentInterval, 720, setIntervalDraft)} />
+              value={intervalDraft ?? String(currentInterval)} readOnly={busy} aria-invalid={intervalInvalid || undefined}
+              aria-describedby={intervalInvalid || restoredField === 'interval' ? `${id}-cleanup-interval-note` : undefined}
+              aria-description={t('storageAutoCleanupIntervalHelp')}
+              onFocus={() => clearRestoredField('interval')}
+              onChange={(event) => { setIntervalDraft(event.target.value); clearRestoredField('interval'); setDraftRevision((v) => v + 1); }}
+              onBlur={() => {
+                if (intervalDraft === null) return;
+                if (!intervalValid) {
+                  setIntervalDraft(null);
+                  setDraftRevision((v) => v + 1);
+                  showRestoredField('interval');
+                } else if (parsedInterval === currentInterval) {
+                  setIntervalDraft(null);
+                  setDraftRevision((v) => v + 1);
+                }
+              }}
+              onKeyDown={(event) => stepPolicyInput(event, 'interval', intervalValid, parsedInterval, currentInterval, 720, setIntervalDraft)} />
             <span className="settings-input-unit">{t('storageUnitHours')}</span>
           </div> : <span className="settings-badge">—</span>}
         </form>
+        {(intervalInvalid || restoredField === 'interval') && <p id={`${id}-cleanup-interval-note`} className="settings-field-note" role={intervalInvalid ? 'alert' : 'status'}>
+          {formatNumberRangeNote(t, intervalInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, 720, number)}
+        </p>}
         {feedback && <p className="settings-field-note" role={feedback.error ? 'alert' : 'status'}>{t(feedback.message)}</p>}
       </div>
     </section>

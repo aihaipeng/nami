@@ -47,6 +47,23 @@ function hydrate(page: ClipboardWirePage): ClipboardPage {
   return { ...page, records: page.records.map(({ sourceAppId, ...record }) => ({ ...record, sourceApp: sourceAppId === null ? null : page.sources[sourceAppId] })) };
 }
 const emptyPage: ClipboardPage = { records: [], cursor: null, hasMore: false, totalRecords: 0 };
+
+/**
+ * Truncates `text` to at most `maxScalars` Unicode scalar values (code points)
+ * without allocating an intermediate character array like `[...text]`.
+ */
+export function truncateScalars(text: string, maxScalars: number): string {
+  if (maxScalars <= 0 || text.length === 0) return '';
+  if (text.length <= maxScalars) return text;
+  let count = 0;
+  let end = 0;
+  for (const ch of text) {
+    if (count >= maxScalars) break;
+    end += ch.length;
+    count += 1;
+  }
+  return end >= text.length ? text : text.slice(0, end);
+}
 type ClipboardChangedPayload = number | { revision?: number; immediate?: boolean } | null | undefined;
 const isImmediateChange = (payload: ClipboardChangedPayload) => typeof payload === 'object' && payload !== null && Boolean(payload.immediate);
 function placeCopied(records: ClipboardRecord[], mark: { id: string; date: string }) {
@@ -520,7 +537,7 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     const updated: ClipboardRecord = {
       ...previous,
       title: detail.title,
-      text: [...detail.text].slice(0, 256).join(''),
+      text: truncateScalars(detail.text, 256),
       ...(nextSubtype ? { textSubtype: nextSubtype } : { textSubtype: undefined }),
     };
     if (defaultPage.current) defaultPage.current.page = { ...defaultPage.current.page, records: defaultPage.current.page.records.map((record) => record.id === recordId ? updated : record) };
