@@ -9,6 +9,7 @@ use rusqlite::{
     functions::FunctionFlags, params, Connection, OptionalExtension, Row, TransactionBehavior,
 };
 use std::{
+    borrow::Cow,
     cell::OnceCell,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -16,6 +17,151 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+const TEXT_SUMMARY_MAX_CHARS: usize = 256;
+const MAX_SUMMARY_SCAN_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Copy)]
+enum LineIndent {
+    Spaces(u8),
+    Tab,
+}
+
+fn is_summary_line_break(ch: char) -> bool {
+    matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
+fn is_summary_horizontal_space(ch: char) -> bool {
+    ch == ' ' || ch == '\t' || (ch.is_whitespace() && !is_summary_line_break(ch))
+}
+
+fn build_files_summary(paths: &[String]) -> String {
+    let mut out = String::new();
+    let mut chars_written = 0usize;
+    for (index, path) in paths.iter().enumerate() {
+        if index > 0 {
+            if chars_written >= TEXT_SUMMARY_MAX_CHARS {
+                break;
+            }
+            out.push('\n');
+            chars_written += 1;
+        }
+        for ch in file_search_name(path).chars() {
+            if chars_written >= TEXT_SUMMARY_MAX_CHARS {
+                break;
+            }
+            out.push(ch);
+            chars_written += 1;
+        }
+        if chars_written >= TEXT_SUMMARY_MAX_CHARS {
+            break;
+        }
+    }
+    out
+}
+
+/// Builds a compact, display-ready summary of up to 256 Unicode scalars for list rows.
+/// - Single-pass streaming over `text.chars()` with a 16 KiB raw scan cap (zero full-body clone).
+/// - Skips leading blank lines/whitespace, collapses consecutive blank lines, and caps line-start
+///   indentation to at most 2 spaces (or 1 tab) so heavily indented code/JSON packs maximum real
+///   content into 256 scalars while preserving multiline and indentation signals for L1 detection.
+fn build_text_summary(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(512));
+    let mut chars_written = 0usize;
+    let mut bytes_scanned = 0usize;
+    let mut started = false;
+    let mut truncated = false;
+    let mut pending_newline = false;
+    let mut line_indent = LineIndent::Spaces(0);
+    let mut trailing_spaces_start: Option<usize> = None;
+    let mut chars = text.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        bytes_scanned += ch.len_utf8();
+        if bytes_scanned > MAX_SUMMARY_SCAN_BYTES {
+            if !started {
+                return text.chars().take(TEXT_SUMMARY_MAX_CHARS).collect();
+            }
+            truncated = true;
+            break;
+        }
+        if ch == '\r' && chars.peek() == Some(&'\n') {
+            chars.next();
+            bytes_scanned += 1;
+        }
+        if !started {
+            if ch.is_whitespace() {
+                continue;
+            }
+            started = true;
+        }
+        if is_summary_line_break(ch) {
+            if let Some(pos) = trailing_spaces_start.take() {
+                let removed = out[pos..].chars().count();
+                out.truncate(pos);
+                chars_written -= removed;
+            }
+            pending_newline = true;
+            line_indent = LineIndent::Spaces(0);
+            continue;
+        }
+        if pending_newline && is_summary_horizontal_space(ch) {
+            match (&mut line_indent, ch) {
+                (LineIndent::Spaces(0), '\t') => line_indent = LineIndent::Tab,
+                (LineIndent::Spaces(count), ch) if ch != '\t' && *count < 2 => *count += 1,
+                _ => {}
+            }
+            continue;
+        }
+        if pending_newline {
+            if chars_written >= TEXT_SUMMARY_MAX_CHARS {
+                truncated = true;
+                break;
+            }
+            out.push('\n');
+            chars_written += 1;
+            pending_newline = false;
+            match line_indent {
+                LineIndent::Tab if chars_written < TEXT_SUMMARY_MAX_CHARS => {
+                    out.push('\t');
+                    chars_written += 1;
+                }
+                LineIndent::Spaces(spaces) => {
+                    let emit = usize::from(spaces).min(TEXT_SUMMARY_MAX_CHARS - chars_written);
+                    for _ in 0..emit {
+                        out.push(' ');
+                    }
+                    chars_written += emit;
+                }
+                LineIndent::Tab => {}
+            }
+            line_indent = LineIndent::Spaces(0);
+        }
+        if chars_written >= TEXT_SUMMARY_MAX_CHARS {
+            truncated = true;
+            break;
+        }
+        if is_summary_horizontal_space(ch) {
+            if trailing_spaces_start.is_none() {
+                trailing_spaces_start = Some(out.len());
+            }
+        } else {
+            trailing_spaces_start = None;
+        }
+        out.push(ch);
+        chars_written += 1;
+    }
+
+    if !started {
+        return text.chars().take(TEXT_SUMMARY_MAX_CHARS).collect();
+    }
+    if !truncated {
+        if let Some(pos) = trailing_spaces_start {
+            out.truncate(pos);
+        }
+    }
+    out
+}
 
 pub(super) fn has_table(connection: &Connection, name: &str) -> Result<bool, String> {
     connection
@@ -1480,7 +1626,11 @@ impl HistoryDatabase {
                 Ok(paths)
             })
             .transpose()?;
-        let (summary, search_text, directory_paths_json) = if record.kind == "files" {
+        let (file_paths, search_text, directory_paths_json): (
+            Option<Vec<String>>,
+            Cow<'_, str>,
+            Option<Option<String>>,
+        ) = if record.kind == "files" {
             let paths: Vec<String> =
                 serde_json::from_str(&record.text).map_err(|_| "invalid_argument")?;
             if paths.is_empty()
@@ -1494,22 +1644,17 @@ impl HistoryDatabase {
             let dirs_json = directory_paths
                 .map(|dirs| serialize_directory_paths(&paths, dirs))
                 .transpose()?;
-            let summary = paths
-                .iter()
-                .map(|path| file_search_name(path))
-                .collect::<Vec<_>>()
-                .join("\n");
-            (summary, paths.join("\n"), dirs_json)
+            let joined = paths.join("\n");
+            (Some(paths), Cow::Owned(joined), dirs_json)
         } else {
             let search = representation
                 .filter(|_| record.kind == "image")
                 .map_or_else(
-                    || record.text.clone(),
-                    |file| file_search_name(&file.paths[0]).to_owned(),
+                    || Cow::Borrowed(record.text.as_str()),
+                    |file| Cow::Owned(file_search_name(&file.paths[0]).to_owned()),
                 );
-            (record.text.clone(), search, None)
+            (None, search, None)
         };
-        let summary: String = summary.chars().take(256).collect();
         let source = record
             .source_app
             .as_ref()
@@ -1584,6 +1729,13 @@ impl HistoryDatabase {
             }
             id
         } else {
+            let summary = if let Some(paths) = file_paths.as_deref() {
+                build_files_summary(paths)
+            } else if record.kind == "text" {
+                build_text_summary(&record.text)
+            } else {
+                record.text.chars().take(TEXT_SUMMARY_MAX_CHARS).collect()
+            };
             if has_text_subtype {
                 transaction.execute("INSERT INTO clipboard_records(id,kind,text_subtype,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![record.id,record.kind,text_subtype,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
             } else {
@@ -1854,7 +2006,7 @@ impl HistoryDatabase {
                 params![sequence, text, text.to_lowercase()],
             )
             .map_err(storage_error)?;
-            let summary: String = text.chars().take(256).collect();
+            let summary = build_text_summary(text);
             let fingerprint = crate::clipboard::fingerprint("text", text.as_bytes());
             if has_column(&tx, "clipboard_records", "text_subtype")? {
                 let text_subtype =
@@ -6179,6 +6331,60 @@ mod tests {
             assert!(json.get("richTextHtml").is_none());
             assert!(json.get("richTextFormat").is_none());
         }
+    }
+
+    #[test]
+    fn build_text_summary_compacts_leading_blanks_and_deep_indentation_within_budget() {
+        // Leading whitespace (> 256 chars) no longer produces an empty summary.
+        let padded = format!(
+            "{}{{\n        \"model\": \"gpt-4o\",\n\n        \"temperature\": 0.7\n}}",
+            "\n    ".repeat(80)
+        );
+        let summary = build_text_summary(&padded);
+        assert_eq!(
+            summary,
+            "{\n  \"model\": \"gpt-4o\",\n  \"temperature\": 0.7\n}"
+        );
+
+        // Tab-indented code preserves single leading tab so multiline code detection stays accurate.
+        assert_eq!(
+            build_text_summary(
+                "fn main() {\r\n\t\tlet x = 1;  \r\n\r\n\t\tprintln!(\"{x}\");\r\n}"
+            ),
+            "fn main() {\n\tlet x = 1;\n\tprintln!(\"{x}\");\n}"
+        );
+
+        // Long text strictly fills 256 Unicode scalars (preserving summaryTruncated detection).
+        let long_json = format!(
+            "{{\n{}}}",
+            (0..40)
+                .map(|i| format!("            \"field_{i}\": \"value_{i}\",\n"))
+                .collect::<String>()
+        );
+        let compact = build_text_summary(&long_json);
+        assert_eq!(compact.chars().count(), TEXT_SUMMARY_MAX_CHARS);
+        assert!(compact.contains("\"field_8\""));
+
+        // Pathological > 16 KiB whitespace prefix terminates within scan budget without panic.
+        let huge_blank_prefix = format!("{}tail", " ".repeat(MAX_SUMMARY_SCAN_BYTES + 128));
+        assert_eq!(
+            build_text_summary(&huge_blank_prefix).chars().count(),
+            TEXT_SUMMARY_MAX_CHARS
+        );
+
+        // Whitespace-only input falls back cleanly without empty crash.
+        assert_eq!(build_text_summary("   \t  "), "   \t  ");
+
+        // End-to-end DB insert & edit persist compact summary while keeping raw full text intact.
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        db.clipboard_insert(&record("indented-json", &padded))
+            .unwrap();
+        let page = db.clipboard_page("", false, None, 10).unwrap();
+        assert_eq!(
+            page.records[0].text,
+            "{\n  \"model\": \"gpt-4o\",\n  \"temperature\": 0.7\n}"
+        );
+        assert_eq!(db.clipboard_detail("indented-json").unwrap().text, padded);
     }
 
     use std::path::Path;

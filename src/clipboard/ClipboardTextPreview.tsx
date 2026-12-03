@@ -20,17 +20,20 @@ import {
 import { extractTruncatedLinkDisplay, type TruncatedLinkDisplay } from './textClassify';
 import {
   formatListTitle,
+  hasAtLeastUnicodeScalars,
   splitLargeDetailChunks,
   splitMiddleTruncate,
   stripUnsafeTitleScalars,
   truncatePreviewByParagraphBytes,
 } from './previewText';
+import { TEXT_SUMMARY_MAX_CHARS } from './openTarget';
 import type { ClipboardTextSubtype } from './useClipboard';
 
 export interface ListTextDisplay {
   recognized: TextRecognitionResult;
   match: RecognizedText;
   linkParts: TruncatedLinkDisplay | null;
+  summaryTruncated: boolean;
 }
 
 /**
@@ -69,7 +72,7 @@ export function resolveListTextDisplay(
     linkParts = extractTruncatedLinkDisplay(text);
   }
 
-  return { recognized, match, linkParts };
+  return { recognized, match, linkParts, summaryTruncated };
 }
 
 export function renderMiddleTruncatedTitle(text: string): ReactNode {
@@ -127,7 +130,10 @@ function renderListTextContent(text: string, display: ListTextDisplay): ReactNod
       </>
     );
   }
-  return renderMiddleTruncatedTitle(formatListTitle(text));
+  const formatted = formatListTitle(text);
+  // Backend-truncated summaries (>= 256 scalars) end mid-document rather than at the true tail,
+  // so native end ellipsis keeps 100% of row width for continuous content and saves 3 DOM spans.
+  return display.summaryTruncated ? formatted : renderMiddleTruncatedTitle(formatted);
 }
 
 function collapseSingleLine(text: string): string {
@@ -425,7 +431,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   layout = 'detail',
   filePreviewMode,
   textSubtype,
-  summaryTruncated = false,
+  summaryTruncated,
   recognized,
   native = false,
   active = true,
@@ -446,7 +452,13 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   'data-tauri-drag-region'?: string;
 }) {
   const listDisplay = useMemo(
-    () => (layout === 'list' ? resolveListTextDisplay(text, textSubtype, summaryTruncated) : null),
+    () => (layout === 'list'
+      ? resolveListTextDisplay(
+        text,
+        textSubtype,
+        summaryTruncated ?? hasAtLeastUnicodeScalars(text, TEXT_SUMMARY_MAX_CHARS),
+      )
+      : null),
     [layout, text, textSubtype, summaryTruncated],
   );
   const detailRecognized = useMemo(
