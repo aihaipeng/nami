@@ -1245,4 +1245,94 @@ describe('language dropdown keyboard behavior and target swap', () => {
       vi.useRealTimers();
     }
   });
+
+  it('caches font and paddingLeft at source drag start instead of calling getComputedStyle per rAF tick (AP-12)', async () => {
+    await mount();
+    const text = 'a'.repeat(80);
+    fireEvent.change(source(), { target: { value: text, selectionStart: text.length, selectionEnd: text.length } });
+    const field = source();
+    field.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 120, bottom: 30, width: 120, height: 30, toJSON() { return {}; } });
+    Object.defineProperty(field, 'clientWidth', { configurable: true, value: 120 });
+    Object.defineProperty(field, 'scrollWidth', { configurable: true, value: text.length * 6 });
+    field.setSelectionRange(8, 8);
+
+    const computedSpy = vi.spyOn(window, 'getComputedStyle');
+    try {
+      fireEvent.pointerDown(field, { button: 0, clientX: 60, pointerId: 1, detail: 1 });
+      const callsAfterStart = computedSpy.mock.calls.filter(([el]) => el === field).length;
+      expect(callsAfterStart).toBe(1);
+
+      fireEvent.pointerMove(field, { clientX: 200, pointerId: 1 });
+      await flushFrames();
+      fireEvent.pointerMove(field, { clientX: 210, pointerId: 1 });
+      await flushFrames();
+      fireEvent.pointerMove(field, { clientX: -20, pointerId: 1 });
+      await flushFrames();
+      expect(computedSpy.mock.calls.filter(([el]) => el === field)).toHaveLength(1);
+
+      fireEvent.pointerUp(field, { pointerId: 1, button: 0 });
+    } finally {
+      computedSpy.mockRestore();
+    }
+  });
+
+  it('updates ShortcutsPopover scrollbar thumb imperatively via rAF without React state re-renders on scroll (AP-10)', async () => {
+    await mount();
+    fireEvent.click(shortcutsButton());
+    const dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    const scroller = dialog.querySelector<HTMLElement>('.history-shortcuts-scroll')!;
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 160 },
+      scrollHeight: { configurable: true, value: 460 },
+    });
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+
+    const scrollbar = within(dialog).getByRole('scrollbar', { name: 'Scroll HotKey' });
+    const thumb = scrollbar.querySelector<HTMLElement>('.history-scrollbar-thumb')!;
+    const firstRow = dialog.querySelector('.history-shortcuts-row')!;
+
+    scroller.scrollTop = 120;
+    fireEvent.scroll(scroller);
+    scroller.scrollTop = 180;
+    fireEvent.scroll(scroller);
+    await flushFrames();
+
+    expect(scrollbar.getAttribute('aria-valuenow')).toBe('180');
+    expect(thumb.style.transform).toContain('translateY(');
+    expect(thumb.style.height).not.toBe('');
+    expect(dialog.querySelector('.history-shortcuts-row')).toBe(firstRow);
+  });
+
+  it('renders Ctrl instead of Command in Translation ShortcutsPopover when primaryModifier is control (UX-17)', async () => {
+    bridge.snapshot.capabilities = {
+      ...bridge.snapshot.capabilities,
+      platform: 'windows',
+      primaryModifier: 'control',
+      autoPaste: true,
+      clipboardWrite: true,
+    };
+    await mount();
+    fireEvent.click(shortcutsButton());
+    const dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    const rows = Array.from(dialog.querySelectorAll<HTMLElement>('.history-shortcuts-row')).map((row) => ({
+      label: row.querySelector('.history-shortcut-label')?.textContent,
+      keys: Array.from(row.querySelectorAll('kbd')).map((el) => el.textContent),
+    }));
+    expect(rows).toContainEqual({ label: 'Paste', keys: ['Ctrl', '↵'] });
+    expect(rows).toContainEqual({ label: 'Hide Window', keys: ['Esc', 'Ctrl', 'W'] });
+    expect(dialog.textContent).not.toContain('⌘');
+  });
+
+  it('suppresses swatch hover/active scaling under prefers-reduced-motion: reduce (AP-18, UX-16)', () => {
+    const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const settingsReduced = settingsCss.split('@media (prefers-reduced-motion: reduce)').slice(1).join('\n');
+    expect(settingsReduced).toContain('.settings-theme-swatch-dot');
+    expect(settingsReduced).toContain('.settings-theme-swatch:active .settings-theme-swatch-dot');
+    expect(settingsReduced).toContain('transform: none;');
+    const stylesReduced = stylesCss.split('@media (prefers-reduced-motion: reduce)')[1];
+    expect(stylesReduced).toContain('.settings-theme-swatch-dot');
+    expect(stylesReduced).toContain('transform: none;');
+  });
 });

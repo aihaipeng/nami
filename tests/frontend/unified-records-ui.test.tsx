@@ -3,8 +3,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { bridge, calls, emit, mount, windowState } from './harness';
-import { createRef } from 'react';
+import { createRef, useRef, useState } from 'react';
 import { HistoryList, type HistoryListHandle } from '../../src/shared/HistoryList';
+import { FloatingPanel } from '../../src/shared/FloatingPanel';
 import { ActivityBeam } from '../../src/shared/ActivityBeam';
 import { RecordActions } from '../../src/shared/RecordActions';
 import { translator } from '../../src/shared/i18n';
@@ -1067,5 +1068,57 @@ describe('unified records workspace', () => {
     await waitFor(() => expect(panel().querySelector('.history-record-count')?.textContent).toBe('2 records'));
     await act(async () => { holdImagesQuery?.(); });
     await waitFor(() => expect(panel().querySelector('.history-record-count')?.textContent).toBe('2 records'));
+  });
+
+  it('allows Tab and Shift+Tab between multiple focusables inside role="dialog" FloatingPanel and dismisses past boundaries', async () => {
+    const user = userEvent.setup();
+    function DialogHarness() {
+      const [open, setOpen] = useState(false);
+      const anchor = useRef<HTMLButtonElement>(null);
+      return <>
+        <button ref={anchor} type="button" onClick={() => setOpen(true)}>Open Dialog</button>
+        {open && <FloatingPanel anchor={anchor} onClose={() => setOpen(false)} label="Multi Control" role="dialog" width={240} side="bottom">
+          <input aria-label="Filter text" />
+          <button type="button">Reset</button>
+          <button type="button">Done</button>
+        </FloatingPanel>}
+      </>;
+    }
+    render(<DialogHarness />);
+    const trigger = screen.getByRole('button', { name: 'Open Dialog' });
+    await user.click(trigger);
+    const dialog = screen.getByRole('dialog', { name: 'Multi Control' });
+    const input = within(dialog).getByRole('textbox', { name: 'Filter text' });
+    const reset = within(dialog).getByRole('button', { name: 'Reset' });
+    const done = within(dialog).getByRole('button', { name: 'Done' });
+
+    expect(document.activeElement).toBe(input);
+    await user.tab();
+    expect(document.activeElement).toBe(reset);
+    await user.tab();
+    expect(document.activeElement).toBe(done);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(reset);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(input);
+
+    // Shift+Tab past first focusable closes and restores focus to trigger.
+    await user.tab({ shift: true });
+    expect(screen.queryByRole('dialog', { name: 'Multi Control' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Tab past last focusable closes and restores focus to trigger; Esc also dismisses.
+    await user.click(trigger);
+    const reopened = screen.getByRole('dialog', { name: 'Multi Control' });
+    within(reopened).getByRole('button', { name: 'Done' }).focus();
+    await user.tab();
+    expect(screen.queryByRole('dialog', { name: 'Multi Control' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    await user.click(trigger);
+    expect(screen.getByRole('dialog', { name: 'Multi Control' })).toBeTruthy();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Multi Control' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });

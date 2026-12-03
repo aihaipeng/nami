@@ -561,23 +561,96 @@ pub(super) fn parse(
         .collect()
 }
 
+#[cfg(any(test, all(target_os = "macos", not(feature = "portable-ui"))))]
+const RUNTIME_PROBE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "portable-ui"))))]
+struct WarmLanguageProbe {
+    runtime: std::sync::OnceLock<&'static [Language]>,
+    warm_started: std::sync::atomic::AtomicBool,
+    cooldown_until: std::sync::Mutex<Option<std::time::Instant>>,
+    cooldown: std::time::Duration,
+}
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "portable-ui"))))]
+impl WarmLanguageProbe {
+    const fn new(cooldown: std::time::Duration) -> Self {
+        Self {
+            runtime: std::sync::OnceLock::new(),
+            warm_started: std::sync::atomic::AtomicBool::new(false),
+            cooldown_until: std::sync::Mutex::new(None),
+            cooldown,
+        }
+    }
+
+    fn begin_warm(&self, now: std::time::Instant) -> bool {
+        if self.runtime.get().is_some() {
+            return false;
+        }
+        let mut cooldown_guard = crate::lock_or_recover(&self.cooldown_until);
+        if cooldown_guard.is_some_and(|until| now < until) {
+            return false;
+        }
+        if self
+            .warm_started
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
+        *cooldown_guard = None;
+        true
+    }
+
+    fn finish_failed(&self, now: std::time::Instant) {
+        let mut cooldown_guard = crate::lock_or_recover(&self.cooldown_until);
+        *cooldown_guard = Some(now + self.cooldown);
+        drop(cooldown_guard);
+        self.warm_started
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn apply_probe_json(&self, json: Option<&str>, now: std::time::Instant) -> bool {
+        let filtered = json
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+            .map(|codes| filter_supported_languages(&codes))
+            .unwrap_or_default();
+        if filtered.is_empty() {
+            self.finish_failed(now);
+            return false;
+        }
+        let leaked: &'static [Language] = Box::leak(filtered.into_boxed_slice());
+        let _ = self.runtime.set(leaked);
+        *crate::lock_or_recover(&self.cooldown_until) = None;
+        self.warm_started
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+
+    fn languages_with(&self, available: bool, spawn_probe: impl FnOnce()) -> &'static [Language] {
+        if let Some(langs) = self.runtime.get() {
+            return langs;
+        }
+        if !available {
+            return BASELINE_LANGUAGES;
+        }
+        spawn_probe();
+        self.runtime.get().copied().unwrap_or(BASELINE_LANGUAGES)
+    }
+}
+
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod native {
     use std::ffi::{c_char, c_void, CStr, CString};
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::{mpsc, Condvar, Mutex, OnceLock};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
     use std::time::Duration;
     use tokio::sync::oneshot;
 
-    use super::{
-        filter_supported_languages, language_code, parse, AppleStrategy, BASELINE_LANGUAGES,
-    };
+    use super::{language_code, parse, AppleStrategy, WarmLanguageProbe, RUNTIME_PROBE_COOLDOWN};
     use crate::translation::{BatchError, Language, SegmentResult};
 
     static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
-    static RUNTIME_LANGUAGES: OnceLock<&'static [Language]> = OnceLock::new();
-    static WARM_STARTED: AtomicBool = AtomicBool::new(false);
-    static WARM_DONE: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+    static RUNTIME_PROBE: WarmLanguageProbe = WarmLanguageProbe::new(RUNTIME_PROBE_COOLDOWN);
 
     extern "C" {
         fn nami_apple_translation_available() -> bool;
@@ -647,14 +720,10 @@ mod native {
     }
 
     pub fn warm_runtime_languages() {
-        if !is_available() || RUNTIME_LANGUAGES.get().is_some() {
+        if !is_available() || !RUNTIME_PROBE.begin_warm(std::time::Instant::now()) {
             return;
         }
-        if WARM_STARTED.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let state = WARM_DONE.get_or_init(|| (Mutex::new(false), Condvar::new()));
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("nami-apple-langs".into())
             .spawn(move || {
                 let (tx, rx) = mpsc::channel::<String>();
@@ -665,44 +734,16 @@ mod native {
                         context,
                     );
                 }
-                if let Ok(json) = rx.recv_timeout(Duration::from_secs(2)) {
-                    if let Ok(raw_codes) = serde_json::from_str::<Vec<String>>(&json) {
-                        let filtered = filter_supported_languages(&raw_codes);
-                        if !filtered.is_empty() {
-                            let leaked: &'static [Language] =
-                                Box::leak(filtered.into_boxed_slice());
-                            let _ = RUNTIME_LANGUAGES.set(leaked);
-                        }
-                    }
-                }
-                let (lock, condvar) = state;
-                if let Ok(mut done) = lock.lock() {
-                    *done = true;
-                    condvar.notify_all();
-                }
+                let payload = rx.recv_timeout(Duration::from_secs(2)).ok();
+                RUNTIME_PROBE.apply_probe_json(payload.as_deref(), std::time::Instant::now());
             });
+        if spawned.is_err() {
+            RUNTIME_PROBE.finish_failed(std::time::Instant::now());
+        }
     }
 
     pub fn languages() -> &'static [Language] {
-        if let Some(langs) = RUNTIME_LANGUAGES.get() {
-            return langs;
-        }
-        if !is_available() {
-            return BASELINE_LANGUAGES;
-        }
-        warm_runtime_languages();
-        if let Some((lock, condvar)) = WARM_DONE.get() {
-            if let Ok(guard) = lock.lock() {
-                if !*guard {
-                    let _ = condvar
-                        .wait_timeout_while(guard, Duration::from_millis(100), |done| !*done);
-                }
-            }
-        }
-        RUNTIME_LANGUAGES
-            .get()
-            .copied()
-            .unwrap_or(BASELINE_LANGUAGES)
+        RUNTIME_PROBE.languages_with(is_available(), warm_runtime_languages)
     }
 
     pub async fn translate_batch(
@@ -1001,5 +1042,91 @@ mod tests {
             "auto"
         )
         .is_err());
+    }
+
+    #[test]
+    fn languages_probe_is_non_blocking_while_background_probe_is_pending() {
+        let probe = WarmLanguageProbe::new(RUNTIME_PROBE_COOLDOWN);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let t0 = std::time::Instant::now();
+        let handle = std::thread::spawn({
+            let start = t0;
+            move || {
+                // Simulate a slow OS probe without blocking `languages_with`.
+                let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
+                let _ = start;
+            }
+        });
+        let call_start = std::time::Instant::now();
+        let mut spawn_calls = 0usize;
+        let langs = probe.languages_with(true, || {
+            if probe.begin_warm(std::time::Instant::now()) {
+                spawn_calls += 1;
+            }
+        });
+        let elapsed = call_start.elapsed();
+        assert_eq!(langs.len(), BASELINE_LANGUAGES.len());
+        assert_eq!(spawn_calls, 1);
+        assert!(
+            elapsed < std::time::Duration::from_millis(50),
+            "languages() must not block waiting on background probe (took {:?})",
+            elapsed
+        );
+        // Concurrent call while probe is still in-flight does not spawn again and stays non-blocking.
+        let langs2 = probe.languages_with(true, || {
+            if probe.begin_warm(std::time::Instant::now()) {
+                spawn_calls += 1;
+            }
+        });
+        assert_eq!(langs2.len(), BASELINE_LANGUAGES.len());
+        assert_eq!(spawn_calls, 1);
+
+        let _ = tx.send(());
+        handle.join().unwrap();
+
+        assert!(probe.apply_probe_json(
+            Some(r#"["ar-AE","da","de","en","en-GB","es","fr","hi","id","it","ja","ko","nl","pl","pt","ru","th","tr","uk","vi","zh","zh-HK","zh-TW"]"#),
+            std::time::Instant::now()
+        ));
+        let updated = probe.languages_with(true, || unreachable!("runtime already cached"));
+        assert!(updated.iter().any(|lang| lang.code == "da"));
+        assert!(updated.iter().any(|lang| lang.code == "zh-HK"));
+    }
+
+    #[test]
+    fn warm_probe_resets_after_failure_and_retries_after_cooldown() {
+        use std::sync::atomic::Ordering;
+
+        assert_eq!(RUNTIME_PROBE_COOLDOWN, std::time::Duration::from_secs(30));
+        let cooldown = std::time::Duration::from_millis(50);
+        let probe = WarmLanguageProbe::new(cooldown);
+        let t0 = std::time::Instant::now();
+
+        // Timeout / missing payload resets warm_started to false and starts cooldown.
+        assert!(probe.begin_warm(t0));
+        assert!(probe.warm_started.load(Ordering::SeqCst));
+        assert!(!probe.begin_warm(t0));
+        assert!(!probe.apply_probe_json(None, t0));
+        assert!(!probe.warm_started.load(Ordering::SeqCst));
+
+        // During cooldown, calls do not hot-loop.
+        assert!(!probe.begin_warm(t0 + std::time::Duration::from_millis(10)));
+
+        // After cooldown expires, empty/malformed payload resets again cleanly.
+        let t1 = t0 + std::time::Duration::from_millis(60);
+        assert!(probe.begin_warm(t1));
+        assert!(!probe.apply_probe_json(Some("[]"), t1));
+        assert!(!probe.warm_started.load(Ordering::SeqCst));
+        assert!(!probe.begin_warm(t1 + std::time::Duration::from_millis(10)));
+
+        // After second cooldown, valid payload populates runtime languages.
+        let t2 = t1 + std::time::Duration::from_millis(60);
+        assert!(probe.begin_warm(t2));
+        assert!(probe.apply_probe_json(Some(r#"["en","ja","zh-HK"]"#), t2));
+        assert!(!probe.warm_started.load(Ordering::SeqCst));
+        assert!(!probe.begin_warm(t2 + std::time::Duration::from_secs(60)));
+        let langs = probe.languages_with(true, || unreachable!("runtime already cached"));
+        assert_eq!(langs.len(), 3);
+        assert!(langs.iter().any(|lang| lang.code == "zh-HK"));
     }
 }

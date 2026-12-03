@@ -143,7 +143,7 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
   const [page, setPage] = useState(emptyPage);
   const [loading, setLoading] = useState(native);
   const [showActivity, setShowActivity] = useState(native);
-  const [queryError, setQueryError] = useState<'load' | 'invalidRegex' | 'tooBroad' | null>(null);
+  const [queryError, setQueryError] = useState<'load' | 'invalidRegex' | 'tooBroad' | 'timeout' | null>(null);
   const [writeError, setWriteError] = useState(false);
   const [captureError, setCaptureError] = useState(false);
   const [connection, setConnection] = useState(0);
@@ -247,7 +247,13 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     } catch (reason) {
       if (active.current && current === request.current) {
         const code = reason instanceof Error ? reason.message : reason;
-        const failure = code === 'clipboard_invalid_regex' ? 'invalidRegex' : code === 'clipboard_search_too_broad' ? 'tooBroad' : 'load';
+        const failure = code === 'clipboard_invalid_regex'
+          ? 'invalidRegex'
+          : code === 'clipboard_search_too_broad'
+            ? 'tooBroad'
+            : code === 'clipboard_search_timeout'
+              ? 'timeout'
+              : 'load';
         if (failure !== 'load') { latest.current = emptyPage; setPage(emptyPage); }
         setQueryError(failure);
       }
@@ -617,5 +623,5 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
   const displayReady = !refreshPending && (hasRestoredDefault || filtersMatchLoaded);
   const isLoading = refreshPending || (!hasRestoredDefault && (loading || clearingSearch));
   const activityVisible = restoringDefault || clearingSearch ? false : showActivity;
-  return { applyEdit, saveEdit, noteCopied, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, update, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
+  return { applyEdit, saveEdit, noteCopied, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
 }

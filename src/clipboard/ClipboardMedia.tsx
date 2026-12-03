@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { File, Folder, Image, Trash2 } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
@@ -255,7 +255,7 @@ export function resolveDetailDisplayDimensions(
   };
 }
 
-export function ImagePreview({ recordId, native, active = true, maxDisplayHeight, overviewStage = false, detailScope = false, loadDelayMs = 0, intrinsicWidth, intrinsicHeight, vector = false, cacheBust, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onImageError, onEnlarge, enlargeLabel, t = fallbackTranslate }: {
+export const ImagePreview = memo(function ImagePreview({ recordId, native, active = true, maxDisplayHeight, overviewStage = false, detailScope = false, loadDelayMs = 0, intrinsicWidth, intrinsicHeight, vector = false, cacheBust, hibernateMs = IMAGE_HIBERNATE_MS, fallback, onImageLoad, onImageError, onEnlarge, enlargeLabel, t = fallbackTranslate }: {
   recordId: string;
   native: boolean;
   active?: boolean;
@@ -436,7 +436,7 @@ export function ImagePreview({ recordId, native, active = true, maxDisplayHeight
     : <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><span className="clipboard-row-icon"><Image className="clipboard-row-icon-svg" /></span></span>;
 
   return <span ref={element} className="clipboard-image-preview" data-overview-stage={overviewStage ? 'true' : undefined} data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={boxDimensions ? 'true' : undefined} data-vector={vector ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={boxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallbackNode : <span className="clipboard-media-placeholder" data-intrinsic={placeholderHasIntrinsic ? 'true' : undefined} style={placeholderStyle}>{mediaActive && visible && loadDelayMs <= 0 ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
-}
+});
 
 export function FileIcon({ entry }: { entry: FileEntry }) {
   const [failed, setFailed] = useState(false);
@@ -776,7 +776,7 @@ export function FilesPreviewIconSlot({
   return <FileRowIcon payload={preview} allMissing={isAllMissingFiles(preview.entries, preview.totalCount)} />;
 }
 
-export function FilesPreviewContent({
+export const FilesPreviewContent = memo(function FilesPreviewContent({
   recordId,
   preview,
   failed,
@@ -815,9 +815,9 @@ export function FilesPreviewContent({
       onThumbError={onThumbError}
     />
     : <FileList entries={preview.entries} totalCount={preview.totalCount} hasFiles={preview.hasFiles} hasFolders={preview.hasFolders} stackIcons={preview.stackIcons} />;
-}
+});
 
-function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaProps) {
+const FilesPreview = memo(function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaProps) {
   const { element, visible, preview, failed, thumbFailed, markThumbFailed } = useFilesPreview(record, native, active);
   return <span ref={element} className="clipboard-media">
     <FilesPreviewContent
@@ -832,11 +832,10 @@ function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaPr
       t={t}
     />
   </span>;
-}
+});
 
-export function ClipboardMedia(props: MediaProps) {
-  const maxDisplayHeight = props.maxDisplayHeight ?? DEFAULT_CLIPBOARD_IMAGE_HEIGHT;
-  return props.record.kind === 'image'
-    ? <ImagePreview recordId={props.record.id} native={props.native} active={props.active} maxDisplayHeight={maxDisplayHeight} t={props.t} />
-    : <FilesPreview {...props} maxDisplayHeight={maxDisplayHeight} />;
-}
+export const ClipboardMedia = memo(function ClipboardMedia({ record, native, active, maxDisplayHeight = DEFAULT_CLIPBOARD_IMAGE_HEIGHT, t }: MediaProps) {
+  return record.kind === 'image'
+    ? <ImagePreview recordId={record.id} native={native} active={active} maxDisplayHeight={maxDisplayHeight} t={t} />
+    : <FilesPreview record={record} native={native} active={active} maxDisplayHeight={maxDisplayHeight} t={t} />;
+});

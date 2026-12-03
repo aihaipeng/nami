@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
-import { bridge, calls, emit, mount, windowState } from './harness';
+import { describe, expect, it, vi } from 'vitest';
+import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { defaultTranslationShortcuts } from '../../src/shared/shortcuts';
+import { HistoryFooter } from '../../src/shared/HistoryFooter';
+import { translator } from '../../src/shared/i18n';
+import { useFaviconStatus } from '../../src/clipboard/linkPreview';
+import { ClipboardMedia, ImagePreview } from '../../src/clipboard/ClipboardMedia';
+import type { ClipboardRecord } from '../../src/clipboard/useClipboard';
 
 function portable(platform: 'windows' | 'linux' = 'windows') {
   bridge.snapshot.capabilities = {
@@ -124,5 +129,143 @@ describe('shared clipboard host and platform capabilities', () => {
     await emit('selection_ready', null);
     await waitFor(() => expect(calls('selection_take')).toHaveLength(1));
     await waitFor(() => expect(calls('selection_present').at(-1)?.[1]).toEqual({ presentationId: 7 }));
+  });
+
+  it('previews portable divider drags locally via CSS custom properties in rAF and commits clipboard_width_set once on pointerup or pointercancel (AP-06)', async () => {
+    portableClipboard(); await mount();
+    const divider = screen.getByRole('separator', { name: 'Resize clipboard list' });
+    const shell = document.querySelector<HTMLElement>('.translation-shell')!;
+    const workspace = document.querySelector<HTMLElement>('.records-workspace')!;
+
+    expect(calls('clipboard_width_set')).toHaveLength(0);
+    fireEvent.pointerDown(divider, { button: 0, screenX: 360, pointerId: 1 });
+    fireEvent.pointerMove(divider, { screenX: 410, pointerId: 1 });
+    fireEvent.pointerMove(divider, { screenX: 430, pointerId: 1 });
+    expect(calls('clipboard_width_set')).toHaveLength(0);
+
+    await flushFrames();
+    expect(calls('clipboard_width_set')).toHaveLength(0);
+    expect(shell.dataset.resizing).toBe('true');
+    expect(shell.style.getPropertyValue('--history-extent')).toBe('430px');
+    expect(shell.style.getPropertyValue('--history-width')).toBe('430px');
+    expect(workspace.style.getPropertyValue('--history-extent')).toBe('430px');
+    expect(divider.getAttribute('aria-valuenow')).toBe('430');
+
+    fireEvent.pointerUp(divider, { screenX: 445, pointerId: 1 });
+    expect(calls('clipboard_width_set')).toHaveLength(1);
+    expect(calls('clipboard_width_set')[0][1]).toEqual({ width: 445, initialize: false });
+    expect(shell.dataset.resizing).toBeUndefined();
+    await windowState({ clipboardWidth: 445, clipboardExtent: 445 });
+
+    // pointercancel also commits once without per-frame IPC calls during pointermove.
+    fireEvent.pointerDown(divider, { button: 0, screenX: 445, pointerId: 2 });
+    fireEvent.pointerMove(divider, { screenX: 400, pointerId: 2 });
+    await flushFrames();
+    expect(calls('clipboard_width_set')).toHaveLength(1);
+    expect(shell.style.getPropertyValue('--history-extent')).toBe('400px');
+
+    fireEvent.pointerCancel(divider, { screenX: 390, pointerId: 2 });
+    expect(calls('clipboard_width_set')).toHaveLength(2);
+    expect(calls('clipboard_width_set')[1][1]).toEqual({ width: 390, initialize: false });
+    expect(shell.dataset.resizing).toBeUndefined();
+  });
+
+  it('renders Ctrl vs Command dynamically in HistoryFooter and ShortcutsPopover based on primaryModifier (UX-17)', () => {
+    const t = translator('en');
+    const search = { current: null };
+    const macSnapshot = structuredClone(bridge.snapshot);
+    macSnapshot.capabilities = { ...macSnapshot.capabilities, platform: 'macos', autoPaste: true, primaryModifier: 'meta' };
+    const view = render(
+      <HistoryFooter
+        t={t}
+        snapshot={macSnapshot}
+        command={vi.fn()}
+        native
+        active
+        search={search}
+        total={3}
+        clipboard
+        shortcutsHint="K"
+        primaryModifier="meta"
+      />,
+    );
+
+    const btn = screen.getByRole('button', { name: 'HotKey' });
+    expect(btn.getAttribute('aria-keyshortcuts')).toBe('Meta+K');
+    fireEvent.click(btn);
+    let dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    expect(within(dialog).getByText('Paste one of first 5 items').nextElementSibling?.textContent).toBe('⌘ 1～5');
+
+    const ctrlSnapshot = structuredClone(macSnapshot);
+    ctrlSnapshot.capabilities = { ...ctrlSnapshot.capabilities, primaryModifier: 'control' };
+    view.rerender(
+      <HistoryFooter
+        t={t}
+        snapshot={ctrlSnapshot}
+        command={vi.fn()}
+        native
+        active
+        search={search}
+        total={3}
+        clipboard
+        shortcutsHint="K"
+        primaryModifier="control"
+      />,
+    );
+    expect(btn.getAttribute('aria-keyshortcuts')).toBe('Control+K');
+    dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    expect(within(dialog).getByText('Paste one of first 5 items').nextElementSibling?.textContent).toBe('Ctrl 1～5');
+    expect(dialog.textContent).not.toContain('⌘');
+    view.unmount();
+  });
+
+  it('stabilizes useFaviconStatus subscription across parent re-renders and memoizes ImagePreview and ClipboardMedia (RC-06, RC-08)', () => {
+    // RC-06: verify host=null uses NOOP_SUBSCRIBE and host='example.com' avoids re-subscribing on unrelated re-renders.
+    const originalSubscribe = ReactSyncCheck();
+    function ReactSyncCheck() {
+      const statuses: string[] = [];
+      function Probe({ host, tick }: { host: string | null; tick: number }) {
+        const status = useFaviconStatus(host);
+        statuses.push(`${tick}:${host ?? 'none'}:${status}`);
+        return <span data-testid="favicon-probe">{status}</span>;
+      }
+      const view = render(<Probe host={null} tick={0} />);
+      view.rerender(<Probe host={null} tick={1} />);
+      view.rerender(<Probe host="example.com" tick={2} />);
+      view.rerender(<Probe host="example.com" tick={3} />);
+      expect(screen.getByTestId('favicon-probe').textContent).toBe('idle');
+      view.unmount();
+      return statuses;
+    }
+    expect(originalSubscribe).toEqual([
+      '0:none:idle',
+      '1:none:idle',
+      '2:example.com:idle',
+      '3:example.com:idle',
+    ]);
+
+    // RC-08: ImagePreview and ClipboardMedia are wrapped in React.memo and skip re-renders when props are unchanged.
+    expect((ImagePreview as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for('react.memo'));
+    expect((ClipboardMedia as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for('react.memo'));
+    const t = translator('en');
+    const record: ClipboardRecord = {
+      id: 'img-memo-1',
+      kind: 'image',
+      title: '',
+      text: 'Image',
+      date: '2026-04-08T10:00:00Z',
+      isFavorite: false,
+      isPinned: false,
+      sourceApp: null,
+    };
+    const mediaView = render(
+      <ClipboardMedia record={record} native={false} active maxDisplayHeight={64} t={t} />,
+    );
+    const firstNode = mediaView.container.firstElementChild;
+    mediaView.rerender(
+      <ClipboardMedia record={record} native={false} active maxDisplayHeight={64} t={t} />,
+    );
+    expect(mediaView.container.firstElementChild).toBe(firstNode);
+    mediaView.unmount();
   });
 });

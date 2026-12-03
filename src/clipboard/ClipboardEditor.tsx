@@ -17,10 +17,14 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
   const [entered, setEntered] = useState(false);
   const [closing, setClosing] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [navigation, setNavigation] = useState(false);
+  const [confirmMode, setConfirmMode] = useState<'local' | 'navigation' | null>(null);
+  const navigation = confirmMode !== null;
   const confirmation = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLFormElement>(null);
   const mounted = useRef(true);
+  const closingRef = useRef(false);
+  const savingRef = useRef(false);
+  const pendingNavigationRef = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useLayoutEffect(() => {
     card.current?.getBoundingClientRect();
@@ -50,7 +54,15 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
     let disposed = false;
     const subscription = listen('records_navigation_requested', () => {
       if (disposed) return;
-      if (dirtyRef.current) setNavigation(true);
+      if (closingRef.current) {
+        void invoke('records_navigation_resolve', { proceed: true });
+        return;
+      }
+      if (savingRef.current) {
+        pendingNavigationRef.current = true;
+        return;
+      }
+      if (dirtyRef.current) setConfirmMode('navigation');
       else void invoke('records_navigation_resolve', { proceed: true });
     });
     const escapeSubscription = listen('records_escape_requested', () => {
@@ -69,21 +81,26 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
     void invoke('records_navigation_resolve', { proceed: true });
   }
   function cancelNavigation() {
-    setNavigation(false);
-    void invoke('records_navigation_resolve', { proceed: false });
+    const resolveNavigation = confirmMode === 'navigation';
+    setConfirmMode(null);
+    if (resolveNavigation) void invoke('records_navigation_resolve', { proceed: false });
     card.current?.querySelector('input')?.focus({ preventScroll: true });
   }
   function close(navigate = false) {
-    if (saving || closing) return;
+    if (savingRef.current || closingRef.current) return;
+    closingRef.current = true;
     setClosing(true);
+    const shouldNavigate = navigate || pendingNavigationRef.current;
+    pendingNavigationRef.current = false;
     timer.current = window.setTimeout(() => {
       void invoke('records_editor_set', { dirty: false, open: false }).catch(() => {});
-      if (navigate) finishNavigation();
+      if (shouldNavigate) finishNavigation();
       else { onClose(); onReturnFocus(); }
     }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140);
   }
   async function save(navigate = false) {
-    if (!detail || saving || closing) return;
+    if (!detail || savingRef.current || closingRef.current) return;
+    savingRef.current = true;
     setSaving(true); setError(false);
     try {
       if (saveTitle) { if (!await saveTitle(title)) throw new Error('note_save'); }
@@ -95,17 +112,32 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
       await invoke('records_editor_set', { dirty: false, open: true });
       if (!mounted.current) return;
       onSaved?.({ title, text, kind: detail.kind });
+      closingRef.current = true;
       setClosing(true);
+      const shouldNavigate = navigate || pendingNavigationRef.current;
+      pendingNavigationRef.current = false;
       timer.current = window.setTimeout(() => {
         void invoke('records_editor_set', { dirty: false, open: false }).catch(() => {});
-        if (navigate) finishNavigation();
+        if (shouldNavigate) finishNavigation();
         else { onClose(); onReturnFocus(); }
       }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140);
-    } catch { if (mounted.current) setError(true); }
-    finally { if (mounted.current) setSaving(false); }
+    } catch {
+      if (mounted.current) {
+        setError(true);
+        if (pendingNavigationRef.current) {
+          pendingNavigationRef.current = false;
+          setConfirmMode('navigation');
+        }
+      }
+    } finally {
+      savingRef.current = false;
+      if (mounted.current) setSaving(false);
+    }
   }
   handleEscapeRef.current = () => {
+    if (savingRef.current || closingRef.current) return;
     if (navigation) cancelNavigation();
+    else if (dirtyRef.current) setConfirmMode('local');
     else close();
   };
   const handleKeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
@@ -151,11 +183,12 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
   const content = nonEditable ? t('editorNonEditable') : text;
   const target = portalTarget ?? document.body;
   const scoped = target !== document.body;
-  return createPortal(<div className={`clipboard-editor-layer${scoped ? ' scoped' : ''}${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && navigation) event.preventDefault(); }} onPointerDown={(event) => {
-    if (event.button !== 0 || event.target !== event.currentTarget || navigation) return;
+  return createPortal(<div className={`clipboard-editor-layer${scoped ? ' scoped' : ''}${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && (navigation || dirtyRef.current)) event.preventDefault(); }} onPointerDown={(event) => {
+    if (event.button !== 0 || event.target !== event.currentTarget || navigation || savingRef.current || closingRef.current) return;
     event.preventDefault();
     event.stopPropagation();
-    close();
+    if (dirtyRef.current) setConfirmMode('local');
+    else close();
   }}>
     <form ref={card} className="floating-panel clipboard-editor" role="dialog" aria-modal="true" aria-label={t('recordNote')} tabIndex={-1}
       onSubmit={(event) => { event.preventDefault(); if (!navigation) void save(); }}>
@@ -168,7 +201,7 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
       <div className="clipboard-editor-actions" inert={navigation}><button type="button" onClick={() => close()} disabled={saving || closing} aria-keyshortcuts="Escape">{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button><button type="submit" disabled={!detail || saving || closing} aria-keyshortcuts="Enter">{t('editorSave')}<span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span></button></div>
       {navigation && <div ref={confirmation} className="clipboard-navigation-confirm" role="alertdialog" aria-modal="true" aria-label={t('editorUnsavedHeading')}>
         <strong>{t('editorUnsavedHeading')}</strong><p>{t('editorUnsavedMessage')}</p>{error && <p role="alert" className="clipboard-editor-error">{t('editorSaveFailed')}</p>}
-        <div className="clipboard-editor-actions"><button type="button" disabled={saving || closing} onClick={cancelNavigation}>{t('clipboardCancel')}</button><button type="button" disabled={saving || closing} onClick={() => close(true)}>{t('editorDiscard')}</button><button type="button" disabled={saving || closing} onClick={() => void save(true)}>{t('editorSave')}</button></div>
+        <div className="clipboard-editor-actions"><button type="button" disabled={saving || closing} onClick={cancelNavigation}>{t('clipboardCancel')}</button><button type="button" disabled={saving || closing} onClick={() => close(confirmMode === 'navigation')}>{t('editorDiscard')}</button><button type="button" disabled={saving || closing} onClick={() => void save(confirmMode === 'navigation')}>{t('editorSave')}</button></div>
       </div>}
     </form>
   </div>, target);

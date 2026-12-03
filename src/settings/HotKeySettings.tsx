@@ -134,7 +134,7 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
     <section aria-labelledby="global-shortcuts-heading">
       <div className="settings-section-heading">
         <h2 id="global-shortcuts-heading">{t('hotkeyGroupGlobal')}</h2>
-        {canRecordClipboard && <button type="button" className="settings-action" disabled={restoringGroup === 'global'} onClick={() => void restore('global')}>{t('restoreDefaultHotKeys')}</button>}
+        {canRecordClipboard && <button type="button" className="settings-action" disabled={restoringGroup !== null} onClick={() => void restore('global')}>{t('restoreDefaultHotKeys')}</button>}
       </div>
       <div className="settings-group hotkey-group" role="group" aria-labelledby="global-shortcuts-heading">
         {clipboardRow('global', t('clipboardOpenHistory'), snapshot.clipboardBinding, snapshot.clipboardShortcutEnabled,
@@ -146,7 +146,7 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
     <section aria-labelledby="window-shortcuts-heading">
       <div className="settings-section-heading">
         <h2 id="window-shortcuts-heading">{t('hotkeyGroupWindow')}</h2>
-        <button type="button" className="settings-action" disabled={!canManageClipboard || restoringGroup === 'window'} onClick={() => void restore('window')}>{t('restoreDefaultHotKeys')}</button>
+        <button type="button" className="settings-action" disabled={!canManageClipboard || restoringGroup !== null} onClick={() => void restore('window')}>{t('restoreDefaultHotKeys')}</button>
       </div>
       <div className="settings-group hotkey-group" role="group" aria-labelledby="window-shortcuts-heading">
         {translationRow('focusSearch')}
@@ -158,13 +158,13 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
     <section aria-labelledby="record-shortcuts-heading">
       <div className="settings-section-heading">
         <h2 id="record-shortcuts-heading">{t('hotkeyGroupRecords')}</h2>
-        <button type="button" className="settings-action" disabled={!canManageClipboard || restoringGroup === 'records'} onClick={() => void restore('records')}>{t('restoreDefaultHotKeys')}</button>
+        <button type="button" className="settings-action" disabled={!canManageClipboard || restoringGroup !== null} onClick={() => void restore('records')}>{t('restoreDefaultHotKeys')}</button>
       </div>
       <div className="settings-group hotkey-group" role="group" aria-labelledby="record-shortcuts-heading">
         {recordActionOrder.map(localRow)}
       </div>
     </section>
-    {shortcutError && <SettingsDialog title={t('shortcutUnavailable')} description={shortcutError} onClose={() => setShortcutError(null)}>
+    {shortcutError && <SettingsDialog role="alertdialog" title={t('shortcutUnavailable')} description={shortcutError} onClose={() => setShortcutError(null)}>
       <div className="settings-dialog-actions"><button type="button" className="settings-action" data-initial-focus onClick={() => setShortcutError(null)}>{t('alertOk')}</button></div>
     </SettingsDialog>}
     {recording && canCapture && <ShortcutCapture onCancel={() => setRecording(null)} onCommit={commitRecording} />}

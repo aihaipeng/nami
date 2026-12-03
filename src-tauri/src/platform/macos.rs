@@ -510,7 +510,7 @@ pub fn install_frontmost_tracker() {
             let self_pid = std::process::id() as i32;
             let snapshot = app_snapshot(&*app);
             let target = snapshot.target;
-            CLIPBOARD_FOCUS.lock().unwrap().observe_snapshot(
+            nami::lock_or_recover(&CLIPBOARD_FOCUS).observe_snapshot(
                 Some(snapshot),
                 clipboard_version(),
                 self_pid,
@@ -541,7 +541,7 @@ pub fn install_frontmost_tracker() {
                 .as_deref()
                 .map(|app| app_snapshot(app));
             let self_pid = std::process::id() as i32;
-            let mut focus = CLIPBOARD_FOCUS.lock().unwrap();
+            let mut focus = nami::lock_or_recover(&CLIPBOARD_FOCUS);
             if let Some(app) = &initial {
                 if app.pid != self_pid && app.is_regular {
                     focus.last_regular = Some(app.clone());
@@ -1056,7 +1056,7 @@ pub(super) fn clipboard_source_app(
         .map(|app| unsafe { app_snapshot(app) });
 
     let (blocked, focus_resolved, last_regular) = {
-        let mut focus = CLIPBOARD_FOCUS.lock().unwrap();
+        let mut focus = nami::lock_or_recover(&CLIPBOARD_FOCUS);
         // AppKit's frontmost value can change before its activation notification arrives.
         focus.observe_snapshot(current_snapshot.clone(), version, self_pid, false);
         let blocked = focus.blocks(version, &excluded);
@@ -2314,10 +2314,8 @@ fn show_enlarged_window_inner(
 
         let mut on_dismiss: Option<EnlargedQrDismissCallback> = Some(Box::new(on_dismiss));
         let existing = {
-            let mut slot = ENLARGED_QR_WINDOW
-                .get_or_init(|| Mutex::new(None))
-                .lock()
-                .unwrap();
+            let mut slot =
+                nami::lock_or_recover(ENLARGED_QR_WINDOW.get_or_init(|| Mutex::new(None)));
             slot.as_mut().map(|state| {
                 state.visible = true;
                 state.closing_internally = false;
@@ -2398,10 +2396,8 @@ fn show_enlarged_window_inner(
             ENLARGED_PREVIEW_STAGE_VIEW.store(stage_ptr, Ordering::SeqCst);
             ENLARGED_QR_VISIBLE.store(true, Ordering::SeqCst);
             {
-                let mut slot = ENLARGED_QR_WINDOW
-                    .get_or_init(|| Mutex::new(None))
-                    .lock()
-                    .unwrap();
+                let mut slot =
+                    nami::lock_or_recover(ENLARGED_QR_WINDOW.get_or_init(|| Mutex::new(None)));
                 *slot = Some(EnlargedQrWindowState {
                     window_ptr: win_ptr,
                     stage_view_ptr: stage_ptr,
@@ -2844,7 +2840,7 @@ fn lookup_bundle_presentation(bundle_id: &str) -> Option<CachedAppPresentation> 
         return None;
     }
     let cache_key = format!("bundle:{bundle_id}");
-    if let Some(cached) = app_icon_cache().lock().unwrap().get(&cache_key) {
+    if let Some(cached) = nami::lock_or_recover(app_icon_cache()).get(&cache_key) {
         return (cached.name.is_some() || cached.icon_png.is_some()).then_some(cached);
     }
     let entry = objc2::rc::autoreleasepool(|_| unsafe {
@@ -2896,10 +2892,7 @@ fn lookup_bundle_presentation(bundle_id: &str) -> Option<CachedAppPresentation> 
         }
     });
     let found = entry.name.is_some() || entry.icon_png.is_some();
-    app_icon_cache()
-        .lock()
-        .unwrap()
-        .insert(cache_key, entry.clone());
+    nami::lock_or_recover(app_icon_cache()).insert(cache_key, entry.clone());
     found.then_some(entry)
 }
 
@@ -3018,7 +3011,7 @@ fn resolve_snapshot_app_info(
             });
         let cached_icon = cache_key
             .as_deref()
-            .and_then(|key| app_icon_cache().lock().unwrap().get(key))
+            .and_then(|key| nami::lock_or_recover(app_icon_cache()).get(key))
             .and_then(|entry| entry.icon_data_url);
 
         let icon_data_url = cached_icon
@@ -3047,7 +3040,7 @@ fn resolve_snapshot_app_info(
                     });
                 let data_url = icon_png.as_deref().map(png_bytes_data_url);
                 if let Some(key) = cache_key {
-                    app_icon_cache().lock().unwrap().insert(
+                    nami::lock_or_recover(app_icon_cache()).insert(
                         key,
                         CachedAppPresentation {
                             bundle_id: bundle_id.clone(),

@@ -137,7 +137,27 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const detailPinned = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
   const normalizedCaret = useRef<number | null>(null);
-  const sourceDrag = useRef({ active: false, moved: false, taken: false, anchor: 0, startPointer: 0, pointer: 0, frame: 0 });
+  const sourceDrag = useRef<{
+    active: boolean;
+    moved: boolean;
+    taken: boolean;
+    anchor: number;
+    startPointer: number;
+    pointer: number;
+    frame: number;
+    font: string | null;
+    paddingLeft: number | null;
+  }>({
+    active: false,
+    moved: false,
+    taken: false,
+    anchor: 0,
+    startPointer: 0,
+    pointer: 0,
+    frame: 0,
+    font: null,
+    paddingLeft: null,
+  });
   const sourceRef = useRef(source);
   const primaryRef = useRef(primary);
   const secondaryRef = useRef(secondary);
@@ -407,7 +427,13 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     setShortcutsOpen(false);
     setShortcutsClosing(false);
   }, [snapshot.locale, state.clipboardWidth, standaloneVisible]);
-  useEffect(() => () => { sourceDrag.current.active = false; cancelAnimationFrame(sourceDrag.current.frame); }, []);
+  useEffect(() => () => {
+    const drag = sourceDrag.current;
+    drag.active = false;
+    drag.font = null;
+    drag.paddingLeft = null;
+    cancelAnimationFrame(drag.frame);
+  }, []);
   useEffect(() => {
     const close = () => {
       setPopup(null);
@@ -449,11 +475,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       drag.anchor = field.selectionDirection === 'backward' ? field.selectionEnd : field.selectionStart;
     }
     if (drag.taken) {
-      const style = getComputedStyle(field);
-      const font = style.font || `${style.fontSize} ${style.fontFamily}`;
+      const font = drag.font ?? '';
+      const paddingLeft = drag.paddingLeft ?? 0;
       dragSourceSelection(field, {
         pointerX: drag.pointer, left: rect.left, right: rect.right,
-        paddingLeft: Number.parseFloat(style.paddingLeft) || 0,
+        paddingLeft,
         anchor: drag.anchor, width: (prefix) => sourcePrefixWidth(font, prefix),
       });
     }
@@ -463,7 +489,10 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   function beginSourceDrag(event: PointerEvent<HTMLTextAreaElement>) {
     if (event.button !== 0 || event.detail > 1 || composing.current) return;
     const drag = sourceDrag.current;
+    const style = getComputedStyle(event.currentTarget);
     drag.active = true; drag.moved = false; drag.taken = false; drag.startPointer = event.clientX; drag.pointer = event.clientX;
+    drag.font = style.font || `${style.fontSize} ${style.fontFamily}`;
+    drag.paddingLeft = Number.parseFloat(style.paddingLeft) || 0;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     cancelAnimationFrame(drag.frame);
     drag.frame = requestAnimationFrame(stepSourceDrag);
@@ -482,7 +511,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   function stopSourceDrag(field?: HTMLTextAreaElement, pointerId?: number) {
     const drag = sourceDrag.current;
     if (!drag.active) return;
-    drag.active = false; drag.moved = false;
+    drag.active = false; drag.moved = false; drag.font = null; drag.paddingLeft = null;
     cancelAnimationFrame(drag.frame);
     if (pointerId !== undefined) field?.releasePointerCapture?.(pointerId);
   }
@@ -1266,7 +1295,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       title: t('hotkeyGroupWindowGlobal'),
       items: [
         ...windowShortcutEntry('focusSearch'),
-        { key: 'hide', label: t('hideWindow'), chords: [['Esc'], [mac ? '⌘' : 'Ctrl', 'W']] },
+        { key: 'hide', label: t('hideWindow'), chords: [['Esc'], [capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl', 'W']] },
         ...windowShortcutEntry('pin'),
         ...globalEntries,
         ...windowShortcutEntry('openSettings'),
@@ -1567,6 +1596,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           panelRef={shortcutsPanel}
           label={t('hotKey')}
           scrollLabel={t('scrollNamedAria').replace('{label}', t('hotKey'))}
+          primaryModifier={capabilities.primaryModifier}
           headerKeys={shortcutsHeaderKeys}
           closing={shortcutsClosing}
           groups={standaloneShortcutGroups}
