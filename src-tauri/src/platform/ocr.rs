@@ -337,9 +337,10 @@ mod worker {
     };
     use std::io::{self, Read, Write};
     #[cfg(not(test))]
+    use std::sync::OnceLock;
     use std::{
-        process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-        sync::{Arc, Condvar, Mutex, OnceLock},
+        process::{Child, ChildStdin, Command, Stdio},
+        sync::{mpsc, Arc, Condvar, Mutex, PoisonError},
         time::Duration,
     };
 
@@ -348,50 +349,92 @@ mod worker {
     pub(super) const OP_QR: u8 = 2;
     const STATUS_OK: u8 = 0;
     const STATUS_ERR: u8 = 1;
-    #[cfg(not(test))]
     const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-    #[cfg(not(test))]
     const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
-
     #[cfg(not(test))]
+    const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+    enum CallError {
+        Timeout,
+        Io,
+    }
+
+    type FrameResult = io::Result<Option<(u8, Vec<u8>)>>;
+
+    fn spawn_frame_reader<R: Read + Send + 'static>(
+        mut reader: R,
+        limit: usize,
+    ) -> io::Result<(mpsc::Receiver<FrameResult>, std::thread::JoinHandle<()>)> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let handle = std::thread::Builder::new()
+            .name("nami-vision-reader".into())
+            .spawn(move || loop {
+                let frame = read_frame(&mut reader, limit);
+                let done = !matches!(frame, Ok(Some(_)));
+                if tx.send(frame).is_err() || done {
+                    break;
+                }
+            })?;
+        Ok((rx, handle))
+    }
+
     struct WorkerProcess {
         child: Child,
         stdin: Option<ChildStdin>,
-        stdout: ChildStdout,
+        responses: Option<mpsc::Receiver<FrameResult>>,
+        reader: Option<std::thread::JoinHandle<()>>,
     }
 
-    #[cfg(not(test))]
     impl WorkerProcess {
+        fn from_child(mut child: Child) -> Result<Self, String> {
+            let stdin = child.stdin.take().ok_or("ocr_recognition_failed")?;
+            let stdout = child.stdout.take().ok_or("ocr_recognition_failed")?;
+            let (responses, reader) = match spawn_frame_reader(stdout, MAX_RESPONSE_BYTES) {
+                Ok(pair) => pair,
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("ocr_recognition_failed".into());
+                }
+            };
+            Ok(Self {
+                child,
+                stdin: Some(stdin),
+                responses: Some(responses),
+                reader: Some(reader),
+            })
+        }
+
+        #[cfg(not(test))]
         fn spawn() -> Result<Self, String> {
             let exe = std::env::current_exe().map_err(|_| "ocr_recognition_failed")?;
-            let mut child = Command::new(exe)
+            let child = Command::new(exe)
                 .arg(WORKER_ARG)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|_| "ocr_recognition_failed")?;
-            let stdin = child.stdin.take().ok_or("ocr_recognition_failed")?;
-            let stdout = child.stdout.take().ok_or("ocr_recognition_failed")?;
-            Ok(Self {
-                child,
-                stdin: Some(stdin),
-                stdout,
-            })
+            Self::from_child(child)
         }
 
-        fn call(&mut self, op: u8, bytes: &[u8]) -> Result<Result<Vec<u8>, String>, io::Error> {
-            let stdin = self
-                .stdin
-                .as_mut()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "closed"))?;
-            write_frame(stdin, op, bytes)?;
-            stdin.flush()?;
-            let Some((status, body)) = read_frame(&mut self.stdout, MAX_RESPONSE_BYTES)? else {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "worker exited",
-                ));
+        fn call_with_timeout(
+            &mut self,
+            op: u8,
+            bytes: &[u8],
+            timeout: Duration,
+        ) -> Result<Result<Vec<u8>, String>, CallError> {
+            let stdin = self.stdin.as_mut().ok_or(CallError::Io)?;
+            write_frame(stdin, op, bytes).map_err(|_| CallError::Io)?;
+            stdin.flush().map_err(|_| CallError::Io)?;
+            let responses = self.responses.as_ref().ok_or(CallError::Io)?;
+            let frame = match responses.recv_timeout(timeout) {
+                Ok(result) => result.map_err(|_| CallError::Io)?,
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(CallError::Timeout),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(CallError::Io),
+            };
+            let Some((status, body)) = frame else {
+                return Err(CallError::Io);
             };
             if status == STATUS_OK {
                 Ok(Ok(body))
@@ -402,28 +445,50 @@ mod worker {
             }
         }
 
+        fn kill_now(mut self) {
+            self.stdin.take();
+            drop(self.responses.take());
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if let Some(reader) = self.reader.take() {
+                let _ = reader.join();
+            }
+        }
+
         fn shutdown(mut self) {
             self.stdin.take();
+            drop(self.responses.take());
             for _ in 0..20 {
                 match self.child.try_wait() {
-                    Ok(Some(_)) => return,
+                    Ok(Some(_)) => {
+                        if let Some(reader) = self.reader.take() {
+                            let _ = reader.join();
+                        }
+                        return;
+                    }
                     Ok(None) => std::thread::sleep(Duration::from_millis(15)),
                     Err(_) => break,
                 }
             }
             let _ = self.child.kill();
             let _ = self.child.wait();
+            if let Some(reader) = self.reader.take() {
+                let _ = reader.join();
+            }
         }
     }
 
-    #[cfg(not(test))]
     impl Drop for WorkerProcess {
         fn drop(&mut self) {
             self.stdin.take();
+            drop(self.responses.take());
             if matches!(self.child.try_wait(), Ok(None)) {
                 let _ = self.child.kill();
             }
             let _ = self.child.wait();
+            if let Some(reader) = self.reader.take() {
+                let _ = reader.join();
+            }
         }
     }
 
@@ -461,57 +526,77 @@ mod worker {
         Ok(Some((first[0], body)))
     }
 
-    #[cfg(not(test))]
     #[derive(Default)]
     struct PoolState {
         worker: Option<WorkerProcess>,
         generation: u64,
         busy: bool,
+        shutting_down: bool,
     }
 
-    #[cfg(not(test))]
     struct WorkerPool {
         call_lock: Mutex<()>,
         state: Arc<(Mutex<PoolState>, Condvar)>,
+        reaper: Option<std::thread::JoinHandle<()>>,
     }
 
-    #[cfg(not(test))]
     impl WorkerPool {
         fn new() -> Self {
             let state = Arc::new((Mutex::new(PoolState::default()), Condvar::new()));
-            let reaper = Arc::clone(&state);
-            let _ = std::thread::Builder::new()
+            let reaper_state = Arc::clone(&state);
+            let reaper = std::thread::Builder::new()
                 .name("nami-vision-reaper".into())
                 .spawn(move || {
-                    let (lock, condvar) = &*reaper;
-                    let mut guard = lock.lock().unwrap();
+                    let (lock, condvar) = &*reaper_state;
+                    let mut guard = nami::lock_or_recover(lock);
                     loop {
-                        while guard.worker.is_none() || guard.busy {
-                            guard = condvar.wait(guard).unwrap();
+                        while !guard.shutting_down && (guard.worker.is_none() || guard.busy) {
+                            guard = condvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+                        }
+                        if guard.shutting_down {
+                            break;
                         }
                         let seen = guard.generation;
-                        let (next, _) = condvar.wait_timeout(guard, IDLE_TIMEOUT).unwrap();
+                        let (next, _) = condvar
+                            .wait_timeout(guard, IDLE_TIMEOUT)
+                            .unwrap_or_else(PoisonError::into_inner);
                         guard = next;
+                        if guard.shutting_down {
+                            break;
+                        }
                         if !guard.busy && guard.generation == seen {
                             if let Some(worker) = guard.worker.take() {
                                 drop(guard);
                                 worker.shutdown();
-                                guard = lock.lock().unwrap();
+                                guard = nami::lock_or_recover(lock);
                             }
                         }
                     }
-                });
+                })
+                .ok();
             Self {
                 call_lock: Mutex::new(()),
                 state,
+                reaper,
             }
         }
 
+        #[cfg(not(test))]
         fn execute(&self, op: u8, bytes: &[u8]) -> Result<Vec<u8>, String> {
-            let _serial = self.call_lock.lock().unwrap();
+            self.execute_with(op, bytes, CALL_TIMEOUT, WorkerProcess::spawn)
+        }
+
+        fn execute_with(
+            &self,
+            op: u8,
+            bytes: &[u8],
+            timeout: Duration,
+            mut spawn: impl FnMut() -> Result<WorkerProcess, String>,
+        ) -> Result<Vec<u8>, String> {
+            let _serial = nami::lock_or_recover(&self.call_lock);
             let (lock, condvar) = &*self.state;
             let mut active = {
-                let mut guard = lock.lock().unwrap();
+                let mut guard = nami::lock_or_recover(lock);
                 guard.busy = true;
                 guard.worker.take()
             };
@@ -519,15 +604,26 @@ mod worker {
             for attempt in 0..2 {
                 let mut process = match active.take() {
                     Some(existing) => existing,
-                    None => WorkerProcess::spawn()?,
+                    None => match spawn() {
+                        Ok(process) => process,
+                        Err(err) => {
+                            result = Some(Err(err));
+                            break;
+                        }
+                    },
                 };
-                match process.call(op, bytes) {
+                match process.call_with_timeout(op, bytes, timeout) {
                     Ok(response) => {
                         active = Some(process);
                         result = Some(response);
                         break;
                     }
-                    Err(_) => {
+                    Err(CallError::Timeout) => {
+                        process.kill_now();
+                        result = Some(Err("ocr_timeout".into()));
+                        break;
+                    }
+                    Err(CallError::Io) => {
                         process.shutdown();
                         if attempt == 1 {
                             result = Some(Err("ocr_recognition_failed".into()));
@@ -536,7 +632,7 @@ mod worker {
                 }
             }
             {
-                let mut guard = lock.lock().unwrap();
+                let mut guard = nami::lock_or_recover(lock);
                 guard.worker = active;
                 guard.busy = false;
                 guard.generation = guard.generation.wrapping_add(1);
@@ -545,10 +641,11 @@ mod worker {
             result.unwrap_or_else(|| Err("ocr_recognition_failed".into()))
         }
 
+        #[cfg(not(test))]
         fn shutdown(&self) {
             let (lock, condvar) = &*self.state;
             let worker = {
-                let mut guard = lock.lock().unwrap();
+                let mut guard = nami::lock_or_recover(lock);
                 guard.generation = guard.generation.wrapping_add(1);
                 condvar.notify_all();
                 guard.worker.take()
@@ -556,6 +653,140 @@ mod worker {
             if let Some(worker) = worker {
                 worker.shutdown();
             }
+        }
+    }
+
+    impl Drop for WorkerPool {
+        fn drop(&mut self) {
+            let (lock, condvar) = &*self.state;
+            let worker = {
+                let mut guard = nami::lock_or_recover(lock);
+                guard.shutting_down = true;
+                guard.generation = guard.generation.wrapping_add(1);
+                condvar.notify_all();
+                guard.worker.take()
+            };
+            if let Some(worker) = worker {
+                worker.shutdown();
+            }
+            if let Some(reaper) = self.reaper.take() {
+                let _ = reaper.join();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_hung_worker_timeout() {
+        struct BlockingReader {
+            gate: Arc<(Mutex<bool>, Condvar)>,
+        }
+        impl Read for BlockingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                let (lock, cvar) = &*self.gate;
+                let mut closed = nami::lock_or_recover(lock);
+                while !*closed {
+                    closed = cvar.wait(closed).unwrap_or_else(PoisonError::into_inner);
+                }
+                Ok(0)
+            }
+        }
+
+        // 1. Reader-channel timeout returns Timeout when pipe produces no frame before deadline.
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (rx, handle) = spawn_frame_reader(
+            BlockingReader {
+                gate: Arc::clone(&gate),
+            },
+            MAX_RESPONSE_BYTES,
+        )
+        .unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(25)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        {
+            let (lock, cvar) = &*gate;
+            *nami::lock_or_recover(lock) = true;
+            cvar.notify_all();
+        }
+        handle.join().unwrap();
+
+        // 2. WorkerPool::execute_with times out on a hung child, kills/drops it (*guard = None),
+        //    and returns Err("ocr_timeout") without blocking call_lock or leaving the child alive.
+        let pool = WorkerPool::new();
+        let child_stderr = Arc::new(Mutex::new(None));
+        let stderr_slot = Arc::clone(&child_stderr);
+        let started = std::time::Instant::now();
+        let outcome = pool.execute_with(OP_OCR, b"ping", Duration::from_millis(40), || {
+            let mut child = Command::new("/bin/sleep")
+                .arg("30")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|_| "spawn_failed".to_owned())?;
+            *nami::lock_or_recover(&stderr_slot) = child.stderr.take();
+            WorkerProcess::from_child(child)
+        });
+        assert_eq!(outcome, Err("ocr_timeout".into()));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "hung worker timeout took too long: {:?}",
+            started.elapsed()
+        );
+        {
+            let guard = nami::lock_or_recover(&pool.state.0);
+            assert!(
+                guard.worker.is_none(),
+                "hung worker must be dropped (*guard = None)"
+            );
+            assert!(!guard.busy);
+        }
+        // Verify the child was actually killed by confirming its stderr reaches EOF immediately.
+        let mut stderr = nami::lock_or_recover(&child_stderr).take().unwrap();
+        let mut buf = Vec::new();
+        stderr.read_to_end(&mut buf).unwrap();
+        assert!(buf.is_empty());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "hung child process was not terminated immediately"
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_buffered_unread_frame_cleanup() {
+        for mode in ["kill_now", "shutdown", "drop"] {
+            let child = Command::new("/bin/cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut worker = WorkerProcess::from_child(child).unwrap();
+            {
+                let stdin = worker.stdin.as_mut().unwrap();
+                // Write two frames so frame 1 fills sync_channel(1) and frame 2 blocks reader on tx.send.
+                write_frame(stdin, STATUS_OK, b"buffered-1").unwrap();
+                write_frame(stdin, STATUS_OK, b"buffered-2").unwrap();
+                stdin.flush().unwrap();
+            }
+            // Give the reader thread a brief window to buffer frame 1 and block sending frame 2.
+            std::thread::sleep(Duration::from_millis(30));
+
+            let (done_tx, done_rx) = mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                match mode {
+                    "kill_now" => worker.kill_now(),
+                    "shutdown" => worker.shutdown(),
+                    _ => drop(worker),
+                }
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap_or_else(|_| {
+                    panic!("{mode} deadlocked while reader had an unread buffered frame")
+                });
         }
     }
 
@@ -1012,6 +1243,18 @@ mod tests {
         assert_eq!(status, 1);
         assert_eq!(std::str::from_utf8(&body).unwrap(), "ocr_invalid_image");
         assert!(worker::read_frame(&mut out, 1024).unwrap().is_none());
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[test]
+    fn vision_worker_times_out_and_kills_hung_child() {
+        worker::test_hung_worker_timeout();
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[test]
+    fn vision_worker_cleanup_does_not_deadlock_with_unread_buffered_frame() {
+        worker::test_buffered_unread_frame_cleanup();
     }
 
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]

@@ -117,9 +117,9 @@ pub struct Snapshot {
 pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String> {
     authorize(&window, &["translation", "clipboard", "settings"])?;
     let state = app.state::<AppState>();
-    let clipboard_shortcut = state.clipboard_shortcut.lock().unwrap().clone();
+    let clipboard_shortcut = nami::lock_or_recover(&state.clipboard_shortcut).clone();
     let initial_settings_page = if window.label() == "settings" {
-        state.pending_settings_page.lock().unwrap().take()
+        nami::lock_or_recover(&state.pending_settings_page).take()
     } else {
         None
     };
@@ -129,24 +129,24 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         .then(|| crate::translation::languages("apple"));
     let snapshot = Snapshot {
         capabilities,
-        locale: state.locale.lock().unwrap().clone(),
-        appearance: *state.appearance.lock().unwrap(),
-        theme: *state.theme.lock().unwrap(),
-        window_position_mode: *state.window_position_mode.lock().unwrap(),
+        locale: nami::lock_or_recover(&state.locale).clone(),
+        appearance: *nami::lock_or_recover(&state.appearance),
+        theme: *nami::lock_or_recover(&state.theme),
+        window_position_mode: *nami::lock_or_recover(&state.window_position_mode),
         launch_at_login: platform::launch_at_login_enabled(),
         accessibility: platform::accessibility(),
-        shortcut_errors: state.shortcut_errors.lock().unwrap().clone(),
-        translation_engine: state.translation_engine.lock().unwrap().clone(),
-        translation_preferences: state.translation_preferences.lock().unwrap().clone(),
+        shortcut_errors: nami::lock_or_recover(&state.shortcut_errors).clone(),
+        translation_engine: nami::lock_or_recover(&state.translation_engine).clone(),
+        translation_preferences: nami::lock_or_recover(&state.translation_preferences).clone(),
         apple_languages,
-        storage_error: state.storage_error.lock().unwrap().clone(),
+        storage_error: nami::lock_or_recover(&state.storage_error).clone(),
         clipboard_capture_enabled: state.clipboard_enabled.load(Ordering::SeqCst),
-        clipboard_recording_types: *state.clipboard_recording_types.lock().unwrap(),
+        clipboard_recording_types: *nami::lock_or_recover(&state.clipboard_recording_types),
         clipboard_binding: clipboard_shortcut.binding,
         clipboard_shortcut_enabled: clipboard_shortcut.enabled,
-        clipboard_controls: state.clipboard_options.lock().unwrap().controls(),
+        clipboard_controls: nami::lock_or_recover(&state.clipboard_options).controls(),
         initial_settings_page,
-        window: state.windows.lock().unwrap().clone(),
+        window: nami::lock_or_recover(&state.windows).clone(),
     };
     Ok(snapshot)
 }
@@ -209,7 +209,7 @@ pub fn window_hide(
     };
     windows::hide(&app, &region)?;
     if show_hud {
-        let locale = state.locale.lock().unwrap().clone();
+        let locale = nami::lock_or_recover(&state.locale).clone();
         let label = platform::copy_hud_label(&locale, platform::system_prefers_zh());
         platform::show_copy_hud(&app, label, hud_screen_frame);
     }
@@ -256,8 +256,8 @@ pub async fn translation_copy(
                 nami::translation::validate_text(&text)?;
                 text
             } else {
-                let pending = slot.pending.lock().unwrap();
-                let completed = slot.completed.lock().unwrap();
+                let pending = nami::lock_or_recover(&slot.pending);
+                let completed = nami::lock_or_recover(&slot.completed);
                 pending
                     .as_ref()
                     .map(|draft| draft.output.text.clone())
@@ -265,7 +265,7 @@ pub async fn translation_copy(
                     .ok_or("invalid_argument")?
             }
         } else {
-            let pending = slot.pending.lock().unwrap();
+            let pending = nami::lock_or_recover(&slot.pending);
             if let Some(pending) = pending.as_ref() {
                 if pending.revision != slot.revision() {
                     return Err("invalid_argument".into());
@@ -275,7 +275,7 @@ pub async fn translation_copy(
                     .ok_or("invalid_argument")?
                     .to_owned()
             } else {
-                let completed = slot.completed.lock().unwrap();
+                let completed = nami::lock_or_recover(&slot.completed);
                 let output = completed.as_ref().ok_or("invalid_argument")?;
                 translation_copy_part(output, &part)
                     .ok_or("invalid_argument")?
@@ -329,12 +329,12 @@ pub fn window_pin(
     match region.as_str() {
         "translation" => {
             authorize(&window, &["translation"])?;
-            state.windows.lock().unwrap().translation_pinned = pinned;
+            nami::lock_or_recover(&state.windows).translation_pinned = pinned;
             windows::update_translation_level(&app)
         }
         "clipboard" => {
             authorize(&window, &["clipboard", "translation"])?;
-            state.windows.lock().unwrap().clipboard_pinned = pinned;
+            nami::lock_or_recover(&state.windows).clipboard_pinned = pinned;
             windows::update_translation_level(&app)
         }
         _ => Err("invalid_argument".into()),
@@ -369,19 +369,15 @@ pub fn records_details_toggle(
         return Err("invalid_argument".into());
     }
     windows::toggle_record_details(&app, record_id)?;
-    let detail_visible = app
-        .state::<AppState>()
-        .windows
-        .lock()
-        .unwrap()
-        .clipboard_detail_visible;
+    let detail_visible =
+        nami::lock_or_recover(&app.state::<AppState>().windows).clipboard_detail_visible;
     if !detail_visible {
         app.state::<AppState>().link_preview.cancel_detail();
     }
     if return_focus == Some(true) {
         let target = {
             let regions = app.state::<AppState>();
-            let regions = regions.windows.lock().unwrap();
+            let regions = nami::lock_or_recover(&regions.windows);
             (regions.clipboard_visible && !regions.clipboard_detail_visible)
                 .then(|| regions.clipboard_detail_id.clone())
         };
@@ -408,7 +404,7 @@ pub fn clipboard_details_select(
     }
     let state = app.state::<AppState>();
     let changed = {
-        let mut regions = state.windows.lock().unwrap();
+        let mut regions = nami::lock_or_recover(&state.windows);
         if !regions.clipboard_visible
             || regions.records_editor_open
             || state.records_dirty.load(Ordering::SeqCst)
@@ -466,7 +462,7 @@ pub fn clipboard_key_forward(
     }
     let state = app.state::<AppState>();
     {
-        let regions = state.windows.lock().unwrap();
+        let regions = nami::lock_or_recover(&state.windows);
         let is_modifier_release = event.event_type == "keyup"
             && matches!(event.key.as_str(), "Meta" | "Control" | "Alt" | "Shift");
         if !regions.clipboard_visible
@@ -498,7 +494,7 @@ pub fn clipboard_note_open(
     }
     let state = app.state::<AppState>();
     {
-        let regions = state.windows.lock().unwrap();
+        let regions = nami::lock_or_recover(&state.windows);
         if !regions.clipboard_visible
             || regions.records_editor_open
             || state.records_dirty.load(Ordering::SeqCst)
@@ -534,12 +530,12 @@ pub fn records_editor_set(
                 let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
             }
         }
-        *state.records_editor_view.lock().unwrap() = if open {
+        *nami::lock_or_recover(&state.records_editor_view) = if open {
             Some(window.label().to_owned())
         } else {
             None
         };
-        let mut regions = state.windows.lock().unwrap();
+        let mut regions = nami::lock_or_recover(&state.windows);
         if regions.records_editor_open != open {
             regions.records_editor_open = open;
             drop(regions);
@@ -563,10 +559,10 @@ pub fn records_navigation_resolve(
 pub fn records_editor_escape(window: Webview, app: AppHandle) -> Result<bool, String> {
     authorize(&window, &["clipboard", "translation"])?;
     let state = app.state::<AppState>();
-    if !state.windows.lock().unwrap().records_editor_open {
+    if !nami::lock_or_recover(&state.windows).records_editor_open {
         return Ok(false);
     }
-    let preferred_view = state.records_editor_view.lock().unwrap().clone();
+    let preferred_view = nami::lock_or_recover(&state.records_editor_view).clone();
     let view = preferred_view
         .as_deref()
         .and_then(|label| app.get_webview(label))
@@ -584,7 +580,7 @@ pub fn clipboard_detail_mode_exit(window: Webview, app: AppHandle) -> Result<boo
     authorize(&window, &["clipboard", "translation"])?;
     let state = app.state::<AppState>();
     let exited_translate = {
-        let mut regions = state.windows.lock().unwrap();
+        let mut regions = nami::lock_or_recover(&state.windows);
         if regions.records_editor_open
             || state.records_dirty.load(Ordering::SeqCst)
             || !regions.has_clipboard_detail_mode()
@@ -596,7 +592,7 @@ pub fn clipboard_detail_mode_exit(window: Webview, app: AppHandle) -> Result<boo
     state.image_text_operation.fetch_add(1, Ordering::SeqCst);
     if exited_translate {
         state.clipboard_side_translation.clear();
-        state.clipboard_translation.lock().unwrap().take();
+        nami::lock_or_recover(&state.clipboard_translation).take();
     }
     windows::emit_state(&app)?;
     Ok(true)
@@ -611,7 +607,7 @@ pub fn clipboard_detail_preview_set(
     authorize(&window, &["clipboard", "translation"])?;
     let state = app.state::<AppState>();
     let changed = {
-        let mut regions = state.windows.lock().unwrap();
+        let mut regions = nami::lock_or_recover(&state.windows);
         regions.set_clipboard_detail_preview(open)
     };
     if changed {
@@ -635,14 +631,14 @@ pub fn clipboard_detail_mode_forget(
     }
     let state = app.state::<AppState>();
     let (changed, exited_translate) = {
-        let mut regions = state.windows.lock().unwrap();
+        let mut regions = nami::lock_or_recover(&state.windows);
         regions.forget_clipboard_detail_translate_modes(&record_ids)
     };
     if exited_translate {
         state.clipboard_side_translation.clear();
     }
     {
-        let mut pending = state.clipboard_translation.lock().unwrap();
+        let mut pending = nami::lock_or_recover(&state.clipboard_translation);
         if pending
             .as_ref()
             .is_some_and(|context| record_ids.iter().any(|id| id == &context.record_id))
@@ -680,7 +676,7 @@ pub async fn locale_set(window: Webview, app: AppHandle, locale: String) -> Resu
         database.preference_set("ui_locale", &stored)
     })
     .await?;
-    *state.locale.lock().unwrap() = locale.clone();
+    *nami::lock_or_recover(&state.locale) = locale.clone();
     on_main(&app, |app| {
         crate::tray_menu::sync(&app);
         windows::sync_settings_title(&app);
@@ -710,7 +706,7 @@ pub async fn appearance_set(
         database.preference_set("appearance", &stored)
     })
     .await?;
-    *state.appearance.lock().unwrap() = mode;
+    *nami::lock_or_recover(&state.appearance) = mode;
     on_main(&app, move |_| {
         platform::apply_app_appearance(mode);
     })
@@ -733,7 +729,7 @@ pub async fn theme_set(
     authorize(&window, &["settings"])?;
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
-    if *state.theme.lock().unwrap() == theme {
+    if *nami::lock_or_recover(&state.theme) == theme {
         return Ok(());
     }
     let stored = theme.as_str().to_owned();
@@ -741,7 +737,7 @@ pub async fn theme_set(
         database.preference_set("theme", &stored)
     })
     .await?;
-    *state.theme.lock().unwrap() = theme;
+    *nami::lock_or_recover(&state.theme) = theme;
     let sync_app = app.clone();
     on_main(&app, move |_| {
         platform::apply_app_theme(theme);
@@ -771,7 +767,7 @@ pub async fn window_position_mode_set(
         database.preference_set("window_position_mode", &stored)
     })
     .await?;
-    *state.window_position_mode.lock().unwrap() = mode;
+    *nami::lock_or_recover(&state.window_position_mode) = mode;
     for label in ["translation", "clipboard", "settings"] {
         if let Some(view) = app.get_webview(label) {
             view.emit("window_position_mode_changed", mode)
@@ -790,6 +786,19 @@ pub fn permission_request(window: Webview) -> Result<bool, String> {
     Ok(platform::request_accessibility())
 }
 
+const ON_MAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn await_main_thread<T>(
+    receiver: tokio::sync::oneshot::Receiver<T>,
+    timeout: Duration,
+) -> Result<T, String> {
+    match tokio::time::timeout(timeout, receiver).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(_)) => Err("main_thread_unavailable".into()),
+        Err(_) => Err("main_thread_timeout".into()),
+    }
+}
+
 pub(crate) async fn on_main<T: Send + 'static>(
     app: &AppHandle,
     f: impl FnOnce(AppHandle) -> T + Send + 'static,
@@ -800,7 +809,7 @@ pub(crate) async fn on_main<T: Send + 'static>(
         let _ = sender.send(f(owned));
     })
     .map_err(|_| "main_thread_unavailable")?;
-    receiver.await.map_err(|_| "main_thread_unavailable".into())
+    await_main_thread(receiver, ON_MAIN_TIMEOUT).await
 }
 
 #[tauri::command]
@@ -818,11 +827,7 @@ pub async fn clipboard_record_use(
     } else {
         Some(match action.as_str() {
             "paste" | "activate" => PayloadMode::Restore {
-                plain_text: app
-                    .state::<AppState>()
-                    .clipboard_options
-                    .lock()
-                    .unwrap()
+                plain_text: nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
                     .paste_as_plain_text,
             },
             "pastePlain" => PayloadMode::PlainText,
@@ -834,7 +839,7 @@ pub async fn clipboard_record_use(
         let state = app.state::<AppState>();
         let operation = state.operation.fetch_add(1, Ordering::SeqCst) + 1;
         state.image_text_operation.fetch_add(1, Ordering::SeqCst);
-        let regions = state.windows.lock().unwrap();
+        let regions = nami::lock_or_recover(&state.windows);
         (
             operation,
             regions.records_session,
@@ -891,7 +896,7 @@ pub async fn clipboard_record_use(
         let state = app.state::<AppState>();
         let cancelled = state.operation.load(Ordering::SeqCst) != operation
             || (is_paste_ocr && {
-                let regions = state.windows.lock().unwrap();
+                let regions = nami::lock_or_recover(&state.windows);
                 regions.records_session != session
                     || (started_visible && !regions.clipboard_visible)
             });
@@ -903,7 +908,7 @@ pub async fn clipboard_record_use(
         }
         // Fail silently without modifying the clipboard, hiding the window, or promoting
         // the record whenever auto-paste cannot be delivered to a live target.
-        let Some(target) = *state.target.lock().unwrap() else {
+        let Some(target) = *nami::lock_or_recover(&state.target) else {
             return Err((
                 OperationResult::failed("target_unavailable", None, platform::clipboard_version()),
                 false,
@@ -935,11 +940,11 @@ pub async fn clipboard_record_use(
         let return_session = if platform::capabilities().native_history
             && window.window().is_focused().unwrap_or(false)
         {
-            pinned_paste_session(&state.windows.lock().unwrap())
+            pinned_paste_session(&nami::lock_or_recover(&state.windows))
         } else {
             None
         };
-        let hid_window = if !state.windows.lock().unwrap().clipboard_pinned {
+        let hid_window = if !nami::lock_or_recover(&state.windows).clipboard_pinned {
             let _ = windows::hide_after_clipboard_use(&app);
             true
         } else {
@@ -958,14 +963,55 @@ pub async fn clipboard_record_use(
         Ok((target, version, written_at, return_session, hid_window))
     })
     .await?;
+    finalize_clipboard_use(
+        initial,
+        write,
+        || promote_pasted_record(&app, used_id),
+        |(target, version, written_at, return_session)| {
+            deliver_pasted_keys(
+                &app,
+                target,
+                version,
+                written_at,
+                image_paste,
+                operation,
+                return_session,
+            )
+        },
+        |result, reveal_window| {
+            let app = app.clone();
+            async move { reveal_failure(&app, operation, &result, reveal_window).await }
+        },
+    )
+    .await
+}
+
+type PreparedClipboardUse<T> = (T, i64, std::time::Instant, Option<PinnedPasteSession>, bool);
+
+async fn finalize_clipboard_use<
+    T,
+    PromoteFut: std::future::Future<Output = Result<(), String>>,
+    DeliverFut: std::future::Future<Output = Result<OperationResult, String>>,
+    RevealFut: std::future::Future<Output = Result<(), String>>,
+>(
+    initial: Result<PreparedClipboardUse<T>, (OperationResult, bool)>,
+    write: tokio::sync::MutexGuard<'_, ()>,
+    promote: impl FnOnce() -> PromoteFut,
+    deliver: impl FnOnce((T, i64, std::time::Instant, Option<PinnedPasteSession>)) -> DeliverFut,
+    mut reveal: impl FnMut(OperationResult, bool) -> RevealFut,
+) -> Result<OperationResult, String> {
     let (target, version, written_at, return_session, hid_window) = match initial {
         Ok(values) => {
-            promote_pasted_record(&app, used_id).await?;
+            if let Err(error) = promote().await {
+                eprintln!("promote_pasted_record failed: {error}");
+            }
             values
         }
         Err((result, hid_window)) => {
             if result.copy_status == "current" {
-                promote_pasted_record(&app, used_id).await?;
+                if let Err(error) = promote().await {
+                    eprintln!("promote_pasted_record failed: {error}");
+                }
             }
             drop(write);
             if !matches!(
@@ -973,24 +1019,15 @@ pub async fn clipboard_record_use(
                 Some("clipboard_file_missing" | "clipboard_image_missing" | "ocr_no_text")
             ) {
                 let reveal_window = !(hid_window && result.copy_status == "current");
-                reveal_failure(&app, operation, &result, reveal_window).await?;
+                reveal(result.clone(), reveal_window).await?;
             }
             return Ok(result);
         }
     };
     drop(write);
-    let result = deliver_pasted_keys(
-        &app,
-        target,
-        version,
-        written_at,
-        image_paste,
-        operation,
-        return_session,
-    )
-    .await?;
+    let result = deliver((target, version, written_at, return_session)).await?;
     let reveal_window = !(hid_window && result.copy_status == "current");
-    reveal_failure(&app, operation, &result, reveal_window).await?;
+    reveal(result.clone(), reveal_window).await?;
     Ok(result)
 }
 
@@ -1093,7 +1130,7 @@ async fn deliver_pasted_keys(
         on_main(app, move |app| {
             let state = app.state::<AppState>();
             let owns_focus = handoff.still_owned(
-                &state.windows.lock().unwrap(),
+                &nami::lock_or_recover(&state.windows),
                 state.operation.load(Ordering::SeqCst),
                 platform::activation_epoch(),
             );
@@ -1157,11 +1194,11 @@ pub fn selection_take(
     authorize(&window, &["translation"])?;
     let state = app.state::<AppState>();
     if state.records_dirty.load(Ordering::SeqCst)
-        || state.records_navigation.lock().unwrap().is_some()
+        || nami::lock_or_recover(&state.records_navigation).is_some()
     {
         return Ok(None);
     }
-    let context = state.selection.lock().unwrap().take();
+    let context = nami::lock_or_recover(&state.selection).take();
     Ok(context)
 }
 
@@ -1244,13 +1281,13 @@ async fn stage_global_shortcuts(
 
 fn emit_clipboard_binding_changed(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let clipboard = state.clipboard_shortcut.lock().unwrap().clone();
+    let clipboard = nami::lock_or_recover(&state.clipboard_shortcut).clone();
     let _ = app.emit(
         "clipboard_binding_changed",
         serde_json::json!({
             "binding": clipboard.binding,
             "enabled": clipboard.enabled,
-            "shortcutErrors": state.shortcut_errors.lock().unwrap().clone(),
+            "shortcutErrors": nami::lock_or_recover(&state.shortcut_errors).clone(),
         }),
     );
 }
@@ -1264,8 +1301,8 @@ async fn commit_preferences(
     store_preferences(app, preferences.clone()).await?;
     on_main(app, move |app| {
         let state = app.state::<AppState>();
-        *state.translation_engine.lock().unwrap() = preferences.engine.clone();
-        *state.translation_preferences.lock().unwrap() = preferences.clone();
+        *nami::lock_or_recover(&state.translation_engine) = preferences.engine.clone();
+        *nami::lock_or_recover(&state.translation_preferences) = preferences.clone();
         if engine_changed {
             state.standalone_translation.bump_revision();
             state.clipboard_side_translation.bump_revision();
@@ -1305,7 +1342,7 @@ pub async fn translation_preferences_set(
     };
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
-    let mut preferences = state.translation_preferences.lock().unwrap().clone();
+    let mut preferences = nami::lock_or_recover(&state.translation_preferences).clone();
     let previous_selection_enabled = preferences.selection_enabled;
     let engine_changed = preferences.apply(patch)?;
     let sync_shortcuts = preferences.selection_enabled != previous_selection_enabled;
@@ -1323,7 +1360,7 @@ pub async fn translation_shortcut_set(
     authorize(&window, &["settings"])?;
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
-    let mut preferences = state.translation_preferences.lock().unwrap().clone();
+    let mut preferences = nami::lock_or_recover(&state.translation_preferences).clone();
     let shortcut_action = crate::shortcuts::ShortcutAction::parse(&action)?;
     if enabled.is_some() && binding.is_some() {
         return Err("invalid_argument".into());
@@ -1334,10 +1371,7 @@ pub async fn translation_shortcut_set(
         binding.as_ref()
     };
     if candidate.is_some_and(|binding| {
-        state
-            .clipboard_options
-            .lock()
-            .unwrap()
+        nami::lock_or_recover(&state.clipboard_options)
             .record_shortcuts
             .conflicts_with_translation(shortcut_action, binding)
     }) {
@@ -1349,7 +1383,9 @@ pub async fn translation_shortcut_set(
         } else {
             binding
         };
-        let clipboard = state.clipboard_shortcut.lock().unwrap().binding.clone();
+        let clipboard = nami::lock_or_recover(&state.clipboard_shortcut)
+            .binding
+            .clone();
         preferences.set_shortcut(&action, binding, clipboard.as_ref())?;
     }
     if let Some(enabled) = enabled {
@@ -1376,17 +1412,17 @@ pub async fn translation_shortcut_set(
     }
     on_main(&app, move |app| {
         let state = app.state::<AppState>();
-        state.registered_shortcuts.lock().unwrap().extend(staged);
-        *state.translation_preferences.lock().unwrap() = preferences.clone();
+        nami::lock_or_recover(&state.registered_shortcuts).extend(staged);
+        *nami::lock_or_recover(&state.translation_preferences) = preferences.clone();
         crate::sync_global_shortcuts(&app);
         publish_preferences(&app, &preferences)?;
-        let clipboard = state.clipboard_shortcut.lock().unwrap().clone();
+        let clipboard = nami::lock_or_recover(&state.clipboard_shortcut).clone();
         let _ = app.emit(
             "clipboard_binding_changed",
             serde_json::json!({
                 "binding": clipboard.binding,
                 "enabled": clipboard.enabled,
-                "shortcutErrors": state.shortcut_errors.lock().unwrap().clone(),
+                "shortcutErrors": nami::lock_or_recover(&state.shortcut_errors).clone(),
             }),
         );
         Ok::<(), String>(())
@@ -1410,14 +1446,11 @@ pub async fn translation_shortcuts_restore(
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
     let primary = platform::capabilities().primary_modifier;
-    let current_preferences = state.translation_preferences.lock().unwrap().clone();
-    let current_records = state
-        .clipboard_options
-        .lock()
-        .unwrap()
+    let current_preferences = nami::lock_or_recover(&state.translation_preferences).clone();
+    let current_records = nami::lock_or_recover(&state.clipboard_options)
         .record_shortcuts
         .clone();
-    let current_clipboard = state.clipboard_shortcut.lock().unwrap().clone();
+    let current_clipboard = nami::lock_or_recover(&state.clipboard_shortcut).clone();
 
     let mut next_preferences: Option<crate::translation::Preferences> = None;
     let mut next_records: Option<nami::shortcuts::ClipboardRecordShortcuts> = None;
@@ -1588,16 +1621,16 @@ pub async fn translation_shortcuts_restore(
             }
             return Err(error);
         }
-        state.registered_shortcuts.lock().unwrap().extend(staged);
+        nami::lock_or_recover(&state.registered_shortcuts).extend(staged);
         if let Some(clipboard) = next_clipboard {
-            *state.clipboard_shortcut.lock().unwrap() = clipboard;
+            *nami::lock_or_recover(&state.clipboard_shortcut) = clipboard;
         }
         if let Some(records) = next_records {
-            state.clipboard_options.lock().unwrap().record_shortcuts = records;
+            nami::lock_or_recover(&state.clipboard_options).record_shortcuts = records;
             crate::clipboard_preferences::publish_controls(&app, &state);
         }
         if let Some(preferences) = next_preferences {
-            *state.translation_preferences.lock().unwrap() = preferences.clone();
+            *nami::lock_or_recover(&state.translation_preferences) = preferences.clone();
             if sync_globals {
                 crate::sync_global_shortcuts(&app);
             } else {
@@ -1657,9 +1690,12 @@ pub fn translation_engine_set(
         return Err("invalid_argument".into());
     }
     let state = app.state::<AppState>();
-    state.translation_preferences.lock().unwrap().engine = engine.clone();
-    *state.translation_engine.lock().unwrap() = engine.clone();
-    let preferences = state.translation_preferences.lock().unwrap().clone();
+    let preferences = {
+        let mut preferences = nami::lock_or_recover(&state.translation_preferences);
+        preferences.engine = engine.clone();
+        preferences.clone()
+    };
+    *nami::lock_or_recover(&state.translation_engine) = engine.clone();
     state.standalone_translation.bump_revision();
     state.clipboard_side_translation.bump_revision();
     let app_for_store = app.clone();
@@ -1761,6 +1797,43 @@ fn reserve_translation(
     }
 }
 
+struct RetryDraftGuard<'a> {
+    slot: &'a crate::TranslationSlot,
+    revision: u64,
+    armed: bool,
+}
+
+impl<'a> RetryDraftGuard<'a> {
+    fn new(slot: &'a crate::TranslationSlot, revision: u64) -> Self {
+        Self {
+            slot,
+            revision,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RetryDraftGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed || self.slot.revision() != self.revision {
+            return;
+        }
+        let mut pending = nami::lock_or_recover(&self.slot.pending);
+        if self.slot.revision() == self.revision {
+            if let Some(draft) = pending
+                .as_mut()
+                .filter(|draft| draft.revision == self.revision)
+            {
+                draft.retrying = false;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_translation(
     app: AppHandle,
@@ -1794,10 +1867,67 @@ pub(crate) async fn run_translation(
     };
     let state = app.state::<AppState>();
     let slot = state.translation_slot(scope);
-    let (preferences, engine, revision, retried, previous_completed) = {
-        let preferences = state.translation_preferences.lock().unwrap();
-        let mut pending = slot.pending.lock().unwrap();
-        let completed = slot.completed.lock().unwrap().clone();
+    let preferences = nami::lock_or_recover(&state.translation_preferences).clone();
+    run_translation_with_slot(
+        slot,
+        &preferences,
+        text,
+        source,
+        targets,
+        reuse_target_index,
+        retry_id,
+        retry_engine,
+        |run_engine,
+         run_targets,
+         is_fallback,
+         text_owned,
+         source_owned,
+         proxy_url_owned,
+         proxy_enabled,
+         batch_deadline| async move {
+            #[cfg(feature = "ui-tests")]
+            if local_fixture {
+                if is_fallback {
+                    return Err("Synthetic service unavailable".into());
+                }
+                return partial_translation_fixture(&run_engine, &text_owned, &run_targets).await;
+            }
+            #[cfg(not(feature = "ui-tests"))]
+            let _ = is_fallback;
+            crate::translation::translate_with_deadline(
+                &run_engine,
+                &text_owned,
+                &source_owned,
+                &run_targets,
+                &proxy_url_owned,
+                proxy_enabled,
+                batch_deadline,
+            )
+            .await
+        },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_translation_with_slot<F, Fut>(
+    slot: &crate::TranslationSlot,
+    preferences: &crate::translation::Preferences,
+    text: String,
+    source: String,
+    targets: Vec<String>,
+    reuse_target_index: Option<usize>,
+    retry_id: Option<String>,
+    retry_engine: Option<String>,
+    mut translate_batch: F,
+) -> Result<TranslationRunOutput, String>
+where
+    F: FnMut(String, Vec<String>, bool, String, String, String, bool, tokio::time::Instant) -> Fut,
+    Fut: std::future::Future<Output = Result<crate::translation::TranslationResult, String>>,
+{
+    let (engine, revision, retried, previous_completed) = {
+        let mut pending = nami::lock_or_recover(&slot.pending);
+        let completed = nami::lock_or_recover(&slot.completed).clone();
         let (engine, revision, draft) = if let Some(id) = retry_id.as_deref() {
             let draft = pending
                 .as_mut()
@@ -1828,9 +1958,12 @@ pub(crate) async fn run_translation(
             pending.take();
             (engine, revision, None)
         };
-        (preferences.clone(), engine, revision, draft, completed)
+        (engine, revision, draft, completed)
     };
-    let proxy_url = preferences.proxy_url;
+    let mut retry_guard = retried
+        .as_ref()
+        .map(|_| RetryDraftGuard::new(slot, revision));
+    let proxy_url = preferences.proxy_url.clone();
     let proxy_enabled = preferences.proxy_enabled;
     let previous = retried
         .as_ref()
@@ -1886,33 +2019,17 @@ pub(crate) async fn run_translation(
                 let text_owned = text_ref.clone();
                 let source_owned = source_ref.clone();
                 let proxy_url_owned = proxy_url_ref.clone();
+                let request = translate_batch(
+                    run_engine,
+                    run_targets,
+                    is_fallback,
+                    text_owned,
+                    source_owned,
+                    proxy_url_owned,
+                    proxy_enabled,
+                    batch_deadline,
+                );
                 async move {
-                    let request = async {
-                        #[cfg(feature = "ui-tests")]
-                        if local_fixture {
-                            if is_fallback {
-                                return Err("Synthetic service unavailable".into());
-                            }
-                            return partial_translation_fixture(
-                                &run_engine,
-                                &text_owned,
-                                &run_targets,
-                            )
-                            .await;
-                        }
-                        #[cfg(not(feature = "ui-tests"))]
-                        let _ = is_fallback;
-                        crate::translation::translate_with_deadline(
-                            &run_engine,
-                            &text_owned,
-                            &source_owned,
-                            &run_targets,
-                            &proxy_url_owned,
-                            proxy_enabled,
-                            batch_deadline,
-                        )
-                        .await
-                    };
                     tokio::pin!(request);
                     loop {
                         tokio::select! {
@@ -2007,7 +2124,7 @@ pub(crate) async fn run_translation(
         if errors.iter().all(Option::is_some) {
             return Err(error.clone());
         }
-        let mut pending = slot.pending.lock().unwrap();
+        let mut pending = nami::lock_or_recover(&slot.pending);
         if slot.revision() != revision {
             return Err("cancelled".into());
         }
@@ -2023,15 +2140,21 @@ pub(crate) async fn run_translation(
             revision,
             retrying: false,
         });
+        if let Some(mut guard) = retry_guard.take() {
+            guard.disarm();
+        }
         return Ok(TranslationRunOutput::Partial { partial });
     }
     {
-        let mut pending = slot.pending.lock().unwrap();
+        let mut pending = nami::lock_or_recover(&slot.pending);
         if slot.revision() != revision {
             return Err("cancelled".into());
         }
         pending.take();
-        *slot.completed.lock().unwrap() = Some(output.clone());
+        *nami::lock_or_recover(&slot.completed) = Some(output.clone());
+        if let Some(mut guard) = retry_guard.take() {
+            guard.disarm();
+        }
     }
     Ok(TranslationRunOutput::Complete(Box::new(output)))
 }
@@ -2093,12 +2216,7 @@ pub async fn clipboard_query(
     cursor: Option<nami::clipboard::ClipboardCursor>,
 ) -> Result<nami::clipboard::ClipboardQueryResult, String> {
     authorize(&window, &["clipboard", "translation"])?;
-    let search = app
-        .state::<AppState>()
-        .clipboard_options
-        .lock()
-        .unwrap()
-        .search;
+    let search = nami::lock_or_recover(&app.state::<AppState>().clipboard_options).search;
     crate::clipboard_runtime::database(&app, move |database| {
         let mut page = database.clipboard_page_with_search(
             &query,
@@ -2142,7 +2260,7 @@ pub async fn clipboard_record_detail(
             let mut detail = database.clipboard_detail(&record_id)?;
             if detail.kind == "image" && platform::capabilities().image_ocr {
                 let state = status_app.state::<AppState>();
-                let jobs = state.image_index_jobs.lock().unwrap();
+                let jobs = nami::lock_or_recover(&state.image_index_jobs);
                 match database.clipboard_ocr_text(&record_id)? {
                     Some(text) if text.trim().is_empty() => {
                         detail.image_index_status = Some("empty");
@@ -2297,7 +2415,7 @@ pub async fn clipboard_record_drag(
                 state.clipboard_dragging.store(false, Ordering::SeqCst);
                 if let Some(win) = end_app.get_window("translation") {
                     if win.is_focused().ok() == Some(false) {
-                        state.windows.lock().unwrap().blur();
+                        nami::lock_or_recover(&state.windows).blur();
                         let _ = windows::apply_translation(&end_app);
                     }
                 }
@@ -2353,7 +2471,7 @@ fn begin_enlarged_preview_ticket(
         .enlarged_preview_operation
         .fetch_add(1, Ordering::SeqCst)
         + 1;
-    let regions = state.windows.lock().unwrap();
+    let regions = nami::lock_or_recover(&state.windows);
     if !regions.clipboard_visible
         || !regions.clipboard_detail_visible
         || regions.standalone_translation_visible
@@ -2381,7 +2499,7 @@ fn is_enlarged_preview_ticket_current(app: &AppHandle, ticket: &EnlargedPreviewT
     if state.enlarged_preview_operation.load(Ordering::SeqCst) != ticket.op {
         return false;
     }
-    let regions = state.windows.lock().unwrap();
+    let regions = nami::lock_or_recover(&state.windows);
     regions.clipboard_visible
         && regions.clipboard_detail_visible
         && !regions.standalone_translation_visible
@@ -2419,14 +2537,14 @@ fn enlarged_preview_dismiss_callback(app: AppHandle) -> impl Fn(bool) + Send + S
                 return;
             }
             let state = app_for_main.state::<AppState>();
-            let pinned = state.windows.lock().unwrap().clipboard_pinned;
+            let pinned = nami::lock_or_recover(&state.windows).clipboard_pinned;
             let host_is_key = platform::app_is_active()
                 && app_for_main
                     .get_window("translation")
                     .and_then(|win| win.is_focused().ok())
                     .unwrap_or(false);
             if should_blur_host_on_enlarged_dismiss(true, pinned, host_is_key) {
-                state.windows.lock().unwrap().blur();
+                nami::lock_or_recover(&state.windows).blur();
                 let _ = windows::apply_translation(&app_for_main);
             }
         });
@@ -2625,7 +2743,7 @@ pub async fn clipboard_text_paste(
         }
         // Fail silently without modifying the clipboard, hiding the window, or promoting
         // the source record whenever auto-paste cannot be delivered to a live target.
-        let Some(target) = *state.target.lock().unwrap() else {
+        let Some(target) = *nami::lock_or_recover(&state.target) else {
             return Err(OperationResult::failed(
                 "target_unavailable",
                 None,
@@ -2661,12 +2779,12 @@ pub async fn clipboard_text_paste(
         let return_session = if platform::capabilities().native_history
             && window.window().is_focused().unwrap_or(false)
         {
-            pinned_paste_session(&state.windows.lock().unwrap())
+            pinned_paste_session(&nami::lock_or_recover(&state.windows))
         } else {
             None
         };
         let pinned = {
-            let windows = state.windows.lock().unwrap();
+            let windows = nami::lock_or_recover(&state.windows);
             if windows.standalone_translation_visible {
                 windows.translation_pinned
             } else {
@@ -2833,7 +2951,7 @@ pub fn clipboard_translation_take(
 ) -> Result<Option<crate::ClipboardTranslationContext>, String> {
     authorize(&window, &["translation"])?;
     let state = app.state::<AppState>();
-    let context = state.clipboard_translation.lock().unwrap().take();
+    let context = nami::lock_or_recover(&state.clipboard_translation).take();
     Ok(context)
 }
 
@@ -2911,14 +3029,14 @@ pub async fn clipboard_record_update(
     }
     if let Some(invalidated_id) = invalidated_id {
         let (active_changed, exited_translate) = {
-            let mut regions = state.windows.lock().unwrap();
+            let mut regions = nami::lock_or_recover(&state.windows);
             regions.forget_clipboard_detail_mode(&invalidated_id)
         };
         if exited_translate {
             state.clipboard_side_translation.clear();
-            state.clipboard_translation.lock().unwrap().take();
+            nami::lock_or_recover(&state.clipboard_translation).take();
         } else {
-            let mut pending = state.clipboard_translation.lock().unwrap();
+            let mut pending = nami::lock_or_recover(&state.clipboard_translation);
             if pending
                 .as_ref()
                 .is_some_and(|context| context.record_id == invalidated_id)
@@ -2980,6 +3098,8 @@ pub fn clipboard_link_preview_cancel(window: Webview, app: AppHandle) -> Result<
     Ok(())
 }
 
+const RECORDING_TYPES_TARGETS: [&str; 3] = ["clipboard", "translation", "settings"];
+
 #[tauri::command]
 pub async fn clipboard_recording_type_set(
     window: Webview,
@@ -2993,7 +3113,7 @@ pub async fn clipboard_recording_type_set(
     }
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let mut types = *state.clipboard_recording_types.lock().unwrap();
+    let mut types = *nami::lock_or_recover(&state.clipboard_recording_types);
     let was_recording_any_type = types.any();
     types.set(kind, enabled);
     let value = serde_json::to_string(&types).map_err(|_| "storage_record")?;
@@ -3008,10 +3128,14 @@ pub async fn clipboard_recording_type_set(
                 .clipboard_version
                 .store(platform::clipboard_version(), Ordering::SeqCst);
         }
-        *state.clipboard_recording_types.lock().unwrap() = types;
+        *nami::lock_or_recover(&state.clipboard_recording_types) = types;
     })
     .await?;
-    let _ = window.emit_to("settings", "clipboard_recording_types_changed", types);
+    for label in RECORDING_TYPES_TARGETS {
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.emit("clipboard_recording_types_changed", types);
+        }
+    }
     Ok(())
 }
 
@@ -3031,13 +3155,10 @@ pub async fn clipboard_shortcut_set(
     }
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
-    let mut shortcut = state.clipboard_shortcut.lock().unwrap().clone();
+    let mut shortcut = nami::lock_or_recover(&state.clipboard_shortcut).clone();
     let defaults = if restore.unwrap_or(false) {
         Some(
-            state
-                .clipboard_options
-                .lock()
-                .unwrap()
+            nami::lock_or_recover(&state.clipboard_options)
                 .record_shortcuts
                 .restore_clipboard()?,
         )
@@ -3052,13 +3173,10 @@ pub async fn clipboard_shortcut_set(
             return Err("invalid_argument".into());
         }
         if let Some(binding) = shortcut.binding.as_ref().filter(|_| enabled) {
-            let preferences = state.translation_preferences.lock().unwrap();
+            let preferences = nami::lock_or_recover(&state.translation_preferences);
             validate_clipboard_binding(binding.clone(), &preferences.shortcuts)?;
             crate::shortcuts::validate_quick_paste_reservation(binding)?;
-            if state
-                .clipboard_options
-                .lock()
-                .unwrap()
+            if nami::lock_or_recover(&state.clipboard_options)
                 .record_shortcuts
                 .conflicts(binding, None)
             {
@@ -3068,7 +3186,7 @@ pub async fn clipboard_shortcut_set(
         shortcut.enabled = enabled;
         ("clipboard_shortcut_enabled", enabled.to_string())
     } else {
-        let preferences = state.translation_preferences.lock().unwrap();
+        let preferences = nami::lock_or_recover(&state.translation_preferences);
         shortcut.binding = defaults
             .as_ref()
             .map(|_| clipboard_binding())
@@ -3079,7 +3197,7 @@ pub async fn clipboard_shortcut_set(
                 Ok::<_, String>(binding)
             })
             .transpose()?;
-        let options = state.clipboard_options.lock().unwrap();
+        let options = nami::lock_or_recover(&state.clipboard_options);
         let records = defaults.as_ref().unwrap_or(&options.record_shortcuts);
         if shortcut
             .binding
@@ -3129,10 +3247,10 @@ pub async fn clipboard_shortcut_set(
             }
             return Err(error);
         }
-        state.registered_shortcuts.lock().unwrap().extend(staged);
-        *state.clipboard_shortcut.lock().unwrap() = shortcut;
+        nami::lock_or_recover(&state.registered_shortcuts).extend(staged);
+        *nami::lock_or_recover(&state.clipboard_shortcut) = shortcut;
         if let Some(defaults) = defaults {
-            state.clipboard_options.lock().unwrap().record_shortcuts = defaults;
+            nami::lock_or_recover(&state.clipboard_options).record_shortcuts = defaults;
             crate::clipboard_preferences::publish_controls(&app, &state);
         }
         crate::sync_global_shortcuts(&app);
@@ -3145,7 +3263,7 @@ pub async fn clipboard_shortcut_set(
         serde_json::json!({
             "binding": result.binding,
             "enabled": result.enabled,
-            "shortcutErrors": state.shortcut_errors.lock().unwrap().clone(),
+            "shortcutErrors": nami::lock_or_recover(&state.shortcut_errors).clone(),
         }),
     );
     Ok(())
@@ -3642,5 +3760,334 @@ mod tests {
         assert!(super::should_blur_host_on_enlarged_dismiss(
             true, false, false
         ));
+    }
+
+    #[test]
+    fn on_main_helper_returns_value_handles_closed_channel_and_times_out() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (tx, rx) = tokio::sync::oneshot::channel::<u32>();
+            tx.send(42).unwrap();
+            assert_eq!(
+                super::await_main_thread(rx, Duration::from_millis(50)).await,
+                Ok(42)
+            );
+
+            let (tx, rx) = tokio::sync::oneshot::channel::<u32>();
+            drop(tx);
+            assert_eq!(
+                super::await_main_thread(rx, Duration::from_millis(50)).await,
+                Err("main_thread_unavailable".into())
+            );
+
+            let (_tx, rx) = tokio::sync::oneshot::channel::<u32>();
+            assert_eq!(
+                super::await_main_thread(rx, Duration::from_millis(10)).await,
+                Err("main_thread_timeout".into())
+            );
+        });
+    }
+
+    #[test]
+    fn retry_resets_retrying_flag_after_total_failure_so_next_retry_succeeds() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let slot = crate::TranslationSlot::default();
+            let preferences = crate::translation::Preferences::defaults("meta");
+            let targets = vec!["en".to_string(), "lzh".to_string()];
+
+            // 1. Initial translation returns partial failure ("en" succeeds, "lzh" fails).
+            let first = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "hello".into(),
+                "auto".into(),
+                targets.clone(),
+                None,
+                None,
+                Some("edge".into()),
+                |_engine,
+                 run_targets,
+                 _fallback,
+                 _text,
+                 _source,
+                 _proxy_url,
+                 _proxy_enabled,
+                 _deadline| async move {
+                    assert_eq!(run_targets, vec!["en".to_string(), "lzh".to_string()]);
+                    Ok(crate::translation::TranslationResult {
+                        translations: vec!["Hello".into(), String::new()],
+                        errors: vec![None, Some("edge_down".into())],
+                        source_language: "en".into(),
+                        detections: Vec::new(),
+                    })
+                },
+            )
+            .await
+            .unwrap();
+
+            let retry_id = match first {
+                super::TranslationRunOutput::Partial { partial } => partial.id,
+                super::TranslationRunOutput::Complete(_) => panic!("expected partial translation"),
+            };
+
+            // 2. Retry fails via early Err (e.g. incomplete response before pending update);
+            //    retrying flag must reset so the same retry_id can be retried again.
+            let second = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "hello".into(),
+                "auto".into(),
+                targets.clone(),
+                None,
+                Some(retry_id.clone()),
+                Some("edge".into()),
+                |_engine,
+                 run_targets,
+                 _fallback,
+                 _text,
+                 _source,
+                 _proxy_url,
+                 _proxy_enabled,
+                 _deadline| async move {
+                    assert_eq!(run_targets, vec!["lzh".to_string()]);
+                    Ok(crate::translation::TranslationResult {
+                        translations: Vec::new(),
+                        errors: Vec::new(),
+                        source_language: "en".into(),
+                        detections: Vec::new(),
+                    })
+                },
+            )
+            .await;
+            assert!(matches!(second, Err(ref err) if err == "translation_result"));
+            assert!(
+                !nami::lock_or_recover(&slot.pending)
+                    .as_ref()
+                    .expect("pending draft should remain")
+                    .retrying
+            );
+
+            // 3. Second retry with the same retry_id must succeed instead of invalid_argument.
+            let third = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "hello".into(),
+                "auto".into(),
+                targets,
+                None,
+                Some(retry_id),
+                Some("edge".into()),
+                |_engine,
+                 run_targets,
+                 _fallback,
+                 _text,
+                 _source,
+                 _proxy_url,
+                 _proxy_enabled,
+                 _deadline| async move {
+                    assert_eq!(run_targets, vec!["lzh".to_string()]);
+                    Ok(crate::translation::TranslationResult {
+                        translations: vec!["安好".into()],
+                        errors: vec![None],
+                        source_language: "en".into(),
+                        detections: Vec::new(),
+                    })
+                },
+            )
+            .await
+            .unwrap();
+            match third {
+                super::TranslationRunOutput::Complete(output) => {
+                    assert_eq!(output.translations, vec!["Hello", "安好"]);
+                }
+                super::TranslationRunOutput::Partial { .. } => {
+                    panic!("expected completed translation on second retry")
+                }
+            }
+            assert!(nami::lock_or_recover(&slot.pending).is_none());
+        });
+    }
+
+    #[test]
+    fn retry_resets_retrying_flag_when_errors_all_some_branch_is_hit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let slot = crate::TranslationSlot::default();
+            let preferences = crate::translation::Preferences::defaults("meta");
+            let output = crate::model::TranslationOutput {
+                id: "retry-all-failed".into(),
+                text: "hello".into(),
+                source_language: "en".into(),
+                translation: crate::model::TranslationMetadata {
+                    requested_source: "auto".into(),
+                    engine: "edge".into(),
+                    target_engines: Vec::new(),
+                    strategy_version: crate::translation::STRATEGY_VERSION,
+                    detections: Vec::new(),
+                },
+                target_languages: vec!["lzh".into()],
+                translations: vec![String::new()],
+            };
+            *nami::lock_or_recover(&slot.pending) = Some(super::PendingTranslation {
+                output,
+                errors: vec![Some("prev_err".into())],
+                revision: 0,
+                retrying: false,
+            });
+
+            let err = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "hello".into(),
+                "auto".into(),
+                vec!["lzh".into()],
+                None,
+                Some("retry-all-failed".into()),
+                Some("edge".into()),
+                |_engine,
+                 _targets,
+                 _fallback,
+                 _text,
+                 _source,
+                 _proxy_url,
+                 _proxy_enabled,
+                 _deadline| async move {
+                    Ok(crate::translation::TranslationResult {
+                        translations: vec![String::new()],
+                        errors: vec![Some("still_failing".into())],
+                        source_language: "en".into(),
+                        detections: Vec::new(),
+                    })
+                },
+            )
+            .await;
+            assert!(matches!(err, Err(ref code) if code == "still_failing"));
+            assert!(
+                !nami::lock_or_recover(&slot.pending)
+                    .as_ref()
+                    .expect("pending draft should remain")
+                    .retrying
+            );
+
+            let recovered = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "hello".into(),
+                "auto".into(),
+                vec!["lzh".into()],
+                None,
+                Some("retry-all-failed".into()),
+                Some("edge".into()),
+                |_engine,
+                 _targets,
+                 _fallback,
+                 _text,
+                 _source,
+                 _proxy_url,
+                 _proxy_enabled,
+                 _deadline| async move {
+                    Ok(crate::translation::TranslationResult {
+                        translations: vec!["安好".into()],
+                        errors: vec![None],
+                        source_language: "en".into(),
+                        detections: Vec::new(),
+                    })
+                },
+            )
+            .await
+            .unwrap();
+            match recovered {
+                super::TranslationRunOutput::Complete(output) => {
+                    assert_eq!(output.translations, vec!["安好"]);
+                }
+                super::TranslationRunOutput::Partial { .. } => {
+                    panic!("expected completed translation on follow-up retry")
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn clipboard_use_still_delivers_paste_when_promote_fails() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let write_mutex = tokio::sync::Mutex::new(());
+            let write_guard = write_mutex.lock().await;
+            let mut delivered = false;
+            let mut revealed = false;
+
+            let result = super::finalize_clipboard_use(
+                Ok((42_u32, 99_i64, std::time::Instant::now(), None, true)),
+                write_guard,
+                || async { Err("storage_unavailable".into()) },
+                |(target, version, _, _)| {
+                    delivered = true;
+                    assert_eq!(target, 42);
+                    assert_eq!(version, 99);
+                    async {
+                        Ok(super::OperationResult {
+                            status: "dispatched",
+                            copy_status: "current",
+                            code: None,
+                        })
+                    }
+                },
+                |_, _| {
+                    revealed = true;
+                    async { Ok(()) }
+                },
+            )
+            .await
+            .unwrap();
+
+            assert!(delivered);
+            assert!(revealed);
+            assert_eq!(result.status, "dispatched");
+            assert_eq!(result.copy_status, "current");
+
+            // Also verify Err((result_with_current, true)) still reveals failure when promote fails.
+            let write_guard = write_mutex.lock().await;
+            let mut revealed_err = None;
+            let err_result = super::finalize_clipboard_use(
+                Err((
+                    super::OperationResult::failed("target_unavailable", Some(99), 99),
+                    true,
+                )),
+                write_guard,
+                || async { Err("storage_unavailable".into()) },
+                |_: (u32, i64, std::time::Instant, Option<PinnedPasteSession>)| async {
+                    unreachable!("deliver must not run on initial error");
+                },
+                |result, reveal_window| {
+                    revealed_err = Some((result.code, reveal_window));
+                    async { Ok(()) }
+                },
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(err_result.code, Some("target_unavailable"));
+            assert_eq!(revealed_err, Some((Some("target_unavailable"), false)));
+        });
+    }
+
+    #[test]
+    fn recording_types_broadcast_targets_all_three_windows() {
+        assert_eq!(
+            super::RECORDING_TYPES_TARGETS,
+            ["clipboard", "translation", "settings"]
+        );
     }
 }

@@ -339,7 +339,7 @@ impl FaviconQueueState {
 }
 
 pub(crate) struct LinkPreviewRuntime {
-    favicon_state: Mutex<FaviconQueueState>,
+    favicon_state: Arc<Mutex<FaviconQueueState>>,
     favicon_semaphore: Arc<Semaphore>,
     image_decode_semaphore: Arc<Semaphore>,
     bg_refresh_semaphore: Arc<Semaphore>,
@@ -356,7 +356,7 @@ impl Default for LinkPreviewRuntime {
     fn default() -> Self {
         let (bg_refresh_cancel, _) = watch::channel(0);
         Self {
-            favicon_state: Mutex::new(FaviconQueueState::default()),
+            favicon_state: Arc::new(Mutex::new(FaviconQueueState::default())),
             favicon_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_FAVICONS)),
             image_decode_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IMAGE_DECODES)),
             bg_refresh_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_BG_REFRESHES)),
@@ -375,7 +375,7 @@ impl LinkPreviewRuntime {
     pub(crate) fn on_clipboard_hidden(&self) {
         self.cancel_detail();
         self.cancel_bg_refreshes();
-        let mut state = self.favicon_state.lock().unwrap();
+        let mut state = nami::lock_or_recover(&self.favicon_state);
         state.pending.clear();
         state.queued.clear();
         drop(state);
@@ -394,13 +394,13 @@ impl LinkPreviewRuntime {
     ) -> u64 {
         let generation = self.detail_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let prev_s1 = match stage1_cancel {
-            Some(tx) => self.detail_stage1_cancel.lock().unwrap().replace(tx),
-            None => self.detail_stage1_cancel.lock().unwrap().take(),
+            Some(tx) => nami::lock_or_recover(&self.detail_stage1_cancel).replace(tx),
+            None => nami::lock_or_recover(&self.detail_stage1_cancel).take(),
         };
         if let Some(cancel) = prev_s1 {
             let _ = cancel.send(());
         }
-        if let Some(cancel) = self.detail_stage2_cancel.lock().unwrap().take() {
+        if let Some(cancel) = nami::lock_or_recover(&self.detail_stage2_cancel).take() {
             let _ = cancel.send(());
         }
         generation
@@ -411,7 +411,7 @@ impl LinkPreviewRuntime {
     }
 
     pub(crate) fn reset_favicon_state(&self) {
-        let mut state = self.favicon_state.lock().unwrap();
+        let mut state = nami::lock_or_recover(&self.favicon_state);
         state.epoch = state.epoch.wrapping_add(1);
         state.pending.clear();
         state.queued.clear();
@@ -419,11 +419,40 @@ impl LinkPreviewRuntime {
         state.status_order.clear();
     }
 
+    fn enqueue_favicon_hosts(&self, hosts: Vec<String>) {
+        if hosts.is_empty() {
+            return;
+        }
+        let mut queue = nami::lock_or_recover(&self.favicon_state);
+        for host in hosts {
+            if queue.in_flight.contains(&host) {
+                continue;
+            }
+            if queue.queued.contains(&host) {
+                // Promote to most-recent (LIFO) so currently visible viewport hosts run first.
+                queue.pending.retain(|item| item != &host);
+                queue.pending.push_back(host);
+                continue;
+            }
+            while queue.pending.len() >= MAX_FAVICON_QUEUE {
+                if let Some(evicted) = queue.pending.pop_front() {
+                    queue.queued.remove(&evicted);
+                } else {
+                    break;
+                }
+            }
+            queue.queued.insert(host.clone());
+            queue.pending.push_back(host);
+        }
+        drop(queue);
+        self.favicon_notify.notify_one();
+    }
+
     pub(crate) fn clear_all_caches(&self, root: Option<&Path>) -> u64 {
         self.cancel_detail();
         self.cancel_bg_refreshes();
         self.reset_favicon_state();
-        self.detail_refreshing.lock().unwrap().clear();
+        nami::lock_or_recover(&self.detail_refreshing).clear();
         clear_http_clients();
         LINK_PREVIEW_CACHE_DIRTY.store(false, Ordering::Release);
         let mut removed_bytes = 0u64;
@@ -445,13 +474,8 @@ struct RefreshingGuard {
 
 impl Drop for RefreshingGuard {
     fn drop(&mut self) {
-        self.app
-            .state::<AppState>()
-            .link_preview
-            .detail_refreshing
-            .lock()
-            .unwrap()
-            .remove(&self.key);
+        let state = self.app.state::<AppState>();
+        nami::lock_or_recover(&state.link_preview.detail_refreshing).remove(&self.key);
     }
 }
 
@@ -487,6 +511,32 @@ struct FetchPolicy {
     allow_loopback: bool,
     #[cfg(test)]
     oembed_override: Option<String>,
+    #[cfg(test)]
+    system_proxy_override: Option<bool>,
+    #[cfg(test)]
+    dns_override: Option<fn(&str) -> Vec<IpAddr>>,
+}
+
+fn policy_allow_loopback(policy: &FetchPolicy) -> bool {
+    #[cfg(test)]
+    {
+        policy.allow_loopback
+    }
+    #[cfg(not(test))]
+    {
+        let _ = policy;
+        false
+    }
+}
+
+fn effective_has_system_proxy(policy: &FetchPolicy) -> bool {
+    #[cfg(test)]
+    if let Some(override_val) = policy.system_proxy_override {
+        return override_val;
+    }
+    #[cfg(not(test))]
+    let _ = policy;
+    has_system_proxy()
 }
 
 #[derive(Clone, Debug)]
@@ -558,16 +608,90 @@ struct OEmbedPayload {
     thumbnail_url: Option<String>,
 }
 
+async fn resolve_host_ips_for_policy(
+    domain: String,
+    #[cfg(test)] dns_override: Option<fn(&str) -> Vec<IpAddr>>,
+) -> Result<Vec<IpAddr>, FetchErrorKind> {
+    #[cfg(test)]
+    if let Some(override_fn) = dns_override {
+        let ips = override_fn(&domain);
+        if ips.is_empty() {
+            return Err(FetchErrorKind::Transient("dns_failed"));
+        }
+        return Ok(ips);
+    }
+
+    let lookup = tokio::time::timeout(
+        DNS_CHECK_TIMEOUT,
+        tauri::async_runtime::spawn_blocking(move || {
+            (domain.as_str(), 0u16)
+                .to_socket_addrs()
+                .map(|iter| iter.map(|addr| addr.ip()).collect::<Vec<_>>())
+        }),
+    )
+    .await;
+
+    match lookup {
+        Ok(Ok(Ok(ips))) if !ips.is_empty() => Ok(ips),
+        _ => Err(FetchErrorKind::Transient("dns_failed")),
+    }
+}
+
+fn validate_resolved_ips(ips: &[IpAddr], allow_loopback: bool) -> bool {
+    if ips.is_empty() {
+        return false;
+    }
+    if allow_loopback {
+        ips.iter().all(|ip| ip.is_loopback())
+    } else {
+        is_dns_resolved_ips_allowed(ips)
+    }
+}
+
+async fn verify_target_host_dns(url: &Url, policy: &FetchPolicy) -> Result<(), FetchErrorKind> {
+    let Some(raw_host) = url.host_str() else {
+        return Err(FetchErrorKind::Blocked("missing_host"));
+    };
+    let host = raw_host.trim_end_matches('.');
+    let allow_loopback = policy_allow_loopback(policy);
+
+    if let Some(ip) = parse_host_ip(host) {
+        let ok = if allow_loopback {
+            ip.is_loopback()
+        } else {
+            is_public_ip(ip)
+        };
+        return ok
+            .then_some(())
+            .ok_or(FetchErrorKind::Blocked("private_dns_target"));
+    }
+
+    let ips = resolve_host_ips_for_policy(
+        host.to_string(),
+        #[cfg(test)]
+        policy.dns_override,
+    )
+    .await?;
+    if !validate_resolved_ips(&ips, allow_loopback) {
+        return Err(FetchErrorKind::Blocked("private_dns_target"));
+    }
+    Ok(())
+}
+
 struct SafePublicResolver {
     allow_loopback: bool,
+    #[cfg(test)]
+    dns_override: Option<fn(&str) -> Vec<IpAddr>>,
 }
 
 impl Resolve for SafePublicResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let domain = name.as_str().to_string();
         let allow_loopback = self.allow_loopback;
+        #[cfg(test)]
+        let dns_override = self.dns_override;
         Box::pin(async move {
-            if let Ok(ip) = domain.parse::<IpAddr>() {
+            if let Some(ip) = parse_host_ip(&domain) {
                 let ok = if allow_loopback {
                     ip.is_loopback()
                 } else {
@@ -583,24 +707,15 @@ impl Resolve for SafePublicResolver {
                 return Ok(addrs);
             }
 
-            let lookup = tokio::time::timeout(
-                DNS_CHECK_TIMEOUT,
-                tauri::async_runtime::spawn_blocking(move || {
-                    (domain.as_str(), 0u16)
-                        .to_socket_addrs()
-                        .map(|iter| iter.map(|addr| addr.ip()).collect::<Vec<_>>())
-                }),
+            match resolve_host_ips_for_policy(
+                domain,
+                #[cfg(test)]
+                dns_override,
             )
-            .await;
-
-            match lookup {
-                Ok(Ok(Ok(ips))) if !ips.is_empty() => {
-                    let allowed = if allow_loopback {
-                        ips.iter().all(|ip| ip.is_loopback())
-                    } else {
-                        is_dns_resolved_ips_allowed(&ips)
-                    };
-                    if !allowed {
+            .await
+            {
+                Ok(ips) => {
+                    if !validate_resolved_ips(&ips, allow_loopback) {
                         return Err(Box::new(std::io::Error::new(
                             std::io::ErrorKind::PermissionDenied,
                             "private_dns_target",
@@ -609,7 +724,7 @@ impl Resolve for SafePublicResolver {
                     let addrs: Addrs = Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)));
                     Ok(addrs)
                 }
-                _ => Err(Box::new(std::io::Error::new(
+                Err(_) => Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
                     "dns_failed",
                 )) as _),
@@ -645,14 +760,29 @@ pub(crate) fn cache_root(app: &AppHandle) -> Option<PathBuf> {
         .map(|root| root.join("link-previews"))
 }
 
-fn ensure_private_dir(directory: &Path) -> std::io::Result<()> {
+#[cfg(unix)]
+fn ensure_private_dir_with(
+    directory: &Path,
+    set_mode: impl FnOnce(&Path, std::fs::Permissions) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(directory)?;
+    set_mode(directory, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+fn ensure_private_dir(directory: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
+        ensure_private_dir_with(directory, |path, perms| {
+            std::fs::set_permissions(path, perms)
+        })
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(directory)?;
+        Ok(())
+    }
 }
 
 fn sha256_hex(prefix: &[u8], value: &str) -> String {
@@ -982,6 +1112,12 @@ fn has_system_proxy() -> bool {
     false
 }
 
+#[derive(Clone)]
+struct SafeHttpClient {
+    inner: Client,
+    explicit_proxy: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ClientCacheKey {
     proxy: String,
@@ -995,22 +1131,16 @@ fn http_client_pool() -> &'static Mutex<Vec<(ClientCacheKey, Client)>> {
 }
 
 pub(crate) fn clear_http_clients() {
-    http_client_pool().lock().unwrap().clear();
+    nami::lock_or_recover(http_client_pool()).clear();
 }
 
-fn http_client(proxy: Option<&str>, policy: &FetchPolicy) -> Result<Client, FetchErrorKind> {
-    let pool = http_client_pool();
-
-    #[cfg(test)]
-    let allow_loopback = policy.allow_loopback;
-    #[cfg(not(test))]
-    let allow_loopback = {
-        let _ = policy;
-        false
-    };
-
-    let pinned_resolver = allow_loopback || (proxy.is_none() && !has_system_proxy());
-    let key = ClientCacheKey {
+fn build_client_cache_key(proxy: Option<&str>, policy: &FetchPolicy) -> ClientCacheKey {
+    let allow_loopback = policy_allow_loopback(policy);
+    let explicit_proxy = proxy.is_some();
+    // Always pin SafePublicResolver when no explicit proxy is configured, even when a system
+    // proxy is present, so non-proxied/fallback connections never bypass DNS SSRF validation.
+    let pinned_resolver = allow_loopback || !explicit_proxy;
+    ClientCacheKey {
         proxy: if allow_loopback {
             String::new()
         } else {
@@ -1018,15 +1148,36 @@ fn http_client(proxy: Option<&str>, policy: &FetchPolicy) -> Result<Client, Fetc
         },
         pinned_resolver,
         allow_loopback,
-    };
+    }
+}
 
-    {
-        let mut guard = pool.lock().unwrap();
+fn http_client(
+    proxy: Option<&str>,
+    policy: &FetchPolicy,
+) -> Result<SafeHttpClient, FetchErrorKind> {
+    let pool = http_client_pool();
+    let allow_loopback = policy_allow_loopback(policy);
+    let explicit_proxy = proxy.is_some();
+    let key = build_client_cache_key(proxy, policy);
+    let pinned_resolver = key.pinned_resolver;
+
+    #[cfg(test)]
+    let bypass_pool = policy.system_proxy_override.is_some()
+        || policy.dns_override.is_some()
+        || (allow_loopback && explicit_proxy);
+    #[cfg(not(test))]
+    let bypass_pool = false;
+
+    if !bypass_pool {
+        let mut guard = nami::lock_or_recover(pool);
         if let Some(pos) = guard.iter().position(|(cached_key, _)| *cached_key == key) {
             let entry = guard.remove(pos);
             let client = entry.1.clone();
             guard.push(entry);
-            return Ok(client);
+            return Ok(SafeHttpClient {
+                inner: client,
+                explicit_proxy,
+            });
         }
     }
 
@@ -1037,12 +1188,22 @@ fn http_client(proxy: Option<&str>, policy: &FetchPolicy) -> Result<Client, Fetc
         .http2_max_header_list_size(64 * 1024)
         .redirect(redirect::Policy::none());
 
+    #[cfg(test)]
+    let dns_override = policy.dns_override;
+
     if allow_loopback {
-        builder = builder
-            .no_proxy()
-            .dns_resolver(Arc::new(SafePublicResolver {
-                allow_loopback: true,
-            }));
+        if let Some(proxy_url) = proxy {
+            let proxy_cfg = reqwest::Proxy::all(proxy_url)
+                .map_err(|_| FetchErrorKind::Transient("proxy_invalid"))?;
+            builder = builder.proxy(proxy_cfg);
+        } else {
+            builder = builder.no_proxy();
+        }
+        builder = builder.dns_resolver(Arc::new(SafePublicResolver {
+            allow_loopback: true,
+            #[cfg(test)]
+            dns_override,
+        }));
     } else if let Some(proxy_url) = proxy {
         let proxy_cfg = reqwest::Proxy::all(proxy_url)
             .map_err(|_| FetchErrorKind::Transient("proxy_invalid"))?;
@@ -1050,6 +1211,8 @@ fn http_client(proxy: Option<&str>, policy: &FetchPolicy) -> Result<Client, Fetc
     } else if pinned_resolver {
         builder = builder.dns_resolver(Arc::new(SafePublicResolver {
             allow_loopback: false,
+            #[cfg(test)]
+            dns_override,
         }));
     }
 
@@ -1057,15 +1220,18 @@ fn http_client(proxy: Option<&str>, policy: &FetchPolicy) -> Result<Client, Fetc
         .build()
         .map_err(|_| FetchErrorKind::Transient("http_client"))?;
 
-    {
-        let mut guard = pool.lock().unwrap();
+    if !bypass_pool {
+        let mut guard = nami::lock_or_recover(pool);
         guard.retain(|(cached_key, _)| *cached_key != key);
         if guard.len() >= MAX_CACHED_CLIENTS {
             guard.remove(0);
         }
         guard.push((key, client.clone()));
     }
-    Ok(client)
+    Ok(SafeHttpClient {
+        inner: client,
+        explicit_proxy,
+    })
 }
 
 fn is_followable_redirect(status: StatusCode) -> bool {
@@ -1109,7 +1275,7 @@ fn validate_redirect_step(
 }
 
 async fn get_following_safe_redirects(
-    client: &Client,
+    client: &SafeHttpClient,
     initial_url: Url,
     opts: &RedirectOptions<'_>,
     policy: &FetchPolicy,
@@ -1126,6 +1292,11 @@ async fn get_following_safe_redirects(
             if opts.check_sensitive_query && has_sensitive_query_params(&current) {
                 return Err(FetchErrorKind::Blocked("sensitive_query"));
             }
+            if !policy_allow_loopback(policy)
+                && (client.explicit_proxy || effective_has_system_proxy(policy))
+            {
+                verify_target_host_dns(&current, policy).await?;
+            }
             seen_https |= current.scheme() == "https";
             visited.insert(current.as_str().to_string());
 
@@ -1135,6 +1306,7 @@ async fn get_following_safe_redirects(
             }
 
             let mut req = client
+                .inner
                 .get(current.clone())
                 .timeout(remaining)
                 .header(header::USER_AGENT, opts.user_agent)
@@ -1969,7 +2141,7 @@ fn resolve_oembed_endpoint(url: &Url, policy: &FetchPolicy) -> Option<Url> {
 }
 
 async fn fetch_oembed_metadata(
-    client: &Client,
+    client: &SafeHttpClient,
     endpoint: Url,
     policy: &FetchPolicy,
 ) -> Option<(Option<String>, Option<String>)> {
@@ -2557,7 +2729,7 @@ pub(crate) fn prune_caches(app: &AppHandle) -> (usize, u64) {
 
 fn app_proxy(app: &AppHandle) -> Option<String> {
     let state = app.state::<AppState>();
-    let prefs = state.translation_preferences.lock().unwrap();
+    let prefs = nami::lock_or_recover(&state.translation_preferences);
     if !prefs.proxy_enabled {
         return None;
     }
@@ -2593,7 +2765,7 @@ const COVER_IMAGE_SPEC: ImageFetchSpec = ImageFetchSpec {
 };
 
 async fn fetch_and_normalize_image(
-    client: &Client,
+    client: &SafeHttpClient,
     url: Url,
     spec: ImageFetchSpec,
     referer: Option<&str>,
@@ -2636,7 +2808,7 @@ async fn fetch_and_normalize_image(
 }
 
 async fn fetch_direct_favicon_from_origin(
-    client: &Client,
+    client: &SafeHttpClient,
     origin: Url,
     decode_semaphore: Option<&Arc<Semaphore>>,
     policy: &FetchPolicy,
@@ -2748,55 +2920,58 @@ pub(crate) fn emit_cache_cleared(app: &AppHandle) {
 
 fn favicon_write_still_valid(app: &AppHandle, epoch: u64) -> bool {
     let state = app.state::<AppState>();
-    let enabled = state.clipboard_options.lock().unwrap().link_preview_enabled;
-    enabled && state.link_preview.favicon_state.lock().unwrap().epoch == epoch
+    let enabled = nami::lock_or_recover(&state.clipboard_options).link_preview_enabled;
+    enabled && nami::lock_or_recover(&state.link_preview.favicon_state).epoch == epoch
 }
 
 fn detail_stage2_still_valid(app: &AppHandle, generation: u64) -> bool {
     let state = app.state::<AppState>();
     state.link_preview.detail_generation.load(Ordering::SeqCst) == generation
-        && state.clipboard_options.lock().unwrap().link_preview_enabled
+        && nami::lock_or_recover(&state.clipboard_options).link_preview_enabled
+}
+
+fn pop_next_favicon_job(favicon_state: &Mutex<FaviconQueueState>) -> Option<(String, u64)> {
+    let mut queue = nami::lock_or_recover(favicon_state);
+    let host = queue.pending.pop_back()?;
+    queue.queued.remove(&host);
+    queue.in_flight.insert(host.clone());
+    Some((host, queue.epoch))
+}
+
+async fn next_favicon_job(
+    favicon_state: &Mutex<FaviconQueueState>,
+    favicon_notify: &Notify,
+) -> (String, u64) {
+    loop {
+        let notified = favicon_notify.notified();
+        tokio::pin!(notified);
+        // Register the waiter before checking the queue so notifications sent
+        // between an empty check and `.await` cannot be lost.
+        notified.as_mut().enable();
+        if let Some(job) = pop_next_favicon_job(favicon_state) {
+            return job;
+        }
+        notified.await;
+    }
 }
 
 fn ensure_favicon_worker(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let mut started = state.link_preview.favicon_worker_started.lock().unwrap();
+    let mut started = nami::lock_or_recover(&state.link_preview.favicon_worker_started);
     if *started {
         return;
     }
     *started = true;
     drop(started);
 
+    let favicon_state = state.link_preview.favicon_state.clone();
+    let notify = state.link_preview.favicon_notify.clone();
+    let semaphore = state.link_preview.favicon_semaphore.clone();
+    let decode_semaphore = state.link_preview.image_decode_semaphore.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let notify = app.state::<AppState>().link_preview.favicon_notify.clone();
-        let semaphore = app
-            .state::<AppState>()
-            .link_preview
-            .favicon_semaphore
-            .clone();
-        let decode_semaphore = app
-            .state::<AppState>()
-            .link_preview
-            .image_decode_semaphore
-            .clone();
         loop {
-            let next_job = {
-                let state = app.state::<AppState>();
-                let mut queue = state.link_preview.favicon_state.lock().unwrap();
-                let popped = queue.pending.pop_back();
-                if let Some(host) = popped {
-                    queue.queued.remove(&host);
-                    queue.in_flight.insert(host.clone());
-                    Some((host, queue.epoch))
-                } else {
-                    None
-                }
-            };
-            let Some((host, epoch)) = next_job else {
-                notify.notified().await;
-                continue;
-            };
+            let (host, epoch) = next_favicon_job(&favicon_state, &notify).await;
 
             let Ok(permit) = semaphore.clone().acquire_owned().await else {
                 break;
@@ -2805,19 +2980,12 @@ fn ensure_favicon_worker(app: &AppHandle) {
             let task_decode_sem = decode_semaphore.clone();
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
-                let enabled = task_app
-                    .state::<AppState>()
-                    .clipboard_options
-                    .lock()
-                    .unwrap()
-                    .link_preview_enabled;
+                let enabled =
+                    nami::lock_or_recover(&task_app.state::<AppState>().clipboard_options)
+                        .link_preview_enabled;
                 if !enabled {
                     let state = task_app.state::<AppState>();
-                    state
-                        .link_preview
-                        .favicon_state
-                        .lock()
-                        .unwrap()
+                    nami::lock_or_recover(&state.link_preview.favicon_state)
                         .in_flight
                         .remove(&host);
                     return;
@@ -2851,7 +3019,7 @@ fn ensure_favicon_worker(app: &AppHandle) {
 
                 let should_emit = {
                     let state = task_app.state::<AppState>();
-                    let mut queue = state.link_preview.favicon_state.lock().unwrap();
+                    let mut queue = nami::lock_or_recover(&state.link_preview.favicon_state);
                     queue.in_flight.remove(&host);
                     if queue.epoch == epoch {
                         let status = if saved {
@@ -2886,7 +3054,7 @@ fn spawn_resolved_host_favicon_backfill(
         return;
     }
     let state = app.state::<AppState>();
-    let enabled = state.clipboard_options.lock().unwrap().link_preview_enabled;
+    let enabled = nami::lock_or_recover(&state.clipboard_options).link_preview_enabled;
     if !enabled {
         return;
     }
@@ -2904,7 +3072,7 @@ fn spawn_resolved_host_favicon_backfill(
         return;
     }
     let epoch = {
-        let mut queue = state.link_preview.favicon_state.lock().unwrap();
+        let mut queue = nami::lock_or_recover(&state.link_preview.favicon_state);
         if queue.in_flight.contains(&host)
             || matches!(queue.status.get(&host), Some(FaviconMemoryStatus::Ready))
         {
@@ -2919,12 +3087,8 @@ fn spawn_resolved_host_favicon_backfill(
     let decode_sem = state.link_preview.image_decode_semaphore.clone();
     tauri::async_runtime::spawn(async move {
         let Ok(_permit) = semaphore.acquire_owned().await else {
-            task_app
-                .state::<AppState>()
-                .link_preview
-                .favicon_state
-                .lock()
-                .unwrap()
+            let state = task_app.state::<AppState>();
+            nami::lock_or_recover(&state.link_preview.favicon_state)
                 .in_flight
                 .remove(&host);
             return;
@@ -2967,7 +3131,7 @@ fn spawn_resolved_host_favicon_backfill(
 
         let should_emit = {
             let state = task_app.state::<AppState>();
-            let mut queue = state.link_preview.favicon_state.lock().unwrap();
+            let mut queue = nami::lock_or_recover(&state.link_preview.favicon_state);
             queue.in_flight.remove(&host);
             if saved && queue.epoch == epoch {
                 queue.record_status(host.clone(), FaviconMemoryStatus::Ready);
@@ -2984,7 +3148,7 @@ fn spawn_resolved_host_favicon_backfill(
 
 pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> FaviconPrefetchResult {
     let state = app.state::<AppState>();
-    let enabled = state.clipboard_options.lock().unwrap().link_preview_enabled;
+    let enabled = nami::lock_or_recover(&state.clipboard_options).link_preview_enabled;
     if !enabled {
         return FaviconPrefetchResult::default();
     }
@@ -3009,11 +3173,7 @@ pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> Favi
         if !seen.insert(host.clone()) {
             continue;
         }
-        let cached_status = state
-            .link_preview
-            .favicon_state
-            .lock()
-            .unwrap()
+        let cached_status = nami::lock_or_recover(&state.link_preview.favicon_state)
             .status
             .get(&host)
             .copied();
@@ -3032,11 +3192,7 @@ pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> Favi
         }
 
         if root.as_ref().is_some_and(|r| favicon_file_exists(r, &host)) {
-            state
-                .link_preview
-                .favicon_state
-                .lock()
-                .unwrap()
+            nami::lock_or_recover(&state.link_preview.favicon_state)
                 .record_status(host.clone(), FaviconMemoryStatus::Ready);
             ready.push(host);
             continue;
@@ -3046,29 +3202,7 @@ pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> Favi
 
     if !to_enqueue.is_empty() {
         ensure_favicon_worker(app);
-        let mut queue = state.link_preview.favicon_state.lock().unwrap();
-        for host in to_enqueue {
-            if queue.in_flight.contains(&host) {
-                continue;
-            }
-            if queue.queued.contains(&host) {
-                // Promote to most-recent (LIFO) so currently visible viewport hosts run first.
-                queue.pending.retain(|item| item != &host);
-                queue.pending.push_back(host);
-                continue;
-            }
-            while queue.pending.len() >= MAX_FAVICON_QUEUE {
-                if let Some(evicted) = queue.pending.pop_front() {
-                    queue.queued.remove(&evicted);
-                } else {
-                    break;
-                }
-            }
-            queue.queued.insert(host.clone());
-            queue.pending.push_back(host);
-        }
-        drop(queue);
-        state.link_preview.favicon_notify.notify_waiters();
+        state.link_preview.enqueue_favicon_hosts(to_enqueue);
     }
 
     FaviconPrefetchResult { ready, missing }
@@ -3589,11 +3723,11 @@ struct Stage2Job {
 
 fn spawn_background_refresh(app: &AppHandle, url: Url, origin_hash: String, root: PathBuf) {
     let state = app.state::<AppState>();
-    if !state.clipboard_options.lock().unwrap().link_preview_enabled {
+    if !nami::lock_or_recover(&state.clipboard_options).link_preview_enabled {
         return;
     }
     let should_refresh = {
-        let mut set = state.link_preview.detail_refreshing.lock().unwrap();
+        let mut set = nami::lock_or_recover(&state.link_preview.detail_refreshing);
         if set.len() < MAX_PENDING_BG_REFRESHES && !set.contains(&origin_hash) {
             set.insert(origin_hash.clone());
             true
@@ -3636,11 +3770,7 @@ fn spawn_background_refresh(app: &AppHandle, url: Url, origin_hash: String, root
             },
             cancel_rx,
             move || {
-                check_app
-                    .state::<AppState>()
-                    .clipboard_options
-                    .lock()
-                    .unwrap()
+                nami::lock_or_recover(&check_app.state::<AppState>().clipboard_options)
                     .link_preview_enabled
             },
         )
@@ -3654,12 +3784,8 @@ fn spawn_detail_stage2(app: &AppHandle, job: Stage2Job) -> bool {
     if state.link_preview.detail_generation.load(Ordering::SeqCst) != job.generation {
         return false;
     }
-    if let Some(prev) = state
-        .link_preview
-        .detail_stage2_cancel
-        .lock()
-        .unwrap()
-        .replace(s2_tx)
+    if let Some(prev) =
+        nami::lock_or_recover(&state.link_preview.detail_stage2_cancel).replace(s2_tx)
     {
         let _ = prev.send(());
     }
@@ -3701,13 +3827,7 @@ fn spawn_detail_stage2(app: &AppHandle, job: Stage2Job) -> bool {
         if !detail_stage2_still_valid(&bg_app, generation) {
             return;
         }
-        bg_app
-            .state::<AppState>()
-            .link_preview
-            .detail_stage2_cancel
-            .lock()
-            .unwrap()
-            .take();
+        nami::lock_or_recover(&bg_app.state::<AppState>().link_preview.detail_stage2_cancel).take();
 
         let result = meta_to_result(&meta, &origin_hash, &root, false);
         emit_detail_preview_updated(
@@ -3729,7 +3849,7 @@ pub(crate) async fn load_detail_preview(
     raw_text: &str,
 ) -> LinkPreviewResult {
     let state = app.state::<AppState>();
-    let enabled = state.clipboard_options.lock().unwrap().link_preview_enabled;
+    let enabled = nami::lock_or_recover(&state.clipboard_options).link_preview_enabled;
     if !enabled {
         return LinkPreviewResult::default();
     }
@@ -3797,12 +3917,7 @@ pub(crate) async fn load_detail_preview(
     if state.link_preview.detail_generation.load(Ordering::SeqCst) != generation {
         return LinkPreviewResult::default();
     }
-    state
-        .link_preview
-        .detail_stage1_cancel
-        .lock()
-        .unwrap()
-        .take();
+    nami::lock_or_recover(&state.link_preview.detail_stage1_cancel).take();
 
     let Some(stage1) = stage1 else {
         return LinkPreviewResult::default();
@@ -3920,7 +4035,7 @@ mod tests {
     fn loopback_policy() -> FetchPolicy {
         FetchPolicy {
             allow_loopback: true,
-            oembed_override: None,
+            ..FetchPolicy::default()
         }
     }
 
@@ -4717,6 +4832,7 @@ mod tests {
             let oembed_policy = FetchPolicy {
                 allow_loopback: true,
                 oembed_override: Some(format!("{base}/oembed")),
+                ..FetchPolicy::default()
             };
             let s4 = fetch_detail_stage1(
                 url4.clone(),
@@ -5427,10 +5543,7 @@ mod tests {
             "nami-link-preview-bg-cancel-{}",
             uuid::Uuid::new_v4()
         ));
-        let policy = FetchPolicy {
-            allow_loopback: true,
-            oembed_override: None,
-        };
+        let policy = loopback_policy();
 
         // Case A: disabled toggle immediately aborts without writing meta or hitting network.
         let url = Url::parse("http://127.0.0.1:9/disabled").unwrap();
@@ -5795,6 +5908,270 @@ mod tests {
         assert_eq!((empty_removed, empty_bytes), (0, 0));
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn favicon_worker_does_not_lose_wakeup_when_enqueued_before_polling_notified() {
+        tauri::async_runtime::block_on(async {
+            let runtime = Arc::new(LinkPreviewRuntime::default());
+
+            // Case 1: Enqueue + notify before the worker calls `next_favicon_job`.
+            runtime.enqueue_favicon_hosts(vec!["before-poll.example.com".to_string()]);
+            let job = tokio::time::timeout(
+                Duration::from_secs(1),
+                next_favicon_job(&runtime.favicon_state, &runtime.favicon_notify),
+            )
+            .await
+            .expect("worker must pick up job enqueued before polling notified");
+            assert_eq!(job, ("before-poll.example.com".to_string(), 0));
+
+            // Case 2: Worker pins and enables `notified` before popping empty queue, then
+            // producer enqueues + notifies before worker polls `notified.await`.
+            let notified = runtime.favicon_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            assert!(pop_next_favicon_job(&runtime.favicon_state).is_none());
+
+            runtime.enqueue_favicon_hosts(vec!["race-window.example.com".to_string()]);
+            tokio::time::timeout(Duration::from_secs(1), notified)
+                .await
+                .expect("pinned+enabled notified future must not miss wakeup");
+            let raced = pop_next_favicon_job(&runtime.favicon_state);
+            assert_eq!(raced, Some(("race-window.example.com".to_string(), 0)));
+
+            // Case 3: Spawned worker task receives job enqueued immediately before poll.
+            let worker_state = runtime.favicon_state.clone();
+            let worker_notify = runtime.favicon_notify.clone();
+            runtime.enqueue_favicon_hosts(vec!["spawned-worker.example.com".to_string()]);
+            let worker =
+                tokio::spawn(async move { next_favicon_job(&worker_state, &worker_notify).await });
+            let spawned_job = tokio::time::timeout(Duration::from_secs(1), worker)
+                .await
+                .expect("spawned favicon worker must not hang")
+                .unwrap();
+            assert_eq!(spawned_job, ("spawned-worker.example.com".to_string(), 0));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_sets_0700_and_propagates_permission_errors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "nami-link-preview-private-dir-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let target = root.join("nested");
+        ensure_private_dir(&target).unwrap();
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+
+        // Propagate set_permissions errors even when create_dir_all succeeds.
+        let err = ensure_private_dir_with(&target, |_path, _perms| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "chmod_denied",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // Propagate create_dir_all failure when target path is blocked by an existing regular file.
+        let file_blocker = root.join("not-a-dir");
+        std::fs::write(&file_blocker, b"file").unwrap();
+        assert!(ensure_private_dir(&file_blocker).is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn system_proxy_keeps_pinned_safe_resolver_and_blocks_private_dns_targets() {
+        fn rebind_to_private(host: &str) -> Vec<IpAddr> {
+            match host {
+                "rebind-loopback.example.com" => vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
+                "rebind-metadata.example.com" => {
+                    vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))]
+                }
+                "rebind-rfc1918.example.com" => vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))],
+                _ => Vec::new(),
+            }
+        }
+
+        let sys_proxy_policy = FetchPolicy {
+            system_proxy_override: Some(true),
+            dns_override: Some(rebind_to_private),
+            ..FetchPolicy::default()
+        };
+
+        // Even when system proxy is active, non-explicit-proxy clients keep pinned_resolver=true.
+        let key = build_client_cache_key(None, &sys_proxy_policy);
+        assert!(key.pinned_resolver);
+        assert!(!key.allow_loopback);
+
+        // SafePublicResolver itself rejects loopback, metadata, and private DNS responses.
+        let resolver = SafePublicResolver {
+            allow_loopback: false,
+            dns_override: Some(rebind_to_private),
+        };
+        tauri::async_runtime::block_on(async {
+            for target in [
+                "127.0.0.1",
+                "169.254.169.254",
+                "::1",
+                "rebind-loopback.example.com",
+                "rebind-metadata.example.com",
+                "rebind-rfc1918.example.com",
+            ] {
+                let name: reqwest::dns::Name = target.parse().unwrap();
+                assert!(
+                    resolver.resolve(name).await.is_err(),
+                    "SafePublicResolver must reject {target}"
+                );
+            }
+
+            // And requests with system proxy active fail pre-flight DNS checks before connecting.
+            let client = http_client(None, &sys_proxy_policy).unwrap();
+            let opts = RedirectOptions::html(Duration::from_secs(3), SAFARI_USER_AGENT);
+            for raw in [
+                "http://rebind-loopback.example.com/secret",
+                "http://rebind-metadata.example.com/latest/meta-data/",
+                "http://rebind-rfc1918.example.com/admin",
+            ] {
+                let err = get_following_safe_redirects(
+                    &client,
+                    Url::parse(raw).unwrap(),
+                    &opts,
+                    &sys_proxy_policy,
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(err, FetchErrorKind::Blocked("private_dns_target"));
+            }
+        });
+    }
+
+    #[test]
+    fn explicit_proxy_blocks_private_ips_dns_rebind_and_private_redirects() {
+        fn mock_dns(host: &str) -> Vec<IpAddr> {
+            match host {
+                "public-start.example.com" => vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+                "rebind-loopback.example.com" => vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
+                "rebind-metadata.example.com" => {
+                    vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))]
+                }
+                _ => Vec::new(),
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let proxy_url = format!("http://{proxy_addr}");
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let hits_for_server = proxy_hits.clone();
+
+        // Mock HTTP proxy that serves two hop-0 redirects and stops.
+        let server = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                hits_for_server.fetch_add(1, Ordering::SeqCst);
+                let _ = read_mock_http_request(&mut stream);
+                let location = if idx == 0 {
+                    "http://rebind-loopback.example.com/internal"
+                } else {
+                    "http://169.254.169.254/latest/meta-data/"
+                };
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let policy = FetchPolicy {
+            dns_override: Some(mock_dns),
+            ..FetchPolicy::default()
+        };
+        let client = http_client(Some(&proxy_url), &policy).unwrap();
+        let opts = RedirectOptions::html(Duration::from_secs(3), SAFARI_USER_AGENT);
+
+        tauri::async_runtime::block_on(async {
+            // 1. Direct private/loopback/metadata URLs must be blocked before hitting the explicit proxy.
+            for (raw, expected) in [
+                ("http://127.0.0.1:8080/secret", "private_ip"),
+                ("http://localhost:8080/secret", "private_host"),
+                ("http://169.254.169.254/latest/meta-data/", "private_ip"),
+                ("http://10.0.0.1/admin", "private_ip"),
+                ("http://[::1]:8080/", "private_ip"),
+                (
+                    "http://rebind-loopback.example.com/secret",
+                    "private_dns_target",
+                ),
+                (
+                    "http://rebind-metadata.example.com/latest/meta-data/",
+                    "private_dns_target",
+                ),
+            ] {
+                let err =
+                    get_following_safe_redirects(&client, Url::parse(raw).unwrap(), &opts, &policy)
+                        .await
+                        .unwrap_err();
+                assert_eq!(
+                    err,
+                    FetchErrorKind::Blocked(expected),
+                    "expected {raw} to be blocked with {expected}"
+                );
+            }
+            assert_eq!(
+                proxy_hits.load(Ordering::SeqCst),
+                0,
+                "blocked targets must never be sent to the explicit proxy"
+            );
+
+            // 2. Proxied redirect to a hostname resolving to loopback is blocked before hop 1.
+            let redirect_dns_err = get_following_safe_redirects(
+                &client,
+                Url::parse("http://public-start.example.com/hop-a").unwrap(),
+                &opts,
+                &policy,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                redirect_dns_err,
+                FetchErrorKind::Blocked("private_dns_target")
+            );
+            assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
+
+            // 3. Proxied redirect to literal metadata IP is blocked before hop 1.
+            let redirect_ip_err = get_following_safe_redirects(
+                &client,
+                Url::parse("http://public-start.example.com/hop-b").unwrap(),
+                &opts,
+                &policy,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(redirect_ip_err, FetchErrorKind::Blocked("private_ip"));
+            assert_eq!(proxy_hits.load(Ordering::SeqCst), 2);
+        });
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn runtime_recovers_from_poisoned_favicon_mutex() {
+        let runtime = Arc::new(LinkPreviewRuntime::default());
+        let poisoned = runtime.favicon_state.clone();
+        let handle = std::thread::spawn(move || {
+            let mut guard = poisoned.lock().unwrap();
+            guard.pending.push_back("poison.example.com".to_string());
+            panic!("intentional poison");
+        });
+        assert!(handle.join().is_err());
+        assert!(runtime.favicon_state.is_poisoned());
+        runtime.reset_favicon_state();
+        assert!(pop_next_favicon_job(&runtime.favicon_state).is_none());
     }
 
     #[test]

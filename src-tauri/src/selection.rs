@@ -24,14 +24,15 @@ pub fn prepare_selected(app: &AppHandle) {
         return;
     }
     let target = platform::capture_selection_target();
-    let mode = *state.window_position_mode.lock().unwrap();
+    let mode = *nami::lock_or_recover(&state.window_position_mode);
     if mode != nami::model::WindowPositionMode::LastPosition
         && app
             .get_window("translation")
             .and_then(|window| window.is_visible().ok())
             != Some(true)
     {
-        *state.pending_window_anchor.lock().unwrap() = platform::capture_window_anchor(mode);
+        *nami::lock_or_recover(&state.pending_window_anchor) =
+            platform::capture_window_anchor(mode);
     }
     crate::record_lifecycle(
         app,
@@ -42,7 +43,7 @@ pub fn prepare_selected(app: &AppHandle) {
         },
         None,
     );
-    *state.selection_origin.lock().unwrap() = Some(SelectionOrigin { target });
+    *nami::lock_or_recover(&state.selection_origin) = Some(SelectionOrigin { target });
 }
 
 struct CaptureGuard(AppHandle);
@@ -447,7 +448,7 @@ async fn capture_text(
 
 pub fn show_blank(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    state.selection_origin.lock().unwrap().take();
+    nami::lock_or_recover(&state.selection_origin).take();
     state.standalone_translation.bump_revision();
     let revision = state.selection_revision.fetch_add(1, Ordering::SeqCst) + 1;
     queue_input(
@@ -472,14 +473,14 @@ pub(crate) fn queue_input(
     } else {
         target.and_then(platform::target_app_info)
     };
-    *state.selection.lock().unwrap() = Some(SelectionContext {
+    *nami::lock_or_recover(&state.selection) = Some(SelectionContext {
         text,
         source_app,
         error,
         presentation_id: Some(revision),
     });
-    *state.selection_presentation.lock().unwrap() = Some(revision);
-    *state.selection_target.lock().unwrap() = target;
+    *nami::lock_or_recover(&state.selection_presentation) = Some(revision);
+    *nami::lock_or_recover(&state.selection_target) = target;
     dispatch(app)
 }
 
@@ -489,23 +490,20 @@ pub fn show_selected(app: &AppHandle, open_when_empty: bool) -> Result<(), Strin
         return Ok(());
     }
     let revision = state.selection_revision.fetch_add(1, Ordering::SeqCst) + 1;
-    *state.selection.lock().unwrap() = None;
-    *state.selection_presentation.lock().unwrap() = None;
-    let origin = state
-        .selection_origin
-        .lock()
-        .unwrap()
+    *nami::lock_or_recover(&state.selection) = None;
+    *nami::lock_or_recover(&state.selection_presentation) = None;
+    let origin = nami::lock_or_recover(&state.selection_origin)
         .take()
         .unwrap_or_else(|| {
             let target = platform::capture_selection_target();
-            let mode = *state.window_position_mode.lock().unwrap();
+            let mode = *nami::lock_or_recover(&state.window_position_mode);
             if mode != nami::model::WindowPositionMode::LastPosition
                 && app
                     .get_window("translation")
                     .and_then(|window| window.is_visible().ok())
                     != Some(true)
             {
-                *state.pending_window_anchor.lock().unwrap() =
+                *nami::lock_or_recover(&state.pending_window_anchor) =
                     platform::capture_window_anchor(mode);
             }
             SelectionOrigin { target }
@@ -568,14 +566,15 @@ pub(crate) fn dispatch(app: &AppHandle) -> Result<(), String> {
 
 pub(crate) fn present(app: &AppHandle, presentation_id: u64) -> Result<(), String> {
     let state = app.state::<AppState>();
-    if *state.selection_presentation.lock().unwrap() != Some(presentation_id) {
+    if *nami::lock_or_recover(&state.selection_presentation) != Some(presentation_id) {
         return Ok(());
     }
     if crate::records_runtime::defer_navigation(app, "translation")? {
         return Ok(());
     }
-    state.selection_presentation.lock().unwrap().take();
-    *state.target.lock().unwrap() = state.selection_target.lock().unwrap().take();
+    nami::lock_or_recover(&state.selection_presentation).take();
+    let target = nami::lock_or_recover(&state.selection_target).take();
+    *nami::lock_or_recover(&state.target) = target;
     state.operation.fetch_add(1, Ordering::SeqCst);
     windows::resume_navigation(app, "translation")
 }
@@ -600,9 +599,9 @@ pub(crate) fn test_empty_summon(app: &AppHandle, open_when_empty: bool) -> Resul
         return Ok(());
     }
     let revision = state.selection_revision.fetch_add(1, Ordering::SeqCst) + 1;
-    *state.selection_origin.lock().unwrap() = None;
-    *state.selection.lock().unwrap() = None;
-    *state.selection_presentation.lock().unwrap() = None;
+    *nami::lock_or_recover(&state.selection_origin) = None;
+    *nami::lock_or_recover(&state.selection) = None;
+    *nami::lock_or_recover(&state.selection_presentation) = None;
     let owned = app.clone();
     tauri::async_runtime::spawn(async move {
         let guard = CaptureGuard(owned.clone());
@@ -642,7 +641,8 @@ pub(crate) fn test_summon_from(
     ) {
         return Err("permission_denied".into());
     }
-    *app.state::<AppState>().selection_origin.lock().unwrap() = Some(SelectionOrigin { target });
+    *nami::lock_or_recover(&app.state::<AppState>().selection_origin) =
+        Some(SelectionOrigin { target });
     show_selected(app, open_when_empty)
 }
 

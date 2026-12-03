@@ -94,11 +94,31 @@ pub fn valid_pasteboard_type(kind: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b".-_:/ ".contains(&byte))
 }
 
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
 pub fn matches_secret_pattern(text: &str) -> bool {
     use std::sync::OnceLock;
-    static PATTERNS: OnceLock<Vec<regex::Regex>> = OnceLock::new();
-    let patterns = PATTERNS.get_or_init(|| {
-        [
+    struct SecretMatcher {
+        set: regex::RegexSet,
+        patterns: Vec<regex::Regex>,
+    }
+    static MATCHER: OnceLock<SecretMatcher> = OnceLock::new();
+    let matcher = MATCHER.get_or_init(|| {
+        let raw = [
             r"-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----",
             r"(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}(?:$|[^A-Za-z0-9_-])",
             r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b",
@@ -109,29 +129,54 @@ pub fn matches_secret_pattern(text: &str) -> bool {
             r"\bglpat-[A-Za-z0-9_-]{20,}\b",
             r"\bnpm_[A-Za-z0-9]{36}\b",
             r"\bhf_[A-Za-z0-9]{20,}\b",
-        ]
-        .into_iter()
-        .map(|pattern| regex::Regex::new(pattern).expect("built-in secret regex must compile"))
-        .collect()
+        ];
+        let set = regex::RegexSet::new(raw).expect("built-in secret regex set must compile");
+        let patterns = raw
+            .into_iter()
+            .map(|pattern| regex::Regex::new(pattern).expect("built-in secret regex must compile"))
+            .collect();
+        SecretMatcher { set, patterns }
     });
-    const HEAD_SCAN_BYTES: usize = 64 * 1024;
-    const TAIL_SCAN_BYTES: usize = 16 * 1024;
-    if text.len() <= HEAD_SCAN_BYTES + TAIL_SCAN_BYTES {
-        return patterns.iter().any(|re| re.is_match(text));
+    const CHUNK_SCAN_BYTES: usize = 64 * 1024;
+    const CHUNK_OVERLAP_BYTES: usize = 1024;
+    if text.len() <= CHUNK_SCAN_BYTES {
+        return matcher.set.is_match(text);
     }
-    let mut head_end = HEAD_SCAN_BYTES;
-    while head_end > 0 && !text.is_char_boundary(head_end) {
-        head_end -= 1;
+    let mut start = 0usize;
+    loop {
+        let end = floor_char_boundary(text, start.saturating_add(CHUNK_SCAN_BYTES).min(text.len()));
+        let chunk = &text[start..end];
+        if matcher.set.is_match(chunk) {
+            for idx in matcher.set.matches(chunk) {
+                let re = &matcher.patterns[idx];
+                for m in re.find_iter(chunk) {
+                    let touches_left = start > 0 && m.start() == 0;
+                    let touches_right = end < text.len() && m.end() == chunk.len();
+                    if !touches_left && !touches_right {
+                        return true;
+                    }
+                    let win_start =
+                        floor_char_boundary(text, (start + m.start()).saturating_sub(16));
+                    let win_end = ceil_char_boundary(
+                        text,
+                        (start + m.end()).saturating_add(16).min(text.len()),
+                    );
+                    if re.is_match(&text[win_start..win_end]) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if end >= text.len() {
+            break;
+        }
+        let mut next_start = ceil_char_boundary(text, end.saturating_sub(CHUNK_OVERLAP_BYTES));
+        if next_start <= start {
+            next_start = ceil_char_boundary(text, start + 1);
+        }
+        start = next_start;
     }
-    let mut tail_start = text.len() - TAIL_SCAN_BYTES;
-    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
-        tail_start += 1;
-    }
-    let head = &text[..head_end];
-    let tail = &text[tail_start..];
-    patterns
-        .iter()
-        .any(|re| re.is_match(head) || re.is_match(tail))
+    false
 }
 
 pub fn compile_ignored_regex(pattern: &str) -> Result<regex::Regex, String> {
@@ -2170,6 +2215,60 @@ mod file_display_tests {
                 "unexpected match: {benign}"
             );
         }
+    }
+
+    #[test]
+    fn secret_pattern_scan_detects_secrets_in_middle_of_large_text_and_chunk_boundaries() {
+        let padding_len = 520 * 1024;
+        let tail_len = 520 * 1024;
+
+        // Secrets placed at offset > 500 KiB inside > 1 MiB strings.
+        for secret in [
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw",
+            "sk-proj-1234567890abcdefghijklmnopqrstuvwxyz",
+            "sk-1234567890abcdefghijklmnopqrstuvwxyz",
+        ] {
+            let mut large = String::with_capacity(padding_len + secret.len() + tail_len + 2);
+            large.push_str(&"x".repeat(padding_len));
+            large.push(' ');
+            large.push_str(secret);
+            large.push(' ');
+            large.push_str(&"y".repeat(tail_len));
+            assert!(large.len() > 1024 * 1024);
+            assert!(
+                matches_secret_pattern(&large),
+                "expected mid-text secret detection for {secret}"
+            );
+        }
+
+        // Secret straddling the 64 KiB chunk boundary with multi-byte UTF-8 padding.
+        let mut multibyte_boundary = "中".repeat((64 * 1024 / 3) - 2);
+        multibyte_boundary.push_str(" sk-proj-boundary1234567890abcdef ");
+        multibyte_boundary.push_str(&"文".repeat(30 * 1024));
+        assert!(matches_secret_pattern(&multibyte_boundary));
+
+        // Near-miss identifier ending at chunk boundary must not false-positive.
+        let mut near_miss = "a".repeat(64 * 1024 - 1);
+        near_miss.push('_');
+        near_miss.push_str("sk-1234567890abcdefghijklmnop");
+        near_miss.push_str(&"b".repeat(80 * 1024));
+        assert!(!matches_secret_pattern(&near_miss));
+
+        // > 1 MiB benign string completes quickly with zero extra full-string allocations.
+        let benign_large = "normal clipboard line without credentials\n".repeat(30_000);
+        assert!(benign_large.len() > 1024 * 1024);
+        let started = std::time::Instant::now();
+        assert!(!matches_secret_pattern(&benign_large));
+        let elapsed = started.elapsed();
+        eprintln!(
+            "matches_secret_pattern benign scan ({} bytes): {:?}",
+            benign_large.len(),
+            elapsed
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "unexpectedly slow secret scan: {elapsed:?}"
+        );
     }
 
     #[test]

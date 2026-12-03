@@ -52,60 +52,101 @@ impl PasteboardData {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PasteboardLimitDecision {
+    Empty,
+    Accept,
+    Skip,
+    HardLimitError,
+}
+
+fn check_pasteboard_data_limits(
+    length: usize,
+    user_limit: Option<usize>,
+    hard_limit: usize,
+    skip_over_hard_limit: bool,
+) -> PasteboardLimitDecision {
+    if length == 0 {
+        return PasteboardLimitDecision::Empty;
+    }
+    if user_limit.is_some_and(|limit| length > limit) {
+        return PasteboardLimitDecision::Skip;
+    }
+    if length > hard_limit {
+        return if skip_over_hard_limit {
+            PasteboardLimitDecision::Skip
+        } else {
+            PasteboardLimitDecision::HardLimitError
+        };
+    }
+    PasteboardLimitDecision::Accept
+}
+
+unsafe fn copy_ns_data_bytes(data: &AnyObject, length: usize) -> Result<Vec<u8>, &'static str> {
+    let pointer: *const u8 = msg_send![data, bytes];
+    if pointer.is_null() {
+        return Err("clipboard_read");
+    }
+    let mut out = Vec::with_capacity(length);
+    out.extend_from_slice(std::slice::from_raw_parts(pointer, length));
+    Ok(out)
+}
+
+// NSPasteboard must be accessed on the AppKit main thread because AppKit's general pasteboard
+// and promised/lazy data providers are main-thread bound, NSAttributedString RTF decoding uses
+// main-thread AppKit state, and changeCount write-suppression relies on serialized main-thread
+// ordering. To keep main-thread work minimal, check NSData.length() against CaptureSizeLimits
+// and hard limits BEFORE calling `bytes` or allocating a Vec<u8>, copy once with exact capacity,
+// and drop NSData promptly inside an autoreleasepool.
 unsafe fn read_pasteboard_data(
     object: *mut AnyObject,
-    kind: &str,
+    kind: &NSString,
     user_limit: Option<usize>,
     hard_limit: usize,
     skip_over_hard_limit: bool,
 ) -> Result<PasteboardData, &'static str> {
-    let kind = NSString::from_str(kind);
-    let data: Option<Retained<AnyObject>> = msg_send![object, dataForType: &*kind];
-    let Some(data) = data else {
-        return Ok(PasteboardData::Missing);
-    };
-    let length: usize = msg_send![&*data, length];
-    if user_limit.is_some_and(|limit| length > limit) {
-        return Ok(PasteboardData::Skipped);
-    }
-    if length > hard_limit {
-        return if skip_over_hard_limit {
-            Ok(PasteboardData::Skipped)
-        } else {
-            Err("clipboard_capture_limit")
+    objc2::rc::autoreleasepool(|_| {
+        let data: Option<Retained<AnyObject>> = msg_send![object, dataForType: kind];
+        let Some(data) = data else {
+            return Ok(PasteboardData::Missing);
         };
-    }
-    let pointer: *const u8 = msg_send![&*data, bytes];
-    Ok(PasteboardData::Bytes(if length == 0 {
-        Vec::new()
-    } else if pointer.is_null() {
-        return Err("clipboard_read");
-    } else {
-        std::slice::from_raw_parts(pointer, length).to_vec()
-    }))
+        let length: usize = msg_send![&*data, length];
+        match check_pasteboard_data_limits(length, user_limit, hard_limit, skip_over_hard_limit) {
+            PasteboardLimitDecision::Empty => Ok(PasteboardData::Missing),
+            PasteboardLimitDecision::Skip => Ok(PasteboardData::Skipped),
+            PasteboardLimitDecision::HardLimitError => Err("clipboard_capture_limit"),
+            PasteboardLimitDecision::Accept => {
+                let bytes = copy_ns_data_bytes(&data, length)?;
+                drop(data);
+                Ok(PasteboardData::Bytes(bytes))
+            }
+        }
+    })
 }
 
 unsafe fn read_optional_rich_text(
     item: *mut AnyObject,
-    kind: &str,
+    kind: &NSString,
     limits: CaptureSizeLimits,
 ) -> Result<PasteboardData, &'static str> {
-    let kind = NSString::from_str(kind);
-    let data: Option<Retained<AnyObject>> = msg_send![item, dataForType: &*kind];
-    let Some(data) = data else {
-        return Ok(PasteboardData::Missing);
-    };
-    let length: usize = msg_send![&*data, length];
-    if length == 0 || limits.exceeds_text(length) || length > MAX_RICH_TEXT_BYTES {
-        return Ok(PasteboardData::Missing);
-    }
-    let pointer: *const u8 = msg_send![&*data, bytes];
-    if pointer.is_null() {
-        return Err("clipboard_read");
-    }
-    Ok(PasteboardData::Bytes(
-        std::slice::from_raw_parts(pointer, length).to_vec(),
-    ))
+    objc2::rc::autoreleasepool(|_| {
+        let data: Option<Retained<AnyObject>> = msg_send![item, dataForType: kind];
+        let Some(data) = data else {
+            return Ok(PasteboardData::Missing);
+        };
+        let length: usize = msg_send![&*data, length];
+        match check_pasteboard_data_limits(length, limits.max_text_bytes, MAX_RICH_TEXT_BYTES, true)
+        {
+            PasteboardLimitDecision::Empty
+            | PasteboardLimitDecision::Skip
+            | PasteboardLimitDecision::HardLimitError => Ok(PasteboardData::Missing),
+            PasteboardLimitDecision::Accept => {
+                let bytes = copy_ns_data_bytes(&data, length)?;
+                drop(data);
+                Ok(PasteboardData::Bytes(bytes))
+            }
+        }
+    })
 }
 
 unsafe fn extract_plain_text_from_rtf_macos(bytes: &[u8]) -> Option<String> {
@@ -144,10 +185,11 @@ unsafe fn read_rich_formatting_from_items(
         for index in 0..count {
             let item: *mut AnyObject = msg_send![&**objects, objectAtIndex: index];
             if html.is_none() {
-                html = read_optional_rich_text(item, "public.html", limits)?.into_bytes();
+                html =
+                    read_optional_rich_text(item, ns_string!("public.html"), limits)?.into_bytes();
             }
             if rtf.is_none() {
-                rtf = read_optional_rich_text(item, "public.rtf", limits)?.into_bytes();
+                rtf = read_optional_rich_text(item, ns_string!("public.rtf"), limits)?.into_bytes();
             }
             if html.is_some() && rtf.is_some() {
                 break;
@@ -198,7 +240,7 @@ unsafe fn read_fallback_url(
 
     let PasteboardData::Bytes(bytes) = read_pasteboard_data(
         board,
-        "public.url",
+        ns_string!("public.url"),
         limits.max_text_bytes,
         MAX_TEXT_BYTES,
         limits.skip_over_hard_limit,
@@ -222,7 +264,14 @@ unsafe fn read_fallback_url(
         classify::classify_text(trimmed),
         Some(ClassifiedText::Link(_) | ClassifiedText::Email(_))
     );
-    Ok(accepted.then(|| ClipboardPayload::Text(trimmed.to_owned())))
+    if !accepted {
+        return Ok(None);
+    }
+    if trimmed.len() == raw.len() {
+        Ok(Some(ClipboardPayload::Text(raw)))
+    } else {
+        Ok(Some(ClipboardPayload::Text(trimmed.to_owned())))
+    }
 }
 
 #[cfg(any(test, feature = "ui-tests"))]
@@ -287,7 +336,10 @@ unsafe fn read_version(
     } else {
         let mut image = None;
         let mut skipped_oversized_image = false;
-        for (kind, extension) in [("public.png", "png"), ("public.tiff", "tiff")] {
+        for (kind, extension) in [
+            (ns_string!("public.png"), "png"),
+            (ns_string!("public.tiff"), "tiff"),
+        ] {
             match read_pasteboard_data(
                 board,
                 kind,
@@ -314,7 +366,7 @@ unsafe fn read_version(
         } else {
             match read_pasteboard_data(
                 board,
-                "public.utf8-plain-text",
+                ns_string!("public.utf8-plain-text"),
                 limits.max_text_bytes,
                 MAX_TEXT_BYTES,
                 limits.skip_over_hard_limit,
@@ -593,6 +645,11 @@ pub fn probe_clipboard_rich_settle(
     }
 }
 
+/// Reads the system pasteboard on the AppKit main thread with pre-copy size limit filtering.
+///
+/// Must run on the AppKit main thread because `NSPasteboard`, promised data providers,
+/// `NSAttributedString` RTF fallback decoding, and `NSWorkspace` source-app lookup are not
+/// thread-safe, and `changeCount` write suppression requires main-thread serialization.
 pub fn read_clipboard_filtered(
     excluded: impl Fn(&str) -> bool,
     ignored_type: impl Fn(&str) -> bool,
@@ -3014,5 +3071,88 @@ mod tests {
 
         assert_eq!(contain_centered_rect(80, 40, 44), (0, 11, 44, 22));
         assert_eq!(contain_centered_rect(40, 80, 44), (11, 0, 22, 44));
+    }
+
+    #[test]
+    fn pre_copy_pasteboard_size_limit_filtering_preserves_image_and_text_bounds() {
+        use nami::clipboard::BYTES_PER_MIB;
+
+        // 0 bytes short-circuits before calling NSData.bytes or allocating a Vec.
+        assert_eq!(
+            check_pasteboard_data_limits(0, Some(BYTES_PER_MIB), MAX_IMAGE_BYTES, true),
+            PasteboardLimitDecision::Empty
+        );
+
+        // User-configured 1-64 MiB image capture limits are enforced before copying.
+        assert_eq!(
+            check_pasteboard_data_limits(BYTES_PER_MIB, Some(BYTES_PER_MIB), MAX_IMAGE_BYTES, true),
+            PasteboardLimitDecision::Accept
+        );
+        assert_eq!(
+            check_pasteboard_data_limits(
+                BYTES_PER_MIB + 1,
+                Some(BYTES_PER_MIB),
+                MAX_IMAGE_BYTES,
+                true
+            ),
+            PasteboardLimitDecision::Skip
+        );
+        assert_eq!(
+            check_pasteboard_data_limits(
+                MAX_IMAGE_BYTES,
+                Some(MAX_IMAGE_BYTES),
+                MAX_IMAGE_BYTES,
+                true
+            ),
+            PasteboardLimitDecision::Accept
+        );
+
+        // Hard limit either skips silently (background capture) or errors (strict mode).
+        assert_eq!(
+            check_pasteboard_data_limits(MAX_IMAGE_BYTES + 1, None, MAX_IMAGE_BYTES, true),
+            PasteboardLimitDecision::Skip
+        );
+        assert_eq!(
+            check_pasteboard_data_limits(MAX_IMAGE_BYTES + 1, None, MAX_IMAGE_BYTES, false),
+            PasteboardLimitDecision::HardLimitError
+        );
+
+        // Verify read_pasteboard_data rejects/skips oversized NSData without needing a byte copy,
+        // while keeping the 1-64 MiB image limit contract intact.
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.precopy-limit.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let _: isize = msg_send![board, clearContents];
+            let data: Retained<AnyObject> =
+                msg_send![class!(NSMutableData), dataWithLength: 2 * BYTES_PER_MIB];
+            let _: bool = msg_send![board, setData: &*data, forType: ns_string!("public.png")];
+
+            // With a 1 MiB user limit, the 2 MiB image is skipped pre-copy.
+            let initial = version(board);
+            assert_eq!(
+                read_version(board, initial, &|_| false, CaptureSizeLimits::from_mb(4, 1)),
+                Ok(None)
+            );
+
+            // With a 64 MiB limit (MAX_IMAGE_BYTES), the 2 MiB image is accepted.
+            let captured = read_version(
+                board,
+                initial,
+                &|_| false,
+                CaptureSizeLimits::from_mb(4, 64),
+            )
+            .unwrap()
+            .map(|(_, payload)| payload);
+            assert!(matches!(
+                captured,
+                Some(ClipboardPayload::Image { bytes, extension })
+                    if bytes.len() == 2 * BYTES_PER_MIB && extension == "png"
+            ));
+
+            let _: () = msg_send![board, releaseGlobally];
+        }
     }
 }

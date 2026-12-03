@@ -176,12 +176,29 @@ fn persist_custom_data_dir(default_dir: &Path, custom_dir: Option<&Path>) -> Res
 }
 
 fn ensure_private_dir(directory: &Path) -> Result<(), String> {
-    fs::create_dir_all(directory).map_err(|_| "storage_unavailable")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+    ensure_private_dir_with(directory, |dir| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = dir;
+            Ok(())
+        }
+    })
+}
+
+fn ensure_private_dir_with(
+    directory: &Path,
+    set_permissions: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    if is_symlink_or_has_symlink_leaf(directory) {
+        return Err("storage_dir_invalid".into());
     }
+    fs::create_dir_all(directory).map_err(|_| "storage_unavailable")?;
+    set_permissions(directory).map_err(|_| "storage_dir_invalid")?;
     Ok(())
 }
 
@@ -251,10 +268,21 @@ fn validate_migration_target(
     Ok(target)
 }
 
+#[cfg(test)]
 fn copy_images_tree(
     source_images: &Path,
     target_images: &Path,
     touched_target: &mut bool,
+) -> Result<(), String> {
+    copy_images_tree_with(source_images, target_images, touched_target, false, false)
+}
+
+fn copy_images_tree_with(
+    source_images: &Path,
+    target_images: &Path,
+    touched_target: &mut bool,
+    skip_existing: bool,
+    ignore_not_found: bool,
 ) -> Result<(), String> {
     match fs::symlink_metadata(source_images) {
         Ok(meta) if meta.is_dir() => (),
@@ -263,28 +291,70 @@ fn copy_images_tree(
         Err(_) => return Err("storage_unavailable".into()),
     }
     *touched_target = true;
-    copy_dir_recursive(source_images, target_images)?;
+    copy_dir_recursive_with(
+        source_images,
+        target_images,
+        skip_existing,
+        ignore_not_found,
+    )?;
     if let Some(resources_dir) = target_images.parent() {
         sync_dir(resources_dir, "storage_migrate_failed")?;
     }
     Ok(())
 }
 
-fn copy_dir_recursive(source: &Path, target: &Path) -> Result<(), String> {
+fn copy_dir_recursive_with(
+    source: &Path,
+    target: &Path,
+    skip_existing: bool,
+    ignore_not_found: bool,
+) -> Result<(), String> {
     fs::create_dir_all(target).map_err(|_| "storage_migrate_failed")?;
-    let entries = fs::read_dir(source).map_err(|_| "storage_migrate_failed")?;
+    let entries = match fs::read_dir(source) {
+        Ok(entries) => entries,
+        Err(error) if ignore_not_found && error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(());
+        }
+        Err(_) => return Err("storage_migrate_failed".into()),
+    };
     for entry in entries {
-        let entry = entry.map_err(|_| "storage_migrate_failed")?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if ignore_not_found && error.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(_) => return Err("storage_migrate_failed".into()),
+        };
         let src_path = entry.path();
-        let meta = fs::symlink_metadata(&src_path).map_err(|_| "storage_migrate_failed")?;
+        let meta = match fs::symlink_metadata(&src_path) {
+            Ok(meta) => meta,
+            Err(error) if ignore_not_found && error.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(_) => return Err("storage_migrate_failed".into()),
+        };
         if meta.file_type().is_symlink() {
             continue;
         }
         let dst_path = target.join(entry.file_name());
         if meta.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
+            copy_dir_recursive_with(&src_path, &dst_path, skip_existing, ignore_not_found)?;
         } else if meta.is_file() {
-            fs::copy(&src_path, &dst_path).map_err(|_| "storage_migrate_failed")?;
+            if skip_existing
+                && fs::symlink_metadata(&dst_path)
+                    .ok()
+                    .is_some_and(|dst_meta| dst_meta.is_file() && dst_meta.len() == meta.len())
+            {
+                continue;
+            }
+            match fs::copy(&src_path, &dst_path) {
+                Ok(_) => (),
+                Err(error) if ignore_not_found && error.kind() == std::io::ErrorKind::NotFound => {
+                    let _ = fs::remove_file(&dst_path);
+                    continue;
+                }
+                Err(_) => return Err("storage_migrate_failed".into()),
+            }
             sync_file(&dst_path, "storage_migrate_failed")?;
         }
     }
@@ -310,7 +380,7 @@ fn cleanup_target_rollback(target: &Path, temp_db: &Path, copied_images: bool) {
     }
 }
 
-pub(crate) fn cleanup_migrated_source(source: &Path) {
+fn stage_migrated_source_trash(source: &Path) -> Vec<PathBuf> {
     let tag = uuid::Uuid::new_v4().simple().to_string();
     let mut trash_paths = Vec::new();
     for name in [
@@ -347,6 +417,10 @@ pub(crate) fn cleanup_migrated_source(source: &Path) {
     {
         let _ = fs::remove_dir(&resources);
     }
+    trash_paths
+}
+
+fn remove_migrated_trash_paths(trash_paths: Vec<PathBuf>) {
     for trash in trash_paths {
         if let Ok(meta) = fs::symlink_metadata(&trash) {
             if meta.is_dir() {
@@ -358,6 +432,13 @@ pub(crate) fn cleanup_migrated_source(source: &Path) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn cleanup_migrated_source(source: &Path) {
+    let trash_paths = stage_migrated_source_trash(source);
+    remove_migrated_trash_paths(trash_paths);
+}
+
+#[cfg(test)]
 fn migrate_database_and_images_with_hook<F>(
     db: &HistoryDatabase,
     source_dir: &Path,
@@ -399,6 +480,7 @@ where
     }
 }
 
+#[cfg(test)]
 pub(crate) fn migrate_database_and_images(
     db: &HistoryDatabase,
     source_dir: &Path,
@@ -432,6 +514,70 @@ fn build_location_info(app: &AppHandle) -> Result<StorageLocationInfo, String> {
     })
 }
 
+struct SpeculativeMigrationDb {
+    ro_conn: rusqlite::Connection,
+    pre_version: i64,
+    db: HistoryDatabase,
+}
+
+fn sqlite_data_version(conn: &rusqlite::Connection) -> Option<i64> {
+    conn.pragma_query_value(None, "data_version", |row| row.get(0))
+        .ok()
+}
+
+fn prepare_speculative_migration_db(
+    source_dir: &Path,
+    target: &Path,
+    temp_db: &Path,
+) -> Option<SpeculativeMigrationDb> {
+    let source_db_path = source_dir.join(DB_FILENAME);
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let ro_conn = rusqlite::Connection::open_with_flags(&source_db_path, flags).ok()?;
+    let pre_version = sqlite_data_version(&ro_conn)?;
+    let temp_str = temp_db.to_str()?;
+    let _ = fs::remove_file(temp_db);
+    if ro_conn.execute("VACUUM INTO ?1", [temp_str]).is_err() {
+        let _ = fs::remove_file(temp_db);
+        return None;
+    }
+    if sqlite_data_version(&ro_conn) != Some(pre_version) {
+        let _ = fs::remove_file(temp_db);
+        return None;
+    }
+    if sync_file(temp_db, "storage_migrate_failed").is_err() {
+        let _ = fs::remove_file(temp_db);
+        return None;
+    }
+    let target_db_path = target.join(DB_FILENAME);
+    if fs::rename(temp_db, &target_db_path).is_err() {
+        let _ = fs::remove_file(temp_db);
+        return None;
+    }
+    if sync_dir(target, "storage_migrate_failed").is_err() {
+        let _ = fs::remove_file(&target_db_path);
+        return None;
+    }
+    let Ok(db) = HistoryDatabase::open(&target_db_path) else {
+        let _ = fs::remove_file(&target_db_path);
+        let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-wal")));
+        let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-shm")));
+        return None;
+    };
+    if db.quick_check().is_err() {
+        drop(db);
+        let _ = fs::remove_file(&target_db_path);
+        let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-wal")));
+        let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-shm")));
+        return None;
+    }
+    Some(SpeculativeMigrationDb {
+        ro_conn,
+        pre_version,
+        db,
+    })
+}
+
 async fn perform_data_dir_migration(
     app: &AppHandle,
     target_dir: PathBuf,
@@ -445,41 +591,161 @@ async fn perform_data_dir_migration(
         forbidden.push(log);
     }
     let state = app.state::<AppState>();
-    // Wait for any in-flight backup image streaming to finish before migrating and removing
-    // the source image tree, without holding clipboard_writes while waiting.
-    let _migration_lock = state.backup_image_gate.lock_migration().await;
-    let _write = state.clipboard_writes.lock().await;
+    // Hold backup_image_gate.lock_migration() (NOT clipboard_writes) while copying images and
+    // speculatively snapshotting SQLite so live clipboard capture is never blocked during slow I/O.
+    let mut migration_guard = crate::backup_runtime::AppBackupMigrationGuard::acquire(
+        app,
+        std::sync::Arc::clone(&state.backup_image_gate),
+    )
+    .await;
     let default_dir = default_data_dir(app)?;
     let source_dir = active_data_dir(app)?;
-    let app_clone = app.clone();
-    let source_for_worker = source_dir.clone();
-    let default_for_worker = default_dir.clone();
-    let migrated_target =
-        tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf, String> {
-            let state = app_clone.state::<AppState>();
-            if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
-                return Err(error);
-            }
-            let mut db_guard = nami::lock_or_recover(&state.database);
-            let db = db_guard.as_ref().ok_or("storage_unavailable")?;
-            let (new_db, canonical_target) = migrate_database_and_images(
-                db,
-                &source_for_worker,
-                &target_dir,
-                &default_for_worker,
-                &forbidden,
+    if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
+        return Err(error);
+    }
+
+    let source_for_precopy = source_dir.clone();
+    let target_for_precopy = target_dir.clone();
+    let forbidden_for_precopy = forbidden.clone();
+    let temp_db = format!(".nami-migrate-{}.sqlite3", uuid::Uuid::new_v4().simple());
+    let temp_db_name = temp_db.clone();
+    let (canonical_target, mut copied_images, speculative) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+            let target = validate_migration_target(
+                &source_for_precopy,
+                &target_for_precopy,
+                &forbidden_for_precopy,
             )?;
-            // Swap database handle first so the old SQLite connection closes cleanly.
-            *db_guard = Some(new_db);
-            drop(db_guard);
-            *nami::lock_or_recover(&state.data_dir) = Some(canonical_target.clone());
-            cleanup_migrated_source(&source_for_worker);
-            Ok(canonical_target)
+            let temp_db_path = target.join(&temp_db_name);
+            // Open ro_conn and capture pre_version + speculative DB snapshot BEFORE
+            // copy_images_tree_with starts, so any commit during image copy advances
+            // PRAGMA data_version and forces the locked delta-copy + VACUUM INTO fallback.
+            let speculative =
+                prepare_speculative_migration_db(&source_for_precopy, &target, &temp_db_path);
+            let mut copied_images = false;
+            let source_images = source_for_precopy
+                .join("resources")
+                .join("clipboard-images");
+            let target_images = target.join("resources").join("clipboard-images");
+            if let Err(err) = copy_images_tree_with(
+                &source_images,
+                &target_images,
+                &mut copied_images,
+                false,
+                true,
+            ) {
+                drop(speculative);
+                cleanup_target_rollback(&target, &temp_db_path, copied_images);
+                return Err(err);
+            }
+            Ok((target, copied_images, speculative))
         })
         .await
         .map_err(|_| "storage_worker")??;
 
-    let _ = migrated_target;
+    // Acquire clipboard_writes ONLY for the atomic freshness check / delta / pointer & handle swap.
+    let write_guard = state.clipboard_writes.lock().await;
+    let app_clone = app.clone();
+    let source_for_worker = source_dir.clone();
+    let default_for_worker = default_dir.clone();
+    let target_for_worker = canonical_target.clone();
+    let trash_paths =
+        tauri::async_runtime::spawn_blocking(move || -> Result<Vec<PathBuf>, String> {
+            let state = app_clone.state::<AppState>();
+            let temp_db_path = target_for_worker.join(&temp_db);
+            if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
+                drop(speculative);
+                cleanup_target_rollback(&target_for_worker, &temp_db_path, copied_images);
+                return Err(error);
+            }
+            let mut db_guard = nami::lock_or_recover(&state.database);
+            let Some(db) = db_guard.as_ref() else {
+                drop(speculative);
+                cleanup_target_rollback(&target_for_worker, &temp_db_path, copied_images);
+                return Err("storage_unavailable".to_owned());
+            };
+            let custom = (!same_directory(&target_for_worker, &default_for_worker))
+                .then_some(target_for_worker.as_path());
+
+            let fast_path_db = match speculative {
+                Some(spec) if sqlite_data_version(&spec.ro_conn) == Some(spec.pre_version) => {
+                    drop(spec.ro_conn);
+                    Some(spec.db)
+                }
+                other => {
+                    drop(other);
+                    let _ = fs::remove_file(&temp_db_path);
+                    let _ = fs::remove_file(target_for_worker.join(DB_FILENAME));
+                    let _ = fs::remove_file(target_for_worker.join(format!("{DB_FILENAME}-wal")));
+                    let _ = fs::remove_file(target_for_worker.join(format!("{DB_FILENAME}-shm")));
+                    None
+                }
+            };
+
+            let new_db = match fast_path_db {
+                Some(new_db) => new_db,
+                None => {
+                    let outcome = (|| -> Result<HistoryDatabase, String> {
+                        let source_images =
+                            source_for_worker.join("resources").join("clipboard-images");
+                        let target_images =
+                            target_for_worker.join("resources").join("clipboard-images");
+                        copy_images_tree_with(
+                            &source_images,
+                            &target_images,
+                            &mut copied_images,
+                            true,
+                            false,
+                        )?;
+                        db.vacuum_into(&temp_db_path)?;
+                        let target_db_path = target_for_worker.join(DB_FILENAME);
+                        fs::rename(&temp_db_path, &target_db_path)
+                            .map_err(|_| "storage_migrate_failed")?;
+                        sync_dir(&target_for_worker, "storage_migrate_failed")?;
+                        let new_db = HistoryDatabase::open(&target_db_path)?;
+                        new_db.quick_check()?;
+                        Ok(new_db)
+                    })();
+                    match outcome {
+                        Ok(new_db) => new_db,
+                        Err(error) => {
+                            cleanup_target_rollback(
+                                &target_for_worker,
+                                &temp_db_path,
+                                copied_images,
+                            );
+                            return Err(error);
+                        }
+                    }
+                }
+            };
+
+            if let Err(error) = persist_custom_data_dir(&default_for_worker, custom) {
+                drop(new_db);
+                cleanup_target_rollback(&target_for_worker, &temp_db_path, copied_images);
+                return Err(error);
+            }
+
+            // Swap database handle first so the old SQLite connection closes cleanly.
+            *db_guard = Some(new_db);
+            drop(db_guard);
+            *nami::lock_or_recover(&state.data_dir) = Some(target_for_worker);
+            state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
+            Ok(stage_migrated_source_trash(&source_for_worker))
+        })
+        .await
+        .map_err(|_| "storage_worker")??;
+
+    // Release clipboard_writes and migration_guard BEFORE deleting *.migrated-trash-* files.
+    drop(write_guard);
+    migration_guard.release();
+
+    if !trash_paths.is_empty() {
+        let _ =
+            tauri::async_runtime::spawn_blocking(move || remove_migrated_trash_paths(trash_paths))
+                .await;
+    }
+
     let _ = clipboard_runtime::changed_immediate(app);
     crate::tray_menu::refresh_disk_usage(app, 0);
     build_location_info(app)
@@ -941,5 +1207,208 @@ mod tests {
         assert!(!custom_trash_file.exists());
         assert!(keep_file.exists());
         assert!(custom_keep_db.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_restricts_to_0700_and_propagates_permission_errors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TempRoot::new("private-dir");
+        let target = root.0.join("private");
+        fs::create_dir_all(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+
+        ensure_private_dir(&target).unwrap();
+        let mode = fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+
+        // Permission restriction failure must propagate as Err("storage_dir_invalid"), not be swallowed.
+        let err = ensure_private_dir_with(&target, |_| {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        })
+        .unwrap_err();
+        assert_eq!(err, "storage_dir_invalid");
+
+        // Symlinked leaf must be rejected as storage_dir_invalid.
+        let link = root.0.join("link-dir");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(
+            ensure_private_dir(&link).unwrap_err(),
+            "storage_dir_invalid"
+        );
+    }
+
+    #[test]
+    fn speculative_migration_detects_concurrent_wal_write_and_preserves_new_records() {
+        let root = TempRoot::new("speculative-mig");
+        let default_dir = root.0.join("default");
+        let target_dir = root.0.join("target");
+        fs::create_dir_all(&default_dir).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let mut db = HistoryDatabase::open(&default_dir.join(DB_FILENAME)).unwrap();
+        let img_root = default_dir.join("resources").join("clipboard-images");
+        let png1 = b"\x89PNG\r\n\x1a\nfirst-image";
+        let rel1 = clipboard::store_image(&img_root, png1, "png").unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "rec-1".into(),
+            kind: "image".into(),
+            text: String::new(),
+            date: "2026-12-04T01:00:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(rel1.clone()),
+            fingerprint: clipboard::fingerprint("image", png1),
+        })
+        .unwrap();
+
+        // Phase 1: capture pre_version + speculative DB snapshot BEFORE off-lock precopy begins,
+        // and simulate a concurrent write + new image file committed during precopy (e.g. into
+        // an already-scanned bucket) before the locked swap.
+        let target = validate_migration_target(&default_dir, &target_dir, &[]).unwrap();
+        let temp_db = target.join(".nami-migrate-spec.sqlite3");
+        let spec = prepare_speculative_migration_db(&default_dir, &target, &temp_db)
+            .expect("speculative snapshot should succeed in WAL mode");
+        assert_eq!(
+            sqlite_data_version(&spec.ro_conn),
+            Some(spec.pre_version),
+            "data_version must stay unchanged when no write happens"
+        );
+
+        let mut copied_images = false;
+        let target_images = target.join("resources").join("clipboard-images");
+        copy_images_tree_with(&img_root, &target_images, &mut copied_images, false, true).unwrap();
+        assert!(copied_images);
+
+        // Concurrent write + new image saved into source AFTER speculative snapshot and precopy
+        // scanned the existing buckets, BEFORE acquiring clipboard_writes.
+        let png2 = b"\x89PNG\r\n\x1a\nsecond-image-during-copy";
+        let rel2 = clipboard::store_image(&img_root, png2, "png").unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "rec-2".into(),
+            kind: "image".into(),
+            text: String::new(),
+            date: "2026-12-04T01:01:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(rel2.clone()),
+            fingerprint: clipboard::fingerprint("image", png2),
+        })
+        .unwrap();
+
+        assert_ne!(
+            sqlite_data_version(&spec.ro_conn),
+            Some(spec.pre_version),
+            "PRAGMA data_version must detect concurrent write from live DB"
+        );
+        drop(spec);
+
+        // Fallback delta-copy + VACUUM INTO captures rec-2 and rel2 cleanly.
+        let _ = fs::remove_file(target.join(DB_FILENAME));
+        let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-wal")));
+        let _ = fs::remove_file(target.join(format!("{DB_FILENAME}-shm")));
+        copy_images_tree_with(&img_root, &target_images, &mut copied_images, true, false).unwrap();
+        db.vacuum_into(&temp_db).unwrap();
+        fs::rename(&temp_db, target.join(DB_FILENAME)).unwrap();
+        sync_dir(&target, "storage_migrate_failed").unwrap();
+        let new_db = HistoryDatabase::open(&target.join(DB_FILENAME)).unwrap();
+        new_db.quick_check().unwrap();
+        assert!(new_db.clipboard_record("rec-1").is_ok());
+        assert!(new_db.clipboard_record("rec-2").is_ok());
+        assert_eq!(clipboard::read_image(&target_images, &rel1).unwrap(), png1);
+        assert_eq!(clipboard::read_image(&target_images, &rel2).unwrap(), png2);
+
+        drop(db);
+        let trash = stage_migrated_source_trash(&default_dir);
+        assert!(!default_dir.join(DB_FILENAME).exists());
+        assert!(!img_root.exists());
+        remove_migrated_trash_paths(trash);
+        assert!(!default_dir.join("resources").exists());
+        drop(new_db);
+    }
+
+    #[test]
+    fn speculative_migration_detects_write_between_pre_version_open_and_vacuum_into() {
+        let root = TempRoot::new("speculative-toctou");
+        let default_dir = root.0.join("default");
+        let target_dir = root.0.join("target");
+        fs::create_dir_all(&default_dir).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let mut db = HistoryDatabase::open(&default_dir.join(DB_FILENAME)).unwrap();
+        let img_root = default_dir.join("resources").join("clipboard-images");
+        let png1 = b"\x89PNG\r\n\x1a\ntoic-first";
+        let rel1 = clipboard::store_image(&img_root, png1, "png").unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "toctou-1".into(),
+            kind: "image".into(),
+            text: String::new(),
+            date: "2026-12-04T02:00:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(rel1.clone()),
+            fingerprint: clipboard::fingerprint("image", png1),
+        })
+        .unwrap();
+
+        let target = validate_migration_target(&default_dir, &target_dir, &[]).unwrap();
+        let target_images = target.join("resources").join("clipboard-images");
+
+        // Open ro_conn and read pre_version BEFORE copy_images_tree_with starts.
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let ro_conn =
+            rusqlite::Connection::open_with_flags(default_dir.join(DB_FILENAME), flags).unwrap();
+        let pre_version = sqlite_data_version(&ro_conn).unwrap();
+
+        // Precopy scans existing bucket(s) and finishes copying rel1.
+        let mut copied_images = false;
+        copy_images_tree_with(&img_root, &target_images, &mut copied_images, false, true).unwrap();
+        assert!(copied_images);
+
+        // Concurrent capture writes rel2 into source and commits DB row AFTER precopy scanned
+        // source_images and BEFORE VACUUM INTO runs.
+        let png2 = b"\x89PNG\r\n\x1a\ntoic-race-second";
+        let rel2 = clipboard::store_image(&img_root, png2, "png").unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "toctou-2".into(),
+            kind: "image".into(),
+            text: String::new(),
+            date: "2026-12-04T02:01:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(rel2.clone()),
+            fingerprint: clipboard::fingerprint("image", png2),
+        })
+        .unwrap();
+
+        // Even if VACUUM INTO ran now on ro_conn, pre_version != data_version MUST catch the race!
+        let temp_db = target.join(".nami-migrate-toctou.sqlite3");
+        ro_conn
+            .execute("VACUUM INTO ?1", [temp_db.to_str().unwrap()])
+            .unwrap();
+        assert_ne!(
+            sqlite_data_version(&ro_conn),
+            Some(pre_version),
+            "ro_conn opened before copy_images_tree_with must detect concurrent commit before VACUUM INTO"
+        );
+        drop(ro_conn);
+
+        // Locked delta path copies rel2 and produces a complete target DB + image tree.
+        let _ = fs::remove_file(&temp_db);
+        copy_images_tree_with(&img_root, &target_images, &mut copied_images, true, false).unwrap();
+        db.vacuum_into(&temp_db).unwrap();
+        fs::rename(&temp_db, target.join(DB_FILENAME)).unwrap();
+        sync_dir(&target, "storage_migrate_failed").unwrap();
+        let new_db = HistoryDatabase::open(&target.join(DB_FILENAME)).unwrap();
+        new_db.quick_check().unwrap();
+        assert!(new_db.clipboard_record("toctou-2").is_ok());
+        assert_eq!(clipboard::read_image(&target_images, &rel1).unwrap(), png1);
+        assert_eq!(clipboard::read_image(&target_images, &rel2).unwrap(), png2);
     }
 }
