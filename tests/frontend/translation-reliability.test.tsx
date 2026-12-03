@@ -466,11 +466,27 @@ describe('translation reliability', () => {
     const retryBtn = await screen.findByRole('button', { name: 'Retry' });
     fireEvent.click(retryBtn);
 
-    // While retry is in flight on secondary, succeeded primary column keeps Copy / Paste ready.
+    // While retry is in flight on secondary, succeeded primary column keeps keyboard Copy / Paste ready (footer buttons are removed).
     fireEvent.click(resultRow('primary'));
     expect(detailRegion('primary').textContent).toBe('Partial first');
-    expect(document.querySelector('.translation-footer [data-action="copy"] button')).toBeTruthy();
-    expect(document.querySelector('.translation-footer [data-action="paste"] button')).toBeTruthy();
+    expect(document.querySelector('.translation-footer [data-action="copy"]')).toBeNull();
+    expect(document.querySelector('.translation-footer [data-action="paste"]')).toBeNull();
+    source().setSelectionRange(0, 0);
+    await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
+    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
+    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter', metaKey: true }); });
+    expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Partial first' });
+
+    // Double-clicking the errored/retrying secondary row while primary is active stays silent and does not copy primary or hide.
+    const copiesBeforeErrorDbl = calls('translation_copy').length;
+    const hidesBeforeErrorDbl = calls('window_hide').length;
+    await act(async () => {
+      fireEvent.click(resultRow('secondary'));
+      fireEvent.doubleClick(resultRow('secondary'));
+    });
+    expect(calls('translation_copy')).toHaveLength(copiesBeforeErrorDbl);
+    expect(calls('window_hide')).toHaveLength(hidesBeforeErrorDbl);
+    fireEvent.click(resultRow('primary'));
 
     // Retry fails again with the same Apple language pack error.
     await act(async () => { rejectRetry(missingPack); });
