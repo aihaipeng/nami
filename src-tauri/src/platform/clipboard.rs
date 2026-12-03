@@ -911,6 +911,7 @@ unsafe extern "C" {
     static kCGImagePropertyPixelWidth: *const AnyObject;
     static kCGImagePropertyPixelHeight: *const AnyObject;
     static kCGImagePropertyOrientation: *const AnyObject;
+    static kCGImagePropertyHasAlpha: *const AnyObject;
 }
 
 #[link(name = "AppKit", kind = "framework")]
@@ -928,6 +929,10 @@ unsafe extern "C" {
     fn CGImageGetWidth(image: *const std::ffi::c_void) -> usize;
     fn CGImageGetHeight(image: *const std::ffi::c_void) -> usize;
     fn CGImageGetAlphaInfo(image: *const std::ffi::c_void) -> u32;
+    fn CGImageCreateWithImageInRect(
+        image: *const std::ffi::c_void,
+        rect: objc2_foundation::NSRect,
+    ) -> *const std::ffi::c_void;
     fn CGColorSpaceCreateDeviceRGB() -> *const std::ffi::c_void;
     fn CGBitmapContextCreate(
         data: *mut std::ffi::c_void,
@@ -938,6 +943,8 @@ unsafe extern "C" {
         space: *const std::ffi::c_void,
         bitmap_info: u32,
     ) -> *mut std::ffi::c_void;
+    fn CGBitmapContextCreateImage(context: *mut std::ffi::c_void) -> *const std::ffi::c_void;
+    fn CGContextSetInterpolationQuality(context: *mut std::ffi::c_void, quality: i32);
     fn CGContextDrawImage(
         context: *mut std::ffi::c_void,
         rect: objc2_foundation::NSRect,
@@ -1040,10 +1047,10 @@ unsafe fn encode_cg_image_jpeg(
     encode_cg_image(image, 3usize, &properties)
 }
 
-unsafe fn image_source_frame_dimensions(
+unsafe fn image_source_frame_dimensions_and_alpha(
     source: *const std::ffi::c_void,
     index: usize,
-) -> Option<(u32, u32)> {
+) -> Option<(u32, u32, bool)> {
     let props_ptr = CGImageSourceCopyPropertiesAtIndex(source, index, std::ptr::null());
     if props_ptr.is_null() {
         return None;
@@ -1063,13 +1070,29 @@ unsafe fn image_source_frame_dimensions(
         return None;
     }
     let orientation = read_i64(kCGImagePropertyOrientation).unwrap_or(1);
+    let has_alpha = {
+        let value: Option<Retained<AnyObject>> =
+            msg_send![dict, objectForKey: kCGImagePropertyHasAlpha];
+        value.is_some_and(|num| {
+            let v: bool = msg_send![&*num, boolValue];
+            v
+        })
+    };
     let w = u32::try_from(width).ok()?;
     let h = u32::try_from(height).ok()?;
-    Some(if (5..=8).contains(&orientation) {
+    let (w, h) = if (5..=8).contains(&orientation) {
         (h, w)
     } else {
         (w, h)
-    })
+    };
+    Some((w, h, has_alpha))
+}
+
+unsafe fn image_source_frame_dimensions(
+    source: *const std::ffi::c_void,
+    index: usize,
+) -> Option<(u32, u32)> {
+    image_source_frame_dimensions_and_alpha(source, index).map(|(w, h, _)| (w, h))
 }
 
 fn fit_preview_box_max_pixels(orig_w: u32, orig_h: u32, max_w: u32, max_h: Option<u32>) -> u32 {
@@ -1131,24 +1154,31 @@ unsafe fn render_thumbnail_from_source(
     encode_cg_image_png(image.0)
 }
 
-unsafe fn render_thumbnail_encoded_from_source(
-    source: *const std::ffi::c_void,
-    max_pixels: u32,
+unsafe fn encode_cg_image_preview(
+    image: *const std::ffi::c_void,
+    has_transparency: bool,
 ) -> Result<super::EncodedPreviewImage, &'static str> {
-    let image = create_thumbnail_cg_image(source, max_pixels)?;
-    if cg_image_has_transparency(image.0) {
-        let bytes = encode_cg_image_png(image.0)?;
+    if has_transparency {
+        let bytes = encode_cg_image_png(image)?;
         Ok(super::EncodedPreviewImage {
             bytes,
             mime: "image/png",
         })
     } else {
-        let bytes = encode_cg_image_jpeg(image.0, PREVIEW_THUMB_JPEG_QUALITY)?;
+        let bytes = encode_cg_image_jpeg(image, PREVIEW_THUMB_JPEG_QUALITY)?;
         Ok(super::EncodedPreviewImage {
             bytes,
             mime: "image/jpeg",
         })
     }
+}
+
+unsafe fn render_thumbnail_encoded_from_source(
+    source: *const std::ffi::c_void,
+    max_pixels: u32,
+) -> Result<super::EncodedPreviewImage, &'static str> {
+    let image = create_thumbnail_cg_image(source, max_pixels)?;
+    encode_cg_image_preview(image.0, cg_image_has_transparency(image.0))
 }
 
 unsafe fn render_enlarged_from_source(
@@ -1216,6 +1246,180 @@ fn with_image_source_from_path<T>(
     });
     release_allocator_memory();
     result
+}
+
+const SQUARE_ICON_TRIM_ALPHA_THRESHOLD: u8 = 8;
+const SQUARE_ICON_OPAQUE_PROBE_CAP: u32 = 512;
+const SQUARE_ICON_ALPHA_PROBE_CAP: u32 = 192;
+
+fn find_non_transparent_bounds(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    if width == 0 || height == 0 || pixels.len() < width * height * 4 {
+        return None;
+    }
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    for y in 0..height {
+        let row = &pixels[y * width * 4..(y + 1) * width * 4];
+        for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
+            if px[3] > SQUARE_ICON_TRIM_ALPHA_THRESHOLD {
+                if x < min_x {
+                    min_x = x;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+            }
+        }
+    }
+    (min_x <= max_x && min_y <= max_y).then(|| (min_x, min_y, max_x - min_x + 1, max_y - min_y + 1))
+}
+
+fn centered_square_crop(x: usize, y: usize, w: usize, h: usize) -> (usize, usize, usize) {
+    let side = w.min(h).max(1);
+    let crop_x = x + (w.saturating_sub(side)) / 2;
+    let crop_y = y + (h.saturating_sub(side)) / 2;
+    (crop_x, crop_y, side)
+}
+
+fn square_icon_probe_max_pixels(orig_w: u32, orig_h: u32, target_short: u32, cap: u32) -> u32 {
+    if orig_w == 0 || orig_h == 0 {
+        return target_short.clamp(1, cap);
+    }
+    let short = u64::from(orig_w.min(orig_h)).max(1);
+    let long = u64::from(orig_w.max(orig_h)).max(1);
+    let needed = (long * u64::from(target_short)).div_ceil(short);
+    needed.clamp(u64::from(target_short), u64::from(cap)) as u32
+}
+
+unsafe fn create_rgba_bitmap_context(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    color_space: *const std::ffi::c_void,
+) -> Option<ImageHandle> {
+    // kCGImageAlphaPremultipliedLast = 1
+    let ctx = CGBitmapContextCreate(
+        pixels.as_mut_ptr().cast(),
+        width,
+        height,
+        8,
+        width * 4,
+        color_space,
+        1,
+    );
+    (!ctx.is_null()).then(|| ImageHandle(ctx.cast()))
+}
+
+unsafe fn render_square_icon_thumb_from_source(
+    source_ptr: *const std::ffi::c_void,
+    size: u32,
+    trim_transparent: bool,
+) -> Result<super::EncodedPreviewImage, &'static str> {
+    if source_ptr.is_null() || size == 0 {
+        return Err("clipboard_image_invalid");
+    }
+    let source = ImageHandle(source_ptr);
+    let (orig_w, orig_h, declared_alpha) =
+        image_source_frame_dimensions_and_alpha(source.0, 0).unwrap_or((size, size, true));
+
+    let probe_max = if trim_transparent && declared_alpha {
+        let desired_short = size.saturating_mul(2).clamp(64, 96);
+        square_icon_probe_max_pixels(orig_w, orig_h, desired_short, SQUARE_ICON_ALPHA_PROBE_CAP)
+    } else {
+        square_icon_probe_max_pixels(orig_w, orig_h, size, SQUARE_ICON_OPAQUE_PROBE_CAP)
+    };
+    let thumb = create_thumbnail_cg_image_at_index(source.0, 0, probe_max)?;
+    let w = CGImageGetWidth(thumb.0);
+    let h = CGImageGetHeight(thumb.0);
+    if w == 0 || h == 0 {
+        return Err("clipboard_image_invalid");
+    }
+
+    let color_space = CGColorSpaceCreateDeviceRGB();
+    if color_space.is_null() {
+        return Err("clipboard_image_invalid");
+    }
+    let color_space = ImageHandle(color_space);
+
+    let alpha_info = CGImageGetAlphaInfo(thumb.0);
+    let may_have_alpha = !matches!(alpha_info, 0 | 5 | 6);
+
+    let (trim_x, trim_y, trim_w, trim_h) = if trim_transparent && may_have_alpha {
+        let mut probe_pixels = vec![0u8; w * h * 4];
+        match create_rgba_bitmap_context(&mut probe_pixels, w, h, color_space.0) {
+            Some(probe_ctx) => {
+                let rect = objc2_foundation::NSRect::new(
+                    objc2_foundation::NSPoint::new(0.0, 0.0),
+                    objc2_foundation::NSSize::new(w as f64, h as f64),
+                );
+                CGContextDrawImage(probe_ctx.0.cast_mut(), rect, thumb.0);
+                find_non_transparent_bounds(&probe_pixels, w, h).unwrap_or((0, 0, w, h))
+            }
+            None => (0, 0, w, h),
+        }
+    } else {
+        (0, 0, w, h)
+    };
+
+    let (crop_x, crop_y, side) = centered_square_crop(trim_x, trim_y, trim_w, trim_h);
+    let cropped_holder = if crop_x == 0 && crop_y == 0 && side == w && side == h {
+        None
+    } else {
+        let crop_rect = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(crop_x as f64, crop_y as f64),
+            objc2_foundation::NSSize::new(side as f64, side as f64),
+        );
+        let cropped = CGImageCreateWithImageInRect(thumb.0, crop_rect);
+        (!cropped.is_null()).then(|| ImageHandle(cropped))
+    };
+    let draw_source = cropped_holder.as_ref().map_or(thumb.0, |h| h.0);
+
+    let out_size = size as usize;
+    let mut out_pixels = vec![0u8; out_size * out_size * 4];
+    let out_ctx = create_rgba_bitmap_context(&mut out_pixels, out_size, out_size, color_space.0)
+        .ok_or("clipboard_image_invalid")?;
+    // kCGInterpolationHigh = 3
+    CGContextSetInterpolationQuality(out_ctx.0.cast_mut(), 3);
+    let out_rect = objc2_foundation::NSRect::new(
+        objc2_foundation::NSPoint::new(0.0, 0.0),
+        objc2_foundation::NSSize::new(out_size as f64, out_size as f64),
+    );
+    CGContextDrawImage(out_ctx.0.cast_mut(), out_rect, draw_source);
+
+    let out_has_transparency =
+        may_have_alpha && out_pixels.as_chunks::<4>().0.iter().any(|px| px[3] < 250);
+    let out_image = CGBitmapContextCreateImage(out_ctx.0.cast_mut());
+    if out_image.is_null() {
+        return Err("clipboard_image_invalid");
+    }
+    let out_image = ImageHandle(out_image);
+
+    encode_cg_image_preview(out_image.0, out_has_transparency)
+}
+
+/// Generate a crisp square cover thumbnail (e.g. 44×44 for 2× 22pt row icons) directly from a
+/// validated disk image path without ever decoding the full original bitmap into heap memory.
+/// Optionally trims outer transparent padding on alpha-bearing images before center cover crop.
+pub fn clipboard_square_icon_thumb_from_path(
+    path: &std::path::Path,
+    size: u32,
+    trim_transparent: bool,
+) -> Result<super::EncodedPreviewImage, &'static str> {
+    with_image_source_from_path(path, |source| unsafe {
+        render_square_icon_thumb_from_source(source, size, trim_transparent)
+    })
 }
 
 /// Generate a compact thumbnail directly from a validated disk image path without loading
@@ -2401,5 +2605,144 @@ mod tests {
 
             let _: () = msg_send![board, releaseGlobally];
         }
+    }
+
+    #[test]
+    fn square_icon_thumb_trims_transparent_padding_and_crops_cover_to_exact_44() {
+        let dir = std::env::temp_dir().join(format!(
+            "nami-square-thumb-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Helper to build a synthetic RGBA8 PNG of (w x h) via CoreGraphics + ImageIO.
+        let write_rgba_png = |path: &std::path::Path, w: usize, h: usize, pixels: &mut [u8]| {
+            unsafe {
+                let cs = ImageHandle(CGColorSpaceCreateDeviceRGB());
+                let ctx = ImageHandle(
+                    CGBitmapContextCreate(
+                        pixels.as_mut_ptr().cast(),
+                        w,
+                        h,
+                        8,
+                        w * 4,
+                        cs.0,
+                        1, // kCGImageAlphaPremultipliedLast
+                    )
+                    .cast(),
+                );
+                let img = ImageHandle(CGBitmapContextCreateImage(ctx.0.cast_mut()));
+                let png = encode_cg_image_png(img.0).unwrap();
+                std::fs::write(path, png).unwrap();
+            }
+        };
+
+        // 1. Wide 160x80 opaque image: center 80x80 is pure red, left/right 40px wings are blue.
+        let wide_path = dir.join("wide.png");
+        let mut wide_px = vec![0u8; 160 * 80 * 4];
+        for y in 0..80 {
+            for x in 0..160 {
+                let off = (y * 160 + x) * 4;
+                if (40..120).contains(&x) {
+                    wide_px[off..off + 4].copy_from_slice(&[255, 0, 0, 255]);
+                } else {
+                    wide_px[off..off + 4].copy_from_slice(&[0, 0, 255, 255]);
+                }
+            }
+        }
+        write_rgba_png(&wide_path, 160, 80, &mut wide_px);
+        let wide_thumb = clipboard_square_icon_thumb_from_path(&wide_path, 44, true).unwrap();
+        assert_eq!(wide_thumb.mime, "image/jpeg");
+        assert_eq!(
+            crate::platform::image_dimensions(&wide_thumb.bytes).unwrap(),
+            (44, 44)
+        );
+
+        // 2. Transparent 120x120 PNG with a solid 40x40 green square centered inside transparent padding.
+        // After trimming outer transparency, the green square should expand to fill the 44x44 output
+        // (including near the corners at (4,4) and (39,39) which were fully transparent in the source).
+        let padded_path = dir.join("padded.png");
+        let mut padded_px = vec![0u8; 120 * 120 * 4];
+        for y in 40..80 {
+            for x in 40..80 {
+                let off = (y * 120 + x) * 4;
+                padded_px[off..off + 4].copy_from_slice(&[0, 220, 0, 255]);
+            }
+        }
+        write_rgba_png(&padded_path, 120, 120, &mut padded_px);
+        let trimmed = clipboard_square_icon_thumb_from_path(&padded_path, 44, true).unwrap();
+        assert_eq!(
+            crate::platform::image_dimensions(&trimmed.bytes).unwrap(),
+            (44, 44)
+        );
+        unsafe {
+            let data: Retained<AnyObject> = msg_send![
+                class!(NSData),
+                dataWithBytes: trimmed.bytes.as_ptr(),
+                length: trimmed.bytes.len()
+            ];
+            let source = ImageHandle(CGImageSourceCreateWithData(
+                (&*data as *const AnyObject).cast(),
+                std::ptr::null(),
+            ));
+            let decoded = create_thumbnail_cg_image_at_index(source.0, 0, 44).unwrap();
+            let cs = ImageHandle(CGColorSpaceCreateDeviceRGB());
+            let mut decoded_px = vec![0u8; 44 * 44 * 4];
+            let ctx = ImageHandle(
+                CGBitmapContextCreate(decoded_px.as_mut_ptr().cast(), 44, 44, 8, 44 * 4, cs.0, 1)
+                    .cast(),
+            );
+            let rect = objc2_foundation::NSRect::new(
+                objc2_foundation::NSPoint::new(0.0, 0.0),
+                objc2_foundation::NSSize::new(44.0, 44.0),
+            );
+            CGContextDrawImage(ctx.0.cast_mut(), rect, decoded.0);
+            for (x, y) in [(4usize, 4usize), (22, 22), (39, 39)] {
+                let off = (y * 44 + x) * 4;
+                assert!(
+                    decoded_px[off + 1] > 180 && decoded_px[off + 3] > 240,
+                    "trimmed green square should fill ({x},{y}), got {:?}",
+                    &decoded_px[off..off + 4]
+                );
+            }
+        }
+
+        // 3. PNG with interior transparent hole (donut) keeps PNG output and exact 44x44 dimensions.
+        let hole_path = dir.join("hole.png");
+        let mut hole_px = vec![0u8; 88 * 88 * 4];
+        for y in 0..88 {
+            for x in 0..88 {
+                let off = (y * 88 + x) * 4;
+                let inside_hole = (24..64).contains(&x) && (24..64).contains(&y);
+                if !inside_hole {
+                    hole_px[off..off + 4].copy_from_slice(&[20, 120, 240, 255]);
+                }
+            }
+        }
+        write_rgba_png(&hole_path, 88, 88, &mut hole_px);
+        let hole_thumb = clipboard_square_icon_thumb_from_path(&hole_path, 44, true).unwrap();
+        assert_eq!(hole_thumb.mime, "image/png");
+        assert_eq!(
+            crate::platform::image_dimensions(&hole_thumb.bytes).unwrap(),
+            (44, 44)
+        );
+
+        // 4. Fully transparent PNG falls back cleanly without panicking.
+        let blank_path = dir.join("blank.png");
+        let mut blank_px = vec![0u8; 64 * 64 * 4];
+        write_rgba_png(&blank_path, 64, 64, &mut blank_px);
+        let blank_thumb = clipboard_square_icon_thumb_from_path(&blank_path, 44, true).unwrap();
+        assert_eq!(blank_thumb.mime, "image/png");
+        assert_eq!(
+            crate::platform::image_dimensions(&blank_thumb.bytes).unwrap(),
+            (44, 44)
+        );
+
+        // Pure helper sanity checks.
+        assert_eq!(find_non_transparent_bounds(&[], 0, 0), None);
+        assert_eq!(centered_square_crop(10, 20, 80, 40), (30, 20, 40));
+        assert_eq!(centered_square_crop(5, 10, 30, 70), (5, 30, 30));
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

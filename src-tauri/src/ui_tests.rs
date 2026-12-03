@@ -3699,7 +3699,11 @@ const imageRow=document.querySelector('[data-record-id="media-image"] .clipboard
 const wide=document.querySelector('[data-record-id="media-wide"] .clipboard-image-preview > img');
 const fileIds=['media-files','media-folders','media-docs','media-single-folder','media-single-file'];
 const fileEls=fileIds.map(id=>document.querySelector(`[data-record-id="${id}"] .clipboard-files`));
-if(!imageThumb?.naturalWidth||!wide?.naturalWidth||fileEls.some(el=>{const imgs=[...(el?.querySelectorAll('img.clipboard-file-icon-layer')??[])];return imgs.length===0||imgs.some(img=>!img.naturalWidth);}))return {ready:false};
+if(!imageThumb?.naturalWidth||!wide?.naturalWidth||fileEls.some((el,idx)=>{
+  if(!el)return true;
+  if(idx>=3){const img=el.querySelector('img.clipboard-file-icon-img');return !img||!img.naturalWidth;}
+  return !el.querySelector('.clipboard-file-count-badge');
+}))return {ready:false};
 const wideRect=wide.getBoundingClientRect();
 const thumbRect=imageThumb.getBoundingClientRect();
 const thumbBoxStyle=imageThumbBox?getComputedStyle(imageThumbBox):null;
@@ -3707,12 +3711,13 @@ const thumbAfterStyle=imageThumbBox?getComputedStyle(imageThumbBox,'::after'):nu
 const imageName=imageRow?.querySelector('.clipboard-file-name')?.textContent??'';
 const summaries=Object.fromEntries(fileIds.map((id,idx)=>{
   const rows=[...fileEls[idx].querySelectorAll('.clipboard-file')];
-  const row=rows[0],stack=row.querySelector('.clipboard-file-icon-stack'),stackRect=stack.getBoundingClientRect(),name=row.querySelector('.clipboard-file-name'),nameStyle=getComputedStyle(name);
-  const layers=[...stack.querySelectorAll('img.clipboard-file-icon-layer')].map(img=>({layer:Number(img.dataset.layer),isDir:img.dataset.isDir==='true',naturalWidth:img.naturalWidth,transform:getComputedStyle(img).transform}));
+  const row=rows[0],slot=row.querySelector('.clipboard-row-icon'),slotRect=slot.getBoundingClientRect(),name=row.querySelector('.clipboard-file-name'),nameStyle=getComputedStyle(name);
+  const img=slot.querySelector('img.clipboard-file-icon-img');
+  const badge=slot.querySelector('.clipboard-file-count-badge');
   const items=[...name.querySelectorAll('.clipboard-file-name-item')].map(el=>({text:el.textContent,missing:el.dataset.missing??null,decoration:getComputedStyle(el).textDecorationLine}));
-  return [id,{rowCount:rows.length,icon:stack.dataset.fileIcon,stackCount:Number(stack.dataset.stackCount),iconWidth:stackRect.width,iconHeight:stackRect.height,gap:getComputedStyle(row).columnGap,path:row.title,missing:row.dataset.missing,text:name.textContent,whiteSpace:nameStyle.whiteSpace,textOverflow:nameStyle.textOverflow,layers,items}];
+  return [id,{rowCount:rows.length,icon:slot.dataset.fileIcon,fileCount:slot.dataset.fileCount?Number(slot.dataset.fileCount):null,badgeText:badge?.textContent??null,imgCount:slot.querySelectorAll('img').length,naturalWidth:img?.naturalWidth??0,iconWidth:slotRect.width,iconHeight:slotRect.height,gap:getComputedStyle(row).columnGap,path:row.title,missing:row.dataset.missing,text:name.textContent,whiteSpace:nameStyle.whiteSpace,textOverflow:nameStyle.textOverflow,items}];
 }));
-return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:{naturalWidth:wide.naturalWidth,naturalHeight:wide.naturalHeight,width:wideRect.width,height:wideRect.height,maxHeight:getComputedStyle(wide).maxHeight,dpr:devicePixelRatio},csp:document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content??null,sourceScheme:imageThumb.src.split(':')[0],image:{width:thumbRect.width,height:thumbRect.height,name:imageName,objectFit:getComputedStyle(imageThumb).objectFit,thumbBg:thumbBoxStyle?.backgroundColor??'',thumbAfter:thumbAfterStyle?.content??'none',path:imageRow?.title??'',gap:imageRow?getComputedStyle(imageRow).columnGap:'',ratio:imageThumb.naturalWidth/imageThumb.naturalHeight},summaries};
+return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:{naturalWidth:wide.naturalWidth,naturalHeight:wide.naturalHeight,width:wideRect.width,height:wideRect.height,maxHeight:getComputedStyle(wide).maxHeight,dpr:devicePixelRatio},csp:document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content??null,sourceScheme:imageThumb.src.split(':')[0],image:{naturalWidth:imageThumb.naturalWidth,naturalHeight:imageThumb.naturalHeight,width:thumbRect.width,height:thumbRect.height,name:imageName,objectFit:getComputedStyle(imageThumb).objectFit,borderRadius:thumbBoxStyle?.borderRadius??'',thumbBg:thumbBoxStyle?.backgroundColor??'',thumbAfter:thumbAfterStyle?.content??'none',path:imageRow?.title??'',gap:imageRow?getComputedStyle(imageRow).columnGap:'',ratio:imageThumb.naturalWidth/imageThumb.naturalHeight},summaries};
 "#,
             )?;
             if sample["ready"] == true {
@@ -3721,10 +3726,13 @@ return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:
                     || sample["sourceScheme"] != "nami-media"
                     || sample["image"]["width"] != 22
                     || sample["image"]["height"] != 22
+                    || sample["image"]["naturalWidth"] != 44
+                    || sample["image"]["naturalHeight"] != 44
                     || sample["image"]["name"] != "Preview.JPG"
-                    || sample["image"]["objectFit"] != "contain"
+                    || sample["image"]["objectFit"] != "cover"
+                    || sample["image"]["borderRadius"] != "6px"
                     || sample["image"]["thumbBg"] != "rgba(0, 0, 0, 0)"
-                    || sample["image"]["thumbAfter"] != "none"
+                    || sample["image"]["thumbAfter"] == "none"
                     || sample["image"]["gap"] != "8px"
                     || !sample["image"]["path"]
                         .as_str()
@@ -3749,31 +3757,44 @@ return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:
                     return Err(format!("preview resolution below display pixels: {sample}"));
                 }
                 let image = &sample["image"];
-                if (image["ratio"].as_f64().unwrap() - 2.0).abs() > 0.02 {
+                if (image["ratio"].as_f64().unwrap() - 1.0).abs() > 0.02 {
                     return Err(format!("image ratio: {sample}"));
                 }
                 let summaries = &sample["summaries"];
-                for (id, expected_icon, expected_stack, expected_text) in [
+                for (id, expected_icon, expected_badge, expected_img_count, expected_text) in [
                     (
                         "media-files",
                         "mixed",
-                        3,
+                        Some("4"),
+                        0u64,
                         "Preview.JPG, Folder, Missing.txt, Hidden.txt",
                     ),
-                    ("media-folders", "folders", 2, "Folder, FolderTwo"),
-                    ("media-docs", "files", 2, "Notes.txt, Preview.JPG"),
-                    ("media-single-folder", "folder", 1, "Folder"),
-                    ("media-single-file", "file", 1, "Notes.txt"),
+                    (
+                        "media-folders",
+                        "folders",
+                        Some("2"),
+                        0u64,
+                        "Folder, FolderTwo",
+                    ),
+                    (
+                        "media-docs",
+                        "files",
+                        Some("2"),
+                        0u64,
+                        "Notes.txt, Preview.JPG",
+                    ),
+                    ("media-single-folder", "folder", None, 1u64, "Folder"),
+                    ("media-single-file", "file", None, 1u64, "Notes.txt"),
                 ] {
                     let row = &summaries[id];
-                    let layers = row["layers"].as_array().ok_or("icon stack layers")?;
+                    let badge_ok = match expected_badge {
+                        Some(label) => row["badgeText"] == label,
+                        None => row["badgeText"].is_null() && row["naturalWidth"] == 44,
+                    };
                     if row["rowCount"] != 1
                         || row["icon"] != expected_icon
-                        || row["stackCount"] != expected_stack
-                        || layers.len() != expected_stack
-                        || layers
-                            .iter()
-                            .any(|layer| layer["naturalWidth"].as_u64().unwrap_or(0) < 40)
+                        || row["imgCount"].as_u64() != Some(expected_img_count)
+                        || !badge_ok
                         || row["text"] != expected_text
                         || row["iconWidth"] != 22
                         || row["iconHeight"] != 22
@@ -3784,20 +3805,6 @@ return {ready:true,budgetRejected:window.__namiPreviewBudgetCheck.rejected,wide:
                     {
                         return Err(format!("media file summary ({id}): {sample}"));
                     }
-                }
-                let mixed_layers = summaries["media-files"]["layers"]
-                    .as_array()
-                    .ok_or("mixed icon layers")?;
-                let layer0 = mixed_layers
-                    .iter()
-                    .find(|layer| layer["layer"] == 0)
-                    .ok_or("mixed layer 0")?;
-                let layer1 = mixed_layers
-                    .iter()
-                    .find(|layer| layer["layer"] == 1)
-                    .ok_or("mixed layer 1")?;
-                if layer0["isDir"] != false || layer1["isDir"] != true {
-                    return Err(format!("media mixed layer order: {sample}"));
                 }
                 let mixed_items = summaries["media-files"]["items"]
                     .as_array()

@@ -2,6 +2,10 @@ import { memo } from 'react';
 
 export type BuiltinBrandId = 'github' | 'x' | 'linear' | 'hackernews' | 'youtube';
 
+export function isBuiltinBrandBadge(brand: BuiltinBrandId): boolean {
+  return brand === 'x' || brand === 'hackernews' || brand === 'youtube';
+}
+
 export function resolveBuiltinBrand(canonicalHost: string | null): BuiltinBrandId | null {
   if (!canonicalHost) return null;
   if (canonicalHost === 'github.com' || canonicalHost.endsWith('.github.com')) return 'github';

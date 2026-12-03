@@ -1,6 +1,6 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { Braces, Clock, Code2, Database, Folder, Image, KeyRound, Terminal, Type } from 'lucide-react';
-import { BuiltinBrandIcon, resolveBuiltinBrand } from './BrandIcons';
+import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { Braces, Clock, Code2, Database, Folder, Image, KeyRound, Link2, Terminal, Type } from 'lucide-react';
+import { BuiltinBrandIcon, isBuiltinBrandBadge, resolveBuiltinBrand } from './BrandIcons';
 import {
   classifyPlainTextKind,
   recognizeClipboardText,
@@ -220,8 +220,12 @@ const LinkRowIcon = memo(function LinkRowIcon({
   }, [shouldFetchRemote, visible, canonicalHost, status]);
 
   if (builtinBrand) {
+    const brandBadge = isBuiltinBrandBadge(builtinBrand);
+    const wrapperClass = brandBadge
+      ? 'clipboard-row-icon clipboard-row-icon-brand'
+      : 'clipboard-row-icon clipboard-row-icon-tinted clipboard-row-icon-brand';
     return (
-      <span className="clipboard-row-icon clipboard-row-icon-brand" data-icon-kind="brand" aria-hidden="true">
+      <span className={wrapperClass} data-icon-kind="brand" aria-hidden="true">
         <BuiltinBrandIcon brand={builtinBrand} />
       </span>
     );
@@ -255,59 +259,18 @@ const LinkRowIcon = memo(function LinkRowIcon({
   }
 
   return (
-    <span ref={ref} className="clipboard-row-icon clipboard-row-icon-link" data-icon-kind="link" aria-hidden="true">
-      <LinkFallbackSvg />
+    <span ref={ref} className="clipboard-row-icon clipboard-row-icon-tinted clipboard-row-icon-link" data-icon-kind="link" aria-hidden="true">
+      <Link2 className="clipboard-row-icon-svg clipboard-link-svg" />
     </span>
   );
 });
 
-function LinkFallbackSvg() {
-  const id = useId();
-  const darkGrad = `${id}-dark`;
-  const lightGrad = `${id}-light`;
-  const upperShade = `${id}-upper-shade`;
-  const lowerShade = `${id}-lower-shade`;
-  return (
-    <svg className="clipboard-link-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id={darkGrad} x1="2" y1="8" x2="15" y2="16" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" className="clipboard-link-dark-start" stopColor="#75757A" />
-          <stop offset="100%" className="clipboard-link-dark-end" stopColor="#55555A" />
-        </linearGradient>
-        <linearGradient id={lightGrad} x1="9" y1="8" x2="22" y2="16" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" className="clipboard-link-light-start" stopColor="#A7A7AE" />
-          <stop offset="100%" className="clipboard-link-light-end" stopColor="#86868D" />
-        </linearGradient>
-        <linearGradient id={upperShade} x1="6.4" y1="8.5" x2="14.8" y2="12" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0" />
-          <stop offset="28%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0.42" />
-          <stop offset="72%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0.42" />
-          <stop offset="100%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0" />
-        </linearGradient>
-        <linearGradient id={lowerShade} x1="9.2" y1="12" x2="17.6" y2="15.5" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0" />
-          <stop offset="28%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0.36" />
-          <stop offset="72%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0.36" />
-          <stop offset="100%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <g transform="rotate(-45 12 12)">
-        <rect x="1.8" y="8.5" width="13" height="7" rx="3.5" stroke={`url(#${darkGrad})`} strokeWidth="3.4" />
-        <path d="M6.4 8.5 H11.3 A3.5 3.5 0 0 1 14.8 12" stroke={`url(#${upperShade})`} strokeWidth="3.4" />
-        <rect x="9.2" y="8.5" width="13" height="7" rx="3.5" stroke={`url(#${lightGrad})`} strokeWidth="3.4" />
-        <path d="M9.2 12 A3.5 3.5 0 0 0 12.7 15.5 H17.6" stroke={`url(#${lowerShade})`} strokeWidth="3.4" />
-        <path d="M9.6 15.5 H11.3 A3.5 3.5 0 0 0 14.8 12" stroke={`url(#${darkGrad})`} strokeWidth="3.4" />
-      </g>
-    </svg>
-  );
-}
-
 const EmailRowIcon = memo(function EmailRowIcon({ domain }: { domain: string | null }) {
   const { provider, src, badge } = resolveEmailIconSpec(domain);
-  const size = badge ? 22 : 21;
+  const size = badge ? 22 : 16;
   const wrapperClass = badge
     ? 'clipboard-row-icon clipboard-row-icon-email-badge'
-    : 'clipboard-row-icon clipboard-row-icon-email';
+    : 'clipboard-row-icon clipboard-row-icon-tinted clipboard-row-icon-email';
   const imgClass = badge
     ? 'clipboard-email-img clipboard-email-badge'
     : 'clipboard-email-img';
@@ -362,14 +325,14 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
 }) {
   if (kind === 'image') {
     return (
-      <span className="clipboard-row-icon" data-icon-kind="image" aria-hidden="true">
+      <span className="clipboard-row-icon clipboard-row-icon-tinted" data-icon-kind="image" aria-hidden="true">
         <Image className="clipboard-row-icon-svg" />
       </span>
     );
   }
   if (kind === 'files') {
     return (
-      <span className="clipboard-row-icon" data-icon-kind="files" aria-hidden="true">
+      <span className="clipboard-row-icon clipboard-row-icon-tinted" data-icon-kind="files" aria-hidden="true">
         <Folder className="clipboard-row-icon-svg" />
       </span>
     );
@@ -411,14 +374,14 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
     const kindKey = match.kind as Exclude<PlainTextVisualKind, 'plain'>;
     const Icon = TEXT_KIND_ICONS[kindKey];
     return (
-      <span className="clipboard-row-icon" data-icon-kind={kindKey} aria-hidden="true">
+      <span className="clipboard-row-icon clipboard-row-icon-tinted" data-icon-kind={kindKey} aria-hidden="true">
         <Icon className="clipboard-row-icon-svg" />
       </span>
     );
   }
 
   return (
-    <span className="clipboard-row-icon" data-icon-kind="text" aria-hidden="true">
+    <span className="clipboard-row-icon clipboard-row-icon-tinted" data-icon-kind="text" aria-hidden="true">
       <Type className="clipboard-row-icon-svg" />
     </span>
   );
