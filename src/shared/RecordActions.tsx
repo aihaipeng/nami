@@ -1,7 +1,7 @@
 // Adapted from EcoPaste ClipboardQuickActions; modified for Nami. See licenses/EcoPaste.txt.
 import type { ViewProps } from '../App';
 import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
-import { CircleCheck, ClipboardPaste, ExternalLink, FolderOpen, Mail, Square, Undo2, Volume2 } from 'lucide-react';
+import { CircleCheck, ClipboardPaste, ExternalLink, FolderOpen, Send, Square, Undo2, Volume2 } from 'lucide-react';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { useActionDone } from './useActionDone';
@@ -46,7 +46,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
       customIcon: onOpenTarget.kind === 'file'
         ? <FolderOpen aria-hidden="true" />
         : onOpenTarget.kind === 'email'
-          ? <Mail aria-hidden="true" />
+          ? <Send aria-hidden="true" />
           : <ExternalLink aria-hidden="true" />,
       onClick: () => { void run('openTarget', onOpenTarget.onClick); },
     }] : []),

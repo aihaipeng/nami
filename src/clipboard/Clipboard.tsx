@@ -716,15 +716,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }
 
   async function openRecordTarget(recordId: string) {
-    const revision = operation.current;
     try {
-      const result = await clipboardOpenTarget(recordId, true);
-      if (result !== 'files' || !mounted.current || operation.current !== revision) return;
-      if (snapshot.window.clipboardDetailVisible) {
-        await command('clipboard_details_select', { recordId, browsing: true });
-      } else {
-        await command('records_details_toggle', { recordId });
-      }
+      await clipboardOpenTarget(recordId, true);
     } catch {
       // Target lookup failures stay silent without floating bottom feedback captions.
     }

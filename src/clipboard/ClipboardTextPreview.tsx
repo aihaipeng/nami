@@ -1,7 +1,13 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Code2, Folder, Image, Type } from 'lucide-react';
+import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { Braces, Clock, Code2, Database, Folder, Image, KeyRound, Terminal, Type } from 'lucide-react';
 import { BuiltinBrandIcon, resolveBuiltinBrand } from './BrandIcons';
-import { isCodeText, recognizeClipboardText, type RecognizedText, type TextRecognitionResult } from './contentRecognition';
+import {
+  classifyPlainTextKind,
+  recognizeClipboardText,
+  type PlainTextVisualKind,
+  type RecognizedText,
+  type TextRecognitionResult,
+} from './contentRecognition';
 import { resolveEmailIconSpec } from './emailIcons';
 import {
   canonicalFaviconHost,
@@ -39,13 +45,13 @@ export function resolveListTextDisplay(
   textSubtype: ClipboardTextSubtype | undefined,
   summaryTruncated: boolean,
 ): ListTextDisplay {
-  const recognized = recognizeClipboardText(text);
+  const recognized = recognizeClipboardText(text, summaryTruncated);
   const { leading, trimmed, trailing } = recognized;
   const suppressedByTruncation = textSubtype === undefined
     && summaryTruncated
     && (recognized.match.kind === 'link' || recognized.match.kind === 'email' || recognized.match.kind === 'color');
   const match: RecognizedText = suppressedByTruncation
-    ? (isCodeText(trimmed) ? { kind: 'code' } : { kind: 'plain' })
+    ? { kind: classifyPlainTextKind(trimmed, true) }
     : recognized.match;
 
   let linkParts: TruncatedLinkDisplay | null = null;
@@ -259,24 +265,24 @@ function LinkFallbackSvg() {
     <svg className="clipboard-link-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <defs>
         <linearGradient id={darkGrad} x1="2" y1="8" x2="15" y2="16" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#1684EE" />
-          <stop offset="100%" stopColor="#0567D8" />
+          <stop offset="0%" className="clipboard-link-dark-start" stopColor="#75757A" />
+          <stop offset="100%" className="clipboard-link-dark-end" stopColor="#55555A" />
         </linearGradient>
         <linearGradient id={lightGrad} x1="9" y1="8" x2="22" y2="16" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#2FB5FA" />
-          <stop offset="100%" stopColor="#1495EC" />
+          <stop offset="0%" className="clipboard-link-light-start" stopColor="#A7A7AE" />
+          <stop offset="100%" className="clipboard-link-light-end" stopColor="#86868D" />
         </linearGradient>
         <linearGradient id={upperShade} x1="6.4" y1="8.5" x2="14.8" y2="12" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#033B86" stopOpacity="0" />
-          <stop offset="28%" stopColor="#033B86" stopOpacity="0.42" />
-          <stop offset="72%" stopColor="#033B86" stopOpacity="0.42" />
-          <stop offset="100%" stopColor="#033B86" stopOpacity="0" />
+          <stop offset="0%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0" />
+          <stop offset="28%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0.42" />
+          <stop offset="72%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0.42" />
+          <stop offset="100%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0" />
         </linearGradient>
         <linearGradient id={lowerShade} x1="9.2" y1="12" x2="17.6" y2="15.5" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#044A9E" stopOpacity="0" />
-          <stop offset="28%" stopColor="#044A9E" stopOpacity="0.38" />
-          <stop offset="72%" stopColor="#044A9E" stopOpacity="0.38" />
-          <stop offset="100%" stopColor="#044A9E" stopOpacity="0" />
+          <stop offset="0%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0" />
+          <stop offset="28%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0.36" />
+          <stop offset="72%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0.36" />
+          <stop offset="100%" className="clipboard-link-shade" stopColor="#18181B" stopOpacity="0" />
         </linearGradient>
       </defs>
       <g transform="rotate(-45 12 12)">
@@ -319,6 +325,15 @@ const EmailRowIcon = memo(function EmailRowIcon({ domain }: { domain: string | n
     </span>
   );
 });
+
+const TEXT_KIND_ICONS: Record<Exclude<PlainTextVisualKind, 'plain'>, ComponentType<{ className?: string }>> = {
+  json: Braces,
+  terminal: Terminal,
+  sql: Database,
+  token: KeyRound,
+  time: Clock,
+  code: Code2,
+};
 
 export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
   kind,
@@ -386,10 +401,12 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
     return <EmailRowIcon domain={match?.kind === 'email' ? match.domain : null} />;
   }
 
-  if (match?.kind === 'code') {
+  if (match && match.kind in TEXT_KIND_ICONS) {
+    const kindKey = match.kind as Exclude<PlainTextVisualKind, 'plain'>;
+    const Icon = TEXT_KIND_ICONS[kindKey];
     return (
-      <span className="clipboard-row-icon" data-icon-kind="code" aria-hidden="true">
-        <Code2 className="clipboard-row-icon-svg" />
+      <span className="clipboard-row-icon" data-icon-kind={kindKey} aria-hidden="true">
+        <Icon className="clipboard-row-icon-svg" />
       </span>
     );
   }

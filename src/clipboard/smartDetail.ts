@@ -59,17 +59,10 @@ export interface SmartDateTime {
   showIso: boolean;
 }
 
-export interface SmartUrlParam {
-  key: string;
-  value: string;
-}
-
 export interface SmartUrl {
   kind: 'url';
-  cleanUrl: string | null;
+  cleanUrl: string;
   removedTrackingCount: number;
-  decodedUrl: string | null;
-  params: SmartUrlParam[];
 }
 
 export interface SmartJwt {
@@ -120,7 +113,6 @@ const NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 const PERCENT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)%$/;
 const ANGLE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/i;
 const HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
-const CONTROL_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
 const DECODED_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]/;
 const TRACKING_PARAMS = new Set([
   'fbclid', 'gclid', 'gbraid', 'wbraid', 'dclid', 'msclkid', 'twclid', 'ttclid', 'yclid', 'li_fat_id',
@@ -530,33 +522,18 @@ export function parseSmartUrl(trimmed: string): SmartUrl | null {
     if (isTrackingParam(key)) removedTrackingCount += 1;
     else kept.push([key, value]);
   }
+  if (removedTrackingCount === 0) return null;
 
-  let cleanUrl: string | null = null;
-  if (removedTrackingCount > 0) {
-    const clean = new URL(url.toString());
-    clean.search = '';
-    for (const [key, value] of kept) clean.searchParams.append(key, value);
-    const serialized = clean.toString();
-    if (serialized !== trimmed) cleanUrl = serialized;
-  }
+  const clean = new URL(url.toString());
+  clean.search = '';
+  for (const [key, value] of kept) clean.searchParams.append(key, value);
+  const serialized = clean.toString();
+  if (serialized === trimmed) return null;
 
-  let decodedUrl: string | null = null;
-  if (/%[0-9A-Fa-f]{2}/.test(trimmed)) {
-    try {
-      const decoded = decodeURI(trimmed);
-      if (decoded !== trimmed && !CONTROL_RE.test(decoded)) decodedUrl = decoded;
-    } catch {
-      // Ignore malformed percent sequences outside valid UTF-8.
-    }
-  }
-
-  if (cleanUrl === null && decodedUrl === null && allParams.length === 0) return null;
   return {
     kind: 'url',
-    cleanUrl,
+    cleanUrl: serialized,
     removedTrackingCount,
-    decodedUrl,
-    params: allParams.map(([key, value]) => ({ key, value })),
   };
 }
 
@@ -831,6 +808,7 @@ export function parseSmartEscape(trimmed: string): SmartDecoded | null {
 
 export function parseSmartPercentEncoded(trimmed: string): SmartDecoded | null {
   if (trimmed.length < 3 || trimmed.length > MAX_SMART_TEXT_CHARS || !trimmed.includes('%') || /[\r\n]/.test(trimmed)) return null;
+  if (parseClipboardLinkTrimmed(trimmed)) return null;
   const matches = trimmed.match(/%[0-9A-Fa-f]{2}/g);
   if (!matches) return null;
   if (matches.length < 2 && !COMMON_URL_ENCODED_TOKENS.has(matches[0].toLowerCase())) return null;
@@ -1007,12 +985,15 @@ export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {
   if (!raw || raw.length > MAX_SMART_TEXT_CHARS) return null;
   const { trimmed } = trimClassifyNoiseBounds(raw);
   if (!trimmed) return null;
-  return parseSmartColor(trimmed)
+  const early = parseSmartColor(trimmed)
     ?? parseSmartTimestamp(trimmed)
     ?? parseSmartDateTime(trimmed)
-    ?? parseSmartJwt(trimmed)
-    ?? parseSmartUrl(trimmed)
-    ?? parseSmartImageData(trimmed)
+    ?? parseSmartJwt(trimmed);
+  if (early) return early;
+  if (parseClipboardLinkTrimmed(trimmed)) {
+    return parseSmartUrl(trimmed);
+  }
+  return parseSmartImageData(trimmed)
     ?? parseSmartJson(trimmed)
     ?? parseSmartNumber(trimmed)
     ?? parseSmartMath(trimmed)

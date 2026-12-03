@@ -873,24 +873,18 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
     if (name === 'clipboard_text_copy') return null;
     return baseInvoke(name, args);
   });
-  // URL card: Clean URL, Decoded URL, and link-valued query parameters include copy buttons.
+  // URL card: only Clean URL appears locally with a copy button (no Decoded row or query-parameter table).
   first().text = 'https://example.test/wiki/%E4%B8%AD%E6%96%87?id=42&utm_source=share&q=%E6%B5%8B%E8%AF%95&next=https%3A%2F%2Ftarget.test%2Fgo';
   direct();
   const cleanUrl = 'https://example.test/wiki/%E4%B8%AD%E6%96%87?id=42&q=%E6%B5%8B%E8%AF%95&next=https%3A%2F%2Ftarget.test%2Fgo';
-  const decodedUrl = 'https://example.test/wiki/中文?id=42&utm_source=share&q=测试&next=https%3A%2F%2Ftarget.test%2Fgo';
   expect(await within(pane()).findByText(cleanUrl)).toBeTruthy();
-  expect(within(pane()).getByText(decodedUrl)).toBeTruthy();
-  const paramsList = pane().querySelector<HTMLElement>('.clipboard-smart-params')!;
-  expect(within(paramsList).getByText('测试')).toBeTruthy();
-  expect(getComputedStyle(paramsList).overflowY).not.toBe('auto');
+  expect(within(pane()).queryByText('Decoded')).toBeNull();
+  expect(pane().querySelector('.clipboard-smart-params')).toBeNull();
+  expect(pane().querySelector('.clipboard-smart-decoded')).toBeNull();
   expect(within(pane()).getAllByRole('button', { name: /^Copy\b/ }).map((button) => button.getAttribute('aria-label')))
-    .toEqual(['Copy Clean URL', 'Copy Decoded', 'Copy next']);
+    .toEqual(['Copy Clean URL']);
   fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Clean URL' }));
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: cleanUrl }));
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Decoded' }));
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: decodedUrl }));
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy next' }));
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'https://target.test/go' }));
 
   // DateTime card: ISO UTC -> Local, Unix (s), Unix (ms), Relative
   first().text = '2026-11-25T00:22:55Z';
@@ -1217,25 +1211,23 @@ it('renders smart structured views and plain text consistently without any Rich/
   expect(pane().querySelector('.clipboard-detail-mode')).toBeNull();
 });
 
-it('aligns detail key-value rows on a shared grid with centered keys and left-aligned wrapping values for long labels and results', async () => {
-  const longKey = 'very_long_tracking_parameter_name_for_alignment_test';
+it('aligns detail key-value rows on a shared grid with left-aligned wrapping values for long labels and results', async () => {
   const longVal = 'https://example.test/very/long/value/'.repeat(6);
-  first().text = `https://example.test/page?${longKey}=${encodeURIComponent(longVal)}&utm_source=share&id=1`;
+  const expectedClean = `https://example.test/page?target=${encodeURIComponent(longVal)}&id=1`;
+  first().text = `https://example.test/page?target=${encodeURIComponent(longVal)}&utm_source=share&id=1`;
   direct();
 
   await within(pane()).findByText('Clean URL');
   const urlGrid = pane().querySelector('.clipboard-smart-url > .clipboard-smart-rows')!;
   expect(urlGrid).toBeTruthy();
-  // Top section (Clean URL) and bottom section (params) share one grid container so columns align across the divider.
-  expect(urlGrid.querySelectorAll('.clipboard-smart-section')).toHaveLength(2);
-  expect(urlGrid.querySelector('.clipboard-smart-section.clipboard-smart-divider.clipboard-smart-params')).toBeTruthy();
+  expect(urlGrid.querySelectorAll('.clipboard-smart-section')).toHaveLength(1);
+  expect(urlGrid.querySelector('.clipboard-smart-params')).toBeNull();
 
   const keyNodes = [...urlGrid.querySelectorAll<HTMLElement>('.clipboard-smart-key')];
-  expect(keyNodes.map((node) => node.getAttribute('title'))).toContain(longKey);
-  expect(keyNodes.map((node) => node.getAttribute('title'))).toContain('Clean URL');
+  expect(keyNodes.map((node) => node.getAttribute('title'))).toEqual(['Clean URL']);
 
   const valueNodes = [...urlGrid.querySelectorAll<HTMLElement>('.clipboard-smart-value')];
-  expect(valueNodes.map((node) => node.getAttribute('title'))).toContain(longVal);
+  expect(valueNodes.map((node) => node.getAttribute('title'))).toEqual([expectedClean]);
 
   // Footer metadata retains label/value structure.
   expect(pane().querySelector('.clipboard-detail-metadata > div > span:first-child')?.textContent).toBe('Application');
@@ -1250,21 +1242,23 @@ it('aligns detail key-value rows on a shared grid with centered keys and left-al
   expect(cronGrid.querySelector('.clipboard-smart-key')?.getAttribute('title')).toBe('Schedule');
 });
 
-it('displays all URL query parameters without truncating beyond 24 entries', async () => {
+it('keeps non-tracking parameterized and percent-encoded URLs compact without query tables or decoded cards', async () => {
   const query = Array.from({ length: 26 }, (_, index) => `p${index + 1}=${index + 1}`).join('&');
-  first().text = `https://api.example.com/search?${query}`;
+  const manyParamsUrl = `https://api.example.com/search?${query}`;
+  first().text = manyParamsUrl;
   direct();
 
-  await within(pane()).findByText('p26');
-  const paramsSection = pane().querySelector('.clipboard-smart-url .clipboard-smart-params')!;
-  const keys = [...paramsSection.querySelectorAll('.clipboard-smart-param-key')].map((node) => node.textContent);
-  const values = [...paramsSection.querySelectorAll('.clipboard-smart-value')].map((node) => node.textContent);
-  expect(keys).toHaveLength(26);
-  expect(keys[0]).toBe('p1');
-  expect(keys[25]).toBe('p26');
-  expect(values[0]).toBe('1');
-  expect(values[25]).toBe('26');
-  expect(pane().querySelector('.clipboard-smart-more')).toBeNull();
+  await waitFor(() => expect(pane().querySelector('.clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(manyParamsUrl));
+  expect(pane().querySelector('.clipboard-smart-url .clipboard-smart-rows')).toBeNull();
+  expect(pane().querySelector('.clipboard-smart-params')).toBeNull();
+  expect(pane().querySelector('.clipboard-smart-decoded')).toBeNull();
+
+  const percentUrl = 'https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87?q=%E6%B5%8B%E8%AF%95';
+  first().text = percentUrl;
+  await emit('clipboard_changed', 2);
+  await waitFor(() => expect(pane().querySelector('.clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(percentUrl));
+  expect(pane().querySelector('.clipboard-smart-url .clipboard-smart-rows')).toBeNull();
+  expect(pane().querySelector('.clipboard-smart-decoded')).toBeNull();
 });
 
 it('extracts an offscreen image palette below single images and copies clicked swatches', async () => {
@@ -2675,7 +2669,7 @@ it('rejects stale speech_speak completion after idle event and keeps voice cache
   expect(within(pane()).getByRole('button', { name: 'Speak text' }).getAttribute('aria-pressed')).toBe('false');
 });
 
-it('uses Mail icon and Open Email label for email targets and isolates detail chrome selection in CSS (C11, C12)', async () => {
+it('uses Send icon and Send Email label for email targets and isolates detail chrome selection in CSS (C11, C12)', async () => {
   records[1] = {
     ...first(),
     id: 'first',
@@ -2684,8 +2678,10 @@ it('uses Mail icon and Open Email label for email targets and isolates detail ch
     openTargetKind: 'email',
   };
   direct();
-  const emailBtn = await within(pane()).findByRole('button', { name: 'Open Email' });
-  expect(emailBtn.querySelector('svg.lucide-mail')).toBeTruthy();
+  const emailBtn = await within(pane()).findByRole('button', { name: 'Send Email' });
+  expect(emailBtn.querySelector('svg.lucide-send')).toBeTruthy();
+  expect(emailBtn.querySelector('svg.lucide-mail')).toBeNull();
+  expect(within(pane()).queryByRole('button', { name: 'Open Email' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Open target' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Speak text' })).toBeNull();
@@ -3266,23 +3262,23 @@ it('merges raw links into one unified URL card with adaptive dividers and preser
   expect(content.querySelectorAll('.clipboard-detail-text')).toHaveLength(1);
   expect(card.querySelector(':scope > .clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(trackingUrl);
 
-  // Source | (Title + Target + Clean URL) | Query params -> exactly 2 dividers.
-  expect(card.querySelectorAll('.clipboard-smart-divider')).toHaveLength(2);
+  // Source | (Title + Target + Clean URL) -> exactly 1 divider, no query-parameter section.
+  expect(card.querySelectorAll('.clipboard-smart-divider')).toHaveLength(1);
   expect(card.querySelector(':scope > .clipboard-smart-rows.clipboard-smart-divider')).toBeTruthy();
-  expect(card.querySelector('.clipboard-smart-params.clipboard-smart-divider')).toBeTruthy();
+  expect(card.querySelector('.clipboard-smart-params')).toBeNull();
   expect(card.querySelector('[data-meta="final-url"]')).toBeTruthy();
 
-  // Disabling link previews hides cover image, title, and redirect target while keeping source + Clean URL + query params.
+  // Disabling link previews hides cover image, title, and redirect target while keeping source + Clean URL.
   await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, linkPreviewEnabled: false });
   await waitFor(() => expect(card.querySelector('[data-meta="title"]')).toBeNull());
   expect(detail.querySelector('.clipboard-link-preview-stage')).toBeNull();
   expect(card.querySelector('[data-meta="final-url"]')).toBeNull();
   expect(card.querySelector(':scope > .clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(trackingUrl);
   expect(within(card as HTMLElement).getByText('Clean URL')).toBeTruthy();
-  expect(within(card as HTMLElement).getByText('vd_source')).toBeTruthy();
-  expect(card.querySelectorAll('.clipboard-smart-divider')).toHaveLength(2);
+  expect(within(card as HTMLElement).queryByText('vd_source')).toBeNull();
+  expect(card.querySelectorAll('.clipboard-smart-divider')).toHaveLength(1);
 
-  // With middle metadata section empty (plain query params, previews off), only 1 divider appears above params.
+  // Plain query URL without tracking params (previews off) renders source only with zero dividers.
   records[1] = {
     ...first(),
     id: 'first',
@@ -3295,10 +3291,9 @@ it('merges raw links into one unified URL card with adaptive dividers and preser
   await emit('clipboard_changed', 2);
   await waitFor(() => expect(detail.querySelector('.clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(plainQueryUrl));
   const plainQueryCard = detail.querySelector('.clipboard-smart-url')!;
-  expect(plainQueryCard.querySelectorAll('.clipboard-smart-divider')).toHaveLength(1);
-  expect(plainQueryCard.querySelector(':scope > .clipboard-smart-rows.clipboard-smart-divider')).toBeTruthy();
-  expect(plainQueryCard.querySelector('.clipboard-smart-params.clipboard-smart-divider')).toBeNull();
-  expect(within(plainQueryCard as HTMLElement).getByText('page')).toBeTruthy();
+  expect(plainQueryCard.querySelector('.clipboard-smart-rows')).toBeNull();
+  expect(plainQueryCard.querySelectorAll('.clipboard-smart-divider')).toHaveLength(0);
+  expect(within(plainQueryCard as HTMLElement).queryByText('page')).toBeNull();
 
   // Bare link with previews off stays inside the unified card with zero dividers and no rows container.
   records[1] = {

@@ -143,7 +143,7 @@ describe('clipboard recording settings', () => {
     const recordGroup = within(screen.getByRole('group', { name: 'Record Actions' }));
     const recordOrder = [
       'Preview', 'Paste as Plain Text', 'Favorite/Unfavorite', 'Pin/Unpin', 'Add/Remove Note',
-      'Translate', 'Open Link, Email or Locate File', 'Delete',
+      'Translate', 'Open Link, Send Email or Locate File', 'Delete',
     ];
     expect(recordGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual(recordOrder);
     expect(recordGroup.getAllByRole('checkbox').map((toggle) => toggle.closest('.settings-shortcut-row')?.querySelector('.keycaps')?.textContent)).toEqual([
