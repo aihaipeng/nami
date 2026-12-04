@@ -1,0 +1,472 @@
+// @vitest-environment jsdom
+// @ts-expect-error Node built-in used by Vitest without @types/node in browser tsconfig.
+import { readFileSync } from 'node:fs';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { bridge, calls, emit, mount } from './harness';
+import { BOOKMARK_COLORS, MAX_BOOKMARK_GROUPS, type BookmarkColorId, type BookmarkGroup } from '../../src/shared/bookmarks';
+import type { ClipboardKind, ClipboardPage, ClipboardRecord } from '../../src/clipboard/useClipboard';
+import { recordFilterKind } from '../../src/clipboard/useClipboard';
+
+let records: ClipboardRecord[];
+let groups: BookmarkGroup[];
+
+function queryPage(query = '', bookmarkId?: string, kind?: ClipboardKind): ClipboardPage {
+  const ordered = [
+    ...records.filter((r) => r.isPinned),
+    ...records.filter((r) => !r.isPinned),
+  ];
+  const matches = ordered.filter(
+    (r) => (!bookmarkId || r.bookmarkId === bookmarkId)
+      && (!kind || recordFilterKind(r) === kind)
+      && r.text.toLowerCase().includes(query.toLowerCase()),
+  );
+  return { records: structuredClone(matches), cursor: null, hasMore: false, totalRecords: matches.length };
+}
+
+const row = (id: string) => document.querySelector<HTMLElement>(`.clipboard-panel [data-record-id="${id}"]`)!;
+const rowButton = (id: string) => row(id).querySelector<HTMLButtonElement>('.history-row-select')!;
+const filterTrigger = () => document.querySelector<HTMLButtonElement>('.clipboard-panel .history-filter-trigger')!;
+
+describe('custom bookmark groups & multi-bookmark interactions', () => {
+  beforeEach(() => {
+    groups = [];
+    bridge.snapshot.bookmarkGroups = [];
+    records = [
+      { id: 'rec-1', kind: 'text', text: 'Alpha snippet', date: '2026-12-01T12:00:00Z', isPinned: false, isFavorite: false, bookmarkId: null },
+      { id: 'rec-2', kind: 'text', text: 'Beta snippet', date: '2026-12-01T11:00:00Z', isPinned: true, isFavorite: false, bookmarkId: null },
+    ];
+    const original = bridge.invoke.getMockImplementation()!;
+    let rev = 0;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_query') {
+        const req = args as { query?: string; bookmarkId?: string; kind?: ClipboardKind };
+        const p = queryPage(req.query ?? '', req.bookmarkId, req.kind);
+        return {
+          page: { ...p, records: p.records.map((r) => ({ ...r, sourceAppId: null })), sources: {} },
+          alternate: null,
+        };
+      }
+      if (name === 'clipboard_record_detail') {
+        const { recordId } = args as { recordId: string };
+        const found = records.find((r) => r.id === recordId)!;
+        return { ...found, sourceApp: null, width: null, height: null, size: null, characterCount: found.text.length, files: [] };
+      }
+      if (name === 'clipboard_record_update') {
+        const { recordId, action, bookmarkId } = args as { recordId: string; action: string; bookmarkId?: string | null };
+        const target = records.find((r) => r.id === recordId)!;
+        if (action === 'bookmark') {
+          target.bookmarkId = bookmarkId ?? null;
+          target.isFavorite = target.bookmarkId !== null;
+        }
+        bridge.listeners.get('clipboard_changed')?.forEach((cb) => cb({ payload: { revision: ++rev, immediate: true } }));
+        return;
+      }
+      if (name === 'bookmark_group_create') {
+        const { name: groupName, color } = args as { name: string; color: BookmarkColorId };
+        if (groups.length >= MAX_BOOKMARK_GROUPS) throw new Error('bookmark_limit_reached');
+        if (groups.some((g) => g.name.trim().toLowerCase() === groupName.trim().toLowerCase())) {
+          throw new Error('bookmark_name_duplicate');
+        }
+        const created: BookmarkGroup = {
+          id: `bm-${groups.length + 1}`,
+          name: groupName.trim(),
+          color,
+          position: groups.length,
+          createdAt: Date.now(),
+        };
+        groups = [...groups, created];
+        bridge.snapshot.bookmarkGroups = groups;
+        bridge.listeners.get('bookmark_groups_changed')?.forEach((cb) => cb({ payload: groups }));
+        return created;
+      }
+      if (name === 'bookmark_group_update') {
+        const { id, name: groupName, color } = args as { id: string; name: string; color: BookmarkColorId };
+        groups = groups.map((g) => (g.id === id ? { ...g, name: groupName.trim(), color } : g));
+        bridge.snapshot.bookmarkGroups = groups;
+        bridge.listeners.get('bookmark_groups_changed')?.forEach((cb) => cb({ payload: groups }));
+        return groups.find((g) => g.id === id);
+      }
+      if (name === 'bookmark_group_record_count') {
+        const { id } = args as { id: string };
+        return records.filter((r) => r.bookmarkId === id).length;
+      }
+      if (name === 'bookmark_group_delete') {
+        const { id, deleteRecords } = args as { id: string; deleteRecords: boolean };
+        const matched = records.filter((r) => r.bookmarkId === id).length;
+        if (deleteRecords) {
+          records = records.filter((r) => r.bookmarkId !== id);
+        } else {
+          records = records.map((r) => (r.bookmarkId === id ? { ...r, bookmarkId: null, isFavorite: false } : r));
+        }
+        groups = groups.filter((g) => g.id !== id);
+        bridge.snapshot.bookmarkGroups = groups;
+        bridge.listeners.get('bookmark_groups_changed')?.forEach((cb) => cb({ payload: groups }));
+        bridge.listeners.get('clipboard_changed')?.forEach((cb) => cb({ payload: { revision: ++rev, immediate: true } }));
+        return { removed: matched };
+      }
+      return original(name, args);
+    });
+  });
+
+  it('shows Bookmark action when 0 groups exist to create and auto-assign, shows + Add bookmark divider row, and hides Add when 7 groups exist', async () => {
+    await mount('clipboard');
+    await waitFor(() => expect(row('rec-1')).toBeTruthy());
+
+    // 0 groups: context menu still shows Bookmark; clicking opens Add bookmark dialog and Cancel returns focus to the record.
+    fireEvent.contextMenu(row('rec-1'));
+    const bookmarkItem = screen.getByRole('menuitem', { name: 'Bookmark' });
+    fireEvent.click(bookmarkItem);
+    const fromMenuDialog = await screen.findByRole('dialog', { name: 'Add bookmark' });
+    expect((within(fromMenuDialog).getByRole('textbox', { name: 'Name' }) as HTMLInputElement).value).toBe('Bookmark 1');
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add bookmark' })).toBeNull());
+    expect(document.activeElement).toBe(rowButton('rec-1'));
+
+    // 0 groups: ⌘D opens Add bookmark dialog and creating auto-assigns the triggering record.
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
+    const fromShortcutDialog = await screen.findByRole('dialog', { name: 'Add bookmark' });
+    const shortcutName = within(fromShortcutDialog).getByRole('textbox', { name: 'Name' }) as HTMLInputElement;
+    fireEvent.change(shortcutName, { target: { value: 'Quick' } });
+    fireEvent.click(within(fromShortcutDialog).getAllByRole('radio')[2]); // amber
+    await act(async () => {
+      fireEvent.click(within(fromShortcutDialog).getByRole('button', { name: /Create/i }));
+    });
+    await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(1));
+    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'rec-1', action: 'bookmark', bookmarkId: 'bm-1' }));
+    await waitFor(() => expect(row('rec-1').dataset.bookmarked).toBe('true'));
+    expect(row('rec-1').style.getPropertyValue('--row-bookmark-color')).toBe('var(--bookmark-color-amber)');
+    expect(document.activeElement).toBe(rowButton('rec-1'));
+
+    // Filter dropdown shows bottom divider + Add bookmark row.
+    fireEvent.click(filterTrigger());
+    const listbox = screen.getByRole('listbox', { name: 'Filter records' });
+    expect(listbox.querySelectorAll('[role=separator]').length).toBeGreaterThanOrEqual(2);
+    expect(within(listbox).getByRole('option', { name: 'Add bookmark' }).dataset.filterOption).toBe('add-bookmark');
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+
+    // Fill to MAX_BOOKMARK_GROUPS (7): + Add bookmark disappears.
+    const seven = Array.from({ length: MAX_BOOKMARK_GROUPS }, (_, i) => ({
+      id: `bm-${i + 1}`,
+      name: `Bookmark ${i + 1}`,
+      color: BOOKMARK_COLORS[i].id,
+      position: i,
+      createdAt: i + 1,
+    }));
+    groups = seven;
+    await emit('bookmark_groups_changed', seven);
+    fireEvent.click(filterTrigger());
+    const fullListbox = screen.getByRole('listbox', { name: 'Filter records' });
+    expect(within(fullListbox).queryByRole('option', { name: 'Add bookmark' })).toBeNull();
+    expect(fullListbox.querySelectorAll('[data-filter-option^="bookmark:"]')).toHaveLength(7);
+  });
+
+  it('creates bookmark groups with 10 colors allowing duplicate colors, rejecting duplicate names, and syncing zh-CN defaults', async () => {
+    await mount('clipboard');
+    await waitFor(() => expect(row('rec-1')).toBeTruthy());
+
+    // Open Create dialog -> 10 colors, default name Bookmark 1.
+    fireEvent.click(filterTrigger());
+    fireEvent.click(screen.getByRole('option', { name: 'Add bookmark' }));
+    const dialog1 = await screen.findByRole('dialog', { name: 'Add bookmark' });
+    expect(dialog1.querySelector('.bookmark-dialog-title [data-symbol="bookmark"]')).toBeTruthy();
+    const fields = dialog1.querySelector('.bookmark-dialog-fields');
+    expect(fields).toBeTruthy();
+    expect(fields?.querySelectorAll('.bookmark-dialog-label')).toHaveLength(2);
+    expect(fields?.querySelector('.bookmark-dialog-control')).toBeTruthy();
+    expect(fields?.querySelector('.bookmark-swatch-grid')).toBeTruthy();
+    expect(fields?.querySelector('.bookmark-dialog-actions')).toBeTruthy();
+    const nameInput = within(dialog1).getByRole('textbox', { name: 'Name' }) as HTMLInputElement;
+    expect(nameInput.value).toBe('Bookmark 1');
+    const swatches = within(dialog1).getAllByRole('radio');
+    expect(swatches).toHaveLength(10);
+    fireEvent.click(swatches[0]); // crimson
+    // Also check Create submit via click cleanly; filter menu stays open and focuses newly created Bookmark 1.
+    await act(async () => {
+      fireEvent.click(within(dialog1).getByRole('button', { name: /Create/i }));
+    });
+    await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(1));
+    expect(calls('bookmark_group_create').at(-1)?.[1]).toEqual({ name: 'Bookmark 1', color: 'crimson' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add bookmark' })).toBeNull());
+    const openListbox1 = screen.getByRole('listbox', { name: 'Filter records' });
+    expect(document.activeElement).toBe(openListbox1.querySelector('[data-filter-option="bookmark:bm-1"]'));
+
+    // Open second Create dialog directly from the still-open filter menu -> default Bookmark 2, rejects duplicate trimmed case-insensitive " bookmark 1 ", allows SAME color crimson!
+    fireEvent.click(within(openListbox1).getByRole('option', { name: 'Add bookmark' }));
+    const dialog2 = await screen.findByRole('dialog', { name: 'Add bookmark' });
+    const nameInput2 = within(dialog2).getByRole('textbox', { name: 'Name' }) as HTMLInputElement;
+    expect(nameInput2.value).toBe('Bookmark 2');
+
+    fireEvent.change(nameInput2, { target: { value: '  bookmark 1  ' } });
+    expect(within(dialog2).getByRole('alert').textContent).toBe('A bookmark with this name already exists');
+    expect((within(dialog2).getByRole('button', { name: /Create/i }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(nameInput2, { target: { value: 'Work' } });
+    fireEvent.click(within(dialog2).getAllByRole('radio')[0]); // duplicate crimson allowed!
+    fireEvent.click(within(dialog2).getByRole('button', { name: /Create/i }));
+    await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(2));
+    expect(calls('bookmark_group_create').at(-1)?.[1]).toEqual({ name: 'Work', color: 'crimson' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add bookmark' })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole('listbox', { name: 'Filter records' }).querySelector('[data-filter-option="bookmark:bm-2"]'));
+
+    // zh-CN locale defaults & copy (menu stays open, switch locale and click 新增书签 directly).
+    await emit('locale_changed', 'zh-CN');
+    fireEvent.click(await screen.findByRole('option', { name: '新增书签' }));
+    const dialogZh = await screen.findByRole('dialog', { name: '新增书签' });
+    const zhInput = within(dialogZh).getByRole('textbox', { name: '名称' }) as HTMLInputElement;
+    expect(zhInput.value).toBe('书签1'); // Smallest unused 书签{n} index is 书签1.
+  });
+
+  it('keeps filter menu open across edit, 0-record delete, and confirmed/cancelled delete dialogs with neighbor focus', async () => {
+    groups = [
+      { id: 'bm-empty', name: 'EmptyTag', color: 'teal', position: 0, createdAt: 1 },
+      { id: 'bm-full', name: 'FullTag', color: 'azure', position: 1, createdAt: 2 },
+    ];
+    bridge.snapshot.bookmarkGroups = groups;
+    records[0].bookmarkId = 'bm-full';
+    records[0].isFavorite = true;
+    await mount('clipboard');
+    await waitFor(() => expect(row('rec-1')).toBeTruthy());
+
+    // 1. Tab opens group menu without any submenu; built-in categories ignore ←/→ and select only with ↵.
+    rowButton('rec-1').focus();
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'Tab', code: 'Tab' });
+    await screen.findByRole('listbox', { name: 'Filter records' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown', code: 'ArrowDown' }); // Text
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft', code: 'ArrowLeft' }); // built-in -> no-op
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', code: 'ArrowRight' }); // built-in -> no-op
+    expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    expect(filterTrigger().dataset.filter).toBe('all');
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter', code: 'Enter' }); // built-in -> switch to Text
+    await waitFor(() => expect(filterTrigger().dataset.filter).toBe('text'));
+    expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
+
+    // 2. Open via Tab, navigate to EmptyTag, press → to edit bookmark; filter menu stays open after Save with focus on edited item.
+    rowButton('rec-1').focus();
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'Tab', code: 'Tab' });
+    await screen.findByRole('listbox', { name: 'Filter records' });
+    const emptyOption = document.querySelector<HTMLButtonElement>('.history-filter-popover [data-filter-option="bookmark:bm-empty"]')!;
+    act(() => emptyOption.focus());
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.keyDown(emptyOption, { key: 'ArrowRight', code: 'ArrowRight' });
+    const editDialog = await screen.findByRole('dialog', { name: 'Edit bookmark' });
+    const editInput = within(editDialog).getByRole('textbox', { name: 'Name' }) as HTMLInputElement;
+    fireEvent.change(editInput, { target: { value: 'EmptyRenamed' } });
+    fireEvent.click(within(editDialog).getByRole('button', { name: /Save/i }));
+    await waitFor(() => expect(calls('bookmark_group_update')).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit bookmark' })).toBeNull());
+    expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    expect(document.activeElement).toBe(document.querySelector('.history-filter-popover [data-filter-option="bookmark:bm-empty"]'));
+
+    // 3. Delete group with 0 records via ← directly from the still-open menu -> stays open and focuses neighbor FullTag!
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft', code: 'ArrowLeft' });
+    await waitFor(() => expect(calls('bookmark_group_delete').at(-1)?.[1]).toEqual({ id: 'bm-empty', deleteRecords: false }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('.history-filter-popover [data-filter-option="bookmark:bm-full"]')));
+
+    // 4. Delete group with 1 record via inline delete icon button (left=delete, right=edit matching ←/→) -> Esc closes ONLY confirm dialog and keeps filter menu open on FullTag.
+    const fullRowWrap = document.querySelector<HTMLElement>('.history-filter-popover [data-bookmark-row="bm-full"]')!;
+    const inlineActions = [...fullRowWrap.querySelectorAll<HTMLButtonElement>('[data-bookmark-inline-action]')].map((el) => el.dataset.bookmarkInlineAction);
+    expect(inlineActions).toEqual(['delete', 'edit']);
+    fireEvent.click(fullRowWrap.querySelector<HTMLButtonElement>('[data-bookmark-inline-action="delete"]')!);
+    const confirm1 = await screen.findByRole('alertdialog', { name: 'Delete bookmark' });
+    expect(confirm1.querySelector('.bookmark-dialog-title [data-symbol="bookmark.slash"]')).toBeTruthy();
+    expect(confirm1.textContent).toContain('1 record');
+    expect(confirm1.textContent).toContain('keep the record');
+    const deleteButtons = confirm1.querySelectorAll('.bookmark-delete-actions button');
+    expect(deleteButtons).toHaveLength(2);
+    expect(document.activeElement).toBe(within(confirm1).getByRole('button', { name: /Cancel/i }));
+    const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
+    expect(clipboardCss).toMatch(/\.bookmark-delete-actions\s*\{[^}]*flex-wrap:\s*nowrap;/);
+    const delCalls = calls('bookmark_group_delete').length;
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('bookmark_group_delete')).toHaveLength(delCalls);
+    expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    expect(document.activeElement).toBe(document.querySelector('.history-filter-popover [data-filter-option="bookmark:bm-full"]'));
+
+    // Safe default: ← opens alertdialog focused on Cancel (Enter does NOT destructively delete); moving focus to Delete + ↵ confirms and keeps menu open on + Add bookmark.
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft', code: 'ArrowLeft' });
+    const confirm2 = await screen.findByRole('alertdialog', { name: 'Delete bookmark' });
+    expect(document.activeElement).toBe(within(confirm2).getByRole('button', { name: /Cancel/i }));
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    expect(calls('bookmark_group_delete')).toHaveLength(delCalls);
+    within(confirm2).getByRole('button', { name: /Delete/i }).focus();
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(calls('bookmark_group_delete').at(-1)?.[1]).toEqual({ id: 'bm-full', deleteRecords: false }));
+    await waitFor(() => expect(row('rec-1').getAttribute('data-bookmarked')).toBeNull());
+    expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('.history-filter-popover [data-filter-option="add-bookmark"]')));
+  });
+
+  it('supports 1-group direct ⌘D toggle, 2+ group Manage Bookmark dialog with Remove option row, footer bookmark badge, and arrow cycling', async () => {
+    groups = [{ id: 'bm-1', name: 'Work', color: 'emerald', position: 0, createdAt: 1 }];
+    bridge.snapshot.bookmarkGroups = groups;
+    await mount('clipboard');
+    await waitFor(() => expect(row('rec-1')).toBeTruthy());
+
+    // 1 group: ⌘D toggles directly and sets emerald color var on row.
+    rowButton('rec-1').focus();
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
+    await waitFor(() => expect(row('rec-1').getAttribute('data-bookmarked')).toBe('true'));
+    expect(row('rec-1').style.getPropertyValue('--row-bookmark-color')).toBe('var(--bookmark-color-emerald)');
+
+    // Add second group: ⌘D opens Manage Bookmark dialog focusing current bookmark (Work), with trailing Remove bookmark option and 2 buttons (Cancel Esc, Select ↵).
+    groups = [
+      ...groups,
+      { id: 'bm-2', name: 'Read', color: 'indigo', position: 1, createdAt: 2 },
+    ];
+    bridge.snapshot.bookmarkGroups = groups;
+    await emit('bookmark_groups_changed', groups);
+
+    rowButton('rec-1').focus();
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
+    const picker = await screen.findByRole('dialog', { name: 'Manage Bookmark' });
+    expect(picker.querySelector('.bookmark-dialog-title [data-symbol="bookmark"]')).toBeTruthy();
+    const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
+    expect(clipboardCss).toMatch(/\.history-items:has\(>\s*\.history-empty\)\s*\{\s*position:\s*static;\s*\}/);
+    expect(clipboardCss).not.toMatch(/\.bookmark-picker-list\s*\{[^}]*border:/);
+    expect(clipboardCss).toMatch(/\.bookmark-picker-option:not\(\[data-active=true\]\):hover:not\(:disabled\)\s*\{\s*background:\s*transparent;\s*\}/);
+    const activeOnOpen = picker.querySelectorAll('.bookmark-picker-option[data-active="true"]');
+    expect(activeOnOpen).toHaveLength(1);
+    expect((activeOnOpen[0] as HTMLElement).dataset.bookmarkId).toBe('bm-1');
+    expect(picker.querySelectorAll('.bookmark-picker-actions button')).toHaveLength(2);
+    expect(within(picker).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+    expect(within(picker).getByRole('button', { name: 'Select' })).toBeTruthy();
+    const removeOpt = picker.querySelector<HTMLButtonElement>('[data-bookmark-action="remove"]')!;
+    expect(removeOpt).toBeTruthy();
+    expect(removeOpt.querySelector('[data-symbol="bookmark.slash"]')).toBeTruthy();
+
+    // Pressing ↵ on the already-assigned bookmark closes without removing it.
+    const updatesBeforeConfirmSame = calls('clipboard_record_update').length;
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('clipboard_record_update')).toHaveLength(updatesBeforeConfirmSame);
+    expect(row('rec-1').style.getPropertyValue('--row-bookmark-color')).toBe('var(--bookmark-color-emerald)');
+
+    // Reopen dialog: ArrowDown moves single highlight to Read (button stays Select ↵), ↵ assigns indigo and auto-closes.
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
+    const picker2 = await screen.findByRole('dialog', { name: 'Manage Bookmark' });
+    fireEvent.keyDown(window, { key: 'ArrowDown', code: 'ArrowDown' });
+    const activeAfterDown = picker2.querySelectorAll('.bookmark-picker-option[data-active="true"]');
+    expect(activeAfterDown).toHaveLength(1);
+    expect((activeAfterDown[0] as HTMLElement).dataset.bookmarkId).toBe('bm-2');
+    expect(within(picker2).getByRole('button', { name: 'Select' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(row('rec-1').style.getPropertyValue('--row-bookmark-color')).toBe('var(--bookmark-color-indigo)'));
+
+    // Reopen dialog on rec-1 (now indigo / Read) in zh-CN: title is 书签管理, trailing option is 移除书签, context menu is 书签.
+    await emit('locale_changed', 'zh-CN');
+    fireEvent.contextMenu(row('rec-1'));
+    expect(screen.getByRole('menuitem', { name: '书签' })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape', code: 'Escape' });
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
+    const picker3 = await screen.findByRole('dialog', { name: '书签管理' });
+    expect((picker3.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkId).toBe('bm-2');
+    expect(within(picker3).getByRole('option', { name: '移除书签' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'ArrowDown', code: 'ArrowDown' });
+    expect((picker3.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkAction).toBe('remove');
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(row('rec-1').getAttribute('data-bookmarked')).toBeNull());
+    await emit('locale_changed', 'en');
+
+    // Reopen dialog on now-unassigned rec-1: focuses first bookmark (bm-1), Remove bookmark option is hidden, Esc cancels.
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
+    const picker4 = await screen.findByRole('dialog', { name: 'Manage Bookmark' });
+    expect((picker4.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkId).toBe('bm-1');
+    expect(picker4.querySelector('[data-bookmark-action="remove"]')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // Filter cycling with ←/→ includes both bookmark groups, syncs trigger color, and displays centered bookmark badge in footer ONLY for bookmark groups.
+    rowButton('rec-1').focus();
+    expect(document.querySelector('.history-footer-bookmark')).toBeNull();
+    for (const expected of ['text', 'image', 'files', 'link', 'email', 'color', 'bookmark:bm-1', 'bookmark:bm-2', 'all']) {
+      fireEvent.keyDown(document.activeElement ?? rowButton('rec-1'), { key: 'ArrowRight', code: 'ArrowRight' });
+      await waitFor(() => expect(filterTrigger().dataset.filter).toBe(expected));
+      if (expected === 'bookmark:bm-1') {
+        const badge = document.querySelector<HTMLElement>('.history-footer-bookmark')!;
+        expect(badge).toBeTruthy();
+        expect(badge.textContent).toBe('Work');
+        expect(badge.querySelector<HTMLElement>('.history-footer-bookmark-icon')?.style.color).toBe('var(--bookmark-color-emerald)');
+      } else if (expected === 'bookmark:bm-2') {
+        expect(filterTrigger().style.getPropertyValue('--action-bookmark-color')).toBe('var(--bookmark-color-indigo)');
+        const badge = document.querySelector<HTMLElement>('.history-footer-bookmark')!;
+        expect(badge.textContent).toBe('Read');
+        expect(badge.querySelector<HTMLElement>('.history-footer-bookmark-icon')?.style.color).toBe('var(--bookmark-color-indigo)');
+      } else {
+        expect(document.querySelector('.history-footer-bookmark')).toBeNull();
+      }
+    }
+  });
+
+  it('submits BookmarkGroupDialog on Enter from color swatch, handles emoji/control chars, ignores orphan legacy favorites, and avoids duplicate queries on active group delete', async () => {
+    // Legacy orphan record: isFavorite=true with bookmarkId=null must NEVER render as bookmarked even after a group exists.
+    records = [
+      { id: 'legacy-orphan', kind: 'text', text: 'Legacy orphan', date: '2026-12-01T12:00:00Z', isPinned: false, isFavorite: true, bookmarkId: null },
+      { id: 'rec-2', kind: 'text', text: 'Normal item', date: '2026-12-01T11:00:00Z', isPinned: false, isFavorite: false, bookmarkId: null },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(row('legacy-orphan')).toBeTruthy());
+    expect(row('legacy-orphan').getAttribute('data-bookmarked')).toBeNull();
+
+    // Create dialog: supports 24 emoji (48 UTF-16 code units), shows inline error at 25 chars, strips pasted tabs, and submits via Enter on a focused color swatch.
+    fireEvent.click(filterTrigger());
+    fireEvent.click(screen.getByRole('option', { name: 'Add bookmark' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add bookmark' });
+    const input = within(dialog).getByRole('textbox', { name: 'Name' }) as HTMLInputElement;
+    expect(input.getAttribute('maxlength')).toBeNull();
+
+    fireEvent.change(input, { target: { value: '📌'.repeat(25) } });
+    expect(within(dialog).getByRole('alert').textContent).toBe('Name must be at most 24 characters');
+    expect((within(dialog).getByRole('button', { name: /Create/i }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(input, { target: { value: '📌\tWork' } });
+    expect(input.value).toBe('📌Work');
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+
+    const swatches = within(dialog).getAllByRole('radio');
+    swatches[4].focus(); // emerald
+    fireEvent.click(swatches[4]);
+    await act(async () => {
+      fireEvent.keyDown(swatches[4], { key: 'Enter', code: 'Enter' });
+    });
+    await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(1));
+    expect(calls('bookmark_group_create').at(-1)?.[1]).toEqual({ name: '📌Work', color: 'emerald' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add bookmark' })).toBeNull());
+
+    // Orphan record stays unbookmarked even now that 1 group exists.
+    expect(row('legacy-orphan').getAttribute('data-bookmarked')).toBeNull();
+    fireEvent.contextMenu(row('legacy-orphan'));
+    expect(screen.getByRole('menuitem', { name: 'Bookmark' }).classList.contains('record-favorite')).toBe(false);
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape', code: 'Escape' });
+
+    // Switch into the new bookmark group and delete it: no redundant extra clipboard_query from duplicate invalidation.
+    fireEvent.click(filterTrigger());
+    fireEvent.click(screen.getByRole('option', { name: '📌Work' }));
+    await waitFor(() => expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1'));
+
+    fireEvent.click(filterTrigger());
+    const queriesBeforeDelete = calls('clipboard_query').length;
+    const bmRow = document.querySelector<HTMLElement>('.history-filter-popover [data-bookmark-row="bm-1"]')!;
+    fireEvent.click(bmRow.querySelector<HTMLButtonElement>('[data-bookmark-inline-action="delete"]')!);
+    await waitFor(() => expect(calls('bookmark_group_delete')).toHaveLength(1));
+    await waitFor(() => expect(filterTrigger().dataset.filter).toBe('all'));
+    // Wait a tick and verify at most 2 queries (never 3 redundant round-trips).
+    await act(async () => {});
+    expect(calls('clipboard_query').length - queriesBeforeDelete).toBeLessThanOrEqual(2);
+
+    // Visual & contrast CSS invariants from UI/UX review.
+    const stylesCss = readFileSync('/Users/apple/Work/Nami/src/styles.css', 'utf8');
+    const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
+    expect(stylesCss).toMatch(/--bookmark-color-amber:\s*#C67A00;/);
+    expect(stylesCss).toMatch(/\.history-footer-bookmark\s*\{[^}]*max-width:\s*calc\(100% - 196px\);/);
+    expect(stylesCss).not.toMatch(/\.history-filter-bookmark-row:hover\s*>\s*button\[role=option\]\s*\{[^}]*padding-right:\s*46px/);
+    expect(clipboardCss).toMatch(/:root\[data-appearance="dark"\]\s*\.bookmark-swatch-check\s*\{\s*color:\s*#141518;\s*\}/);
+    expect(clipboardCss).toMatch(/\.clipboard-panel\.history-panel\[inert\]\s*\{\s*opacity:\s*0\.55;\s*\}/);
+  });
+});

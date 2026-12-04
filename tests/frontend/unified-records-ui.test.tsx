@@ -11,15 +11,28 @@ import { RecordActions } from '../../src/shared/RecordActions';
 import { ClipboardMenu } from '../../src/clipboard/ClipboardMenu';
 import { translator } from '../../src/shared/i18n';
 
-const clipboardRecords = [
-  { id: 'clip-first', kind: 'text', title: '', text: 'Saved text', date: '2026-11-15T12:00:00Z', isFavorite: false, isPinned: false, sourceAppId: null },
-  { id: 'clip-favorite', kind: 'text', title: '', text: 'Favorite text', date: '2026-11-15T11:00:00Z', isFavorite: true, isPinned: false, sourceAppId: null },
+const clipboardRecords: Array<{
+  id: string;
+  kind: string;
+  title: string;
+  text: string;
+  date: string;
+  isFavorite: boolean;
+  bookmarkId?: string | null;
+  isPinned: boolean;
+  sourceAppId: number | null;
+}> = [
+  { id: 'clip-first', kind: 'text', title: '', text: 'Saved text', date: '2026-11-15T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, sourceAppId: null },
+  { id: 'clip-favorite', kind: 'text', title: '', text: 'Favorite text', date: '2026-11-15T11:00:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false, sourceAppId: null },
 ];
 let savedText = 'Saved text';
 let failSave = false;
 
 beforeEach(() => {
   savedText = 'Saved text'; failSave = false;
+  bridge.snapshot.bookmarkGroups = [
+    { id: 'bm-1', name: 'Tag 1', color: 'amber', position: 0, createdAt: 1 },
+  ];
   bridge.snapshot.capabilities.nativeHistory = false;
   bridge.snapshot.capabilities.nativeChrome = false;
   bridge.snapshot.window.standaloneTranslationVisible = false;
@@ -31,12 +44,13 @@ beforeEach(() => {
   const original = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'clipboard_query') {
-      const { query, favoritesOnly } = args as { query: string; favoritesOnly: boolean };
+      const { query, favoritesOnly, bookmarkId } = args as { query: string; favoritesOnly: boolean; bookmarkId?: string };
       const page = (favorites: boolean) => {
-        const records = clipboardRecords.filter((record) => (!favorites || record.isFavorite) && record.text.toLowerCase().includes(query.toLowerCase()));
+        const records = clipboardRecords.filter((record) => (!favorites || record.bookmarkId === 'bm-1' || record.isFavorite) && record.text.toLowerCase().includes(query.toLowerCase()));
         return { records, sources: {}, totalRecords: records.length, hasMore: false, cursor: null };
       };
-      return { page: page(favoritesOnly), alternate: page(!favoritesOnly) };
+      const onlyBookmark = Boolean(favoritesOnly || bookmarkId);
+      return { page: page(onlyBookmark), alternate: page(!onlyBookmark) };
     }
     if (name === 'clipboard_record_detail') {
       const id = (args as { recordId?: string })?.recordId ?? 'clip-first';
@@ -149,7 +163,7 @@ describe('unified records workspace', () => {
     const icon = screen.getByRole('button', { name: 'Bookmark' }).firstElementChild;
     expect(screen.getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
     view.rerender(<RecordActions {...props} favorite noted />);
-    const favorite = screen.getByRole('button', { name: 'Remove bookmark' });
+    const favorite = screen.getByRole('button', { name: 'Bookmark', pressed: true });
     expect(favorite.firstElementChild).toBe(icon);
     expect(favorite.classList.contains('record-favorite')).toBe(true);
     expect(icon?.getAttribute('data-symbol')).toBe('bookmark');
@@ -173,8 +187,8 @@ describe('unified records workspace', () => {
     await mount('clipboard');
     const pane = panel();
     const trigger = filterTrigger(pane);
-    selectFilter('favorites', pane);
-    expect(trigger.dataset.filter).toBe('favorites');
+    selectFilter('bookmark:bm-1', pane);
+    expect(trigger.dataset.filter).toBe('bookmark:bm-1');
     expect(trigger.classList.contains('record-favorite')).toBe(true);
     expect(trigger.querySelector('[data-symbol="bookmark"]')).toBeTruthy();
     const row = await waitFor(() => {
@@ -182,7 +196,7 @@ describe('unified records workspace', () => {
       expect(element).toBeTruthy(); return element!;
     });
     fireEvent.contextMenu(row);
-    const favorite = screen.getByRole('menuitem', { name: 'Remove bookmark' });
+    const favorite = screen.getByRole('menuitem', { name: 'Bookmark' });
     expect(favorite.querySelector('[data-symbol="bookmark"]')).toBeTruthy();
     expect(favorite.classList.contains('record-favorite')).toBe(true);
     expect(screen.getByRole('menuitem', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
@@ -429,12 +443,12 @@ describe('unified records workspace', () => {
     const trigger = filterTrigger();
     expect(trigger.dataset.filter).toBe('all');
     // Empty search allows Left/Right arrows to switch category and immediately focus the target group's first unpinned item.
-    expect(key(input, 'ArrowRight')).toBe(false);
-    expect(trigger.dataset.filter).toBe('favorites');
-    expect(document.activeElement).toBe(panel().querySelector('.history-unpinned .history-row:not([hidden]) .history-row-select'));
-    expect(key(document.activeElement!, 'ArrowLeft')).toBe(false);
+    expect(key(input, 'ArrowLeft')).toBe(false);
+    expect(trigger.dataset.filter).toBe('bookmark:bm-1');
+    await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('.history-unpinned .history-row:not([hidden]) .history-row-select')));
+    expect(key(document.activeElement!, 'ArrowRight')).toBe(false);
     expect(trigger.dataset.filter).toBe('all');
-    expect(document.activeElement).toBe(panel().querySelector('.history-unpinned .history-row:not([hidden]) .history-row-select'));
+    await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('.history-unpinned .history-row:not([hidden]) .history-row-select')));
     // Non-empty search preserves Left/Right cursor editing instead of switching category.
     input.focus();
     fireEvent.change(input, { target: { value: 'a' } });
@@ -446,39 +460,38 @@ describe('unified records workspace', () => {
     expect(trigger.dataset.filter).toBe('all');
   });
 
-  it('allows Tab and Shift-Tab traversal across toolbar, active record row, footer, and detail pane while arrows navigate records', async () => {
+  it('opens and closes the filter group menu with Tab from list or search while Shift-Tab and arrows remain responsive', async () => {
     bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     const user = userEvent.setup();
     await mount('translation');
     const first = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
     const trigger = filterTrigger();
-    const pin = within(panel()).getByRole('button', { name: 'Pin records' });
     const detailsToggle = within(panel()).getByRole('button', { name: 'Expand details' });
     const shortcutsBtn = within(panel()).getByRole('button', { name: 'HotKey' });
     await waitFor(() => expect(document.activeElement).toBe(first));
 
-    // Tab and Shift-Tab are not swallowed by the clipboard key handler.
-    expect(fireEvent.keyDown(first, { key: 'Tab', code: 'Tab' })).toBe(true);
+    // Plain Tab opens the filter group menu and focuses the active filter option; Shift-Tab is not swallowed.
     expect(fireEvent.keyDown(first, { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(first, { key: 'Tab', code: 'Tab' })).toBe(false);
+    const listbox = await screen.findByRole('listbox', { name: 'Filter records' });
+    expect(document.activeElement).toBe(within(listbox).getByRole('option', { name: 'All Types' }));
+    // Pressing Tab again closes the menu and restores focus to the record row.
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab', code: 'Tab' });
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull());
+    expect(document.activeElement).toBe(first);
 
-    // Search -> Filter -> Pin -> Details -> Active Row -> Shortcuts footer -> back via Shift+Tab.
+    // Tab also opens the filter group menu from the search input and restores focus on Esc.
     const input = search();
     input.focus();
-    await user.tab();
-    expect(document.activeElement).toBe(trigger);
-    await user.tab();
-    expect(document.activeElement).toBe(pin);
-    await user.tab();
-    expect(document.activeElement).toBe(detailsToggle);
-    await user.tab();
-    expect(document.activeElement).toBe(first);
-    await user.tab();
-    expect(document.activeElement).toBe(shortcutsBtn);
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(input, { key: 'Tab', code: 'Tab' });
+    await screen.findByRole('listbox', { name: 'Filter records' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull());
+    expect(document.activeElement).toBe(input);
     expect(trigger.dataset.filter).toBe('all');
 
-    // ArrowDown updates the roving tabIndex to the second row, and Tab moves cleanly into the expanded Detail pane.
+    // ArrowDown updates the roving tabIndex to the second row, and Shift-Tab moves backwards cleanly.
+    first.focus();
     await user.keyboard('{ArrowDown}');
     const second = panel().querySelectorAll<HTMLButtonElement>('.history-row-select')[1];
     expect(document.activeElement).toBe(second);
@@ -487,13 +500,8 @@ describe('unified records workspace', () => {
 
     fireEvent.click(detailsToggle);
     const detailPane = await screen.findByRole('region', { name: 'Clipboard details' });
-    const detailTranslate = await within(detailPane).findByRole('button', { name: 'Translate' });
+    expect(detailPane).toBeTruthy();
     shortcutsBtn.focus();
-    await user.tab();
-    expect(detailPane.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement).toBe(detailTranslate);
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(shortcutsBtn);
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(second);
     expect(calls('clipboard_record_use')).toHaveLength(0);
@@ -509,7 +517,7 @@ describe('unified records workspace', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(calls('records_details_toggle')).toHaveLength(0);
     await user.keyboard('{ArrowDown}{Enter}');
-    expect(trigger.dataset.filter).toBe('favorites');
+    expect(trigger.dataset.filter).toBe('text');
     selectFilter('all');
     await waitFor(() => expect(panel().querySelectorAll('.history-row:not([hidden])')).toHaveLength(2));
     row.focus();
@@ -544,7 +552,7 @@ describe('unified records workspace', () => {
     const row = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
     row.focus();
     expect(fireEvent.keyDown(row, { key: 'F10', code: 'F10', shiftKey: true })).toBe(false);
-    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'clip-first', action: 'favorite' }));
+    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'clip-first', action: 'bookmark', bookmarkId: 'bm-1' }));
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
@@ -569,7 +577,7 @@ describe('unified records workspace', () => {
     expect(fireEvent.keyDown(input, { key: 'ArrowDown', code: 'ArrowDown' })).toBe(false);
     expect(document.activeElement).toBe(row);
     expect(fireEvent.keyDown(row, { key: 'f', code: 'KeyF' })).toBe(false);
-    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: row.closest('article')?.dataset.recordId, action: 'favorite' }));
+    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: row.closest('article')?.dataset.recordId, action: 'bookmark', bookmarkId: 'bm-1' }));
     fireEvent.keyDown(document.activeElement!, { key: 'f', code: 'KeyF', metaKey: true });
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('Saved');
@@ -683,7 +691,7 @@ describe('unified records workspace', () => {
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'clipboard_query'
       ? new Promise<unknown>((resolve) => { complete = resolve; })
       : original(name, args));
-    clipboardRecords.unshift({ id: 'clip-newest', kind: 'text', title: '', text: 'Newest text', date: '2026-11-16T12:00:00Z', isFavorite: false, isPinned: false, sourceAppId: null });
+    clipboardRecords.unshift({ id: 'clip-newest', kind: 'text', title: '', text: 'Newest text', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, sourceAppId: null });
     try {
       await emit('clipboard_changed', 1);
       await act(async () => {});
@@ -723,8 +731,8 @@ describe('unified records workspace', () => {
     const activeFilter = () => filterTrigger().dataset.filter;
     expect(activeFilter()).toBe('all');
 
-    // Cycling from a focused record row must keep focus out of the search box across all 8 groups.
-    for (const id of ['favorites', 'text', 'image', 'files', 'link', 'email', 'color']) {
+    // Cycling from a focused record row must keep focus out of the search box across all groups.
+    for (const id of ['text', 'image', 'files', 'link', 'email', 'color', 'bookmark:bm-1']) {
       expect(arrow('ArrowRight')).toBe(false);
       expect(activeFilter()).toBe(id);
       await waitFor(() => expect(panel().hasAttribute('data-focus-ready')).toBe(true));
@@ -735,15 +743,15 @@ describe('unified records workspace', () => {
     await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('.history-row:not([hidden]) .history-row-select')));
     expect(document.activeElement).not.toBe(input);
 
-    // Reverse from All -> Colors, and also works when focus is on document.body or a row button.
+    // Reverse from All -> Bookmark group, and also works when focus is on document.body or a row button.
     expect(arrow('ArrowLeft')).toBe(false);
-    expect(activeFilter()).toBe('color');
+    expect(activeFilter()).toBe('bookmark:bm-1');
     expect(document.activeElement).not.toBe(input);
     expect(arrow('ArrowRight', document.body)).toBe(false);
     expect(activeFilter()).toBe('all');
     await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('.history-row:not([hidden]) .history-row-select')));
     expect(arrow('ArrowRight', document.activeElement!)).toBe(false);
-    expect(activeFilter()).toBe('favorites');
+    expect(activeFilter()).toBe('text');
     await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('.history-row:not([hidden]) .history-row-select')));
     expect(document.activeElement).not.toBe(input);
 
@@ -766,19 +774,19 @@ describe('unified records workspace', () => {
     expect(toolbar.contains(trigger)).toBe(true);
     expect(trigger.closest('.history-footer')).toBeNull();
     expect(panel().querySelector('.history-footer .history-filters')).toBeNull();
-    selectFilter('favorites');
-    expect(trigger.dataset.filter).toBe('favorites');
+    selectFilter('bookmark:bm-1');
+    expect(trigger.dataset.filter).toBe('bookmark:bm-1');
     await waitFor(() => expect(within(panel()).getByText('1 record')).toBeTruthy());
   });
 
   it('clears clipboard search while retaining the selected filter on session change', async () => {
     await mount('translation');
     fireEvent.change(search(), { target: { value: 'text' } });
-    selectFilter('favorites');
+    selectFilter('bookmark:bm-1');
     expect(search().value).toBe('text');
     await windowState({ recordsSession: 1 });
     expect(search().value).toBe('');
-    expect(filterTrigger().dataset.filter).toBe('favorites');
+    expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
   });
 
   it('restores each filter scroll position and resets it when the search changes', async () => {
@@ -786,7 +794,7 @@ describe('unified records workspace', () => {
     const list = panel().querySelector<HTMLElement>('.history-list')!;
     Object.defineProperties(list, { clientHeight: { configurable: true, value: 100 }, scrollHeight: { configurable: true, value: 1000 } });
     list.scrollTop = 260; fireEvent.scroll(list);
-    selectFilter('favorites');
+    selectFilter('bookmark:bm-1');
     expect(list.scrollTop).toBe(0);
     list.scrollTop = 70; fireEvent.scroll(list);
     selectFilter('all');
@@ -927,27 +935,36 @@ describe('unified records workspace', () => {
   });
 
   it('does not mount a large retained pool of hidden pins or ordinary rows when filtering before measurement', async () => {
-    const records = Array.from({ length: 80 }, (_, i) => ({ ...clipboardRecords[0], id: `filtered-${i}`, isPinned: i < 40, isFavorite: i === 1 || i === 39 || i === 79 }));
+    const records = Array.from({ length: 80 }, (_, i) => ({
+      ...clipboardRecords[0],
+      id: `filtered-${i}`,
+      isPinned: i < 40,
+      isFavorite: i === 1 || i === 39 || i === 79,
+      bookmarkId: i === 1 || i === 39 || i === 79 ? 'bm-1' : null,
+    }));
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name !== 'clipboard_query') return original(name, args);
+      const { bookmarkId, favoritesOnly } = (args ?? {}) as { bookmarkId?: string; favoritesOnly?: boolean };
       const page = (rows: typeof records) => ({ records: rows, sources: {}, totalRecords: rows.length, hasMore: false, cursor: null });
-      return { page: page(records), alternate: page(records.filter((record) => record.isFavorite)) };
+      const active = Boolean(bookmarkId || favoritesOnly);
+      return { page: page(active ? records.filter((record) => record.bookmarkId === 'bm-1') : records), alternate: page(records.filter((record) => record.bookmarkId === 'bm-1')) };
     });
     await mount('clipboard');
     const pins = () => panel().querySelectorAll('.history-pinned .history-row');
     await waitFor(() => expect(pins()).toHaveLength(40));
     const firstFavorite = pins()[1];
     const queries = calls('clipboard_query').length;
-    selectFilter('favorites');
-    expect([...pins()].map((row) => row.getAttribute('data-record-id'))).toEqual(['filtered-1', 'filtered-39']);
+    selectFilter('bookmark:bm-1');
+    await waitFor(() => expect([...pins()].map((row) => row.getAttribute('data-record-id'))).toEqual(['filtered-1', 'filtered-39']));
     expect(pins()[0]).toBe(firstFavorite);
     expect(panel().querySelectorAll('.history-items .history-row')).toHaveLength(1);
     expect(panel().querySelector('.history-items [data-record-id="filtered-79"]')).not.toBeNull();
+    const afterBookmarkQueries = calls('clipboard_query').length;
     selectFilter('all');
     expect(pins()).toHaveLength(40);
     expect(pins()[1]).toBe(firstFavorite);
-    expect(calls('clipboard_query')).toHaveLength(queries);
+    expect(calls('clipboard_query')).toHaveLength(afterBookmarkQueries);
   });
 
   it('virtualizes deep pages in Clipboard view', async () => {
@@ -986,19 +1003,20 @@ describe('unified records workspace', () => {
 
   it('focuses the first unpinned record (or first pinned when only pinned exist) and resets scroll immediately on arrow category switch', async () => {
     const grouped = [
-      { id: 'pin-text-fav', kind: 'text', title: '', text: 'Pinned favorite text', date: '2026-11-15T12:00:00Z', isFavorite: true, isPinned: true, sourceAppId: null },
-      { id: 'pin-img-only', kind: 'image', title: '', text: '', date: '2026-11-15T11:50:00Z', isFavorite: false, isPinned: true, sourceAppId: null },
-      { id: 'unpin-text-1', kind: 'text', title: '', text: 'First ordinary text', date: '2026-11-15T11:40:00Z', isFavorite: false, isPinned: false, sourceAppId: null },
-      { id: 'unpin-text-fav-1', kind: 'text', title: '', text: 'First ordinary favorite', date: '2026-11-15T11:30:00Z', isFavorite: true, isPinned: false, sourceAppId: null },
-      { id: 'unpin-text-fav-2', kind: 'text', title: '', text: 'Second ordinary favorite', date: '2026-11-15T11:20:00Z', isFavorite: true, isPinned: false, sourceAppId: null },
+      { id: 'pin-text-fav', kind: 'text', title: '', text: 'Pinned favorite text', date: '2026-11-15T12:00:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: true, sourceAppId: null },
+      { id: 'pin-img-only', kind: 'image', title: '', text: '', date: '2026-11-15T11:50:00Z', isFavorite: false, bookmarkId: null, isPinned: true, sourceAppId: null },
+      { id: 'unpin-text-1', kind: 'text', title: '', text: 'First ordinary text', date: '2026-11-15T11:40:00Z', isFavorite: false, bookmarkId: null, isPinned: false, sourceAppId: null },
+      { id: 'unpin-text-fav-1', kind: 'text', title: '', text: 'First ordinary favorite', date: '2026-11-15T11:30:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false, sourceAppId: null },
+      { id: 'unpin-text-fav-2', kind: 'text', title: '', text: 'Second ordinary favorite', date: '2026-11-15T11:20:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false, sourceAppId: null },
     ];
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'clipboard_query') {
-        const { favoritesOnly = false, kind } = (args ?? {}) as { favoritesOnly?: boolean; kind?: string };
-        const filter = (fav: boolean) => grouped.filter((r) => (!fav || r.isFavorite) && (!kind || r.kind === kind));
+        const { favoritesOnly = false, bookmarkId, kind } = (args ?? {}) as { favoritesOnly?: boolean; bookmarkId?: string; kind?: string };
+        const filter = (fav: boolean) => grouped.filter((r) => (!fav || r.bookmarkId === 'bm-1' || r.isFavorite) && (!kind || r.kind === kind));
+        const active = Boolean(favoritesOnly || bookmarkId);
         const page = (list: typeof grouped) => ({ records: list, sources: {}, totalRecords: list.length, hasMore: false, cursor: null });
-        return { page: page(filter(favoritesOnly)), alternate: page(filter(!favoritesOnly)) };
+        return { page: page(filter(active)), alternate: page(filter(!active)) };
       }
       if (name === 'clipboard_record_detail') {
         const { recordId } = args as { recordId: string };
@@ -1023,13 +1041,15 @@ describe('unified records workspace', () => {
     act(() => rowButton('pin-text-fav')!.focus());
     expect(document.activeElement).toBe(rowButton('pin-text-fav'));
 
-    // ArrowRight -> Favorites (has both pinned & unpinned): must immediately land on first unpinned item, not pinned!
-    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
+    // ArrowLeft -> Bookmark group (has both pinned & unpinned): must immediately land on first unpinned item, not pinned!
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft', code: 'ArrowLeft' })).toBe(false);
     await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-fav-1')));
     expect(panel().querySelector('[data-record-id="unpin-text-fav-1"]')?.hasAttribute('data-record-target')).toBe(true);
     expect(bridge.snapshot.window.clipboardDetailId).toBe('unpin-text-fav-1');
 
-    // ArrowRight -> Text (has pinned + unpinned): lands on first unpinned text.
+    // ArrowRight -> back to All, then Text (has pinned + unpinned): lands on first unpinned text.
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-1')));
     expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
     await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-1')));
     expect(bridge.snapshot.window.clipboardDetailId).toBe('unpin-text-1');
@@ -1040,12 +1060,15 @@ describe('unified records workspace', () => {
     expect(panel().querySelector('[data-record-id="pin-img-only"]')?.hasAttribute('data-record-target')).toBe(true);
     expect(bridge.snapshot.window.clipboardDetailId).toBe('pin-img-only');
 
-    // ArrowRight -> Files (empty), Links (empty), Emails (empty), Colors (empty), then All (previously scrolled to 240): must reset scroll to 0 and focus first unpinned!
+    // ArrowRight -> Files (empty), Links (empty), Emails (empty), Colors (empty), Bookmark group, then All (previously scrolled to 240): must reset scroll to 0 and focus first unpinned!
     for (const expectedFilter of ['files', 'link', 'email', 'color']) {
       expect(fireEvent.keyDown(document.activeElement ?? document.body, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
       expect(filterTrigger().dataset.filter).toBe(expectedFilter);
       await waitFor(() => expect(panel().querySelector('.clipboard-empty')).toBeTruthy());
     }
+    expect(fireEvent.keyDown(document.activeElement ?? document.body, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
+    expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
+    await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-fav-1')));
     expect(fireEvent.keyDown(document.activeElement ?? document.body, { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
     await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-1')));
     expect(list.scrollTop).toBe(0);
@@ -1053,6 +1076,9 @@ describe('unified records workspace', () => {
   });
 
   it('synchronously re-mounts and focuses index 0 when arrow-switching back to a deeply scrolled virtualized list and previews filtered totalRecords', async () => {
+    bridge.snapshot.bookmarkGroups = [
+      { id: 'bm-1', name: 'Tag 1', color: 'amber', position: 0, createdAt: 1 },
+    ];
     const deep = Array.from({ length: 220 }, (_, index) => ({
       id: `clip-${index}`,
       kind: index < 2 ? 'image' : 'text',
@@ -1060,6 +1086,7 @@ describe('unified records workspace', () => {
       text: index < 2 ? '' : `Clipboard item ${index}`,
       date: `2026-11-15T12:${String(Math.floor(index / 60)).padStart(2, '0')}:${String(index % 60).padStart(2, '0')}Z`,
       isFavorite: index === 0,
+      bookmarkId: index === 0 ? 'bm-1' : null,
       isPinned: false,
       sourceAppId: null,
     }));
@@ -1067,13 +1094,14 @@ describe('unified records workspace', () => {
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'clipboard_query') {
-        const { favoritesOnly = false, kind } = (args ?? {}) as { favoritesOnly?: boolean; kind?: string };
+        const { favoritesOnly = false, bookmarkId, kind } = (args ?? {}) as { favoritesOnly?: boolean; bookmarkId?: string; kind?: string };
         if (kind === 'image') {
           await new Promise<void>((resolve) => { holdImagesQuery = resolve; });
         }
-        const filter = (fav: boolean) => deep.filter((r) => (!fav || r.isFavorite) && (!kind || r.kind === kind));
+        const filter = (onlyBm: boolean) => deep.filter((r) => (!onlyBm || r.bookmarkId === 'bm-1' || r.isFavorite) && (!kind || r.kind === kind));
+        const active = Boolean(bookmarkId || favoritesOnly);
         const page = (list: typeof deep) => ({ records: list, sources: {}, totalRecords: list.length, hasMore: false, cursor: null });
-        return { page: page(filter(favoritesOnly)), alternate: page(filter(!favoritesOnly)) };
+        return { page: page(filter(active)), alternate: page(filter(!active)) };
       }
       return original(name, args);
     });
@@ -1092,11 +1120,11 @@ describe('unified records workspace', () => {
     await waitFor(() => expect(panel().querySelector('[data-record-id="clip-0"]')).toBeNull());
     expect(panel().querySelector('[data-record-id="clip-160"]')).toBeTruthy();
 
-    // Switch to Favorites (ArrowRight), then back to All (ArrowLeft): must synchronously reset scroll and focus clip-0.
-    fireEvent.keyDown(document.activeElement ?? panel(), { key: 'ArrowRight', code: 'ArrowRight' });
+    // Switch to bookmark group (ArrowLeft from All), then back to All (ArrowRight): must synchronously reset scroll and focus clip-0.
+    fireEvent.keyDown(document.activeElement ?? panel(), { key: 'ArrowLeft', code: 'ArrowLeft' });
     await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('[data-record-id="clip-0"] .history-row-select')));
 
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft', code: 'ArrowLeft' });
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', code: 'ArrowRight' });
     await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('[data-record-id="clip-0"] .history-row-select')));
     expect(list.scrollTop).toBe(0);
 

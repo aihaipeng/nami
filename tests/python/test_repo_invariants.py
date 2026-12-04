@@ -127,12 +127,19 @@ def test_frontend_ipc_invocations_registered_in_manifest():
     assert manifest_match, 'AppManifest::commands block missing from src-tauri/build.rs'
     manifest_cmds = set(re.findall(r'"([^"]+)"', manifest_match.group(1)))
 
+    p0_toml = (ROOT / 'src-tauri/permissions/p0.toml').read_text(encoding='utf-8')
+    allowed_cmds = set()
+    for block in re.findall(r'commands\.allow\s*=\s*\[(.*?)\]', p0_toml, re.S):
+        allowed_cmds.update(re.findall(r'"([^"]+)"', block))
+
     unknown = []
     for path in _iter_non_test_frontend_files('.ts', '.tsx'):
         text = path.read_text(encoding='utf-8')
         for cmd in re.findall(r"\binvoke(?:<[^>]*>)?\(\s*'([a-z0-9_]+)'", text):
             if cmd not in manifest_cmds:
                 unknown.append(f'{path.relative_to(ROOT)} invokes unregistered command {cmd!r}')
+            if cmd not in allowed_cmds:
+                unknown.append(f'{path.relative_to(ROOT)} invokes command {cmd!r} missing from src-tauri/permissions/p0.toml')
     assert not unknown, 'Unregistered frontend IPC calls:\n' + '\n'.join(unknown)
 
 
