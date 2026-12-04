@@ -76,6 +76,7 @@ beforeEach(() => {
   resetWindowMoveGuard();
   resetRuntimeProviderLanguages();
   delete document.documentElement.dataset.appearance;
+  delete document.documentElement.dataset.theme;
   bridge.label = 'translation';
   bridge.snapshot = structuredClone(initialSnapshot);
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
@@ -125,6 +126,12 @@ beforeEach(() => {
       const mode = (args as { mode: typeof bridge.snapshot.appearance }).mode;
       bridge.snapshot.appearance = mode;
       deliver('appearance_changed', mode);
+      return;
+    }
+    if (name === 'theme_set') {
+      const theme = (args as { theme: typeof bridge.snapshot.theme }).theme;
+      bridge.snapshot.theme = theme;
+      deliver('theme_changed', theme);
       return;
     }
     if (name === 'window_position_mode_set') {

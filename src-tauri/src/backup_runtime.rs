@@ -544,6 +544,7 @@ pub async fn backup_import_apply(
         let reloaded = if mode == BackupImportMode::Replace {
             let ui_locale = parse_ui_locale(db.preference("ui_locale")?.as_deref());
             let appearance = AppearanceMode::parse(db.preference("appearance")?.as_deref());
+            let theme = nami::theme::ThemeId::parse(db.preference("theme")?.as_deref());
             let window_position_mode =
                 WindowPositionMode::parse(db.preference("window_position_mode")?.as_deref());
             let capture = db.clipboard_capture_enabled()?;
@@ -577,6 +578,7 @@ pub async fn backup_import_apply(
             Some((
                 ui_locale,
                 appearance,
+                theme,
                 window_position_mode,
                 capture,
                 preferences,
@@ -596,6 +598,7 @@ pub async fn backup_import_apply(
     if let Some((
         ui_locale,
         appearance,
+        theme,
         window_position_mode,
         capture,
         preferences,
@@ -610,6 +613,7 @@ pub async fn backup_import_apply(
         let restored_enabled = clipboard_shortcut.enabled;
         *state.locale.lock().unwrap() = ui_locale.clone();
         *state.appearance.lock().unwrap() = appearance;
+        *state.theme.lock().unwrap() = theme;
         *state.window_position_mode.lock().unwrap() = window_position_mode;
         *state.translation_engine.lock().unwrap() = preferences.engine.clone();
         *state.translation_preferences.lock().unwrap() = preferences.clone();
@@ -626,6 +630,8 @@ pub async fn backup_import_apply(
         let sync_app = app.clone();
         let _ = on_main(&app, move |_| {
             platform::apply_app_appearance(appearance);
+            platform::apply_app_theme(theme);
+            crate::windows::sync_theme(&sync_app);
             sync_global_shortcuts(&sync_app);
             crate::tray_menu::sync(&sync_app);
             crate::windows::sync_settings_title(&sync_app);
@@ -642,6 +648,7 @@ pub async fn backup_import_apply(
             if let Some(view) = app.get_webview(label) {
                 let _ = view.emit("locale_changed", &ui_locale);
                 let _ = view.emit("appearance_changed", appearance);
+                let _ = view.emit("theme_changed", theme);
                 let _ = view.emit("window_position_mode_changed", window_position_mode);
                 let _ = view.emit("translation_preferences_changed", &preferences);
                 let _ = view.emit("translation_engine_changed", &preferences.engine);

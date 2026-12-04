@@ -152,13 +152,18 @@ describe('native view connection and feedback', () => {
     expect((source() as HTMLTextAreaElement).value).toBe('Preserve during resize');
   });
 
-  it('updates document appearance immediately on native appearance events', async () => {
+  it('updates document appearance and theme immediately on native events', async () => {
     await mount();
     expect(document.documentElement.dataset.appearance).toBe('system');
+    expect(document.documentElement.dataset.theme).toBe('nebula');
     await emit('appearance_changed', 'dark');
     expect(document.documentElement.dataset.appearance).toBe('dark');
     await emit('appearance_changed', 'light');
     expect(document.documentElement.dataset.appearance).toBe('light');
+    await emit('theme_changed', 'lunar');
+    expect(document.documentElement.dataset.theme).toBe('lunar');
+    await emit('theme_changed', 'unknown-id');
+    expect(document.documentElement.dataset.theme).toBe('nebula');
   });
 
   it('unsubscribes all native listeners when a view is removed', async () => {
@@ -169,12 +174,13 @@ describe('native view connection and feedback', () => {
     expect(bridge.listeners.get('clipboard_binding_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_controls_changed')?.size).toBe(1);
     expect(bridge.listeners.get('appearance_changed')?.size).toBe(1);
+    expect(bridge.listeners.get('theme_changed')?.size).toBe(1);
     expect(bridge.listeners.get('window_position_mode_changed')?.size).toBe(1);
     expect(bridge.listeners.get('translation_preferences_changed')?.size).toBe(2);
     expect(bridge.listeners.get('clipboard_cache_cleared')?.size).toBe(1);
     expect(bridge.moved).toHaveBeenCalledTimes(1);
     expect(bridge.resized).toHaveBeenCalledTimes(1);
-    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(15);
+    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(16);
     view.unmount(); await act(async () => {});
     expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(0);
     expect(document.documentElement.dataset.windowMoving).toBeUndefined();

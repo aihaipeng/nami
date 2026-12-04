@@ -1,7 +1,10 @@
 import type { CatalogLanguage, TranslationEngine } from './languages';
 import { defaultClipboardShortcuts, type ClipboardControls } from './clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from './shortcuts';
+import { DEFAULT_THEME_ID } from 'virtual:nami-themes';
+import type { ThemeId } from '../themes/schema';
 
+export type { ThemeId };
 export type Locale = 'system' | 'zh-CN' | 'en';
 export type AppearanceMode = 'system' | 'light' | 'dark';
 export type WindowPositionMode = 'lastPosition' | 'center' | 'mouse' | 'cursor';
@@ -94,6 +97,7 @@ export interface AppSnapshot {
   capabilities: PlatformCapabilities;
   locale: Locale;
   appearance: AppearanceMode;
+  theme: ThemeId;
   windowPositionMode: WindowPositionMode;
   launchAtLogin: boolean;
   translationEngine: TranslationEngine;
@@ -121,6 +125,7 @@ export const initialSnapshot: AppSnapshot = {
   capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, accessibilityPermission: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
+  theme: DEFAULT_THEME_ID,
   windowPositionMode: 'lastPosition',
   launchAtLogin: false,
   translationEngine: 'edge',

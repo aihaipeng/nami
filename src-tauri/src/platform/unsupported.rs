@@ -124,6 +124,9 @@ pub fn accessibility() -> bool {
     false
 }
 pub fn apply_app_appearance(_mode: nami::model::AppearanceMode) {}
+pub fn apply_app_theme(theme: nami::theme::ThemeId) {
+    nami::theme::set_active_theme(theme);
+}
 pub fn window_screen_visible_frame(_window: &tauri::Window) -> Option<super::CopyHudRect> {
     None
 }

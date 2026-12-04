@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "sakura",
+  "order": 4,
+  "name": {
+    "zh-CN": "初樱",
+    "en": "Sakura"
+  },
+  "swatch": ["#FFA6C4", "#C92A63"],
+  "light": {
+    "background": "#FFF3F6",
+    "backgroundSecondary": "#FFD5E3",
+    "foreground": "#2E0B1A",
+    "selection": "#C92A63",
+    "primaryForeground": "#FFFFFF",
+    "loader": "#BD2058",
+    "card": "#FBF0F3",
+    "popover": "#FFF7F9",
+    "secondary": "#FCE5EC",
+    "accent": "#F8CEDD",
+    "border": "#E9C2D0",
+    "input": "#D9AAB9",
+    "favorite": "#C25912",
+    "success": "#0E844C",
+    "destructive": "#C92626",
+    "destructiveForeground": "#FFFFFF",
+    "shadowBase": "#2E0B1A",
+    "settings": {
+      "sidebar": "#FCE6ED",
+      "pageTop": "#FFF3F6",
+      "pageBottom": "#FFE0EA",
+      "card": "#FFFAFB"
+    },
+    "checkerboard": ["#FFFAFB", "#F4DCE5"]
+  },
+  "dark": {
+    "background": "#230B16",
+    "backgroundSecondary": "#3A1224",
+    "foreground": "#FFF0F5",
+    "selection": "#FF9EBF",
+    "primaryForeground": "#230B16",
+    "loader": "#FFC0D6",
+    "card": "#361D29",
+    "popover": "#2F1622",
+    "secondary": "#321825",
+    "accent": "#482436",
+    "border": "#522A3E",
+    "input": "#6B3B53",
+    "favorite": "#FFC145",
+    "success": "#63C693",
+    "destructive": "#FF5959",
+    "destructiveForeground": "#230B16",
+    "shadowBase": "#12040A",
+    "settings": {
+      "sidebar": "#2E1521",
+      "pageTop": "#24101A",
+      "pageBottom": "#2E1521",
+      "card": "#361D29"
+    },
+    "checkerboard": ["#24101A", "#3F2130"]
+  }
+}

@@ -1,11 +1,9 @@
 .settings-shell {
-  --settings-sidebar: 236 230 255;
-  --settings-page-gradient: linear-gradient(to bottom, rgb(255 241 247 / .92), rgb(224 213 255 / .92));
-  --settings-page-opaque: linear-gradient(to bottom, #FFF1F7, #E0D5FF);
-  --settings-card: 255 249 252;
+  --settings-page-gradient: linear-gradient(to bottom, rgb(var(--settings-page-top) / .92), rgb(var(--settings-page-bottom) / .92));
+  --settings-page-opaque: linear-gradient(to bottom, rgb(var(--settings-page-top)), rgb(var(--settings-page-bottom)));
   --settings-card-border: hsl(var(--foreground) / .06);
-  --settings-dialog-shadow: 0 18px 50px rgb(18 0 50 / .22);
-  --settings-dialog-backdrop: rgb(18 0 50 / .24);
+  --settings-dialog-shadow: 0 18px 50px rgb(var(--shadow-base) / .22);
+  --settings-dialog-backdrop: rgb(var(--shadow-base) / .24);
   --settings-group-inset: 12px;
   --settings-stroke: hsl(var(--foreground) / .07);
   --settings-secondary: hsl(var(--foreground) / .68);
@@ -52,11 +50,57 @@
 .settings-shell :is(.settings-dropdown[aria-expanded=true], .settings-recorder[aria-pressed=true]) { background: hsl(var(--primary) / .10); }
 .settings-shell input:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
 .settings-shell button:focus-visible, .settings-popover .language-options button:focus-visible { outline: none; }
-.settings-shell button:focus-visible:not(.settings-clear, .settings-shortcut-tip, :hover, :active, :disabled, [aria-disabled=true]), .settings-popover .language-options button:focus-visible { background-color: hsl(var(--primary) / .17); transition-duration: 0s; }
+.settings-shell button:focus-visible:not(.settings-clear, .settings-shortcut-tip, .settings-theme-swatch, :hover, :active, :disabled, [aria-disabled=true]), .settings-popover .language-options button:focus-visible { background-color: hsl(var(--primary) / .17); transition-duration: 0s; }
 .settings-shell :is(.settings-action, .settings-recorder):is(:disabled, [aria-disabled=true]), .settings-shell .settings-checkbox:disabled { opacity: .55; }
 .settings-shell .settings-dropdown { width: max-content; max-width: 58%; flex-shrink: 0; justify-content: space-between; gap: 8px; }
 .settings-dropdown > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-dropdown > svg { width: 11px; height: 11px; color: var(--settings-secondary); }
+.settings-theme-controls { display: inline-flex; align-items: center; justify-content: flex-end; gap: 10px; flex-shrink: 0; min-width: 0; max-width: 78%; }
+.settings-shell .settings-theme-controls .settings-dropdown { max-width: 100%; }
+.settings-theme-swatches { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.settings-shell .settings-theme-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+:where(:root:not([data-window-moving=true])) .settings-shell .settings-theme-swatch:hover,
+.settings-shell .settings-theme-swatch:active { background: transparent; }
+.settings-theme-swatch-dot {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 var(--hairline) hsl(var(--foreground) / .16);
+}
+.settings-theme-swatch[aria-checked=true] .settings-theme-swatch-dot {
+  box-shadow: inset 0 0 0 var(--hairline) hsl(var(--foreground) / .14), 0 0 0 2px rgb(var(--settings-card)), 0 0 0 3.5px hsl(var(--primary));
+}
+:where(:root:not([data-window-moving=true])) .settings-theme-swatch[aria-checked=false]:hover .settings-theme-swatch-dot {
+  transform: scale(1.08);
+  box-shadow: inset 0 0 0 var(--hairline) hsl(var(--foreground) / .18), 0 0 0 2px rgb(var(--settings-card)), 0 0 0 3.5px hsl(var(--foreground) / .24);
+}
+.settings-theme-swatch:active .settings-theme-swatch-dot { transform: scale(.94); }
+.settings-theme-swatch:focus-visible .settings-theme-swatch-dot {
+  box-shadow: inset 0 0 0 var(--hairline) hsl(var(--foreground) / .14), 0 0 0 2px rgb(var(--settings-card)), 0 0 0 4px hsl(var(--ring));
+}
+.settings-theme-divider {
+  flex: none;
+  width: var(--hairline);
+  height: 14px;
+  border-radius: 999px;
+  background: var(--settings-stroke);
+}
+@media (forced-colors: active) {
+  .settings-theme-swatch[aria-checked=true] .settings-theme-swatch-dot { outline: 2px solid Highlight; outline-offset: 2px; }
+}
 .settings-shell .settings-text-input { border-color: var(--settings-stroke); background: hsl(var(--foreground) / .032); grid-column: 2; grid-row: 1; width: 100%; min-width: 0; padding-inline: 8px; text-align: center; }
 .settings-shell .settings-text-input:focus { outline: none; background: hsl(var(--foreground) / .075); }
 @media (forced-colors: active) {
@@ -168,33 +212,28 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder, .clipboard-ignore-chip) { transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out; }
+  .settings-theme-swatch-dot { transition: transform 120ms ease-out, box-shadow 120ms ease-out; }
   .clipboard-ignore-add svg { transition: transform 150ms ease-out; }
   .settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder):active { transition-duration: 0s; }
   .settings-popover, .settings-dialog[open] { animation: settings-appear 110ms ease-out; }
   @keyframes settings-appear { from { opacity: .68; } }
 }
 :root[data-appearance="dark"] .settings-shell {
-  --settings-sidebar: 30 23 59;
-  --settings-page-gradient: linear-gradient(to bottom, rgb(26 23 44 / .94), rgb(30 23 59 / .94));
-  --settings-page-opaque: linear-gradient(to bottom, #1A172C, #1E173B);
-  --settings-card: 37 34 54;
+  --settings-page-gradient: linear-gradient(to bottom, rgb(var(--settings-page-top) / .94), rgb(var(--settings-page-bottom) / .94));
   --settings-card-border: hsl(var(--foreground) / .08);
   --settings-stroke: hsl(var(--foreground) / .09);
-  --settings-dialog-shadow: 0 18px 50px rgb(4 0 24 / .52);
-  --settings-dialog-backdrop: rgb(4 0 24 / .48);
+  --settings-dialog-shadow: 0 18px 50px rgb(var(--shadow-base) / .52);
+  --settings-dialog-backdrop: rgb(var(--shadow-base) / .48);
   --settings-secondary: hsl(var(--foreground) / .72);
   --settings-muted-icon: hsl(var(--foreground) / .56);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-appearance="light"]) .settings-shell {
-    --settings-sidebar: 30 23 59;
-    --settings-page-gradient: linear-gradient(to bottom, rgb(26 23 44 / .94), rgb(30 23 59 / .94));
-    --settings-page-opaque: linear-gradient(to bottom, #1A172C, #1E173B);
-    --settings-card: 37 34 54;
+    --settings-page-gradient: linear-gradient(to bottom, rgb(var(--settings-page-top) / .94), rgb(var(--settings-page-bottom) / .94));
     --settings-card-border: hsl(var(--foreground) / .08);
     --settings-stroke: hsl(var(--foreground) / .09);
-    --settings-dialog-shadow: 0 18px 50px rgb(4 0 24 / .52);
-    --settings-dialog-backdrop: rgb(4 0 24 / .48);
+    --settings-dialog-shadow: 0 18px 50px rgb(var(--shadow-base) / .52);
+    --settings-dialog-backdrop: rgb(var(--shadow-base) / .48);
     --settings-secondary: hsl(var(--foreground) / .72);
     --settings-muted-icon: hsl(var(--foreground) / .56);
   }
@@ -214,6 +253,7 @@
   .settings-sidebar nav button { justify-content: center; padding-inline: 0; }
   .settings-sidebar nav button span { display: none; }
   .settings-field { gap: 8px; }
+  .settings-theme-controls { gap: 6px; }
 }
 @media (max-width: 560px) {
   .settings-field.settings-proxy-row { grid-template-columns: minmax(0, 1fr) min(224px, calc(100% - 48px)) minmax(0, 1fr); }

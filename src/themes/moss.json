@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "moss",
+  "order": 3,
+  "name": {
+    "zh-CN": "苔原",
+    "en": "Moss"
+  },
+  "swatch": ["#6EDB9E", "#148554"],
+  "light": {
+    "background": "#F1FBF4",
+    "backgroundSecondary": "#CAEEDB",
+    "foreground": "#0A2619",
+    "selection": "#148554",
+    "primaryForeground": "#FFFFFF",
+    "loader": "#0F7A4C",
+    "card": "#EDF7F0",
+    "popover": "#F6FCF8",
+    "secondary": "#E2F4E9",
+    "accent": "#CCEBD9",
+    "border": "#BBDCC9",
+    "input": "#9FC7B0",
+    "favorite": "#BD6211",
+    "success": "#0E804B",
+    "destructive": "#D62B2B",
+    "destructiveForeground": "#FFFFFF",
+    "shadowBase": "#0A2619",
+    "settings": {
+      "sidebar": "#E3F4EA",
+      "pageTop": "#F1FBF4",
+      "pageBottom": "#D8F2E3",
+      "card": "#F8FDF9"
+    },
+    "checkerboard": ["#F8FDF9", "#DAEEE2"]
+  },
+  "dark": {
+    "background": "#091B13",
+    "backgroundSecondary": "#113023",
+    "foreground": "#ECFBF2",
+    "selection": "#6EDB9E",
+    "primaryForeground": "#091B13",
+    "loader": "#97EBB9",
+    "card": "#192D24",
+    "popover": "#13261E",
+    "secondary": "#142920",
+    "accent": "#213E31",
+    "border": "#264637",
+    "input": "#385E4C",
+    "favorite": "#F8C242",
+    "success": "#65D49B",
+    "destructive": "#F85555",
+    "destructiveForeground": "#091B13",
+    "shadowBase": "#030D08",
+    "settings": {
+      "sidebar": "#12271E",
+      "pageTop": "#0E1F18",
+      "pageBottom": "#12271E",
+      "card": "#192D24"
+    },
+    "checkerboard": ["#0F2119", "#213A2F"]
+  }
+}
