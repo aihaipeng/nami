@@ -184,7 +184,7 @@ impl PreviewQr {
     }
 
     fn begin(state: &AppState, id: String) -> Option<Self> {
-        let mut windows = state.windows.lock().unwrap();
+        let mut windows = nami::lock_or_recover(&state.windows);
         Some(Self {
             session: Self::visible_session(&windows, &id)?,
             revision: windows.invalidate_preview_qr(),
@@ -193,7 +193,7 @@ impl PreviewQr {
     }
 
     fn is_current(&self, state: &AppState) -> bool {
-        let windows = state.windows.lock().unwrap();
+        let windows = nami::lock_or_recover(&state.windows);
         Self::visible_session(&windows, &self.id) == Some(self.session)
             && windows.preview_qr_revision == self.revision
     }
@@ -212,6 +212,7 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
     let Some(request) = PreviewQr::begin(&state, id) else {
         return Ok(Vec::new());
     };
+    let explicit_guard = ExplicitVisionGuard::enter();
     let Some(_turn) = request.acquire(&state).await else {
         return Ok(Vec::new());
     };
@@ -222,6 +223,7 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
     tauri::async_runtime::spawn_blocking(move || {
         // Keep the Vision execution permit with the actual work even if the IPC waiter goes away.
         let _vision_turn = _turn;
+        let _explicit_guard = explicit_guard;
         let state = app.state::<AppState>();
         if !request.is_current(&state) || record.kind != "image" {
             return Ok(Vec::new());
@@ -250,9 +252,72 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
     .map_err(|_| "storage_worker".to_owned())?
 }
 
+pub(crate) const MAX_PENDING_INDEX_JOBS: usize = 64;
+
+static ACTIVE_EXPLICIT_VISION: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static EXPLICIT_VISION_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+struct ExplicitVisionGuard;
+
+impl ExplicitVisionGuard {
+    fn enter() -> Self {
+        ACTIVE_EXPLICIT_VISION.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ExplicitVisionGuard {
+    fn drop(&mut self) {
+        if ACTIVE_EXPLICIT_VISION.fetch_sub(1, Ordering::SeqCst) == 1 {
+            EXPLICIT_VISION_NOTIFY.notify_waiters();
+        }
+    }
+}
+
+async fn wait_for_explicit_vision_to_drain() {
+    loop {
+        if ACTIVE_EXPLICIT_VISION.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let notified = EXPLICIT_VISION_NOTIFY.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if ACTIVE_EXPLICIT_VISION.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        notified.await;
+    }
+}
+
+async fn acquire_vision_work(
+    state: &AppState,
+    background: bool,
+) -> (
+    Option<ExplicitVisionGuard>,
+    tokio::sync::MutexGuard<'_, ImageTextCache>,
+) {
+    if background {
+        loop {
+            wait_for_explicit_vision_to_drain().await;
+            let guard = state.vision_work.lock().await;
+            if ACTIVE_EXPLICIT_VISION.load(Ordering::SeqCst) == 0 {
+                return (None, guard);
+            }
+            drop(guard);
+            tokio::task::yield_now().await;
+        }
+    } else {
+        let explicit = ExplicitVisionGuard::enter();
+        let guard = state.vision_work.lock().await;
+        (Some(explicit), guard)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct IndexJobs {
     pending: HashSet<String>,
+    pending_order: VecDeque<String>,
     failed: VecDeque<String>,
 }
 
@@ -268,13 +333,27 @@ impl IndexJobs {
     }
 
     pub fn start(&mut self, id: &str) -> bool {
-        self.pending.insert(id.to_owned())
+        if self.pending.contains(id) {
+            return false;
+        }
+        while self.pending.len() >= MAX_PENDING_INDEX_JOBS {
+            let Some(oldest) = self.pending_order.pop_front() else {
+                self.pending.clear();
+                break;
+            };
+            self.pending.remove(&oldest);
+        }
+        let owned = id.to_owned();
+        self.pending.insert(owned.clone());
+        self.pending_order.push_back(owned);
+        true
     }
 
     pub fn finish(&mut self, id: String, result: &Result<(), String>) {
         if !self.pending.remove(&id) {
             return;
         }
+        self.pending_order.retain(|pending| pending != &id);
         self.failed.retain(|failed| failed != &id);
         if result
             .as_ref()
@@ -305,9 +384,10 @@ where
     PFut: std::future::Future<Output = Result<(), String>>,
 {
     // Hold vision_work strictly during OCR/cache work and release it before clipboard_writes.
-    let vision_turn = state.vision_work.lock().await;
+    let (explicit_guard, vision_turn) = acquire_vision_work(state, index).await;
     let result = run_ocr().await?;
     drop(vision_turn);
+    drop(explicit_guard);
     if index {
         let _write = state.clipboard_writes.lock().await;
         persist(result.clone()).await?;
@@ -404,7 +484,7 @@ fn is_paste_current(app: &AppHandle, operation: u64, session: u64, started_visib
     if state.operation.load(Ordering::SeqCst) != operation {
         return false;
     }
-    let regions = state.windows.lock().unwrap();
+    let regions = nami::lock_or_recover(&state.windows);
     regions.records_session == session && (!started_visible || regions.clipboard_visible)
 }
 
@@ -480,7 +560,7 @@ pub(crate) async fn extract_for_paste(
         return Ok(Some(text));
     }
     let state = app.state::<AppState>();
-    let vision_turn = state.vision_work.lock().await;
+    let (explicit_guard, vision_turn) = acquire_vision_work(&state, false).await;
     if !is_paste_current(app, operation, session, started_visible) {
         return Err("cancelled".into());
     }
@@ -530,6 +610,7 @@ pub(crate) async fn extract_for_paste(
         if !ocr_text.trim().is_empty() {
             bytes.take();
             drop(vision_turn);
+            drop(explicit_guard);
             persist_ocr_index(
                 app,
                 record.id.clone(),
@@ -565,6 +646,7 @@ pub(crate) async fn extract_for_paste(
         }
     };
     drop(vision_turn);
+    drop(explicit_guard);
     if !already_indexed_empty {
         persist_ocr_index(
             app,
@@ -605,11 +687,11 @@ pub(crate) async fn has_text(app: &AppHandle, id: String) -> Result<bool, String
 pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Result<(), String> {
     if action == "index" {
         let state = app.state::<AppState>();
-        if !state.image_index_jobs.lock().unwrap().start(&id) {
+        if !nami::lock_or_recover(&state.image_index_jobs).start(&id) {
             return Ok(());
         }
         let result = text(app, id.clone(), true).await.map(|_| ());
-        state.image_index_jobs.lock().unwrap().finish(id, &result);
+        nami::lock_or_recover(&state.image_index_jobs).finish(id, &result);
         let _ = clipboard_runtime::changed(app);
         return result;
     }
@@ -620,7 +702,7 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
     let operation = state.image_text_operation.fetch_add(1, Ordering::SeqCst) + 1;
     let translation_revision = state.clipboard_side_translation.bump_revision();
     let (session, start_detail_revision) = {
-        let regions = state.windows.lock().unwrap();
+        let regions = nami::lock_or_recover(&state.windows);
         (regions.records_session, regions.detail_selection_revision)
     };
     let (record, text) = text(app, id, false).await?;
@@ -683,7 +765,7 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
     on_main(app, move |app| {
         let state = app.state::<AppState>();
         {
-            let regions = state.windows.lock().unwrap();
+            let regions = nami::lock_or_recover(&state.windows);
             if state.image_text_operation.load(Ordering::SeqCst) != operation
                 || state.clipboard_side_translation.revision() != translation_revision
                 || regions.records_session != session
@@ -698,7 +780,7 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         }
         let translated_record_id = translation.record_id.clone();
         state.clipboard_side_translation.clear();
-        *state.clipboard_translation.lock().unwrap() = Some(translation);
+        *nami::lock_or_recover(&state.clipboard_translation) = Some(translation);
         let delivery =
             windows::open_clipboard_translation(&app, translated_record_id).and_then(|_| {
                 let view = app.get_webview("translation").ok_or("window_unavailable")?;
@@ -706,7 +788,7 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
                     .map_err(|_| "event_emit".to_string())
             });
         if delivery.is_err() {
-            state.clipboard_translation.lock().unwrap().take();
+            nami::lock_or_recover(&state.clipboard_translation).take();
         }
         delivery?;
         Ok::<_, String>(())
@@ -1007,5 +1089,98 @@ mod tests {
             task.await.expect("task panicked").as_deref(),
             Ok("live ocr")
         );
+    }
+
+    #[test]
+    fn index_jobs_caps_pending_queue_and_prunes_oldest_stale_entries() {
+        let mut jobs = IndexJobs::default();
+        for index in 0..MAX_PENDING_INDEX_JOBS {
+            let id = format!("img-{index}");
+            assert!(jobs.start(&id));
+            assert!(!jobs.start(&id));
+        }
+        assert_eq!(jobs.pending.len(), MAX_PENDING_INDEX_JOBS);
+        assert_eq!(jobs.status("img-0"), "pending");
+
+        // Starting new jobs past MAX_PENDING_INDEX_JOBS prunes the oldest stale pending entries.
+        assert!(jobs.start("img-overflow-1"));
+        assert!(jobs.start("img-overflow-2"));
+        assert_eq!(jobs.pending.len(), MAX_PENDING_INDEX_JOBS);
+        assert_eq!(jobs.status("img-0"), "unindexed");
+        assert_eq!(jobs.status("img-1"), "unindexed");
+        assert_eq!(jobs.status("img-2"), "pending");
+        assert_eq!(jobs.status("img-overflow-1"), "pending");
+        assert_eq!(jobs.status("img-overflow-2"), "pending");
+
+        // Late finish for an evicted entry must not poison failed status.
+        jobs.finish("img-0".into(), &Err("ocr_timeout".into()));
+        assert_eq!(jobs.status("img-0"), "unindexed");
+    }
+
+    #[tokio::test]
+    async fn explicit_vision_request_yields_background_indexing_and_releases_on_error() {
+        let state = std::sync::Arc::new(AppState::default());
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+
+        let initial_turn = state.vision_work.lock().await;
+        let bg_state = std::sync::Arc::clone(&state);
+        let bg_order = std::sync::Arc::clone(&order);
+        let bg_task = tokio::spawn(async move {
+            run_ocr_and_optionally_persist(
+                &bg_state,
+                true,
+                || async move {
+                    nami::lock_or_recover(&bg_order).push("background");
+                    Ok("bg".into())
+                },
+                |_| async { Ok(()) },
+            )
+            .await
+        });
+
+        let explicit_state = std::sync::Arc::clone(&state);
+        let explicit_order = std::sync::Arc::clone(&order);
+        let explicit_task = tokio::spawn(async move {
+            run_ocr_and_optionally_persist(
+                &explicit_state,
+                false,
+                || async move {
+                    nami::lock_or_recover(&explicit_order).push("explicit");
+                    Err("ocr_timeout".into())
+                },
+                |_| async { Ok(()) },
+            )
+            .await
+        });
+
+        // Wait until explicit has registered ACTIVE_EXPLICIT_VISION before releasing initial_turn.
+        for _ in 0..50 {
+            if ACTIVE_EXPLICIT_VISION.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(ACTIVE_EXPLICIT_VISION.load(Ordering::SeqCst) > 0);
+        drop(initial_turn);
+
+        let explicit_result =
+            tokio::time::timeout(std::time::Duration::from_secs(2), explicit_task)
+                .await
+                .expect("explicit task timed out")
+                .expect("explicit task panicked");
+        assert_eq!(explicit_result, Err("ocr_timeout".into()));
+
+        let bg_result = tokio::time::timeout(std::time::Duration::from_secs(2), bg_task)
+            .await
+            .expect("background task timed out")
+            .expect("background task panicked");
+        assert_eq!(bg_result, Ok("bg".into()));
+
+        assert_eq!(
+            *nami::lock_or_recover(&order),
+            vec!["explicit", "background"]
+        );
+        assert!(state.vision_work.try_lock().is_ok());
+        assert_eq!(ACTIVE_EXPLICIT_VISION.load(Ordering::SeqCst), 0);
     }
 }

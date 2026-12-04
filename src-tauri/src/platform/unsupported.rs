@@ -8,6 +8,8 @@ pub struct CopySnapshot {
     pub version: i64,
     pub initial_text: Option<String>,
     pub initial_has_items: bool,
+    #[allow(dead_code)]
+    pub degraded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

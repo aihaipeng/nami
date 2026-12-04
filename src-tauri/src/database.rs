@@ -105,7 +105,14 @@ fn migrate_v13(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static BACKFILL_TEXT_SUBTYPE_RUNS: Cell<usize> = const { Cell::new(0) };
+}
+
 fn backfill_text_subtypes(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    #[cfg(test)]
+    BACKFILL_TEXT_SUBTYPE_RUNS.with(|runs| runs.set(runs.get() + 1));
     let mut select = tx
         .prepare(
             "SELECT r.sequence, c.text, r.text_subtype FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.kind='text'",
@@ -132,7 +139,7 @@ fn backfill_text_subtypes(tx: &rusqlite::Transaction<'_>) -> Result<(), String> 
     Ok(())
 }
 
-fn migrate_v14(connection: &mut Connection) -> Result<(), String> {
+fn migrate_v14_schema(connection: &mut Connection, run_backfill: bool) -> Result<(), String> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage_error)?;
@@ -143,10 +150,17 @@ fn migrate_v14(connection: &mut Connection) -> Result<(), String> {
         )
         .map_err(storage_error)?;
     }
-    backfill_text_subtypes(&tx)?;
+    if run_backfill {
+        backfill_text_subtypes(&tx)?;
+    }
     tx.pragma_update(None, "user_version", 14)
         .map_err(storage_error)?;
     tx.commit().map_err(storage_error)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn migrate_v14(connection: &mut Connection) -> Result<(), String> {
+    migrate_v14_schema(connection, true)
 }
 
 fn migrate_v15(connection: &mut Connection) -> Result<(), String> {
@@ -258,7 +272,8 @@ impl HistoryDatabase {
             migrate_v13(&mut connection)?;
         }
         if version < 14 {
-            migrate_v14(&mut connection)?;
+            // When opening a DB older than v14, v15 runs immediately after and performs the unified backfill.
+            migrate_v14_schema(&mut connection, false)?;
         }
         if version < 15 {
             migrate_v15(&mut connection)?;
@@ -703,5 +718,133 @@ mod tests {
         }
         let reopened = HistoryDatabase::open(&fixture.0).unwrap();
         assert_eq!(reopened.quick_check().unwrap_err(), "storage_corrupt");
+    }
+
+    #[test]
+    fn migration_v13_to_v16_runs_backfill_once_and_classifies_all_subtypes() {
+        let fixture = Fixture::new();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            for (id, text) in [
+                ("plain-note", "Plain note"),
+                ("https-link", "https://example.test/docs?a=1"),
+                ("bare-domain", "github.com/aihaipeng/nami"),
+                ("ftp-link", "ftp://ftp.example.com/pub"),
+                ("email-addr", "team@example.test"),
+                ("mailto-email", "mailto:team@example.com"),
+                ("hex-color", "#ff6b00"),
+                ("short-num", "#2026"),
+                ("false-email", "react@19.3.1"),
+                ("false-link-int", "http://12345"),
+                ("false-link-paren", "https://example.com)"),
+                ("file-md", "README.md"),
+            ] {
+                db.clipboard_insert(&crate::clipboard::ClipboardRecord {
+                    id: id.into(),
+                    kind: "text".into(),
+                    fingerprint: crate::clipboard::fingerprint("text", text.as_bytes()),
+                    text: text.into(),
+                    date: "2026-12-01T00:00:00Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                })
+                .unwrap();
+            }
+            db.connection
+                .execute_batch(
+                    "DROP INDEX IF EXISTS clipboard_kind_subtype_order;
+                     DROP INDEX IF EXISTS clipboard_kind_subtype_favorites;
+                     ALTER TABLE clipboard_records DROP COLUMN text_subtype;
+                     PRAGMA user_version = 13;",
+                )
+                .unwrap();
+        }
+
+        BACKFILL_TEXT_SUBTYPE_RUNS.with(|runs| runs.set(0));
+        let db = HistoryDatabase::open(&fixture.0).unwrap();
+        assert_eq!(
+            BACKFILL_TEXT_SUBTYPE_RUNS.with(|runs| runs.get()),
+            1,
+            "v13 -> v16 migration must run backfill_text_subtypes only once"
+        );
+        let version: i64 = db
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+
+        let ids_for = |subtype: &str| {
+            let mut ids: Vec<_> = db
+                .clipboard_page_filtered("", false, Some(subtype), None, 20)
+                .unwrap()
+                .records
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(
+            ids_for("link"),
+            vec!["bare-domain", "ftp-link", "https-link"]
+        );
+        assert_eq!(ids_for("email"), vec!["email-addr", "mailto-email"]);
+        assert_eq!(ids_for("color"), vec!["hex-color"]);
+        assert_eq!(
+            ids_for("text"),
+            vec![
+                "false-email",
+                "false-link-int",
+                "false-link-paren",
+                "file-md",
+                "plain-note",
+                "short-num",
+            ]
+        );
+
+        // Standalone migrate_v14 remains self-contained when invoked directly.
+        let standalone_fixture = Fixture::new();
+        {
+            let mut standalone_db = HistoryDatabase::open(&standalone_fixture.0).unwrap();
+            standalone_db
+                .clipboard_insert(&crate::clipboard::ClipboardRecord {
+                    id: "standalone-link".into(),
+                    kind: "text".into(),
+                    fingerprint: crate::clipboard::fingerprint(
+                        "text",
+                        b"https://example.test/standalone",
+                    ),
+                    text: "https://example.test/standalone".into(),
+                    date: "2026-12-01T00:00:00Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                })
+                .unwrap();
+            standalone_db
+                .connection
+                .execute_batch(
+                    "DROP INDEX IF EXISTS clipboard_kind_subtype_order;
+                     DROP INDEX IF EXISTS clipboard_kind_subtype_favorites;
+                     ALTER TABLE clipboard_records DROP COLUMN text_subtype;
+                     PRAGMA user_version = 13;",
+                )
+                .unwrap();
+            BACKFILL_TEXT_SUBTYPE_RUNS.with(|runs| runs.set(0));
+            migrate_v14(&mut standalone_db.connection).unwrap();
+            assert_eq!(BACKFILL_TEXT_SUBTYPE_RUNS.with(|runs| runs.get()), 1);
+            let subtype: String = standalone_db
+                .connection
+                .query_row(
+                    "SELECT text_subtype FROM clipboard_records WHERE id = 'standalone-link'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(subtype, "link");
+        }
     }
 }

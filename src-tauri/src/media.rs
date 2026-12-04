@@ -316,7 +316,26 @@ pub(crate) fn remove_thumbs_for_image_paths(app: &AppHandle, relative_paths: &[S
     let Some(directory) = thumb_cache_dir(app) else {
         return;
     };
-    remove_thumbs_for_image_paths_in(&directory, relative_paths);
+    let paths = relative_paths.to_vec();
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        remove_thumbs_for_image_paths_in(&directory, &paths);
+    }));
+}
+
+pub(crate) async fn remove_thumbs_for_image_paths_async(
+    app: &AppHandle,
+    relative_paths: Vec<String>,
+) {
+    if relative_paths.is_empty() {
+        return;
+    }
+    let Some(directory) = thumb_cache_dir(app) else {
+        return;
+    };
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        remove_thumbs_for_image_paths_in(&directory, &relative_paths);
+    })
+    .await;
 }
 
 fn remove_thumbs_for_image_paths_in(directory: &Path, relative_paths: &[String]) {
@@ -344,7 +363,19 @@ pub(crate) fn remove_file_thumbs(app: &AppHandle) {
     let Some(directory) = thumb_cache_dir(app) else {
         return;
     };
-    remove_file_thumbs_in(&directory);
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        remove_file_thumbs_in(&directory);
+    }));
+}
+
+pub(crate) async fn remove_file_thumbs_async(app: &AppHandle) {
+    let Some(directory) = thumb_cache_dir(app) else {
+        return;
+    };
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        remove_file_thumbs_in(&directory);
+    })
+    .await;
 }
 
 fn remove_file_thumbs_in(directory: &Path) {
@@ -429,28 +460,29 @@ pub(crate) fn app_cache_bytes(app: &AppHandle) -> u64 {
 }
 
 pub(crate) async fn clear_all_app_caches(app: &AppHandle) -> u64 {
-    let state = app.state::<AppState>();
     let lp_root = crate::link_preview::cache_root(app);
     let cache_root = app.path().app_cache_dir().ok();
-
-    let lp_bytes = state.link_preview.clear_all_caches(lp_root.as_deref());
-    let media_bytes = if let Some(root) = cache_root {
-        tauri::async_runtime::spawn_blocking(move || {
+    let app_for_clear = app.clone();
+    let removed_bytes = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_clear.state::<AppState>();
+        let lp_bytes = state.link_preview.clear_all_caches(lp_root.as_deref());
+        let media_bytes = if let Some(root) = cache_root {
             clear_dir_regular_files(&root.join("clipboard-thumbs"))
                 .saturating_add(clear_dir_regular_files(&root.join("drag-exports")))
-        })
-        .await
-        .unwrap_or(0)
-    } else {
-        0
-    };
+        } else {
+            0
+        };
+        state.verified_image_cache.clear();
+        crate::clipboard_text::clear_image_text_cache();
+        platform::clear_icon_caches();
+        platform::release_allocator_memory();
+        lp_bytes.saturating_add(media_bytes)
+    })
+    .await
+    .unwrap_or(0);
 
-    state.verified_image_cache.clear();
-    crate::clipboard_text::clear_image_text_cache();
-    platform::clear_icon_caches();
-    platform::release_allocator_memory();
     crate::link_preview::emit_cache_cleared(app);
-    lp_bytes.saturating_add(media_bytes)
+    removed_bytes
 }
 
 fn prune_stale_caches_in(
@@ -666,7 +698,7 @@ fn is_detail_image_request_stale_for_state(
 
 fn is_detail_image_request_stale(app: &AppHandle, record_id: &str) -> bool {
     let state = app.state::<AppState>();
-    let windows = state.windows.lock().unwrap();
+    let windows = nami::lock_or_recover(&state.windows);
     is_detail_image_request_stale_for_state(&windows, record_id)
 }
 

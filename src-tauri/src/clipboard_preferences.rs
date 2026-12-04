@@ -297,10 +297,10 @@ pub async fn clipboard_options_get(
 ) -> Result<ClipboardOptions, String> {
     authorize(&window, &["settings"])?;
     let state = app.state::<AppState>();
-    if let Some(error) = state.storage_error.lock().unwrap().clone() {
+    if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
         return Err(error);
     }
-    let mut options = state.clipboard_options.lock().unwrap().clone();
+    let mut options = nami::lock_or_recover(&state.clipboard_options).clone();
     options.excluded_apps = with_app_presentation(options.excluded_apps).await;
     Ok(options)
 }
@@ -331,10 +331,7 @@ async fn change_exclusions(
 ) -> Result<Vec<ExcludedApp>, String> {
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let mut apps = state
-        .clipboard_options
-        .lock()
-        .unwrap()
+    let mut apps = nami::lock_or_recover(&state.clipboard_options)
         .excluded_apps
         .clone();
     edit(&mut apps)?;
@@ -343,7 +340,7 @@ async fn change_exclusions(
         db.preference_set("clipboard_excluded_apps", &value)
     })
     .await?;
-    state.clipboard_options.lock().unwrap().excluded_apps = apps.clone();
+    nami::lock_or_recover(&state.clipboard_options).excluded_apps = apps.clone();
     Ok(apps)
 }
 
@@ -357,7 +354,8 @@ pub async fn clipboard_excluded_app_pick(
         return Err("platform_unavailable".into());
     }
     let parent = window.window();
-    let zh = crate::tray_menu::is_zh_locale(&app.state::<AppState>().locale.lock().unwrap());
+    let zh =
+        crate::tray_menu::is_zh_locale(&nami::lock_or_recover(&app.state::<AppState>().locale));
     let (sender, receiver) = tokio::sync::oneshot::channel();
     on_main(&app, move |_| {
         platform::pick_excluded_app(&parent, zh, move |result| {
@@ -451,7 +449,7 @@ pub async fn clipboard_capture_limits_set(
     let _write = state.clipboard_writes.lock().await;
     database(&app, move |db| db.preferences_set_batch(&entries)).await?;
     {
-        let mut options = state.clipboard_options.lock().unwrap();
+        let mut options = nami::lock_or_recover(&state.clipboard_options);
         if let Some(mb) = max_text_size_mb {
             options.max_text_size_mb = mb;
         }
@@ -478,10 +476,7 @@ pub async fn clipboard_ignored_type_add(
     }
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let mut types = state
-        .clipboard_options
-        .lock()
-        .unwrap()
+    let mut types = nami::lock_or_recover(&state.clipboard_options)
         .ignored_pasteboard_types
         .clone();
     if !types.iter().any(|existing| existing == &kind) {
@@ -495,11 +490,7 @@ pub async fn clipboard_ignored_type_add(
         db.preference_set("clipboard_ignored_pasteboard_types", &value)
     })
     .await?;
-    state
-        .clipboard_options
-        .lock()
-        .unwrap()
-        .ignored_pasteboard_types = types.clone();
+    nami::lock_or_recover(&state.clipboard_options).ignored_pasteboard_types = types.clone();
     Ok(types)
 }
 
@@ -515,10 +506,7 @@ pub async fn clipboard_ignored_type_remove(
     }
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let mut types = state
-        .clipboard_options
-        .lock()
-        .unwrap()
+    let mut types = nami::lock_or_recover(&state.clipboard_options)
         .ignored_pasteboard_types
         .clone();
     types.retain(|existing| existing != &pasteboard_type);
@@ -527,11 +515,7 @@ pub async fn clipboard_ignored_type_remove(
         db.preference_set("clipboard_ignored_pasteboard_types", &value)
     })
     .await?;
-    state
-        .clipboard_options
-        .lock()
-        .unwrap()
-        .ignored_pasteboard_types = types.clone();
+    nami::lock_or_recover(&state.clipboard_options).ignored_pasteboard_types = types.clone();
     Ok(types)
 }
 
@@ -552,10 +536,7 @@ pub async fn clipboard_ignored_type_update(
     }
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let mut types = state
-        .clipboard_options
-        .lock()
-        .unwrap()
+    let mut types = nami::lock_or_recover(&state.clipboard_options)
         .ignored_pasteboard_types
         .clone();
     let Some(index) = types
@@ -578,11 +559,7 @@ pub async fn clipboard_ignored_type_update(
         db.preference_set("clipboard_ignored_pasteboard_types", &value)
     })
     .await?;
-    state
-        .clipboard_options
-        .lock()
-        .unwrap()
-        .ignored_pasteboard_types = types.clone();
+    nami::lock_or_recover(&state.clipboard_options).ignored_pasteboard_types = types.clone();
     Ok(types)
 }
 
@@ -603,7 +580,7 @@ pub async fn clipboard_ignore_secrets_set(
         db.preference_set("clipboard_ignore_secrets", &value)
     })
     .await?;
-    state.clipboard_options.lock().unwrap().ignore_secrets = enabled;
+    nami::lock_or_recover(&state.clipboard_options).ignore_secrets = enabled;
     Ok(enabled)
 }
 
@@ -620,10 +597,7 @@ pub async fn clipboard_ignored_regex_add(
     let compiled = nami::clipboard::compile_ignored_regex(&pattern)?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let mut patterns = state
-        .clipboard_options
-        .lock()
-        .unwrap()
+    let mut patterns = nami::lock_or_recover(&state.clipboard_options)
         .ignored_regexps
         .clone();
     let added = !patterns.iter().any(|existing| existing == &pattern);
@@ -639,7 +613,7 @@ pub async fn clipboard_ignored_regex_add(
     })
     .await?;
     {
-        let mut options = state.clipboard_options.lock().unwrap();
+        let mut options = nami::lock_or_recover(&state.clipboard_options);
         options.ignored_regexps = patterns.clone();
         if added {
             options.compiled_regexps.push(compiled);
@@ -660,10 +634,7 @@ pub async fn clipboard_ignored_regex_remove(
     }
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let mut patterns = state
-        .clipboard_options
-        .lock()
-        .unwrap()
+    let mut patterns = nami::lock_or_recover(&state.clipboard_options)
         .ignored_regexps
         .clone();
     patterns.retain(|existing| existing != &pattern);
@@ -677,7 +648,7 @@ pub async fn clipboard_ignored_regex_remove(
     })
     .await?;
     {
-        let mut options = state.clipboard_options.lock().unwrap();
+        let mut options = nami::lock_or_recover(&state.clipboard_options);
         options.ignored_regexps = patterns.clone();
         options.compiled_regexps = compiled;
     }
@@ -713,7 +684,7 @@ impl ClipboardOptions {
 }
 
 pub(crate) fn publish_controls(app: &AppHandle, state: &AppState) {
-    let controls = state.clipboard_options.lock().unwrap().controls();
+    let controls = nami::lock_or_recover(&state.clipboard_options).controls();
     let _ = app.emit("clipboard_controls_changed", controls);
 }
 
@@ -728,20 +699,16 @@ pub async fn clipboard_record_shortcut_set(
     authorize(&window, &["settings"])?;
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
-    let clipboard = state.clipboard_shortcut.lock().unwrap().binding.clone();
-    let preferences = state
-        .translation_preferences
-        .lock()
-        .unwrap()
+    let clipboard = nami::lock_or_recover(&state.clipboard_shortcut)
+        .binding
+        .clone();
+    let preferences = nami::lock_or_recover(&state.translation_preferences)
         .shortcuts
         .clone();
     let reserved = std::iter::once(clipboard.as_ref())
         .chain(preferences.bindings_for_record(action).map(Some))
         .collect::<Vec<_>>();
-    let mut shortcuts = state
-        .clipboard_options
-        .lock()
-        .unwrap()
+    let mut shortcuts = nami::lock_or_recover(&state.clipboard_options)
         .record_shortcuts
         .clone();
     shortcuts.set(action, binding, enabled, &reserved)?;
@@ -751,7 +718,7 @@ pub async fn clipboard_record_shortcut_set(
         db.reconcile_pin_paste_keys()
     })
     .await?;
-    state.clipboard_options.lock().unwrap().record_shortcuts = shortcuts;
+    nami::lock_or_recover(&state.clipboard_options).record_shortcuts = shortcuts;
     publish_controls(&app, &state);
     if letters_changed {
         changed_immediate(&app)?;
@@ -796,7 +763,7 @@ pub async fn clipboard_behavior_set(
     let _write = state.shortcut_writes.lock().await;
     database(&app, move |db| db.preference_set(key, &value)).await?;
     {
-        let mut options = state.clipboard_options.lock().unwrap();
+        let mut options = nami::lock_or_recover(&state.clipboard_options);
         if let Some(plain) = paste_as_plain_text {
             options.paste_as_plain_text = plain;
         }
@@ -827,7 +794,7 @@ pub async fn clipboard_link_preview_set(
         db.preference_set("clipboard_link_preview_enabled", &value)
     })
     .await?;
-    state.clipboard_options.lock().unwrap().link_preview_enabled = enabled;
+    nami::lock_or_recover(&state.clipboard_options).link_preview_enabled = enabled;
     if enabled {
         state.link_preview.reset_favicon_state();
     } else {
@@ -855,7 +822,7 @@ pub async fn clipboard_search_set(
         db.preference_set("clipboard_search_options", &value)
     })
     .await?;
-    state.clipboard_options.lock().unwrap().search = search;
+    nami::lock_or_recover(&state.clipboard_options).search = search;
     publish_controls(&app, &state);
     Ok(())
 }
@@ -874,7 +841,7 @@ pub async fn records_open_focus_set(
         db.preference_set("records_open_focus", &value)
     })
     .await?;
-    state.clipboard_options.lock().unwrap().records_open_focus = focus;
+    nami::lock_or_recover(&state.clipboard_options).records_open_focus = focus;
     publish_controls(&app, &state);
     Ok(())
 }
@@ -895,10 +862,7 @@ pub async fn records_preview_lines_set(
         db.preference_set("clipboard_preview_lines", &lines.to_string())
     })
     .await?;
-    state
-        .clipboard_options
-        .lock()
-        .unwrap()
+    nami::lock_or_recover(&state.clipboard_options)
         .preview_lines
         .clipboard = lines;
     publish_controls(&app, &state);
@@ -921,7 +885,7 @@ pub async fn records_image_height_set(
         db.preference_set("clipboard_image_height", &height.to_string())
     })
     .await?;
-    state.clipboard_options.lock().unwrap().image_height = height;
+    nami::lock_or_recover(&state.clipboard_options).image_height = height;
     publish_controls(&app, &state);
     Ok(())
 }
@@ -1026,7 +990,7 @@ pub(crate) async fn storage_usage_snapshot(
 async fn publish_storage_usage(app: &AppHandle, usage: StorageUsageSnapshot) {
     let state = app.state::<AppState>();
     let revision = state.clipboard_revision.load(Ordering::SeqCst);
-    *state.tray_storage_snapshot.lock().unwrap() = Some(usage);
+    *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
     state.tray_disk_revision.store(revision, Ordering::SeqCst);
     let _ = app.emit("records_storage_changed", usage);
     let sync_app = app.clone();
@@ -1039,7 +1003,7 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
     let state = app.state::<AppState>();
     let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
     let cached = if state.tray_disk_revision.load(Ordering::SeqCst) == current_rev {
-        *state.tray_storage_snapshot.lock().unwrap()
+        *nami::lock_or_recover(&state.tray_storage_snapshot)
     } else {
         None
     };
@@ -1060,7 +1024,7 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
         usage.cache_bytes = cache_bytes;
         usage.bytes = usage.breakdown.total_bytes().saturating_add(cache_bytes);
         if cache_changed && state.clipboard_revision.load(Ordering::SeqCst) == current_rev {
-            *state.tray_storage_snapshot.lock().unwrap() = Some(usage);
+            *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
             let sync_app = app.clone();
             let _ = on_main(&app, move |_| crate::tray_menu::sync(&sync_app)).await;
         }
@@ -1082,7 +1046,7 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
     if state.tray_disk_refresh_generation.load(Ordering::SeqCst) == generation
         && state.clipboard_revision.load(Ordering::SeqCst) == revision
     {
-        *state.tray_storage_snapshot.lock().unwrap() = Some(usage);
+        *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
         state.tray_disk_revision.store(revision, Ordering::SeqCst);
         let sync_app = app.clone();
         let _ = on_main(&app, move |_| crate::tray_menu::sync(&sync_app)).await;
@@ -1147,15 +1111,53 @@ pub async fn records_cleanup_apply(
         return Err("invalid_argument".into());
     }
     let _task_guard = crate::StorageTaskGuard::new(&app);
+    if policy.is_none() && categories == 0 && clear_cache {
+        let cleared_bytes = crate::media::clear_all_app_caches(&app).await;
+        if let Ok(after_usage) = storage_usage_snapshot(&app).await {
+            publish_storage_usage(&app, after_usage).await;
+        } else {
+            crate::tray_menu::refresh_disk_usage(&app, 100);
+        }
+        return Ok(CleanupResult {
+            removed: 0,
+            reclaimed_bytes: cleared_bytes,
+            cache_cleared: true,
+            media_cleanup_failed: false,
+        });
+    }
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let result = cleanup_locked(&app, policy, categories, clear_cache, Some(token), true).await?;
     if let Some(policy) = policy {
-        state.clipboard_options.lock().unwrap().history_policy = policy;
-        *state.last_heavy_retention_sweep.lock().unwrap() = None;
+        nami::lock_or_recover(&state.clipboard_options).history_policy = policy;
+        *nami::lock_or_recover(&state.last_heavy_retention_sweep) = None;
         state.cleanup_schedule_notify.notify_one();
     }
     Ok(result)
+}
+
+async fn finalize_cleanup_usage<F, Fut>(
+    notify: bool,
+    removed: usize,
+    has_images: bool,
+    clear_cache: bool,
+    before_bytes: Option<u64>,
+    cleared_cache_bytes: u64,
+    fetch_and_publish: F,
+) -> u64
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Option<u64>>,
+{
+    if !notify || (removed == 0 && !has_images && !clear_cache) {
+        return cleared_cache_bytes;
+    }
+    if let Some(after_bytes) = fetch_and_publish().await {
+        if let Some(before) = before_bytes {
+            return before.saturating_sub(after_bytes).max(cleared_cache_bytes);
+        }
+    }
+    cleared_cache_bytes
 }
 
 async fn cleanup_locked(
@@ -1168,10 +1170,12 @@ async fn cleanup_locked(
 ) -> Result<CleanupResult, String> {
     if policy.is_none() && categories == 0 && clear_cache {
         let cleared_bytes = crate::media::clear_all_app_caches(app).await;
-        if let Ok(after_usage) = storage_usage_snapshot(app).await {
-            publish_storage_usage(app, after_usage).await;
-        } else {
-            crate::tray_menu::refresh_disk_usage(app, 100);
+        if notify {
+            if let Ok(after_usage) = storage_usage_snapshot(app).await {
+                publish_storage_usage(app, after_usage).await;
+            } else {
+                crate::tray_menu::refresh_disk_usage(app, 100);
+            }
         }
         return Ok(CleanupResult {
             removed: 0,
@@ -1208,14 +1212,18 @@ async fn cleanup_locked(
             app.state::<AppState>().verified_image_cache.clear();
         }
         if removed_files {
-            crate::media::remove_file_thumbs(app);
+            crate::media::remove_file_thumbs_async(app).await;
         }
         if notify && removed > 0 {
             let root = crate::link_preview::cache_root(app);
-            let _ = app
-                .state::<AppState>()
-                .link_preview
-                .clear_all_caches(root.as_deref());
+            let app_for_lp = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                app_for_lp
+                    .state::<AppState>()
+                    .link_preview
+                    .clear_all_caches(root.as_deref())
+            })
+            .await;
             crate::link_preview::emit_cache_cleared(app);
         }
         0
@@ -1230,19 +1238,25 @@ async fn cleanup_locked(
     } else {
         false
     };
-    let mut reclaimed_bytes = cleared_cache_bytes;
-    if removed > 0 || !images.is_empty() || clear_cache {
-        if let Ok(after_usage) = storage_usage_snapshot(app).await {
-            if let Some(before) = before_bytes {
-                reclaimed_bytes = before
-                    .saturating_sub(after_usage.bytes)
-                    .max(cleared_cache_bytes);
+    let reclaimed_bytes = finalize_cleanup_usage(
+        notify,
+        removed,
+        !images.is_empty(),
+        clear_cache,
+        before_bytes,
+        cleared_cache_bytes,
+        || async {
+            if let Ok(after_usage) = storage_usage_snapshot(app).await {
+                let bytes = after_usage.bytes;
+                publish_storage_usage(app, after_usage).await;
+                Some(bytes)
+            } else {
+                crate::tray_menu::refresh_disk_usage(app, 100);
+                None
             }
-            publish_storage_usage(app, after_usage).await;
-        } else {
-            crate::tray_menu::refresh_disk_usage(app, 100);
-        }
-    }
+        },
+    )
+    .await;
     Ok(CleanupResult {
         removed,
         reclaimed_bytes,
@@ -1285,7 +1299,7 @@ pub(crate) async fn retry_image_deletions_detailed_locked(
     .map_err(|_| "storage_worker")?;
     let unlinked = complete.len();
     if !complete.is_empty() {
-        crate::media::remove_thumbs_for_image_paths(app, &complete);
+        crate::media::remove_thumbs_for_image_paths_async(app, complete.clone()).await;
         database(app, move |db| {
             db.acknowledge_clipboard_image_deletions(&complete)
         })
@@ -1312,11 +1326,11 @@ const LIVE_CAPTURE_HEAVY_RETENTION_INTERVAL: std::time::Duration =
 
 pub(crate) async fn enforce_history_live_capture_locked(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let policy = state.clipboard_options.lock().unwrap().history_policy;
+    let policy = nami::lock_or_recover(&state.clipboard_options).history_policy;
     let has_heavy = policy.max_age_days.is_some() || policy.max_storage_mb.is_some();
     let effective_policy = if has_heavy {
         let now = std::time::Instant::now();
-        let mut last = state.last_heavy_retention_sweep.lock().unwrap();
+        let mut last = nami::lock_or_recover(&state.last_heavy_retention_sweep);
         let run_heavy = last.is_none_or(|previous| {
             now.duration_since(previous) >= LIVE_CAPTURE_HEAVY_RETENTION_INTERVAL
         });
@@ -1346,12 +1360,7 @@ pub(crate) async fn enforce_history_live_capture_locked(app: &AppHandle) {
 }
 
 pub(crate) async fn enforce_history(app: &AppHandle, notify: bool) {
-    let policy = app
-        .state::<AppState>()
-        .clipboard_options
-        .lock()
-        .unwrap()
-        .history_policy;
+    let policy = nami::lock_or_recover(&app.state::<AppState>().clipboard_options).history_policy;
     if notify
         && policy.limit == 0
         && policy.max_age_days.is_none()
@@ -1638,5 +1647,24 @@ mod tests {
         let mut within_cap = "汉".repeat(128);
         within_cap.push_str("NEEDLE");
         assert!(matches_text_filter(false, &regex, &within_cap));
+    }
+
+    #[tokio::test]
+    async fn live_eviction_with_notify_false_skips_storage_usage_snapshot() {
+        let live_reclaimed = finalize_cleanup_usage(false, 12, true, false, None, 0, || async {
+            panic!("!notify live eviction must not trigger storage_usage_snapshot");
+        })
+        .await;
+        assert_eq!(live_reclaimed, 0);
+
+        let mut published = false;
+        let explicit_reclaimed =
+            finalize_cleanup_usage(true, 3, true, false, Some(1_000), 64, || async {
+                published = true;
+                Some(600)
+            })
+            .await;
+        assert!(published);
+        assert_eq!(explicit_reclaimed, 400);
     }
 }

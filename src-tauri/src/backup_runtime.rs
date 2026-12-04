@@ -11,8 +11,9 @@ use nami::{
     translation,
 };
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::sync::{atomic::Ordering, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager, Webview};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
@@ -20,11 +21,122 @@ use zeroize::Zeroizing;
 
 const IMPORT_CONFIRM_TTL: Duration = Duration::from_secs(300);
 
+static ACTIVE_STAGING_FILES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn active_staging_files() -> &'static Mutex<HashSet<PathBuf>> {
+    ACTIVE_STAGING_FILES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct StagingFileGuard(PathBuf);
+
+impl StagingFileGuard {
+    fn register(path: PathBuf) -> Self {
+        nami::lock_or_recover(active_staging_files()).insert(path.clone());
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for StagingFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = self.0.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(sidecar));
+        }
+        nami::lock_or_recover(active_staging_files()).remove(&self.0);
+    }
+}
+
+fn ensure_backup_staging_dir(cache_dir: &Path) -> Result<PathBuf, String> {
+    if std::fs::symlink_metadata(cache_dir)
+        .ok()
+        .is_some_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err("storage_unavailable".into());
+    }
+    let dir = cache_dir.join("backup-staging");
+    if std::fs::symlink_metadata(&dir)
+        .ok()
+        .is_some_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err("storage_dir_invalid".into());
+    }
+    std::fs::create_dir_all(&dir).map_err(|_| "storage_unavailable")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|_| "storage_dir_invalid")?;
+    }
+    Ok(dir)
+}
+
+fn is_active_staging_entry(path: &Path, active: &HashSet<PathBuf>) -> bool {
+    if active.contains(path) {
+        return true;
+    }
+    if let Some(raw) = path.to_str() {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            if let Some(base) = raw.strip_suffix(suffix) {
+                if active.contains(Path::new(base)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn cleanup_stale_staging_files(staging_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(staging_dir) else {
+        return;
+    };
+    let active = nami::lock_or_recover(active_staging_files()).clone();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_active_staging_entry(&path, &active) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            let _ = std::fs::remove_file(&path);
+        } else if meta.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else if meta.is_file() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn prepare_app_staging_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|_| "storage_unavailable")?;
+    let staging_dir = ensure_backup_staging_dir(&cache_dir)?;
+    cleanup_stale_staging_files(&staging_dir);
+    Ok(staging_dir)
+}
+
 #[derive(Default)]
 struct BackupImageGateState {
     active_exports: usize,
+    active_migrations: usize,
     deferred_pending_deletions: bool,
     deferred_orphan_cleanup: bool,
+}
+
+impl BackupImageGateState {
+    fn is_pinned(&self) -> bool {
+        self.active_exports > 0 || self.active_migrations > 0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,7 +151,7 @@ impl DeferredImageCleanup {
     }
 }
 
-/// Coordinates off-lock backup image streaming against concurrent physical image
+/// Coordinates off-lock backup image streaming and restoration against concurrent physical image
 /// deletions and storage-directory migrations without holding `clipboard_writes`.
 ///
 /// Lock order: `migration_lock` -> `clipboard_writes` -> `database`.
@@ -56,13 +168,14 @@ pub(crate) struct BackupImageReadGuard {
 }
 
 pub(crate) struct BackupImageMigrationGuard {
-    _write_guard: OwnedRwLockWriteGuard<()>,
+    gate: Arc<BackupImageGate>,
+    write_guard: Option<OwnedRwLockWriteGuard<()>>,
 }
 
 impl BackupImageGate {
     pub(crate) async fn acquire_export(self: &Arc<Self>) -> BackupImageReadGuard {
         let read_guard = self.migration_lock.clone().read_owned().await;
-        self.state.lock().unwrap().active_exports += 1;
+        nami::lock_or_recover(&self.state).active_exports += 1;
         BackupImageReadGuard {
             gate: Arc::clone(self),
             read_guard: Some(read_guard),
@@ -71,14 +184,16 @@ impl BackupImageGate {
 
     pub(crate) async fn lock_migration(self: &Arc<Self>) -> BackupImageMigrationGuard {
         let write_guard = self.migration_lock.clone().write_owned().await;
+        nami::lock_or_recover(&self.state).active_migrations += 1;
         BackupImageMigrationGuard {
-            _write_guard: write_guard,
+            gate: Arc::clone(self),
+            write_guard: Some(write_guard),
         }
     }
 
     pub(crate) fn defer_pending_deletion_if_exporting(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
-        if state.active_exports > 0 {
+        let mut state = nami::lock_or_recover(&self.state);
+        if state.is_pinned() {
             state.deferred_pending_deletions = true;
             true
         } else {
@@ -87,8 +202,8 @@ impl BackupImageGate {
     }
 
     pub(crate) fn defer_orphan_cleanup_if_exporting(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
-        if state.active_exports > 0 {
+        let mut state = nami::lock_or_recover(&self.state);
+        if state.is_pinned() {
             state.deferred_orphan_cleanup = true;
             true
         } else {
@@ -97,8 +212,8 @@ impl BackupImageGate {
     }
 
     pub(crate) fn rearm_deferred_if_exporting(&self, deferred: DeferredImageCleanup) -> bool {
-        let mut state = self.state.lock().unwrap();
-        if state.active_exports > 0 {
+        let mut state = nami::lock_or_recover(&self.state);
+        if state.is_pinned() {
             state.deferred_pending_deletions |= deferred.pending_deletions;
             state.deferred_orphan_cleanup |= deferred.orphan_cleanup;
             true
@@ -114,9 +229,9 @@ impl BackupImageReadGuard {
             return DeferredImageCleanup::default();
         };
         let deferred = {
-            let mut state = self.gate.state.lock().unwrap();
+            let mut state = nami::lock_or_recover(&self.gate.state);
             state.active_exports = state.active_exports.saturating_sub(1);
-            if state.active_exports == 0 {
+            if !state.is_pinned() {
                 DeferredImageCleanup {
                     pending_deletions: std::mem::take(&mut state.deferred_pending_deletions),
                     orphan_cleanup: std::mem::take(&mut state.deferred_orphan_cleanup),
@@ -131,6 +246,34 @@ impl BackupImageReadGuard {
 }
 
 impl Drop for BackupImageReadGuard {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
+impl BackupImageMigrationGuard {
+    pub(crate) fn release(&mut self) -> DeferredImageCleanup {
+        let Some(write_guard) = self.write_guard.take() else {
+            return DeferredImageCleanup::default();
+        };
+        let deferred = {
+            let mut state = nami::lock_or_recover(&self.gate.state);
+            state.active_migrations = state.active_migrations.saturating_sub(1);
+            if !state.is_pinned() {
+                DeferredImageCleanup {
+                    pending_deletions: std::mem::take(&mut state.deferred_pending_deletions),
+                    orphan_cleanup: std::mem::take(&mut state.deferred_orphan_cleanup),
+                }
+            } else {
+                DeferredImageCleanup::default()
+            }
+        };
+        drop(write_guard);
+        deferred
+    }
+}
+
+impl Drop for BackupImageMigrationGuard {
     fn drop(&mut self) {
         let _ = self.release();
     }
@@ -155,6 +298,32 @@ impl Drop for AppBackupImageGuard {
     fn drop(&mut self) {
         let deferred = self.guard.release();
         spawn_deferred_image_cleanup(self.app.clone(), deferred);
+    }
+}
+
+pub(crate) struct AppBackupMigrationGuard {
+    app: AppHandle,
+    guard: BackupImageMigrationGuard,
+}
+
+impl AppBackupMigrationGuard {
+    pub(crate) async fn acquire(app: &AppHandle, gate: Arc<BackupImageGate>) -> Self {
+        let guard = gate.lock_migration().await;
+        Self {
+            app: app.clone(),
+            guard,
+        }
+    }
+
+    pub(crate) fn release(&mut self) {
+        let deferred = self.guard.release();
+        spawn_deferred_image_cleanup(self.app.clone(), deferred);
+    }
+}
+
+impl Drop for AppBackupMigrationGuard {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -293,7 +462,12 @@ pub async fn backup_export(
     };
 
     let _task_guard = crate::StorageTaskGuard::new(&app);
-    let staging = database::TempFileGuard(std::env::temp_dir().join(format!(
+    let app_for_staging = app.clone();
+    let staging_dir =
+        tauri::async_runtime::spawn_blocking(move || prepare_app_staging_dir(&app_for_staging))
+            .await
+            .map_err(|_| "storage_worker")??;
+    let staging = StagingFileGuard::register(staging_dir.join(format!(
         "nami-backup-staging-{}.namibak",
         uuid::Uuid::new_v4().simple()
     )));
@@ -309,7 +483,7 @@ pub async fn backup_export(
         let app_data = crate::storage_location::active_data_dir(&app)?;
         let resolved_dest = validate_export_destination(&app_data, &destination)?;
         let image_root = clipboard_runtime::image_root(&app)?;
-        let staging_for_db = staging.0.clone();
+        let staging_for_db = staging.path().to_path_buf();
         clipboard_runtime::database(&app, move |db| db.snapshot_for_backup(&staging_for_db))
             .await?;
         (resolved_dest, image_root)
@@ -321,18 +495,19 @@ pub async fn backup_export(
         // encryption and disk publish never delay pending deletions or storage migrations.
         let mut summary = {
             let _image_guard = image_read_guard;
-            database::finalize_backup_snapshot(&staging.0, &image_root)?
+            database::finalize_backup_snapshot(staging.path(), &image_root)?
         };
         if let Some(password) = password {
-            let encrypted_staging = database::TempFileGuard(std::env::temp_dir().join(format!(
+            let encrypted_staging = StagingFileGuard::register(staging_dir.join(format!(
                 "nami-backup-enc-{}.namibak",
                 uuid::Uuid::new_v4().simple()
             )));
-            let size = database::encrypt_backup_file(&staging.0, &encrypted_staging.0, &password)?;
-            atomic_publish_file(&encrypted_staging.0, &resolved_dest)?;
+            let size =
+                database::encrypt_backup_file(staging.path(), encrypted_staging.path(), &password)?;
+            atomic_publish_file(encrypted_staging.path(), &resolved_dest)?;
             summary.file_size = size;
         } else {
-            atomic_publish_file(&staging.0, &resolved_dest)?;
+            atomic_publish_file(staging.path(), &resolved_dest)?;
         }
         Ok(summary)
     })
@@ -364,7 +539,9 @@ pub async fn backup_import_pick(
         return Ok(None);
     };
 
+    let app_for_inspect = app.clone();
     let inspected = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let _ = prepare_app_staging_dir(&app_for_inspect);
         let app_data = app_data.canonicalize().map_err(|_| "storage_unavailable")?;
         let canonical = selected.canonicalize().map_err(|_| "backup_invalid")?;
         if canonical.starts_with(&app_data) {
@@ -398,17 +575,15 @@ pub async fn backup_import_pick(
 
     let (canonical, file_size, modified, file_name, encrypted, summary) = inspected;
     let token = uuid::Uuid::new_v4().to_string();
-    *app.state::<AppState>()
-        .pending_backup_import
-        .lock()
-        .unwrap() = Some(PendingBackupImport {
-        token: token.clone(),
-        path: canonical,
-        file_size,
-        modified,
-        encrypted,
-        created_at: Instant::now(),
-    });
+    *nami::lock_or_recover(&app.state::<AppState>().pending_backup_import) =
+        Some(PendingBackupImport {
+            token: token.clone(),
+            path: canonical,
+            file_size,
+            modified,
+            encrypted,
+            created_at: Instant::now(),
+        });
     Ok(Some(BackupImportPreview {
         token,
         file_name,
@@ -437,7 +612,7 @@ pub async fn backup_import_unlock(
     }
     let (path, file_size, modified, encrypted) = {
         let state = app.state::<AppState>();
-        let slot = state.pending_backup_import.lock().unwrap();
+        let slot = nami::lock_or_recover(&state.pending_backup_import);
         let Some(pending) = slot.as_ref() else {
             return Err("backup_token_expired".into());
         };
@@ -455,7 +630,9 @@ pub async fn backup_import_unlock(
         return Err("invalid_argument".into());
     }
 
+    let app_for_unlock = app.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<BackupSummary, String> {
+        let staging_dir = prepare_app_staging_dir(&app_for_unlock)?;
         let current_meta = std::fs::symlink_metadata(&path).map_err(|_| "backup_invalid")?;
         if !current_meta.is_file()
             || current_meta.len() != file_size
@@ -463,7 +640,17 @@ pub async fn backup_import_unlock(
         {
             return Err("backup_changed".into());
         }
-        database::inspect_backup_with_password(&path, Some(&password))
+        if !database::is_encrypted_backup(&path)? {
+            return Err("backup_invalid".into());
+        }
+        let staging = StagingFileGuard::register(staging_dir.join(format!(
+            "nami-backup-inspect-{}.sqlite3",
+            uuid::Uuid::new_v4().simple()
+        )));
+        database::decrypt_backup_file(&path, staging.path(), &password)?;
+        let mut summary = database::inspect_backup(staging.path())?;
+        summary.file_size = current_meta.len();
+        Ok(summary)
     })
     .await
     .map_err(|_| "storage_worker")?
@@ -486,7 +673,7 @@ pub async fn backup_import_apply(
         .map(Zeroizing::new);
     let pending = {
         let state = app.state::<AppState>();
-        let mut slot = state.pending_backup_import.lock().unwrap();
+        let mut slot = nami::lock_or_recover(&state.pending_backup_import);
         let valid = slot.as_ref().is_some_and(|pending| {
             pending.token == token && pending.created_at.elapsed() <= IMPORT_CONFIRM_TTL
         });
@@ -499,7 +686,10 @@ pub async fn backup_import_apply(
         {
             return Err("backup_password_required".into());
         }
-        slot.take().unwrap()
+        let Some(pending) = slot.take() else {
+            return Err("backup_token_expired".into());
+        };
+        pending
     };
 
     let current_meta = std::fs::symlink_metadata(&pending.path).map_err(|_| "backup_invalid")?;
@@ -512,21 +702,42 @@ pub async fn backup_import_apply(
 
     let _task_guard = crate::StorageTaskGuard::new(&app);
     let import_path = pending.path.clone();
+    let app_for_prepare = app.clone();
 
-    // Run PBKDF2/AES decryption, PRAGMA quick_check, and SHA-256 image validation completely
-    // outside clipboard_writes, shortcut_writes, and the live SQLite mutex without touching disk.
-    let prepared = tauri::async_runtime::spawn_blocking(move || {
-        database::prepare_backup_import(&import_path, password.as_deref().map(String::as_str))
-    })
-    .await
-    .map_err(|_| "storage_worker")??;
+    // Run PBKDF2/AES decryption (into private 0700 backup-staging), PRAGMA quick_check, and
+    // SHA-256 image validation completely outside clipboard_writes, shortcut_writes, and the live
+    // SQLite mutex without touching the live image root.
+    let (prepared, decrypted_staging) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+            let staging_dir = prepare_app_staging_dir(&app_for_prepare)?;
+            if database::is_encrypted_backup(&import_path)? {
+                let pwd = password
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
+                    .ok_or("backup_password_required")?;
+                let staging = StagingFileGuard::register(staging_dir.join(format!(
+                    "nami-backup-import-{}.sqlite3",
+                    uuid::Uuid::new_v4().simple()
+                )));
+                database::decrypt_backup_file(&import_path, staging.path(), pwd)?;
+                let prepared = database::prepare_backup_import(staging.path(), None)?;
+                Ok((prepared, Some(staging)))
+            } else {
+                let prepared = database::prepare_backup_import(&import_path, None)?;
+                Ok((prepared, None))
+            }
+        })
+        .await
+        .map_err(|_| "storage_worker")??;
 
     let state = app.state::<AppState>();
-    let _clipboard_lock = state.clipboard_writes.lock().await;
-    let _shortcut_lock = state.shortcut_writes.lock().await;
+    let pre_import_clipboard_version = state.clipboard_version.load(Ordering::SeqCst);
 
-    // Resolve image_root AFTER acquiring clipboard_writes so a concurrent storage migration
-    // cannot redirect the active image directory underneath image restoration.
+    // Pin the image tree via backup_image_gate BEFORE restoring images so storage migration and
+    // orphan/pending-deletion cleanups defer cleanly while clipboard_writes remains unlocked for
+    // live clipboard capture during multi-hundred-MB image restoration.
+    let mut migration_guard =
+        AppBackupMigrationGuard::acquire(&app, Arc::clone(&state.backup_image_gate)).await;
     let image_root = clipboard_runtime::image_root(&app)?;
     let image_root_for_restore = image_root.clone();
     let prepared = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
@@ -537,10 +748,14 @@ pub async fn backup_import_apply(
     .await
     .map_err(|_| "storage_worker")??;
 
+    let _clipboard_lock = state.clipboard_writes.lock().await;
+    let _shortcut_lock = state.shortcut_writes.lock().await;
+
     let primary_modifier = platform::capabilities().primary_modifier;
 
     let (report, reloaded_prefs) = clipboard_runtime::database(&app, move |db| {
         let report = db.commit_prepared_backup_import(prepared, mode)?;
+        drop(decrypted_staging);
         let reloaded = if mode == BackupImportMode::Replace {
             let ui_locale = parse_ui_locale(db.preference("ui_locale")?.as_deref());
             let appearance = AppearanceMode::parse(db.preference("appearance")?.as_deref());
@@ -611,18 +826,23 @@ pub async fn backup_import_apply(
         let controls = clipboard_options.controls();
         let restored_binding = clipboard_shortcut.binding.clone();
         let restored_enabled = clipboard_shortcut.enabled;
-        *state.locale.lock().unwrap() = ui_locale.clone();
-        *state.appearance.lock().unwrap() = appearance;
-        *state.theme.lock().unwrap() = theme;
-        *state.window_position_mode.lock().unwrap() = window_position_mode;
-        *state.translation_engine.lock().unwrap() = preferences.engine.clone();
-        *state.translation_preferences.lock().unwrap() = preferences.clone();
-        *state.clipboard_recording_types.lock().unwrap() = recording_types;
-        *state.clipboard_options.lock().unwrap() = clipboard_options;
-        *state.clipboard_shortcut.lock().unwrap() = clipboard_shortcut;
+        *nami::lock_or_recover(&state.locale) = ui_locale.clone();
+        *nami::lock_or_recover(&state.appearance) = appearance;
+        *nami::lock_or_recover(&state.theme) = theme;
+        *nami::lock_or_recover(&state.window_position_mode) = window_position_mode;
+        *nami::lock_or_recover(&state.translation_engine) = preferences.engine.clone();
+        *nami::lock_or_recover(&state.translation_preferences) = preferences.clone();
+        *nami::lock_or_recover(&state.clipboard_recording_types) = recording_types;
+        *nami::lock_or_recover(&state.clipboard_options) = clipboard_options;
+        *nami::lock_or_recover(&state.clipboard_shortcut) = clipboard_shortcut;
         state
             .clipboard_enabled
             .store(capture_active, Ordering::SeqCst);
+        if state.clipboard_version.load(Ordering::SeqCst) != pre_import_clipboard_version {
+            // Live capture recorded an item while Replace import was restoring images off-lock;
+            // reset the acknowledged pasteboard changeCount so clipboard_runtime re-captures it.
+            state.clipboard_version.store(-1, Ordering::SeqCst);
+        }
         state.verified_image_cache.clear();
         crate::media::remove_file_thumbs(&app);
         state.cleanup_schedule_notify.notify_one();
@@ -641,7 +861,7 @@ pub async fn backup_import_apply(
         let binding_payload = serde_json::json!({
             "binding": restored_binding,
             "enabled": restored_enabled,
-            "shortcutErrors": state.shortcut_errors.lock().unwrap().clone(),
+            "shortcutErrors": nami::lock_or_recover(&state.shortcut_errors).clone(),
         });
 
         for label in ["translation", "clipboard", "settings"] {
@@ -661,7 +881,10 @@ pub async fn backup_import_apply(
             }
         }
 
+        migration_guard.release();
         let _ = clipboard_preferences::retry_image_deletions_locked(&app, image_root).await;
+    } else {
+        migration_guard.release();
     }
     crate::tray_menu::refresh_disk_usage(&app, 0);
 
@@ -1083,6 +1306,126 @@ mod tests {
 
         drop(live_db);
         drop(verify_db);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_staging_dir_enforces_0700_and_cleans_stale_skipping_active_files() {
+        let root =
+            std::env::temp_dir().join(format!("nami-backup-staging-test-{}", uuid::Uuid::new_v4()));
+        let cache_dir = root.join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        let staging_dir = ensure_backup_staging_dir(&cache_dir).unwrap();
+        assert_eq!(staging_dir, cache_dir.join("backup-staging"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&staging_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+
+        let active_path = staging_dir.join("active-export.namibak");
+        let active_guard = StagingFileGuard::register(active_path.clone());
+        std::fs::write(&active_path, b"active-db").unwrap();
+        let active_wal = staging_dir.join("active-export.namibak-wal");
+        std::fs::write(&active_wal, b"active-wal").unwrap();
+
+        let stale_file = staging_dir.join("stale-import.sqlite3");
+        let stale_wal = staging_dir.join("stale-import.sqlite3-wal");
+        let stale_dir = staging_dir.join("stale-subdir");
+        std::fs::write(&stale_file, b"stale").unwrap();
+        std::fs::write(&stale_wal, b"stale-wal").unwrap();
+        std::fs::create_dir_all(&stale_dir).unwrap();
+        std::fs::write(stale_dir.join("nested.tmp"), b"nested").unwrap();
+
+        cleanup_stale_staging_files(&staging_dir);
+
+        assert!(active_path.exists());
+        assert!(active_wal.exists());
+        assert!(!stale_file.exists());
+        assert!(!stale_wal.exists());
+        assert!(!stale_dir.exists());
+
+        drop(active_guard);
+        assert!(!active_path.exists());
+        assert!(!active_wal.exists());
+
+        #[cfg(unix)]
+        {
+            let target_dir = root.join("real-target");
+            std::fs::create_dir_all(&target_dir).unwrap();
+            let link_cache = root.join("link-cache");
+            std::os::unix::fs::symlink(&target_dir, &link_cache).unwrap();
+            assert_eq!(
+                ensure_backup_staging_dir(&link_cache).unwrap_err(),
+                "storage_unavailable"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn backup_import_gate_keeps_clipboard_writes_unlocked_during_restore_and_defers_cleanup()
+    {
+        let root =
+            std::env::temp_dir().join(format!("nami-backup-import-gate-{}", uuid::Uuid::new_v4()));
+        let src_images = root.join("src_images");
+        let dst_images = root.join("dst_images");
+        std::fs::create_dir_all(&src_images).unwrap();
+        std::fs::create_dir_all(&dst_images).unwrap();
+
+        let mut src_db = database::HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        let png = sample_png();
+        let rel_img = nami::clipboard::store_image(&src_images, &png, "png").unwrap();
+        src_db
+            .clipboard_insert(&image_record("imp-img", &rel_img, &png))
+            .unwrap();
+        let backup_file = database::TempFileGuard(root.join("export.namibak"));
+        src_db.export_backup(&src_images, &backup_file.0).unwrap();
+
+        let gate = Arc::new(BackupImageGate::default());
+        let clipboard_writes = Arc::new(tokio::sync::Mutex::new(()));
+
+        let mut migration_guard = gate.lock_migration().await;
+        let mut prepared = database::prepare_backup_import(&backup_file.0, None).unwrap();
+        {
+            let _live_capture = clipboard_writes
+                .try_lock()
+                .expect("clipboard_writes must remain unlocked while restoring images");
+            assert!(gate.defer_orphan_cleanup_if_exporting());
+            assert!(gate.defer_pending_deletion_if_exporting());
+            assert_eq!(prepared.restore_images(&dst_images).unwrap(), 1);
+        }
+
+        {
+            let _commit_lock = clipboard_writes.lock().await;
+            let mut dst_db = database::HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+            let report = dst_db
+                .commit_prepared_backup_import(prepared, BackupImportMode::Replace)
+                .unwrap();
+            assert_eq!(report.imported_clipboard, 1);
+            assert_eq!(report.restored_images, 1);
+        }
+
+        let deferred = migration_guard.release();
+        assert_eq!(
+            deferred,
+            DeferredImageCleanup {
+                pending_deletions: true,
+                orphan_cleanup: true,
+            }
+        );
+        assert!(!gate.defer_orphan_cleanup_if_exporting());
+        assert!(!gate.defer_pending_deletion_if_exporting());
+
+        drop(src_db);
         let _ = std::fs::remove_dir_all(root);
     }
 }
