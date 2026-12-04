@@ -199,7 +199,7 @@ describe('clipboard details', () => {
     fireEvent.click(translate);
     expect(translate).toHaveProperty('disabled',true);
     expect(within(pane()).getByRole('button',{name:'Delete clipboard record'})).toHaveProperty('disabled',true);
-    const favorite = within(pane()).getByRole('button',{name:'Favorite'});
+    const favorite = within(pane()).getByRole('button',{name:'Bookmark'});
     expect(favorite).toHaveProperty('disabled',false);
     expect(within(pane()).getByRole('button',{name:'Note'})).toHaveProperty('disabled',false);
     await act(async()=>fireEvent.click(favorite));
@@ -289,7 +289,7 @@ describe('clipboard details', () => {
     fetchDetail = (id) => id === 'second' ? new Promise((done) => { resolve = done; }) : Promise.resolve(structuredClone(records.find((record) => record.id === id)!));
     await open();
     const translateBeforeSwitch = await within(pane()).findByRole('button', { name: 'Translate' });
-    const stable = ['Note', 'Favorite', 'Pin record', 'Delete clipboard record'].map((name) => within(pane()).getByRole('button', { name }));
+    const stable = ['Note', 'Bookmark', 'Pin record', 'Delete clipboard record'].map((name) => within(pane()).getByRole('button', { name }));
     const viewport = pane().querySelector('.history-viewport');
     fireEvent.mouseMove(row('second'));
     await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')).toBeNull());
@@ -303,7 +303,7 @@ describe('clipboard details', () => {
     await waitFor(() => expect(beam.getAttribute('data-visible')).toBe('true'));
     expect(pane().querySelector('.history-viewport')).toBe(viewport);
     expect(stable.map((button) => button.isConnected)).toEqual([true, true, true, true]);
-    stable.forEach((button, index) => expect(within(pane()).getByRole('button', { name: ['Note', 'Favorite', 'Pin record', 'Delete clipboard record'][index] })).toBe(button));
+    stable.forEach((button, index) => expect(within(pane()).getByRole('button', { name: ['Note', 'Bookmark', 'Pin record', 'Delete clipboard record'][index] })).toBe(button));
     expect([...pane().querySelectorAll('[data-action]')].slice(-4).map((el) => (el as HTMLElement).dataset.action)).toEqual(['note', 'favorite', 'pin', 'delete']);
     fireEvent.click(stable[0]);
     expect(calls('clipboard_note_open')).toHaveLength(0);
@@ -331,8 +331,8 @@ describe('clipboard details', () => {
   it('refreshes favorite and pin state from events and opens Note inside the detail pane', async () => {
     await open();
     const remove = within(pane()).getByRole('button', { name: 'Delete clipboard record' });
-    fireEvent.click(within(pane()).getByRole('button', { name: 'Favorite' }));
-    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Remove favorite' })).toBeTruthy());
+    fireEvent.click(within(pane()).getByRole('button', { name: 'Bookmark' }));
+    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Remove bookmark' })).toBeTruthy());
     expect(within(pane()).getByRole('button', { name: 'Delete clipboard record' })).toBe(remove);
     expect(remove).toHaveProperty('disabled', false);
     fireEvent.mouseMove(row('pinned'));
@@ -437,7 +437,7 @@ describe('clipboard details', () => {
     direct();
     fireEvent.click(await within(pane()).findByRole('button', { name: 'Delete clipboard record' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
-    expect(dialog.textContent).toContain('This record is favorited and cannot be recovered.');
+    expect(dialog.textContent).toContain('This record is bookmarked and cannot be recovered.');
     const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
     const deleteBtn = within(dialog).getByRole('button', { name: 'Delete' });
     expect(document.activeElement).toBe(cancelBtn);
@@ -1584,7 +1584,7 @@ it('plays transparent green completion animation on translate, favorite, open li
   expect(openTargetBtn.querySelector('.copy-success')).toBeTruthy();
 
   // Favorite shows green checkmark completion state when marking favorite.
-  const favBtn = within(pane()).getByRole('button', { name: 'Favorite' });
+  const favBtn = within(pane()).getByRole('button', { name: 'Bookmark' });
   fireEvent.click(favBtn);
   await waitFor(() => expect(favBtn.classList.contains('record-copied')).toBe(true));
   expect(favBtn.querySelector('.copy-success')).toBeTruthy();
@@ -1913,7 +1913,7 @@ it('keeps clipboard shortcuts working after clicking inside the detail pane whil
   const detail = pane();
   const text = detail.querySelector<HTMLElement>('.clipboard-detail-text')!;
   // Clicking a detail toolbar button must not trap DOM focus on the button.
-  const favoriteBtn = within(detail).getByRole('button', { name: 'Favorite' });
+  const favoriteBtn = within(detail).getByRole('button', { name: 'Bookmark' });
   expect(fireEvent.mouseDown(favoriteBtn)).toBe(false);
 
   // Clicking empty detail area moves focus into the detail pane.
@@ -3602,7 +3602,7 @@ it('gates link preview cover fade-in on image decode, labels the detail scrollba
     await waitFor(() => expect(scrollbar.getAttribute('aria-label')).toBe('Scroll clipboard details'));
 
     // Scoped delete confirm scrim dismisses on pointerdown AND swallows trailing mouseup/click on underlying detail buttons.
-    const favoriteBtn = within(detail).getByRole('button', { name: 'Remove favorite' });
+    const favoriteBtn = within(detail).getByRole('button', { name: 'Remove bookmark' });
     fireEvent.click(within(detail).getByRole('button', { name: 'Delete clipboard record' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
     const layer = dialog.parentElement as HTMLElement;
