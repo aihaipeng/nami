@@ -156,11 +156,11 @@ def test_theme_palette_is_unified_across_css_and_native():
     assert '--glass-surface: var(--window-tint-gradient);' in styles
     assert '--popover-glass: hsl(var(--popover) / .84);' in styles
     assert '--muted-foreground: var(--foreground) / .68;' in styles
-    assert '--placeholder-foreground: hsl(var(--foreground) / .5);' in styles
+    assert '--placeholder-foreground: hsl(var(--foreground) / .65);' in styles
     assert '--row-target-bg: hsl(var(--selection) / .1);' in styles
     assert '--popover-glass: hsl(var(--popover) / .82);' in styles
     assert '--muted-foreground: var(--foreground) / .72;' in styles
-    assert '--placeholder-foreground: hsl(var(--foreground) / .52);' in styles
+    assert '--placeholder-foreground: hsl(var(--foreground) / .66);' in styles
     assert '--row-target-bg: hsl(var(--selection) / .14);' in styles
     assert '.clipboard-link-muted, .clipboard-link-rest, .clipboard-link-host { color: var(--history-label); }' in clipboard
     assert 'rgb(22 21 19' not in clipboard

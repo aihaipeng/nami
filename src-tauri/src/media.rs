@@ -446,7 +446,7 @@ pub(crate) async fn clear_all_app_caches(app: &AppHandle) -> u64 {
     };
 
     state.verified_image_cache.clear();
-    state.vision_work.lock().await.clear();
+    crate::clipboard_text::clear_image_text_cache();
     platform::clear_icon_caches();
     platform::release_allocator_memory();
     crate::link_preview::emit_cache_cleared(app);

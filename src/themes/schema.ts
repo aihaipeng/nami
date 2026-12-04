@@ -30,7 +30,9 @@ export interface ThemeModeInput {
   readonly input?: string;
   readonly favorite?: string;
   readonly success?: string;
+  readonly successText?: string;
   readonly destructive?: string;
+  readonly destructiveText?: string;
   readonly destructiveForeground?: string;
   readonly shadowBase?: string;
   readonly settings?: ThemeSettingsColorsInput;
@@ -62,7 +64,9 @@ export interface ResolvedThemeMode {
   readonly input: string;
   readonly favorite: string;
   readonly success: string;
+  readonly successText: string;
   readonly destructive: string;
+  readonly destructiveText: string;
   readonly destructiveForeground: string;
   readonly shadowBase: string;
   readonly settings: {
@@ -123,6 +127,33 @@ export function mixHex(a: string, b: string, weightB: number): string {
   const t = Math.max(0, Math.min(1, weightB));
   const s = 1 - t;
   return `#${channelToHex(ar * s + br * t)}${channelToHex(ag * s + bg * t)}${channelToHex(ab * s + bb * t)}`;
+}
+
+export function blendHex(foregroundHex: string, backgroundHex: string, alpha: number): string {
+  return mixHex(backgroundHex, foregroundHex, alpha);
+}
+
+function ensureContrastText(
+  baseHex: string,
+  targetHex: string,
+  surfaces: readonly string[],
+  minRatio = 4.6,
+): string {
+  const minContrast = (candidate: string) => Math.min(...surfaces.map((surface) => contrastRatio(candidate, surface)));
+  if (minContrast(baseHex) >= minRatio) {
+    return baseHex;
+  }
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    if (minContrast(mixHex(baseHex, targetHex, mid)) >= minRatio) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return mixHex(baseHex, targetHex, hi);
 }
 
 export function relativeLuminance(hex: string): number {
@@ -245,6 +276,24 @@ export function resolveThemeMode(input: ThemeModeInput, dark: boolean, label: st
       ? [settings.pageTop, mixHex(card, foreground, 0.08)]
       : [settings.card, mixHex(settings.sidebar, foreground, 0.06)];
 
+  const contrastSurfaces = [background, backgroundSecondary, card, popover, settings.card];
+  const destructiveText = optHex(input.destructiveText, 'destructiveText', () => {
+    const tintedSurfaces = contrastSurfaces.map((surface) => mixHex(surface, destructive, 0.14));
+    return ensureContrastText(
+      destructive,
+      dark ? '#FFFFFF' : '#140000',
+      [...contrastSurfaces, ...tintedSurfaces],
+    );
+  });
+  const successText = optHex(input.successText, 'successText', () => {
+    const tintedSurfaces = contrastSurfaces.map((surface) => mixHex(surface, success, 0.14));
+    return ensureContrastText(
+      success,
+      dark ? '#FFFFFF' : '#00140A',
+      [...contrastSurfaces, ...tintedSurfaces],
+    );
+  });
+
   return {
     background,
     backgroundSecondary,
@@ -260,7 +309,9 @@ export function resolveThemeMode(input: ThemeModeInput, dark: boolean, label: st
     input: inputColor,
     favorite,
     success,
+    successText,
     destructive,
+    destructiveText,
     destructiveForeground,
     shadowBase,
     settings,
@@ -320,12 +371,14 @@ function renderModeDeclarations(mode: ResolvedThemeMode): string {
     `--secondary: ${hexToHslCss(mode.secondary)};`,
     `--accent: ${hexToHslCss(mode.accent)};`,
     `--destructive: ${hexToHslCss(mode.destructive)};`,
+    `--destructive-text: ${hexToHslCss(mode.destructiveText)};`,
     `--destructive-foreground: ${hexToHslCss(mode.destructiveForeground)};`,
     `--border: ${hexToHslCss(mode.border)};`,
     `--input: ${hexToHslCss(mode.input)};`,
     `--shadow-base: ${hexToRgbTriplet(mode.shadowBase)};`,
     `--record-favorite-color: ${mode.favorite};`,
     `--record-success-color: ${mode.success};`,
+    `--success-text: ${mode.successText};`,
     `--settings-sidebar: ${hexToRgbTriplet(mode.settings.sidebar)};`,
     `--settings-page-top: ${hexToRgbTriplet(mode.settings.pageTop)};`,
     `--settings-page-bottom: ${hexToRgbTriplet(mode.settings.pageBottom)};`,
