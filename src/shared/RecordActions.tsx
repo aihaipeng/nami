@@ -9,8 +9,8 @@ import { useReducedMotion } from './useReducedMotion';
 type ActionOutcome = boolean | void | Promise<boolean | void>;
 const DELETE_EXIT_MS = 160;
 
-export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpenTarget, onPreview, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
-  favorite: boolean; pinned: boolean; deleteLabel: string;
+export function RecordActions({ t, favorite, pinned, noted = false, native, deleteLabel, onOpenTarget, onPreview, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
+  favorite: boolean; pinned: boolean; noted?: boolean; deleteLabel: string;
   onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; onClick: () => ActionOutcome };
   onPreview?: { active: boolean; label: string; backLabel: string; onClick: () => void };
   onCopy?: () => ActionOutcome;
@@ -117,6 +117,7 @@ export function RecordActions({ t, favorite, pinned, native, deleteLabel, onOpen
       'icon-button',
       action.id === 'delete' && 'history-delete',
       action.id === 'favorite' && favorite && 'record-favorite',
+      action.id === 'note' && noted && 'record-noted',
       done && 'record-copied',
     ].filter(Boolean).join(' ');
     return <ActionButton className={className} aria-label={action.label} aria-description={description}

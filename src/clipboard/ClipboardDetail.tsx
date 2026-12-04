@@ -1131,7 +1131,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
-        {shown && <RecordActions detailMode recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} deleteLabel={t('deleteClipboard')}
+        {shown && <RecordActions detailMode recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shown.isFavorite} pinned={shown.isPinned} noted={Boolean(shown.title)} deleteLabel={t('deleteClipboard')}
           onOpenTarget={openTargetAction}
           onPreview={previewAction}
           onCopy={showToolbarCopy ? () => (derivedActionText !== null ? copyDerivedText(derivedActionText, derivedCopySourceId) : false) : undefined}
@@ -1206,11 +1206,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">
         <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} decorativeIcon /></div>
-        {current.title ? <div data-meta="title"><span>{t('clipboardDetailTitle')}</span><span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{current.title}</span></div> : null}
         {detailTypeLabel !== null && <div data-meta="type"><span>{t('clipboardDetailType')}</span><span>{detailTypeLabel}</span></div>}
-        {isMultiFile && <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{current.files.length.toLocaleString('en')}</span></div>}
-        {detailSizeLabel !== null && <div data-meta="size"><span>{t('clipboardDetailSize')}</span><span>{detailSizeLabel}</span></div>}
-        {((current.kind === 'text' && effectiveTextSubtype === null) || showingImageText) && <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? current.characterCount : ocrCharacterCount)?.toLocaleString('en')}</span></div>}
+        {isMultiFile || (current.kind === 'files' && detailSizeLabel === null)
+          ? <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{current.files.length.toLocaleString('en')}</span></div>
+          : current.kind === 'text' || showingImageText
+            ? <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? (current.characterCount ?? countUnicodeScalars(current.text)) : ocrCharacterCount)?.toLocaleString('en')}</span></div>
+            : <div data-meta="size"><span>{t('clipboardDetailSize')}</span><span>{detailSizeLabel ?? '—'}</span></div>}
         {copiedTimeLabel !== null && <div data-meta="copied"><span>{t('clipboardDetailCopied')}</span><time dateTime={current.date}>{copiedTimeLabel}</time></div>}
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /><div /></footer> : null}
     </>}

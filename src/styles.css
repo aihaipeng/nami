@@ -462,7 +462,7 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .clipboard-note-icon { display: inline-block; background: currentColor; mask: center / contain no-repeat; -webkit-mask: center / contain no-repeat; }
 .record-context-menu .clipboard-menu-delete { color: var(--history-red); }
 
-:is(.history-row-actions, .history-toolbar, .history-footer) .icon-button.record-favorite, .record-context-menu button.record-favorite .history-symbol { color: var(--record-favorite-color); }
+:is(.history-row-actions, .history-toolbar, .history-footer) .icon-button:is(.record-favorite, .record-noted), .record-context-menu button:is(.record-favorite, .record-noted) .history-symbol { color: var(--record-favorite-color); }
 .history-panel .history-toolbar > .icon-button.history-filter-trigger[data-filtered=true] { color: var(--history-label); }
 .history-panel .history-toolbar > .icon-button.history-filter-trigger[aria-expanded=true],
 .history-footer .history-shortcuts[aria-expanded=true] { background: hsl(var(--foreground) / .11); color: var(--history-label); }
@@ -495,8 +495,8 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .history-row-actions .icon-button.record-active:active:not(:disabled) { background: hsl(var(--foreground) / .24); }
 :where(:root:not([data-window-moving=true])) .history-row-actions .icon-button.history-delete:hover:not(:disabled) { background: hsl(var(--destructive) / .14); color: var(--history-red); }
 .history-row-actions .icon-button.history-delete:active:not(:disabled) { background: hsl(var(--destructive) / .22); color: var(--history-red); }
-:is(.history-row-actions, .history-toolbar, .history-footer) .icon-button.record-favorite:hover:not(:disabled),
-:is(.history-row-actions, .history-toolbar, .history-footer) .icon-button.record-favorite:active:not(:disabled) { color: var(--record-favorite-color); }
+:is(.history-row-actions, .history-toolbar, .history-footer) .icon-button:is(.record-favorite, .record-noted):hover:not(:disabled),
+:is(.history-row-actions, .history-toolbar, .history-footer) .icon-button:is(.record-favorite, .record-noted):active:not(:disabled) { color: var(--record-favorite-color); }
 .history-panel .history-toolbar > .icon-button:focus-visible,
 .history-panel .history-search button:focus-visible,
 .history-footer .icon-button:focus-visible,
@@ -506,7 +506,7 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .history-row-actions .icon-button.history-delete:focus-visible { background: hsl(var(--destructive) / .14); color: var(--history-red); box-shadow: inset 0 0 0 1px hsl(var(--destructive) / .38); }
 .history-row-actions .icon-button.record-copied,
 .history-row-actions .icon-button.record-copied.record-active,
-.history-row-actions .icon-button.record-copied.record-favorite,
+.history-row-actions .icon-button.record-copied:is(.record-favorite, .record-noted),
 .history-row-actions .icon-button.record-copied:hover:not(:disabled),
 .history-row-actions .icon-button.record-copied:active:not(:disabled),
 .clipboard-smart-icon-button.record-copied,
