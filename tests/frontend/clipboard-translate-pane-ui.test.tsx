@@ -388,7 +388,7 @@ describe('clipboard detail translate view', () => {
     const actionItems = Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])'));
     expect(actionItems.map((el) => el.dataset.action)).toEqual(['copy', 'paste', 'translate', 'language', 'engine']);
     expect(within(translateView()).queryByRole('button', { name: 'Note' })).toBeNull();
-    expect(within(translateView()).queryByRole('button', { name: 'Favorite' })).toBeNull();
+    expect(within(translateView()).queryByRole('button', { name: 'Bookmark' })).toBeNull();
 
     // Switch Primary language -> retranslates only Primary (reuseTargetIndex: 0)
     await user.click(within(translateView()).getByRole('button', { name: 'Primary language: English' }));
@@ -1433,11 +1433,11 @@ describe('clipboard detail translate view', () => {
       await waitFor(() => expect(actionsLive().textContent).toBe('Copied to Clipboard'));
       expect(actionsView.container.querySelector('.record-feedback')).toBeNull();
 
-      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Favorite' }));
-      await waitFor(() => expect(actionsLive().textContent).toBe('Favorite'));
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Bookmark' }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Bookmark'));
       actionsView.rerender(<RecordActions t={en} native favorite pinned={false} deleteLabel="Delete" onCopy={onCopy} onUpdate={onUpdate} />);
-      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Remove favorite' }));
-      await waitFor(() => expect(actionsLive().textContent).toBe('Remove favorite'));
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Remove bookmark' }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Remove bookmark'));
 
       fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Pin record' }));
       await waitFor(() => expect(actionsLive().textContent).toBe('Pin record'));

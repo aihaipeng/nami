@@ -151,7 +151,7 @@ describe('clipboard recording settings', () => {
     }
     const recordGroup = within(screen.getByRole('group', { name: 'Record Actions' }));
     const recordOrder = [
-      'Preview', 'Paste as Plain Text', 'Favorite/Unfavorite', 'Pin/Unpin', 'Add/Remove Note',
+      'Preview', 'Paste as Plain Text', 'Bookmark/Remove bookmark', 'Pin/Unpin', 'Add/Remove Note',
       'Translate', 'Open Link, Send Email or Locate File', 'Delete',
     ];
     expect(recordGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual(recordOrder);
@@ -217,13 +217,13 @@ describe('clipboard recording settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
     await emit('locale_changed', 'zh-CN');
     expect(screen.getAllByRole('button', { name: '恢复默认快捷键' })).toHaveLength(3);
-    for (const name of ['备注/取消备注', '收藏/取消收藏', '置顶/取消置顶']) {
+    for (const name of ['备注/取消备注', '加入/移出书签', '置顶/取消置顶']) {
       expect(screen.getByRole('checkbox', { name })).toBeTruthy();
       expect(screen.getByRole('button', { name: `${name} 快捷键` })).toBeTruthy();
     }
   });
 
-  it.each([['Preview', 'preview', 'Space'], ['Add/Remove Note', 'note', '⌘N'], ['Translate', 'translate', '⌘T'], ['Favorite/Unfavorite', 'favorite', '⌘D'], ['Delete', 'delete', '⌘⌫'], ['Paste as Plain Text', 'pastePlain', '⌘↵']])(
+  it.each([['Preview', 'preview', 'Space'], ['Add/Remove Note', 'note', '⌘N'], ['Translate', 'translate', '⌘T'], ['Bookmark/Remove bookmark', 'favorite', '⌘D'], ['Delete', 'delete', '⌘⌫'], ['Paste as Plain Text', 'pastePlain', '⌘↵']])(
     'edits %s while unchecked and scopes Record Actions restore to its own group', async (title, action, defaultKeys) => {
       const user = userEvent.setup(); await mount('settings');
       await user.click(screen.getByRole('button', { name: 'HotKey' }));
@@ -319,7 +319,7 @@ describe('clipboard recording settings', () => {
     expect(document.querySelectorAll('.settings-shortcut-tip')).toHaveLength(5);
     expect(screen.queryByRole('button', { name: 'Open Settings info' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Preview info' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Favorite/Unfavorite info' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Bookmark/Remove bookmark info' })).toBeNull();
 
     // Hover shows the tooltip (one sentence per line), clicking while hovered keeps it open, and mouse leave dismisses it.
     const openTip = screen.getByRole('button', { name: 'Open Translation info' });
@@ -836,7 +836,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(confirm.textContent).toBe('Clean Up↵');
     fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Cancel' }), { key: 'Enter' });
     expect(calls('records_cleanup_apply')).toHaveLength(0);
-    fireEvent.click(checkbox(/^Favorites/));
+    fireEvent.click(checkbox(/^Bookmarks/));
     fireEvent.click(checkbox(/^Pinned/));
     expect(confirm.disabled).toBe(false);
     expect(calls('records_cleanup_apply')).toHaveLength(0);

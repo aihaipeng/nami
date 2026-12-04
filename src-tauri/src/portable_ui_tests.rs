@@ -195,7 +195,7 @@ const SCRIPT: &str = r#"
 
       currentCase = 'shared record presentation and menus';
       const clipboardNode = row('portable-clipboard-sample');
-      for (const name of ['doc.on.doc','languages','note','star','pin','trash']) {
+      for (const name of ['doc.on.doc','languages','note','bookmark','pin','trash']) {
         const icon = clipboardNode.querySelector(`[data-symbol="${name}"]`);
         assert(icon, 'shared row icon missing: '+name);
         assert(getComputedStyle(icon).width === '14px' && getComputedStyle(icon).height === '14px', 'shared row icon must remain 14pt: '+name);

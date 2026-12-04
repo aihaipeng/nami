@@ -3626,7 +3626,7 @@ if(!unhandled)throw Error('list must not handle the retired record copy shortcut
 return {copyShortcutUnhandled:true};
 "#)?);
     verify_record_beam_motion(app, samples)?;
-    for (label, active) in [("Favorite", true), ("Unfavorite", false)] {
+    for (label, active) in [("Bookmark", true), ("Remove bookmark", false)] {
         evaluate_view_dom(
             app,
             "clipboard",
@@ -3641,7 +3641,7 @@ return {copyShortcutUnhandled:true};
         let favorite = wait_records(
             app,
             &format!(
-                r#"const row=document.querySelector('[data-record-id=action-feedback]'),select=row?.querySelector('.history-row-select'),desc=select?.getAttribute('aria-description')??'',hasFav=desc.includes('Favorite');return {{ready:!document.querySelector('[role=menu]')&&hasFav==={active},favorite:hasFav,beams:document.querySelectorAll('[role=progressbar]').length}};"#
+                r#"const row=document.querySelector('[data-record-id=action-feedback]'),select=row?.querySelector('.history-row-select'),desc=select?.getAttribute('aria-description')??'',hasFav=desc.includes('Bookmarked');return {{ready:!document.querySelector('[role=menu]')&&hasFav==={active},favorite:hasFav,beams:document.querySelectorAll('[role=progressbar]').length}};"#
             ),
         )?;
         if favorite["beams"] != 0 {
@@ -3667,7 +3667,7 @@ return {copyShortcutUnhandled:true};
                 app,
                 r#"const b=document.querySelector('.clipboard-panel .history-filter-trigger'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(255, 193, 0)':'rgb(200, 85, 27)';return {ready:b?.dataset.filter==='favorites'&&color===warning,symbol:i?.dataset.symbol,color};"#,
             )?;
-            if footer["symbol"] != "star" {
+            if footer["symbol"] != "bookmark" {
                 return Err(format!("footer favorite: {footer}"));
             }
             samples.push(footer);
@@ -3678,9 +3678,9 @@ return {copyShortcutUnhandled:true};
             evaluate_view_dom(app,"clipboard","document.querySelector('[data-record-id=action-feedback]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:40,clientY:100}));return true;")?;
             let menu = wait_records(
                 app,
-                r#"const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.querySelector('.record-menu-label')?.textContent==='Unfavorite'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(255, 193, 0)':'rgb(200, 85, 27)';return {ready:!!i&&color===warning,symbol:i?.dataset.symbol,color};"#,
+                r#"const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.querySelector('.record-menu-label')?.textContent==='Remove bookmark'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(255, 193, 0)':'rgb(200, 85, 27)';return {ready:!!i&&color===warning,symbol:i?.dataset.symbol,color};"#,
             )?;
-            if menu["symbol"] != "star" {
+            if menu["symbol"] != "bookmark" {
                 return Err(format!("menu favorite: {menu}"));
             }
             samples.push(menu);
@@ -3713,7 +3713,7 @@ return true;
             &format!(
                 r#"
 const select=document.querySelector('[data-record-id=action-feedback] .history-row-select');
-const hasFav=(select?.getAttribute('aria-description')??'').includes('Favorite');
+const hasFav=(select?.getAttribute('aria-description')??'').includes('Bookmarked');
 return {{ready:hasFav==={active},keyboardFavorite:{active}}};
 "#
             ),
@@ -4791,7 +4791,7 @@ return {{ready:chords.length>=3&&rights.every(Number.isFinite),chords,rights}};
             r#"const menu=document.querySelector('.record-context-menu');if(!menu)return {ready:false};
 const style=getComputedStyle(menu),label=b=>b.querySelector('.record-menu-label').textContent;
 const nodes=[...menu.querySelectorAll('[role=menuitem],[role=separator]')],separator=menu.querySelector('[role=separator]');
-return {ready:true,contextTarget:!!document.querySelector('.record-view:not([hidden]) .history-row.context-target'),labels:nodes.map(b=>b.getAttribute('role')==='separator'?'/':label(b)),keys:nodes.filter(b=>b.getAttribute('role')==='menuitem').map(b=>b.querySelector('kbd')?.textContent),width:menu.getBoundingClientRect().width,divider:separator&&[getComputedStyle(separator).height,getComputedStyle(separator).backgroundImage],background:style.backgroundColor,blur:style.webkitBackdropFilter,radius:style.borderRadius,shadow:style.boxShadow,items:[...menu.querySelectorAll('button')].filter(b=>['Favorite','Pin','Delete'].includes(label(b))).map(b=>{const s=getComputedStyle(b),i=b.querySelector('.history-symbol');return {label:label(b),color:s.color,height:s.height,opacity:s.opacity,symbol:i.dataset.symbol,mask:getComputedStyle(i).webkitMaskImage,width:getComputedStyle(i).width};})};"#,
+return {ready:true,contextTarget:!!document.querySelector('.record-view:not([hidden]) .history-row.context-target'),labels:nodes.map(b=>b.getAttribute('role')==='separator'?'/':label(b)),keys:nodes.filter(b=>b.getAttribute('role')==='menuitem').map(b=>b.querySelector('kbd')?.textContent),width:menu.getBoundingClientRect().width,divider:separator&&[getComputedStyle(separator).height,getComputedStyle(separator).backgroundImage],background:style.backgroundColor,blur:style.webkitBackdropFilter,radius:style.borderRadius,shadow:style.boxShadow,items:[...menu.querySelectorAll('button')].filter(b=>['Bookmark','Pin','Delete'].includes(label(b))).map(b=>{const s=getComputedStyle(b),i=b.querySelector('.history-symbol');return {label:label(b),color:s.color,height:s.height,opacity:s.opacity,symbol:i.dataset.symbol,mask:getComputedStyle(i).webkitMaskImage,width:getComputedStyle(i).width};})};"#,
         )?;
         if menu["contextTarget"] != true {
             return Err(format!(
@@ -4805,7 +4805,7 @@ return {ready:true,contextTarget:!!document.querySelector('.record-view:not([hid
                 "/",
                 "Translate",
                 "/",
-                "Favorite",
+                "Bookmark",
                 "Pin",
                 "Note",
                 "/",
@@ -6037,7 +6037,7 @@ fn run_clipboard_shortcuts_smoke(app: &AppHandle) -> DomCase {
                 &format!(
                     r#"
 const panel=document.querySelector('.clipboard-panel'),search=panel?.querySelector('input[type=search]'),row=panel?.querySelector('[data-keyboard-current]'),
-    marked=(name)=>name==='pin'?!!row?.classList.contains('pinned'):(row?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Favorite'),
+    marked=(name)=>name==='pin'?!!row?.classList.contains('pinned'):(row?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Bookmarked'),
     focused=document.activeElement===search,keys=window.__smokeKeys,count=panel?.querySelector('.history-record-count')?.textContent;
 return {{ready:({predicate}),action:{action:?},record:row?.dataset.recordId,focused,activeTag:document.activeElement?.tagName,activeRow:document.activeElement?.closest('[data-record-id]')?.dataset.recordId,editor:!!document.querySelector('.clipboard-editor'),keys:keys?.slice(-2),count}};
 "#
@@ -6742,7 +6742,7 @@ const row=document.querySelector('[data-record-id='+{id:?}+']');row.dispatchEven
                 samples.push(wait_records(app, r#"
 const menu=document.querySelector('.clipboard-context-menu');if(!menu)return {ready:false};
 const items=[...menu.querySelectorAll('[role=menuitem],[role=separator]')].map(el=>el.getAttribute('role')==='separator'?'/':el.querySelector('.record-menu-label').textContent);
-const expected=['Paste','Paste as Path','/','Show in Finder','/','Favorite','Pin','Note','/','Delete'];
+const expected=['Paste','Paste as Path','/','Show in Finder','/','Bookmark','Pin','Note','/','Delete'];
 if(JSON.stringify(items)!==JSON.stringify(expected))throw Error('file menu order: '+items);
 return {ready:true,fileMenu:items,pathPaste:true,ordinaryFilePaste:true};
 "#)?);
@@ -8995,7 +8995,7 @@ if(!selectable||!nativeCopyAllowed)throw Error('clipboard detail must support na
 return {selectable,nativeCopyAllowed};
 "#)?);
 
-        for (action, pressed) in [("favorite", "Remove favorite"), ("pin", "Unpin record")] {
+        for (action, pressed) in [("favorite", "Remove bookmark"), ("pin", "Unpin record")] {
             evaluate_dom(app, &format!("document.querySelector('.clipboard-detail [data-action={action}] button').click();return true;"))?;
             samples.push(wait_dom(app, &format!(r#"
 const detail=document.querySelector('.clipboard-detail'), mark=detail?.querySelector('[data-action={action}] button'), button=detail?.querySelector('[data-action=delete] button');
@@ -9407,7 +9407,7 @@ const row=document.querySelector('[data-record-id='+{record_id:?}+']');row.dispa
                         expected.push("Translate");
                     }
                 }
-                expected.extend(["/", "Favorite", "Pin", "Note", "/", "Delete"]);
+                expected.extend(["/", "Bookmark", "Pin", "Note", "/", "Delete"]);
                 samples.push(wait_records(
                     app,
                     &format!(
@@ -9983,7 +9983,7 @@ return {ready:true,labels,emailFilterIcon,width:rect.width,side:popover.dataset.
         if menu_check["labels"]
             != serde_json::json!([
                 "All Types",
-                "Favorites",
+                "Bookmarks",
                 "Text",
                 "Images",
                 "Files",
@@ -10238,8 +10238,8 @@ const p=document.querySelector('.clipboard-panel');
 const row=id=>p.querySelector(`[data-record-id="${id}"]`);
 const ids=['kind-text-favorite','kind-text-ordinary','kind-image-text'];
 const headerless=ids.every(id=>row(id)&&!row(id).querySelector('.history-row-heading')&&!row(id).querySelector('.history-row-actions'));
-const textFav=(row('kind-text-favorite')?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Favorite');
-const imageFav=(row('kind-image-text')?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Favorite');
+const textFav=(row('kind-text-favorite')?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Bookmarked');
+const imageFav=(row('kind-image-text')?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Bookmarked');
 return {ready:headerless&&textFav&&imageFav,headerless,textFav,imageFav};
 "#)?);
         on_main(app, |app| {
@@ -10334,7 +10334,7 @@ return {ready:headerless&&textFav&&imageFav,headerless,textFav,imageFav};
             samples.push(wait_records_attempts(
                 app,
                 &format!(
-                    r#"const row=document.querySelector('.clipboard-panel [data-record-id="{id}"]');if(!row)return {{ready:false}};if(row.querySelector('.history-row-actions'))throw Error('file row must omit inline actions');const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());if(items.length>0){{const ok=items.includes('Note')&&items.includes('Favorite')&&!items.includes('Copy')&&!items.includes('Translate')&&!items.includes('Extract Text');document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{{key:'Escape',code:'Escape',bubbles:true,cancelable:true}}));return {{ready:ok,id:'{id}',items}};}}row.dispatchEvent(new MouseEvent('contextmenu',{{bubbles:true,cancelable:true,clientX:120,clientY:120}}));return {{ready:false}};"#
+                    r#"const row=document.querySelector('.clipboard-panel [data-record-id="{id}"]');if(!row)return {{ready:false}};if(row.querySelector('.history-row-actions'))throw Error('file row must omit inline actions');const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());if(items.length>0){{const ok=items.includes('Note')&&items.includes('Bookmark')&&!items.includes('Copy')&&!items.includes('Translate')&&!items.includes('Extract Text');document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{{key:'Escape',code:'Escape',bubbles:true,cancelable:true}}));return {{ready:ok,id:'{id}',items}};}}row.dispatchEvent(new MouseEvent('contextmenu',{{bubbles:true,cancelable:true,clientX:120,clientY:120}}));return {{ready:false}};"#
                 ),
                 1500,
             )?);
@@ -10458,7 +10458,7 @@ const panel=document.querySelector('.record-context-menu');if(!panel)return {rea
 const nodes=[...panel.querySelectorAll('[role=menuitem],[role=separator]')];
 const width=panel.getBoundingClientRect().width;
 const menu=nodes.map(el=>el.getAttribute('role')==='separator'?'/':`${el.querySelector('.record-menu-label')?.textContent.trim()} ${el.querySelector('kbd')?.textContent}`);
-const expected=['Paste ↵','Paste as Text ⌘↵','/','Favorite ⌘D','Pin ⌥⌘P','Note ⌘N','/','Delete ⌘⌫'];
+const expected=['Paste ↵','Paste as Text ⌘↵','/','Bookmark ⌘D','Pin ⌥⌘P','Note ⌘N','/','Delete ⌘⌫'];
 const pinned=document.querySelector('.clipboard-panel .history-pinned');
 if(!pinned)return {ready:false};
 const empty=pinned.classList.contains('empty');pinned.classList.remove('empty');
