@@ -108,6 +108,7 @@ pub struct Snapshot {
     clipboard_binding: Option<crate::shortcuts::KeyBinding>,
     clipboard_shortcut_enabled: bool,
     clipboard_controls: crate::clipboard_preferences::ClipboardControls,
+    bookmark_groups: Vec<nami::clipboard::BookmarkGroup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     initial_settings_page: Option<String>,
     window: WindowState,
@@ -145,6 +146,7 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         clipboard_binding: clipboard_shortcut.binding,
         clipboard_shortcut_enabled: clipboard_shortcut.enabled,
         clipboard_controls: nami::lock_or_recover(&state.clipboard_options).controls(),
+        bookmark_groups: nami::lock_or_recover(&state.bookmark_groups).clone(),
         initial_settings_page,
         window: nami::lock_or_recover(&state.windows).clone(),
     };
@@ -2210,36 +2212,27 @@ pub async fn clipboard_query(
     app: AppHandle,
     query: String,
     favorites_only: bool,
+    bookmark_id: Option<String>,
     kind: Option<String>,
     cursor: Option<nami::clipboard::ClipboardCursor>,
 ) -> Result<nami::clipboard::ClipboardQueryResult, String> {
     authorize(&window, &["clipboard", "translation"])?;
     let search = nami::lock_or_recover(&app.state::<AppState>().clipboard_options).search;
     crate::clipboard_runtime::database(&app, move |database| {
-        let mut page = database.clipboard_page_with_search(
+        let mut page = database.clipboard_page_with_bookmark(
             &query,
             favorites_only,
+            bookmark_id.as_deref(),
             kind.as_deref(),
             cursor.as_ref(),
             crate::database::PAGE_SIZE,
             search,
         )?;
         crate::media::rewrite_page_source_icons(&mut page);
-        let alternate = if cursor.is_none() && query.trim().is_empty() {
-            let mut alternate = database.clipboard_page_with_search(
-                &query,
-                !favorites_only,
-                kind.as_deref(),
-                None,
-                crate::database::PAGE_SIZE,
-                search,
-            )?;
-            crate::media::rewrite_page_source_icons(&mut alternate);
-            Some(alternate)
-        } else {
-            None
-        };
-        Ok(nami::clipboard::ClipboardQueryResult { page, alternate })
+        Ok(nami::clipboard::ClipboardQueryResult {
+            page,
+            alternate: None,
+        })
     })
     .await
 }
@@ -2978,6 +2971,7 @@ pub async fn clipboard_record_update(
     action: String,
     title: Option<String>,
     text: Option<String>,
+    bookmark_id: Option<String>,
 ) -> Result<ClipboardRecordUpdateResult, String> {
     authorize(&window, &["clipboard", "translation"])?;
     let state = app.state::<AppState>();
@@ -2987,6 +2981,9 @@ pub async fn clipboard_record_update(
     let (invalidated_id, deleted_had_files, removed_link_text, pin_paste_keys) =
         crate::clipboard_runtime::database(&app, move |database| {
             if action == "edit" {
+                if bookmark_id.is_some() {
+                    return Err("invalid_argument".into());
+                }
                 let previous_text = text.as_deref().and_then(|next| {
                     database
                         .clipboard_record(&record_id)
@@ -3006,8 +3003,14 @@ pub async fn clipboard_record_update(
                     previous_text,
                     None,
                 ))
-            } else {
+            } else if action == "bookmark" {
                 if title.is_some() || text.is_some() {
+                    return Err("invalid_argument".into());
+                }
+                database.clipboard_set_bookmark(&record_id, bookmark_id.as_deref())?;
+                Ok((None, false, None, None))
+            } else {
+                if title.is_some() || text.is_some() || bookmark_id.is_some() {
                     return Err("invalid_argument".into());
                 }
                 let deleted_record = (action == "delete")
@@ -3093,6 +3096,148 @@ pub async fn clipboard_record_reorder(
     .await?;
     crate::clipboard_runtime::changed_immediate(&app)?;
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkGroupDeleteResult {
+    pub removed: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pin_paste_keys: Option<Vec<nami::clipboard::PinPasteKey>>,
+}
+
+#[tauri::command]
+pub async fn bookmark_group_create(
+    window: Webview,
+    app: AppHandle,
+    name: String,
+    color: String,
+) -> Result<nami::clipboard::BookmarkGroup, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let (group, groups) = crate::clipboard_runtime::database(&app, move |database| {
+        let group = database.bookmark_group_create(&name, &color)?;
+        let groups = database.bookmark_groups()?;
+        Ok((group, groups))
+    })
+    .await?;
+    crate::clipboard_runtime::sync_bookmark_groups(&app, groups)?;
+    Ok(group)
+}
+
+#[tauri::command]
+pub async fn bookmark_group_update(
+    window: Webview,
+    app: AppHandle,
+    id: String,
+    name: String,
+    color: String,
+) -> Result<nami::clipboard::BookmarkGroup, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let (group, groups) = crate::clipboard_runtime::database(&app, move |database| {
+        let group = database.bookmark_group_update(&id, &name, &color)?;
+        let groups = database.bookmark_groups()?;
+        Ok((group, groups))
+    })
+    .await?;
+    crate::clipboard_runtime::sync_bookmark_groups(&app, groups)?;
+    Ok(group)
+}
+
+#[tauri::command]
+pub async fn bookmark_group_record_count(
+    window: Webview,
+    app: AppHandle,
+    id: String,
+) -> Result<usize, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    crate::clipboard_runtime::database(&app, move |database| {
+        database.bookmark_group_record_count(&id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn bookmark_group_delete(
+    window: Webview,
+    app: AppHandle,
+    id: String,
+    delete_records: bool,
+) -> Result<BookmarkGroupDeleteResult, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let root = crate::clipboard_runtime::image_root(&app)?;
+    let active_detail_id = nami::lock_or_recover(&state.windows)
+        .clipboard_detail_id
+        .clone();
+    let (removed, had_files, active_detail_deleted, removed_link_texts, groups, pin_paste_keys) =
+        crate::clipboard_runtime::database(&app, move |database| {
+            let (removed, had_files, active_detail_deleted, removed_link_texts) =
+                database.bookmark_group_delete(&id, delete_records, active_detail_id.as_deref())?;
+            let groups = database.bookmark_groups()?;
+            let keys = (delete_records && removed > 0)
+                .then(|| database.clipboard_pin_paste_keys())
+                .transpose()?;
+            Ok((
+                removed,
+                had_files,
+                active_detail_deleted,
+                removed_link_texts,
+                groups,
+                keys,
+            ))
+        })
+        .await?;
+    for old_text in removed_link_texts {
+        crate::link_preview::remove_detail_cache_for_text(&app, &old_text);
+    }
+    if active_detail_deleted {
+        let detail_id = {
+            nami::lock_or_recover(&state.windows)
+                .clipboard_detail_id
+                .clone()
+        };
+        if let Some(detail_id) = detail_id {
+            let (active_changed, exited_translate) = {
+                let mut regions = nami::lock_or_recover(&state.windows);
+                regions.forget_clipboard_detail_mode(&detail_id)
+            };
+            if exited_translate {
+                state.clipboard_side_translation.clear();
+                nami::lock_or_recover(&state.clipboard_translation).take();
+            } else {
+                let mut pending = nami::lock_or_recover(&state.clipboard_translation);
+                if pending
+                    .as_ref()
+                    .is_some_and(|context| context.record_id == detail_id)
+                {
+                    pending.take();
+                }
+            }
+            if active_changed {
+                let _ = on_main(&app, |app| windows::emit_state(&app)).await;
+            }
+        }
+    }
+    crate::clipboard_runtime::sync_bookmark_groups(&app, groups)?;
+    crate::clipboard_runtime::changed_immediate(&app)?;
+    if delete_records && removed > 0 {
+        state.verified_image_cache.clear();
+        if had_files {
+            crate::media::remove_file_thumbs(&app);
+        }
+        if crate::clipboard_preferences::retry_image_deletions_locked(&app, root).await? {
+            return Err("clipboard_cleanup_failed".into());
+        }
+    }
+    Ok(BookmarkGroupDeleteResult {
+        removed,
+        pin_paste_keys,
+    })
 }
 
 #[tauri::command]

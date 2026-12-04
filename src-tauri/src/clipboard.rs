@@ -356,6 +356,40 @@ pub struct ClipboardFileRepresentation {
     pub image_path: String,
 }
 
+pub const MAX_BOOKMARK_GROUPS: usize = 7;
+pub const MAX_BOOKMARK_NAME_CHARS: usize = 24;
+pub const BOOKMARK_COLOR_IDS: [&str; 10] = [
+    "crimson", "coral", "amber", "olive", "emerald", "teal", "azure", "indigo", "violet", "magenta",
+];
+
+pub fn valid_bookmark_color(color: &str) -> bool {
+    BOOKMARK_COLOR_IDS.contains(&color)
+}
+
+pub fn normalize_bookmark_name(raw: &str) -> Result<String, String> {
+    if raw.chars().any(char::is_control) {
+        return Err("invalid_argument".into());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("bookmark_name_empty".into());
+    }
+    if trimmed.chars().count() > MAX_BOOKMARK_NAME_CHARS {
+        return Err("invalid_argument".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkGroup {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub position: i64,
+    pub created_at: i64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardRecord {
@@ -444,6 +478,8 @@ pub struct ClipboardSummary {
     pub text: String,
     pub date: String,
     pub is_favorite: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bookmark_id: Option<String>,
     pub is_pinned: bool,
     pub source_app_id: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -498,6 +534,8 @@ pub struct ClipboardDetail {
     pub id: String,
     pub date: String,
     pub is_favorite: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bookmark_id: Option<String>,
     pub is_pinned: bool,
     pub source_app: Option<serde_json::Value>,
     pub width: Option<u32>,

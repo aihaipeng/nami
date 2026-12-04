@@ -1,9 +1,10 @@
 use super::retention::{check_cleanup, clipboard_cleanup_sequences, persist_limit, CleanupContext};
 use super::{storage_error, HistoryDatabase};
 use crate::clipboard::{
-    valid_image_name, ClipboardCursor, ClipboardFileRepresentation, ClipboardPage, ClipboardRecord,
+    normalize_bookmark_name, valid_bookmark_color, valid_image_name, BookmarkGroup,
+    ClipboardCursor, ClipboardFileRepresentation, ClipboardPage, ClipboardRecord,
     ClipboardReorderScope, ClipboardSearchMode, ClipboardSearchOptions, ClipboardTextFormatting,
-    HistoryPolicy, MAX_FILE_COUNT, MAX_RICH_TEXT_BYTES, MAX_TEXT_BYTES,
+    HistoryPolicy, MAX_BOOKMARK_GROUPS, MAX_FILE_COUNT, MAX_RICH_TEXT_BYTES, MAX_TEXT_BYTES,
 };
 use rusqlite::{
     functions::FunctionFlags, params, Connection, OptionalExtension, Row, TransactionBehavior,
@@ -582,6 +583,35 @@ pub(super) fn migrate_v17(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
+pub(super) fn migrate_v18(connection: &mut Connection) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS bookmark_groups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 24),
+            color TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS bookmark_groups_name_nocase
+            ON bookmark_groups(lower(name));",
+    )
+    .map_err(storage_error)?;
+    let upgrading_to_v18 = !has_column(&tx, "clipboard_records", "bookmark_id")?;
+    if upgrading_to_v18 {
+        tx.execute(
+            "ALTER TABLE clipboard_records ADD COLUMN bookmark_id TEXT",
+            [],
+        )
+        .map_err(storage_error)?;
+    }
+    tx.pragma_update(None, "user_version", 18)
+        .map_err(storage_error)?;
+    tx.commit().map_err(storage_error)
+}
+
 fn save_ocr(
     connection: &Connection,
     id: &str,
@@ -802,6 +832,12 @@ pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result
             )
             .map_err(storage_error)?;
         }
+        if has_column(connection, "clipboard_records", "bookmark_id")? {
+            connection.execute_batch(
+                "CREATE INDEX IF NOT EXISTS clipboard_bookmark_order ON clipboard_records(bookmark_id,is_pinned DESC,favorite_order DESC,sequence DESC) WHERE bookmark_id IS NOT NULL;",
+            )
+            .map_err(storage_error)?;
+        }
     }
     Ok(())
 }
@@ -829,6 +865,7 @@ impl AdvancedMatch {
 #[derive(Clone, Copy)]
 struct ClipboardPageScope<'a> {
     favorites_only: bool,
+    bookmark_id: Option<&'a str>,
     kind: Option<&'a str>,
     cursor: Option<&'a ClipboardCursor>,
     limit: usize,
@@ -945,6 +982,20 @@ impl HistoryDatabase {
         limit: usize,
         options: ClipboardSearchOptions,
     ) -> Result<ClipboardPage, String> {
+        self.clipboard_page_with_bookmark(query, favorites_only, None, kind, cursor, limit, options)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn clipboard_page_with_bookmark(
+        &self,
+        query: &str,
+        favorites_only: bool,
+        bookmark_id: Option<&str>,
+        kind: Option<&str>,
+        cursor: Option<&ClipboardCursor>,
+        limit: usize,
+        options: ClipboardSearchOptions,
+    ) -> Result<ClipboardPage, String> {
         if query.chars().count() > 4096 || !(1..=200).contains(&limit) || !options.has_scope() {
             return Err("invalid_argument".into());
         }
@@ -953,9 +1004,13 @@ impl HistoryDatabase {
         }) {
             return Err("invalid_argument".into());
         }
+        if bookmark_id.is_some_and(|id| id.is_empty() || id.len() > 160 || id.contains('\0')) {
+            return Err("invalid_argument".into());
+        }
         let query = query.trim();
         let scope = ClipboardPageScope {
             favorites_only,
+            bookmark_id,
             kind,
             cursor,
             limit,
@@ -1104,6 +1159,7 @@ impl HistoryDatabase {
     ) -> Result<ClipboardPage, String> {
         let ClipboardPageScope {
             favorites_only,
+            bookmark_id,
             kind,
             cursor,
             limit,
@@ -1111,6 +1167,7 @@ impl HistoryDatabase {
         } = scope;
         let needle = search.needle;
         let schema = self.schema_flags()?;
+        let effective_favorites = favorites_only || bookmark_id.is_some();
         let is_text_subtype_filter = matches!(kind, Some("link" | "email" | "color"));
         let is_pure_text_filter = kind == Some("text") && schema.has_text_subtype;
         let kind_filter = match kind {
@@ -1123,7 +1180,13 @@ impl HistoryDatabase {
             Some(_) => " AND kind=:kind",
         };
         let indexed = !search.advanced && needle.chars().count() >= 3 && !needle.contains('\0');
-        let favorite = if favorites_only {
+        let favorite = if bookmark_id.is_some() {
+            if schema.has_bookmark_groups {
+                " AND bookmark_id=:bookmark_id"
+            } else {
+                " AND 0"
+            }
+        } else if favorites_only {
             " AND is_favorite=1"
         } else {
             ""
@@ -1133,7 +1196,8 @@ impl HistoryDatabase {
             Some(false) => " AND is_pinned=0",
             None => "",
         };
-        let unfiltered = !favorites_only && kind.is_none() && pinned.is_none();
+        let unfiltered =
+            !favorites_only && bookmark_id.is_none() && kind.is_none() && pinned.is_none();
         let matched = format!("\"{}\"", needle.replace('"', "\"\""));
         let candidates = if indexed {
             search
@@ -1177,7 +1241,7 @@ impl HistoryDatabase {
         } else {
             "0".into()
         };
-        let hint = if broad {
+        let hint = if broad && bookmark_id.is_none() {
             if is_pure_text_filter || (is_text_subtype_filter && schema.has_text_subtype) {
                 if favorites_only {
                     " INDEXED BY clipboard_kind_subtype_favorites"
@@ -1217,6 +1281,11 @@ impl HistoryDatabase {
             "NULL"
         };
         let mut base_filters: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
+        if let Some(ref bid) = scope.bookmark_id {
+            if schema.has_bookmark_groups {
+                base_filters.push((":bookmark_id", bid));
+            }
+        }
         if let Some(kind) = &kind {
             if is_text_subtype_filter {
                 if schema.has_text_subtype {
@@ -1296,6 +1365,11 @@ impl HistoryDatabase {
         } else {
             "0"
         };
+        let bookmark_id_col = if schema.has_bookmark_groups {
+            "r.bookmark_id"
+        } else {
+            "NULL"
+        };
         let mut records = Vec::with_capacity(limit);
         let mut out_cursor = None;
         let mut has_more = false;
@@ -1314,7 +1388,7 @@ impl HistoryDatabase {
                            has_more: &mut bool|
          -> Result<(), String> {
             let sql = format!(
-                "SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},r.pin_paste_key,{text_subtype_col},{fav_order_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE {keyset_where}{favorite}{kind_filter}{extra_where}{filter} ORDER BY {order_inner} LIMIT :limit) ORDER BY {order_outer}"
+                "SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},r.pin_paste_key,{text_subtype_col},{fav_order_col},{bookmark_id_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE {keyset_where}{favorite}{kind_filter}{extra_where}{filter} ORDER BY {order_inner} LIMIT :limit) ORDER BY {order_outer}"
             );
             let mut statement = self
                 .connection
@@ -1356,6 +1430,7 @@ impl HistoryDatabase {
                     text: row.get(3).map_err(storage_error)?,
                     date: row.get(4).map_err(storage_error)?,
                     is_favorite: row.get(5).map_err(storage_error)?,
+                    bookmark_id: row.get(17).map_err(storage_error)?,
                     is_pinned: row.get(6).map_err(storage_error)?,
                     source_app_id: row.get(7).map_err(storage_error)?,
                     image_text_match: row.get(10).map_err(storage_error)?,
@@ -1385,8 +1460,8 @@ impl HistoryDatabase {
             }
             Ok(())
         };
-        if favorites_only && schema.has_favorite_order {
-            let fav_order_hint = if indexed && !broad {
+        if effective_favorites && schema.has_favorite_order {
+            let fav_order_hint = if bookmark_id.is_some() || (indexed && !broad) {
                 ""
             } else if is_pure_text_filter || (is_text_subtype_filter && schema.has_text_subtype) {
                 " INDEXED BY clipboard_kind_subtype_favorites_order"
@@ -2102,14 +2177,26 @@ impl HistoryDatabase {
 
     pub fn clipboard_detail(&self, id: &str) -> Result<crate::clipboard::ClipboardDetail, String> {
         let record = self.clipboard_record(id)?;
-        let title = self
-            .connection
-            .query_row(
-                "SELECT title FROM clipboard_records WHERE id=?1",
-                [id],
-                |row| row.get(0),
-            )
-            .map_err(storage_error)?;
+        let has_bookmarks = self.schema_flags()?.has_bookmark_groups;
+        let (title, bookmark_id): (String, Option<String>) = if has_bookmarks {
+            self.connection
+                .query_row(
+                    "SELECT title,bookmark_id FROM clipboard_records WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(storage_error)?
+        } else {
+            let title = self
+                .connection
+                .query_row(
+                    "SELECT title FROM clipboard_records WHERE id=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .map_err(storage_error)?;
+            (title, None)
+        };
         let text_subtype = (record.kind == "text")
             .then(|| crate::clipboard::classify::classify_text_subtype(&record.text))
             .flatten()
@@ -2123,6 +2210,7 @@ impl HistoryDatabase {
             id: record.id,
             date: record.date,
             is_favorite: record.is_favorite,
+            bookmark_id,
             is_pinned: record.is_pinned,
             source_app: record.source_app,
             image_path: record.image_path,
@@ -2231,8 +2319,326 @@ impl HistoryDatabase {
         sync_pin_paste_keys(&self.connection)
     }
 
+    pub fn bookmark_groups(&self) -> Result<Vec<BookmarkGroup>, String> {
+        if !self.schema_flags()?.has_bookmark_groups {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .connection
+            .prepare_cached(
+                "SELECT id,name,color,position,created_at FROM bookmark_groups ORDER BY position ASC, created_at ASC",
+            )
+            .map_err(storage_error)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(BookmarkGroup {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                    position: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(storage_error)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)
+    }
+
+    pub fn bookmark_group_create(
+        &mut self,
+        name: &str,
+        color: &str,
+    ) -> Result<BookmarkGroup, String> {
+        if !valid_bookmark_color(color) {
+            return Err("invalid_argument".into());
+        }
+        let normalized = normalize_bookmark_name(name)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let count: i64 = tx
+            .query_row("SELECT count(*) FROM bookmark_groups", [], |row| row.get(0))
+            .map_err(storage_error)?;
+        if count as usize >= MAX_BOOKMARK_GROUPS {
+            return Err("bookmark_limit_reached".into());
+        }
+        let duplicate: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM bookmark_groups WHERE lower(name)=lower(?1))",
+                [&normalized],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if duplicate {
+            return Err("bookmark_name_duplicate".into());
+        }
+        let next_pos: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM bookmark_groups",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        let group = BookmarkGroup {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: normalized,
+            color: color.to_owned(),
+            position: next_pos,
+            created_at: chrono::Utc::now().timestamp_millis(),
+        };
+        tx.execute(
+            "INSERT INTO bookmark_groups(id,name,color,position,created_at) VALUES(?1,?2,?3,?4,?5)",
+            params![
+                &group.id,
+                &group.name,
+                &group.color,
+                group.position,
+                group.created_at
+            ],
+        )
+        .map_err(storage_error)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(group)
+    }
+
+    pub fn bookmark_group_update(
+        &mut self,
+        id: &str,
+        name: &str,
+        color: &str,
+    ) -> Result<BookmarkGroup, String> {
+        if id.is_empty() || id.len() > 160 || id.contains('\0') || !valid_bookmark_color(color) {
+            return Err("invalid_argument".into());
+        }
+        let normalized = normalize_bookmark_name(name)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let existing: (i64, i64) = tx
+            .query_row(
+                "SELECT position,created_at FROM bookmark_groups WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage_error)?
+            .ok_or("not_found")?;
+        let duplicate: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM bookmark_groups WHERE lower(name)=lower(?1) AND id<>?2)",
+                params![&normalized, id],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if duplicate {
+            return Err("bookmark_name_duplicate".into());
+        }
+        tx.execute(
+            "UPDATE bookmark_groups SET name=?1, color=?2 WHERE id=?3",
+            params![&normalized, color, id],
+        )
+        .map_err(storage_error)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(BookmarkGroup {
+            id: id.to_owned(),
+            name: normalized,
+            color: color.to_owned(),
+            position: existing.0,
+            created_at: existing.1,
+        })
+    }
+
+    pub fn bookmark_group_record_count(&self, id: &str) -> Result<usize, String> {
+        if id.is_empty() || id.len() > 160 || id.contains('\0') {
+            return Err("invalid_argument".into());
+        }
+        if !self.schema_flags()?.has_bookmark_groups {
+            return Err("not_found".into());
+        }
+        let exists: bool = self
+            .connection
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM bookmark_groups WHERE id=?1)")
+            .map_err(storage_error)?
+            .query_row([id], |row| row.get(0))
+            .map_err(storage_error)?;
+        if !exists {
+            return Err("not_found".into());
+        }
+        let count: i64 = self
+            .connection
+            .prepare_cached("SELECT count(*) FROM clipboard_records WHERE bookmark_id=?1")
+            .map_err(storage_error)?
+            .query_row([id], |row| row.get(0))
+            .map_err(storage_error)?;
+        Ok(count.max(0) as usize)
+    }
+
+    pub fn bookmark_group_delete(
+        &mut self,
+        id: &str,
+        delete_records: bool,
+        active_detail_id: Option<&str>,
+    ) -> Result<(usize, bool, bool, Vec<String>), String> {
+        if id.is_empty() || id.len() > 160 || id.contains('\0') {
+            return Err("invalid_argument".into());
+        }
+        let has_text_subtype = self.schema_flags()?.has_text_subtype;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM bookmark_groups WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if !exists {
+            return Err("not_found".into());
+        }
+        if !delete_records {
+            tx.execute(
+                "UPDATE clipboard_records SET bookmark_id=NULL,is_favorite=0,favorite_order=0 WHERE bookmark_id=?1",
+                [id],
+            )
+            .map_err(storage_error)?;
+            tx.execute("DELETE FROM bookmark_groups WHERE id=?1", [id])
+                .map_err(storage_error)?;
+            tx.commit().map_err(storage_error)?;
+            return Ok((0, false, false, Vec::new()));
+        }
+
+        let had_pinned: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE bookmark_id=?1 AND is_pinned=1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        let had_files: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE bookmark_id=?1 AND kind='files')",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        let active_detail_deleted = match active_detail_id {
+            Some(detail_id) => tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE id=?1 AND bookmark_id=?2)",
+                    params![detail_id, id],
+                    |row| row.get(0),
+                )
+                .map_err(storage_error)?,
+            None => false,
+        };
+        let removed_link_texts: Vec<String> = {
+            let link_sql = if has_text_subtype {
+                "SELECT c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.bookmark_id=?1 AND r.kind='text' AND r.text_subtype='link' AND octet_length(c.text)<=4096 LIMIT 1024"
+            } else {
+                "SELECT c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.bookmark_id=?1 AND r.kind='text' AND octet_length(c.text)<=4096 LIMIT 1024"
+            };
+            let mut stmt = tx.prepare(link_sql).map_err(storage_error)?;
+            let rows = stmt
+                .query_map([id], |row| row.get::<_, String>(0))
+                .map_err(storage_error)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO clipboard_pending_image_deletions(image_path)
+             SELECT image_path FROM clipboard_records WHERE bookmark_id=?1 AND image_path IS NOT NULL
+             UNION
+             SELECT f.image_path FROM clipboard_file_representations f JOIN clipboard_records r USING(sequence) WHERE r.bookmark_id=?1",
+            [id],
+        )
+        .map_err(storage_error)?;
+        let removed = tx
+            .execute("DELETE FROM clipboard_records WHERE bookmark_id=?1", [id])
+            .map_err(storage_error)?;
+        if had_pinned {
+            sync_pin_paste_keys(&tx)?;
+        }
+        tx.execute("DELETE FROM bookmark_groups WHERE id=?1", [id])
+            .map_err(storage_error)?;
+        tx.commit().map_err(storage_error)?;
+        self.clipboard_total_records = self.clipboard_total_records.saturating_sub(removed);
+        Ok((
+            removed,
+            had_files,
+            active_detail_deleted,
+            removed_link_texts,
+        ))
+    }
+
+    pub fn clipboard_set_bookmark(
+        &mut self,
+        id: &str,
+        bookmark_id: Option<&str>,
+    ) -> Result<(), String> {
+        let schema = self.schema_flags()?;
+        if !schema.has_bookmark_groups {
+            return Err("storage_version".into());
+        }
+        if bookmark_id.is_some_and(|bid| bid.is_empty() || bid.len() > 160 || bid.contains('\0')) {
+            return Err("invalid_argument".into());
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let record_exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if !record_exists {
+            return Err("not_found".into());
+        }
+        match bookmark_id {
+            None => {
+                tx.execute(
+                    "UPDATE clipboard_records SET bookmark_id=NULL,is_favorite=0,favorite_order=0 WHERE id=?1",
+                    [id],
+                )
+                .map_err(storage_error)?;
+            }
+            Some(bid) => {
+                let group_exists: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM bookmark_groups WHERE id=?1)",
+                        [bid],
+                        |row| row.get(0),
+                    )
+                    .map_err(storage_error)?;
+                if !group_exists {
+                    return Err("not_found".into());
+                }
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let order: i64 = tx
+                    .query_row(
+                        "SELECT MAX(?1,COALESCE(MAX(favorite_order),0)+?2) FROM clipboard_records WHERE bookmark_id=?3 AND is_pinned=0",
+                        params![now_ms, ORDER_GAP, bid],
+                        |row| row.get(0),
+                    )
+                    .map_err(storage_error)?;
+                tx.execute(
+                    "UPDATE clipboard_records SET bookmark_id=?2,is_favorite=1,favorite_order=?3 WHERE id=?1",
+                    params![id, bid, order],
+                )
+                .map_err(storage_error)?;
+            }
+        }
+        tx.commit().map_err(storage_error)
+    }
+
     pub fn clipboard_update(&mut self, id: &str, action: &str) -> Result<(), String> {
-        let has_favorite_order = self.schema_flags()?.has_favorite_order;
+        let schema = self.schema_flags()?;
+        let has_favorite_order = schema.has_favorite_order;
+        let has_bookmark_groups = schema.has_bookmark_groups;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -2269,13 +2675,34 @@ impl HistoryDatabase {
                         )
                         .map_err(storage_error)?;
                 } else if favorite {
-                    transaction
-                        .execute(
-                            "UPDATE clipboard_records SET is_favorite=0,favorite_order=0 WHERE id=?1",
-                            [id],
-                        )
-                        .map_err(storage_error)?;
+                    if has_bookmark_groups {
+                        transaction
+                            .execute(
+                                "UPDATE clipboard_records SET bookmark_id=NULL,is_favorite=0,favorite_order=0 WHERE id=?1",
+                                [id],
+                            )
+                            .map_err(storage_error)?;
+                    } else {
+                        transaction
+                            .execute(
+                                "UPDATE clipboard_records SET is_favorite=0,favorite_order=0 WHERE id=?1",
+                                [id],
+                            )
+                            .map_err(storage_error)?;
+                    }
                 } else {
+                    let first_group: Option<String> = if has_bookmark_groups {
+                        transaction
+                            .query_row(
+                                "SELECT id FROM bookmark_groups ORDER BY position ASC, created_at ASC LIMIT 1",
+                                [],
+                                |row| row.get(0),
+                            )
+                            .optional()
+                            .map_err(storage_error)?
+                    } else {
+                        None
+                    };
                     let order: i64 = transaction
                         .query_row(
                             "SELECT MAX(?1,COALESCE(MAX(favorite_order),0)+?2) FROM clipboard_records WHERE is_favorite=1 AND is_pinned=0",
@@ -2283,12 +2710,21 @@ impl HistoryDatabase {
                             |row| row.get(0),
                         )
                         .map_err(storage_error)?;
-                    transaction
-                        .execute(
-                            "UPDATE clipboard_records SET is_favorite=1,favorite_order=?2 WHERE id=?1",
-                            params![id, order],
-                        )
-                        .map_err(storage_error)?;
+                    if let Some(group_id) = first_group {
+                        transaction
+                            .execute(
+                                "UPDATE clipboard_records SET bookmark_id=?2,is_favorite=1,favorite_order=?3 WHERE id=?1",
+                                params![id, group_id, order],
+                            )
+                            .map_err(storage_error)?;
+                    } else {
+                        transaction
+                            .execute(
+                                "UPDATE clipboard_records SET is_favorite=1,favorite_order=?2 WHERE id=?1",
+                                params![id, order],
+                            )
+                            .map_err(storage_error)?;
+                    }
                 }
                 transaction.commit().map_err(storage_error)?;
                 Ok(())
@@ -2376,7 +2812,9 @@ impl HistoryDatabase {
         {
             return Err("invalid_argument".into());
         }
-        let has_favorite_order = self.schema_flags()?.has_favorite_order;
+        let schema = self.schema_flags()?;
+        let has_favorite_order = schema.has_favorite_order;
+        let has_bookmark_groups = schema.has_bookmark_groups;
         if scope == ClipboardReorderScope::Favorites && !has_favorite_order {
             return Err("storage_version".into());
         }
@@ -2389,33 +2827,41 @@ impl HistoryDatabase {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
 
-        let fetch_scoped = |target_id: &str| -> Result<(bool, i64, i64), String> {
-            let row: Option<(bool, bool, i64, i64)> = tx
-                .query_row(
-                    &format!("SELECT is_pinned,is_favorite,{rank_col},sequence FROM clipboard_records WHERE id=?1"),
-                    [target_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
+        let fetch_scoped = |target_id: &str| -> Result<(bool, i64, i64, Option<String>), String> {
+            let sql = if has_bookmark_groups {
+                format!("SELECT is_pinned,is_favorite,{rank_col},sequence,bookmark_id FROM clipboard_records WHERE id=?1")
+            } else {
+                format!("SELECT is_pinned,is_favorite,{rank_col},sequence,NULL FROM clipboard_records WHERE id=?1")
+            };
+            let row: Option<(bool, bool, i64, i64, Option<String>)> = tx
+                .query_row(&sql, [target_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
                 .optional()
                 .map_err(storage_error)?;
-            let Some((is_pinned, is_favorite, rank, seq)) = row else {
+            let Some((is_pinned, is_favorite, rank, seq, bookmark_id)) = row else {
                 return Err("not_found".into());
             };
             let in_scope = match scope {
                 ClipboardReorderScope::Pinned => is_pinned,
                 ClipboardReorderScope::Favorites => is_favorite && !is_pinned,
             };
-            Ok((in_scope, rank, seq))
+            Ok((in_scope, rank, seq, bookmark_id))
         };
 
-        let (record_in_scope, _, _) = fetch_scoped(record_id)?;
+        let (record_in_scope, _, _, record_bookmark_id) = fetch_scoped(record_id)?;
         if !record_in_scope {
             return Err("invalid_argument".into());
         }
+        let scope_bookmark_id = if scope == ClipboardReorderScope::Favorites {
+            record_bookmark_id
+        } else {
+            None
+        };
         let before_meta = before_id
             .map(|anchor| {
-                let (ok, rank, seq) = fetch_scoped(anchor)?;
-                if !ok {
+                let (ok, rank, seq, bid) = fetch_scoped(anchor)?;
+                if !ok || (scope == ClipboardReorderScope::Favorites && bid != scope_bookmark_id) {
                     return Err("invalid_argument".to_owned());
                 }
                 Ok((rank, seq))
@@ -2423,8 +2869,8 @@ impl HistoryDatabase {
             .transpose()?;
         let after_meta = after_id
             .map(|anchor| {
-                let (ok, rank, seq) = fetch_scoped(anchor)?;
-                if !ok {
+                let (ok, rank, seq, bid) = fetch_scoped(anchor)?;
+                if !ok || (scope == ClipboardReorderScope::Favorites && bid != scope_bookmark_id) {
                     return Err("invalid_argument".to_owned());
                 }
                 Ok((rank, seq))
@@ -2436,32 +2882,37 @@ impl HistoryDatabase {
             }
         }
 
+        let bookmark_filter = if scope_bookmark_id.is_some() {
+            " AND bookmark_id=?4"
+        } else {
+            ""
+        };
         let (upper, lower) = match (before_meta, after_meta) {
             (Some((b_rank, _)), Some((a_rank, _))) => (Some(b_rank), Some(a_rank)),
             (None, Some((a_rank, a_seq))) => {
-                let prev_rank: Option<i64> = tx
-                    .query_row(
-                        &format!(
-                            "SELECT {rank_col} FROM clipboard_records WHERE {where_clause} AND id<>?1 AND ({rank_col},sequence)>(?2,?3) ORDER BY {rank_col} ASC,sequence ASC LIMIT 1"
-                        ),
-                        params![record_id, a_rank, a_seq],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(storage_error)?;
+                let sql = format!(
+                    "SELECT {rank_col} FROM clipboard_records WHERE {where_clause}{bookmark_filter} AND id<>?1 AND ({rank_col},sequence)>(?2,?3) ORDER BY {rank_col} ASC,sequence ASC LIMIT 1"
+                );
+                let prev_rank: Option<i64> = if let Some(ref bid) = scope_bookmark_id {
+                    tx.query_row(&sql, params![record_id, a_rank, a_seq, bid], |r| r.get(0))
+                } else {
+                    tx.query_row(&sql, params![record_id, a_rank, a_seq], |r| r.get(0))
+                }
+                .optional()
+                .map_err(storage_error)?;
                 (prev_rank, Some(a_rank))
             }
             (Some((b_rank, b_seq)), None) => {
-                let next_rank: Option<i64> = tx
-                    .query_row(
-                        &format!(
-                            "SELECT {rank_col} FROM clipboard_records WHERE {where_clause} AND id<>?1 AND ({rank_col},sequence)<(?2,?3) ORDER BY {rank_col} DESC,sequence DESC LIMIT 1"
-                        ),
-                        params![record_id, b_rank, b_seq],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(storage_error)?;
+                let sql = format!(
+                    "SELECT {rank_col} FROM clipboard_records WHERE {where_clause}{bookmark_filter} AND id<>?1 AND ({rank_col},sequence)<(?2,?3) ORDER BY {rank_col} DESC,sequence DESC LIMIT 1"
+                );
+                let next_rank: Option<i64> = if let Some(ref bid) = scope_bookmark_id {
+                    tx.query_row(&sql, params![record_id, b_rank, b_seq, bid], |r| r.get(0))
+                } else {
+                    tx.query_row(&sql, params![record_id, b_rank, b_seq], |r| r.get(0))
+                }
+                .optional()
+                .map_err(storage_error)?;
                 (Some(b_rank), next_rank)
             }
             (None, None) => unreachable!(),
@@ -2483,17 +2934,32 @@ impl HistoryDatabase {
             )
             .map_err(storage_error)?;
         } else {
-            let mut stmt = tx
-                .prepare(&format!(
-                    "SELECT id FROM clipboard_records WHERE {where_clause} ORDER BY {rank_col} DESC,sequence DESC"
-                ))
-                .map_err(storage_error)?;
-            let mut ids = stmt
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(storage_error)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(storage_error)?;
-            drop(stmt);
+            let ids = if let Some(ref bid) = scope_bookmark_id {
+                let mut stmt = tx
+                    .prepare(&format!(
+                        "SELECT id FROM clipboard_records WHERE {where_clause} AND bookmark_id=?1 ORDER BY {rank_col} DESC,sequence DESC"
+                    ))
+                    .map_err(storage_error)?;
+                let collected = stmt
+                    .query_map([bid], |r| r.get::<_, String>(0))
+                    .map_err(storage_error)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(storage_error)?;
+                collected
+            } else {
+                let mut stmt = tx
+                    .prepare(&format!(
+                        "SELECT id FROM clipboard_records WHERE {where_clause} ORDER BY {rank_col} DESC,sequence DESC"
+                    ))
+                    .map_err(storage_error)?;
+                let collected = stmt
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .map_err(storage_error)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(storage_error)?;
+                collected
+            };
+            let mut ids = ids;
             ids.retain(|existing| existing != record_id);
             let insert_at = if let Some(b_id) = before_id {
                 ids.iter()
@@ -6866,6 +7332,7 @@ mod tests {
 
         let scope = ClipboardPageScope {
             favorites_only: false,
+            bookmark_id: None,
             kind: None,
             cursor: None,
             limit: 10,
@@ -7077,6 +7544,7 @@ mod tests {
                     "DROP INDEX IF EXISTS clipboard_favorites_order;
                      DROP INDEX IF EXISTS clipboard_kind_favorites_order;
                      DROP INDEX IF EXISTS clipboard_kind_subtype_favorites_order;
+                     DROP INDEX IF EXISTS clipboard_bookmark_order;
                      ALTER TABLE clipboard_records DROP COLUMN favorite_order;
                      PRAGMA user_version=16;",
                 )
@@ -7280,6 +7748,187 @@ mod tests {
             .map(|r| r.id)
             .collect();
         assert_eq!(unpinned_p2_first[0], "p2");
+    }
+
+    #[test]
+    fn custom_bookmark_groups_enforce_limits_uniqueness_1to1_ownership_and_delete_modes() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        assert!(db.bookmark_groups().unwrap().is_empty());
+
+        // Validation: invalid color, empty/whitespace name, duplicate trimmed case-insensitive name, duplicate color ALLOWED.
+        assert_eq!(
+            db.bookmark_group_create("Work", "invalid_color")
+                .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.bookmark_group_create("   ", "crimson").unwrap_err(),
+            "bookmark_name_empty"
+        );
+
+        let g1 = db.bookmark_group_create("  Work ", "crimson").unwrap();
+        assert_eq!(g1.name, "Work");
+        assert_eq!(g1.color, "crimson");
+        assert_eq!(
+            db.bookmark_group_create("wOrK", "azure").unwrap_err(),
+            "bookmark_name_duplicate"
+        );
+
+        // Duplicate color is allowed across different names; cap at MAX_BOOKMARK_GROUPS (7).
+        let g2 = db.bookmark_group_create("Read", "crimson").unwrap();
+        assert_eq!(g2.color, "crimson");
+        for i in 3..=7 {
+            let color = crate::clipboard::BOOKMARK_COLOR_IDS
+                [(i - 1) % crate::clipboard::BOOKMARK_COLOR_IDS.len()];
+            db.bookmark_group_create(&format!("Tag {i}"), color)
+                .unwrap();
+        }
+        assert_eq!(db.bookmark_groups().unwrap().len(), 7);
+        assert_eq!(
+            db.bookmark_group_create("Eighth", "teal").unwrap_err(),
+            "bookmark_limit_reached"
+        );
+
+        // Name length cap (24 Unicode chars) and update uniqueness check.
+        let long_name = "a".repeat(25);
+        assert_eq!(
+            db.bookmark_group_update(&g1.id, &long_name, "coral")
+                .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.bookmark_group_update(&g2.id, "work", "teal")
+                .unwrap_err(),
+            "bookmark_name_duplicate"
+        );
+        let updated_g2 = db
+            .bookmark_group_update(&g2.id, "Reading", "indigo")
+            .unwrap();
+        assert_eq!(updated_g2.name, "Reading");
+        assert_eq!(updated_g2.color, "indigo");
+
+        // 1:1 ownership switching and isolated per-group ordering.
+        let mut r1 = record("r1", "one");
+        r1.date = "2026-12-01T10:03:00Z".into();
+        let mut r2 = record("r2", "two");
+        r2.date = "2026-12-01T10:02:00Z".into();
+        let mut r3 = record("r3", "three");
+        r3.date = "2026-12-01T10:01:00Z".into();
+        r3.is_pinned = true;
+        for r in [&r1, &r2, &r3] {
+            db.clipboard_insert(r).unwrap();
+        }
+        db.reconcile_pin_paste_keys().unwrap();
+
+        db.clipboard_set_bookmark("r1", Some(&g1.id)).unwrap();
+        db.clipboard_set_bookmark("r2", Some(&g1.id)).unwrap();
+        assert_eq!(db.bookmark_group_record_count(&g1.id).unwrap(), 2);
+
+        // Move r1 from g1 -> g2 (1:1 ownership leaves g1 with only r2).
+        db.clipboard_set_bookmark("r1", Some(&g2.id)).unwrap();
+        db.clipboard_set_bookmark("r3", Some(&g2.id)).unwrap();
+        assert_eq!(db.bookmark_group_record_count(&g1.id).unwrap(), 1);
+        assert_eq!(db.bookmark_group_record_count(&g2.id).unwrap(), 2);
+
+        let g2_page = db
+            .clipboard_page_with_bookmark(
+                "",
+                false,
+                Some(&g2.id),
+                None,
+                None,
+                10,
+                ClipboardSearchOptions::default(),
+            )
+            .unwrap();
+        let g2_ids: Vec<_> = g2_page.records.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(g2_ids, vec!["r3", "r1"]);
+        assert_eq!(
+            db.clipboard_detail("r1").unwrap().bookmark_id.as_deref(),
+            Some(g2.id.as_str())
+        );
+
+        // Delete g1 with delete_records=false -> clears bookmark_id & is_favorite while preserving r2.
+        db.bookmark_group_delete(&g1.id, false, None).unwrap();
+        let r2_detail = db.clipboard_detail("r2").unwrap();
+        assert_eq!(r2_detail.bookmark_id, None);
+        assert!(!r2_detail.is_favorite);
+        assert_eq!(db.clipboard_total_records, 3);
+
+        // Delete g2 with delete_records=true -> removes r1 and pinned r3, updating total_records & pin keys.
+        let (_removed, _had_files, detail_deleted, _links) =
+            db.bookmark_group_delete(&g2.id, true, Some("r1")).unwrap();
+        assert!(detail_deleted);
+        assert_eq!(db.clipboard_total_records, 1);
+        assert!(db.clipboard_pin_paste_keys().unwrap().is_empty());
+        assert_eq!(
+            db.clipboard_page("", false, None, 10)
+                .unwrap()
+                .records
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            vec!["r2"]
+        );
+    }
+
+    #[test]
+    fn migration_v17_to_v18_keeps_bookmark_groups_empty_by_default() {
+        let root = std::env::temp_dir().join(format!("nami_mig_v18_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        // Case A: legacy DB with is_favorite = 1 upgrades with 0 bookmark groups (user adds bookmarks manually).
+        let with_favs = root.join("with_favs.sqlite3");
+        {
+            let mut db = HistoryDatabase::open(&with_favs).unwrap();
+            let mut fav = record("legacy-fav", "legacy favorite");
+            fav.is_favorite = true;
+            let plain = record("legacy-plain", "legacy plain");
+            db.clipboard_insert(&fav).unwrap();
+            db.clipboard_insert(&plain).unwrap();
+            db.connection
+                .execute_batch(
+                    "DROP INDEX IF EXISTS clipboard_bookmark_order;
+                     DROP TABLE IF EXISTS bookmark_groups;
+                     ALTER TABLE clipboard_records DROP COLUMN bookmark_id;
+                     UPDATE clipboard_records SET is_favorite=1 WHERE id='legacy-fav';
+                     PRAGMA user_version=17;",
+                )
+                .unwrap();
+        }
+        let upgraded = HistoryDatabase::open(&with_favs).unwrap();
+        assert!(upgraded.bookmark_groups().unwrap().is_empty());
+        let legacy_fav = upgraded.clipboard_detail("legacy-fav").unwrap();
+        assert_eq!(legacy_fav.bookmark_id, None);
+        assert_eq!(
+            upgraded
+                .clipboard_detail("legacy-plain")
+                .unwrap()
+                .bookmark_id,
+            None
+        );
+        drop(upgraded);
+
+        // Case B: legacy DB with 0 is_favorite records also migrates with 0 groups.
+        let no_favs = root.join("no_favs.sqlite3");
+        {
+            let mut db = HistoryDatabase::open(&no_favs).unwrap();
+            db.clipboard_insert(&record("plain-only", "plain")).unwrap();
+            db.connection
+                .execute_batch(
+                    "DROP INDEX IF EXISTS clipboard_bookmark_order;
+                     DROP TABLE IF EXISTS bookmark_groups;
+                     ALTER TABLE clipboard_records DROP COLUMN bookmark_id;
+                     PRAGMA user_version=17;",
+                )
+                .unwrap();
+        }
+        let upgraded_empty = HistoryDatabase::open(&no_favs).unwrap();
+        assert!(upgraded_empty.bookmark_groups().unwrap().is_empty());
+        drop(upgraded_empty);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     use std::path::Path;

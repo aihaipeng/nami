@@ -123,6 +123,7 @@ pub struct AppState {
     enlarged_preview_operation: AtomicU64,
     image_index_jobs: Mutex<clipboard_text::IndexJobs>,
     clipboard_translation: Mutex<Option<ClipboardTranslationContext>>,
+    bookmark_groups: Mutex<Vec<nami::clipboard::BookmarkGroup>>,
     database: Mutex<Option<database::HistoryDatabase>>,
     data_dir: Mutex<Option<std::path::PathBuf>>,
     cleanup_schedule_notify: tokio::sync::Notify,
@@ -236,6 +237,7 @@ impl Default for AppState {
             enlarged_preview_operation: AtomicU64::new(0),
             image_index_jobs: Mutex::default(),
             clipboard_translation: Mutex::new(None),
+            bookmark_groups: Mutex::new(Vec::new()),
             database: Mutex::new(None),
             data_dir: Mutex::new(None),
             cleanup_schedule_notify: tokio::sync::Notify::new(),
@@ -619,6 +621,10 @@ fn main() {
             commands::clipboard_translation_take,
             commands::clipboard_record_update,
             commands::clipboard_record_reorder,
+            commands::bookmark_group_create,
+            commands::bookmark_group_update,
+            commands::bookmark_group_record_count,
+            commands::bookmark_group_delete,
             commands::clipboard_link_favicons_prefetch,
             commands::clipboard_link_preview_get,
             commands::clipboard_link_preview_cancel,
@@ -745,6 +751,7 @@ fn main() {
                     .unwrap_or_default();
                 let mut clipboard_options =
                     clipboard_preferences::ClipboardOptions::load(&database)?;
+                let bookmark_groups = database.bookmark_groups()?;
                 let clipboard_shortcut = ClipboardShortcut {
                     binding: load_clipboard_binding(
                         database.preference("clipboard_shortcut")?.as_deref(),
@@ -777,6 +784,7 @@ fn main() {
                     recording_types,
                     clipboard_shortcut,
                     clipboard_options,
+                    bookmark_groups,
                 ))
             })
             .join()
@@ -794,6 +802,7 @@ fn main() {
                     recording_types,
                     clipboard_shortcut,
                     clipboard_options,
+                    bookmark_groups,
                 )) => {
                     let state = app.state::<AppState>();
                     *nami::lock_or_recover(&state.locale) = ui_locale;
@@ -805,6 +814,7 @@ fn main() {
                     *nami::lock_or_recover(&state.clipboard_options) = clipboard_options;
                     *nami::lock_or_recover(&state.clipboard_recording_types) = recording_types;
                     *nami::lock_or_recover(&state.clipboard_shortcut) = clipboard_shortcut;
+                    *nami::lock_or_recover(&state.bookmark_groups) = bookmark_groups;
                     *nami::lock_or_recover(&state.translation_engine) = preferences.engine.clone();
                     *nami::lock_or_recover(&state.translation_preferences) = preferences;
                     state.clipboard_enabled.store(

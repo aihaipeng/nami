@@ -418,6 +418,16 @@ fn backup_has_column(backup: &Connection, table: &str, column: &str) -> Result<b
     })
 }
 
+fn backup_has_table(backup: &Connection, table: &str) -> Result<bool, String> {
+    super::clipboard::has_table(backup, table).map_err(|error| {
+        if error == "storage_busy" {
+            error
+        } else {
+            "backup_invalid".into()
+        }
+    })
+}
+
 fn open_validated_backup(path: &Path) -> Result<(Connection, u64), String> {
     let meta = std::fs::symlink_metadata(path).map_err(|_| "backup_invalid")?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BACKUP_FILE_BYTES {
@@ -1039,10 +1049,106 @@ impl HistoryDatabase {
         if mode == BackupImportMode::Replace {
             tx.execute_batch(
                 "DELETE FROM clipboard_records;
+                DELETE FROM bookmark_groups;
                 DELETE FROM source_apps;
                 DELETE FROM preferences;",
             )
             .map_err(storage_error)?;
+        }
+
+        let has_bookmark_groups_table = backup_has_table(backup, "bookmark_groups")?;
+        let has_bookmark_id = backup_has_column(backup, "clipboard_records", "bookmark_id")?;
+        let mut bookmark_id_map: HashMap<String, String> = HashMap::new();
+        let mut existing_by_name: HashMap<String, String> = HashMap::new();
+        let mut existing_ids: HashSet<String> = HashSet::new();
+        let mut current_group_count = 0usize;
+        let mut next_group_position = 0i64;
+        if mode == BackupImportMode::Merge {
+            let mut stmt = tx
+                .prepare("SELECT id, name, position FROM bookmark_groups ORDER BY position ASC, created_at ASC")
+                .map_err(storage_error)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(storage_error)?;
+            for row in rows {
+                let (gid, gname, gpos) = row.map_err(storage_error)?;
+                existing_by_name.insert(gname.to_lowercase(), gid.clone());
+                existing_ids.insert(gid);
+                current_group_count += 1;
+                next_group_position = next_group_position.max(gpos + 1);
+            }
+        }
+        if has_bookmark_groups_table {
+            let mut stmt = backup
+                .prepare("SELECT id, name, color, position, created_at FROM bookmark_groups ORDER BY position ASC, created_at ASC")
+                .map_err(backup_error)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                })
+                .map_err(backup_error)?;
+            let mut seen_ids = HashSet::new();
+            let mut seen_names = HashSet::new();
+            let mut count = 0usize;
+            for row in rows {
+                let (gid, gname, gcolor, gpos, gcreated) = row.map_err(backup_error)?;
+                if gid.is_empty()
+                    || gid.len() > 160
+                    || gid.contains('\0')
+                    || !seen_ids.insert(gid.clone())
+                    || !clipboard::valid_bookmark_color(&gcolor)
+                {
+                    return Err("backup_invalid".into());
+                }
+                let normalized_name =
+                    clipboard::normalize_bookmark_name(&gname).map_err(|_| "backup_invalid")?;
+                let lower_name = normalized_name.to_lowercase();
+                if !seen_names.insert(lower_name.clone()) {
+                    return Err("backup_invalid".into());
+                }
+                count += 1;
+                if count > clipboard::MAX_BOOKMARK_GROUPS {
+                    return Err("backup_invalid".into());
+                }
+                if mode == BackupImportMode::Replace {
+                    tx.execute(
+                        "INSERT INTO bookmark_groups(id, name, color, position, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
+                        params![&gid, &normalized_name, &gcolor, gpos, gcreated],
+                    )
+                    .map_err(storage_error)?;
+                    bookmark_id_map.insert(gid.clone(), gid);
+                } else if let Some(existing_id) = existing_by_name.get(&lower_name) {
+                    bookmark_id_map.insert(gid, existing_id.clone());
+                } else if current_group_count < clipboard::MAX_BOOKMARK_GROUPS {
+                    let target_id = if existing_ids.contains(&gid) {
+                        uuid::Uuid::new_v4().to_string()
+                    } else {
+                        gid.clone()
+                    };
+                    tx.execute(
+                        "INSERT INTO bookmark_groups(id, name, color, position, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
+                        params![&target_id, &normalized_name, &gcolor, next_group_position, gcreated],
+                    )
+                    .map_err(storage_error)?;
+                    existing_ids.insert(target_id.clone());
+                    existing_by_name.insert(lower_name, target_id.clone());
+                    current_group_count += 1;
+                    next_group_position += 1;
+                    bookmark_id_map.insert(gid, target_id);
+                }
+            }
         }
 
         let mut imported_clipboard = 0usize;
@@ -1064,6 +1170,11 @@ impl HistoryDatabase {
         } else {
             "NULL"
         };
+        let bookmark_id_col = if has_bookmark_id {
+            "r.bookmark_id"
+        } else {
+            "NULL"
+        };
         let mut skipped_clipboard = 0usize;
         let mut seen_ids = HashSet::new();
         {
@@ -1075,7 +1186,8 @@ impl HistoryDatabase {
                         o.original_text, o.search_folded,
                         fmt.html, fmt.rtf,
                         {pin_paste_col},
-                        {fav_order_col}
+                        {fav_order_col},
+                        {bookmark_id_col}
                  FROM clipboard_records r
                  JOIN clipboard_contents c ON c.sequence = r.sequence
                  LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
@@ -1111,6 +1223,7 @@ impl HistoryDatabase {
                         row.get::<_, Option<Vec<u8>>>(21)?,
                         row.get::<_, Option<String>>(22)?,
                         row.get::<_, Option<i64>>(23)?,
+                        row.get::<_, Option<String>>(24)?,
                     ))
                 })
                 .map_err(backup_error)?;
@@ -1139,6 +1252,7 @@ impl HistoryDatabase {
                     rtf,
                     pin_paste_key,
                     favorite_order,
+                    raw_bookmark_id,
                 ) = row.map_err(backup_error)?;
 
                 validate_imported_record_row(
@@ -1201,11 +1315,24 @@ impl HistoryDatabase {
                     .then(|| crate::clipboard::classify::classify_text_subtype(&text))
                     .flatten()
                     .unwrap_or("");
-                let fav_order =
-                    favorite_order.unwrap_or(if is_favorite == 1 { created_at } else { 0 });
+                let (effective_bookmark_id, effective_is_favorite): (Option<String>, i64) =
+                    if let Some(ref bid) = raw_bookmark_id {
+                        if let Some(mapped) = bookmark_id_map.get(bid) {
+                            (Some(mapped.clone()), 1)
+                        } else {
+                            (None, 0)
+                        }
+                    } else {
+                        (None, is_favorite)
+                    };
+                let fav_order = favorite_order.unwrap_or(if effective_is_favorite == 1 {
+                    created_at
+                } else {
+                    0
+                });
                 tx.execute(
-                    "INSERT INTO clipboard_records(id, kind, text_subtype, summary, title, date, created_at, favorite_order, is_favorite, is_pinned, source_app_id, image_path, fingerprint)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    "INSERT INTO clipboard_records(id, kind, text_subtype, summary, title, date, created_at, favorite_order, is_favorite, bookmark_id, is_pinned, source_app_id, image_path, fingerprint)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         id,
                         kind,
@@ -1215,7 +1342,8 @@ impl HistoryDatabase {
                         date,
                         created_at,
                         fav_order,
-                        is_favorite,
+                        effective_is_favorite,
+                        effective_bookmark_id,
                         is_pinned,
                         mapped_src,
                         image_path,
@@ -2143,6 +2271,7 @@ mod tests {
                 "DROP INDEX IF EXISTS clipboard_favorites_order;
                  DROP INDEX IF EXISTS clipboard_kind_favorites_order;
                  DROP INDEX IF EXISTS clipboard_kind_subtype_favorites_order;
+                 DROP INDEX IF EXISTS clipboard_bookmark_order;
                  ALTER TABLE clipboard_records DROP COLUMN favorite_order;",
             )
             .unwrap();
@@ -2163,6 +2292,93 @@ mod tests {
         drop(src);
         drop(dst);
         drop(legacy_dst);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_export_and_import_preserve_bookmark_groups_and_handle_merge_limits() {
+        let root = std::env::temp_dir().join(format!("nami_bm_bak_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src_img = root.join("src_img");
+        let dst_img = root.join("dst_img");
+        std::fs::create_dir_all(&src_img).unwrap();
+        std::fs::create_dir_all(&dst_img).unwrap();
+        let backup_file = root.join("bm.namibak");
+        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+
+        let g_work = src.bookmark_group_create("Work", "emerald").unwrap();
+        let g_read = src.bookmark_group_create("Read", "indigo").unwrap();
+        for (id, grp) in [
+            ("r-work", Some(g_work.id.as_str())),
+            ("r-read", Some(g_read.id.as_str())),
+            ("r-none", None),
+        ] {
+            let body = format!("Body {id}");
+            src.clipboard_insert(&crate::clipboard::ClipboardRecord {
+                id: id.into(),
+                kind: "text".into(),
+                text: body.clone(),
+                date: "2026-12-01T10:00:00Z".into(),
+                is_favorite: grp.is_some(),
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+                fingerprint: clipboard::fingerprint("text", body.as_bytes()),
+            })
+            .unwrap();
+            if let Some(gid) = grp {
+                src.clipboard_set_bookmark(id, Some(gid)).unwrap();
+            }
+        }
+        src.export_backup(&src_img, &backup_file).unwrap();
+
+        // Replace mode preserves exact bookmark groups and record assignments.
+        let mut dst_replace = HistoryDatabase::open(&root.join("replace.sqlite3")).unwrap();
+        dst_replace
+            .import_backup(&backup_file, &dst_img, BackupImportMode::Replace)
+            .unwrap();
+        let rep_groups = dst_replace.bookmark_groups().unwrap();
+        assert_eq!(rep_groups.len(), 2);
+        assert_eq!(rep_groups[0].name, "Work");
+        assert_eq!(rep_groups[1].name, "Read");
+        assert_eq!(
+            dst_replace
+                .clipboard_detail("r-work")
+                .unwrap()
+                .bookmark_id
+                .as_deref(),
+            Some(g_work.id.as_str())
+        );
+
+        // Merge mode reuses same-name groups, respects MAX_BOOKMARK_GROUPS (7), and unbookmarks overflow groups.
+        let mut dst_merge = HistoryDatabase::open(&root.join("merge.sqlite3")).unwrap();
+        let existing_work = dst_merge.bookmark_group_create("work", "crimson").unwrap();
+        for i in 2..=7 {
+            dst_merge
+                .bookmark_group_create(&format!("Fill {i}"), "teal")
+                .unwrap();
+        }
+        dst_merge
+            .import_backup(&backup_file, &dst_img, BackupImportMode::Merge)
+            .unwrap();
+        assert_eq!(dst_merge.bookmark_groups().unwrap().len(), 7);
+        // "Work" remapped to destination's existing "work" group id; "Read" overflowed 7-cap so r-read becomes unbookmarked.
+        assert_eq!(
+            dst_merge
+                .clipboard_detail("r-work")
+                .unwrap()
+                .bookmark_id
+                .as_deref(),
+            Some(existing_work.id.as_str())
+        );
+        let r_read = dst_merge.clipboard_detail("r-read").unwrap();
+        assert_eq!(r_read.bookmark_id, None);
+        assert!(!r_read.is_favorite);
+
+        drop(src);
+        drop(dst_replace);
+        drop(dst_merge);
         let _ = std::fs::remove_dir_all(root);
     }
 }
