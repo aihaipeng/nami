@@ -8,14 +8,15 @@ import type { HistoryFilterId } from '../../src/shared/RecordToolbar';
 
 let records: ClipboardRecord[];
 
-function queryPage(query = '', favoritesOnly = false, kind?: ClipboardKind): ClipboardPage {
+function queryPage(query = '', favoritesOnly = false, kind?: ClipboardKind, bookmarkId?: string): ClipboardPage {
   const pinned = records.filter((r) => r.isPinned);
   const unpinned = records.filter((r) => !r.isPinned);
-  const ordered = favoritesOnly
+  const ordered = favoritesOnly || bookmarkId
     ? [...pinned, ...unpinned]
     : [...pinned, ...[...unpinned].sort((a, b) => Date.parse(b.date) - Date.parse(a.date))];
   const matches = ordered.filter(
     (record) => (!favoritesOnly || record.isFavorite)
+      && (!bookmarkId || record.bookmarkId === bookmarkId)
       && (!kind || recordFilterKind(record) === kind)
       && record.text.toLowerCase().includes(query.toLowerCase()),
   );
@@ -32,42 +33,49 @@ function selectFooterFilter(id: HistoryFilterId) {
   fireEvent.click(document.querySelector<HTMLButtonElement>(`.history-filter-popover [data-filter-option="${id}"]`)!);
 }
 
-function mockVerticalGeometry(rowOrder: string[], rowHeight = 68, gap = 4) {
+function mockVerticalGeometry(rowOrder: string[], rowHeight: number | number[] = 68, gap = 4) {
   const viewport = document.querySelector<HTMLElement>('.history-viewport')!;
   vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
     left: 20, right: 360, top: 60, bottom: 520, width: 340, height: 460, x: 20, y: 60, toJSON: () => ({}),
   });
+  let top = 0;
   rowOrder.forEach((id, idx) => {
     const el = row(id);
-    if (!el) return;
-    Object.defineProperties(el, {
-      offsetTop: { value: idx * (rowHeight + gap), configurable: true },
-      offsetHeight: { value: rowHeight, configurable: true },
-    });
+    const height = Array.isArray(rowHeight) ? (rowHeight[idx] ?? 68) : rowHeight;
+    if (el) {
+      Object.defineProperties(el, {
+        offsetTop: { value: top, configurable: true },
+        offsetHeight: { value: height, configurable: true },
+      });
+    }
+    top += height + gap;
   });
 }
 
 describe('clipboard drag-to-reorder UI & smart handoff', () => {
   beforeEach(() => {
+    bridge.snapshot.bookmarkGroups = [
+      { id: 'bm-1', name: 'Tag 1', color: 'amber', position: 0, createdAt: 1 },
+    ];
     records = [
-      { id: 'p1', kind: 'text', text: 'Pin One', date: '2026-11-15T04:00:00Z', isPinned: true, isFavorite: true },
-      { id: 'p2', kind: 'text', text: 'Pin Two', date: '2026-11-15T03:00:00Z', isPinned: true, isFavorite: false },
-      { id: 'p3', kind: 'text', text: 'Pin Three', date: '2026-11-15T02:00:00Z', isPinned: true, isFavorite: true },
-      { id: 'f1', kind: 'text', text: 'Fav One', date: '2026-11-15T06:00:00Z', isPinned: false, isFavorite: true },
-      { id: 'f2', kind: 'text', text: 'Fav Two', date: '2026-11-15T05:00:00Z', isPinned: false, isFavorite: true },
-      { id: 'u1', kind: 'text', text: 'Plain One', date: '2026-11-15T07:00:00Z', isPinned: false, isFavorite: false },
+      { id: 'p1', kind: 'text', text: 'Pin One', date: '2026-11-15T04:00:00Z', isPinned: true, isFavorite: true, bookmarkId: 'bm-1' },
+      { id: 'p2', kind: 'text', text: 'Pin Two', date: '2026-11-15T03:00:00Z', isPinned: true, isFavorite: false, bookmarkId: null },
+      { id: 'p3', kind: 'text', text: 'Pin Three', date: '2026-11-15T02:00:00Z', isPinned: true, isFavorite: true, bookmarkId: 'bm-1' },
+      { id: 'f1', kind: 'text', text: 'Fav One', date: '2026-11-15T06:00:00Z', isPinned: false, isFavorite: true, bookmarkId: 'bm-1' },
+      { id: 'f2', kind: 'text', text: 'Fav Two', date: '2026-11-15T05:00:00Z', isPinned: false, isFavorite: true, bookmarkId: 'bm-1' },
+      { id: 'u1', kind: 'text', text: 'Plain One', date: '2026-11-15T07:00:00Z', isPinned: false, isFavorite: false, bookmarkId: null },
     ];
     const original = bridge.invoke.getMockImplementation()!;
     let rev = 0;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'clipboard_query') {
-        const req = args as { query: string; favoritesOnly: boolean; kind?: ClipboardKind };
+        const req = args as { query: string; favoritesOnly: boolean; kind?: ClipboardKind; bookmarkId?: string };
         const encode = (p: ClipboardPage) => ({
           ...p,
           records: p.records.map((r) => ({ ...r, sourceAppId: null })),
           sources: {},
         });
-        return { page: encode(queryPage(req.query, req.favoritesOnly, req.kind)), alternate: null };
+        return { page: encode(queryPage(req.query, req.favoritesOnly, req.kind, req.bookmarkId)), alternate: null };
       }
       if (name === 'clipboard_record_reorder') {
         const { scope, recordId, beforeId, afterId } = args as {
@@ -123,7 +131,7 @@ describe('clipboard drag-to-reorder UI & smart handoff', () => {
   it('reorders unpinned favorites in Favorites view without affecting All view, and rolls back on failure', async () => {
     await mount('clipboard');
     await waitFor(() => expect(visibleIds()).toHaveLength(6));
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p3', 'f1', 'f2']));
 
     expect(rowButton('f1').getAttribute('draggable')).toBe('false');
@@ -150,7 +158,7 @@ describe('clipboard drag-to-reorder UI & smart handoff', () => {
     await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p2', 'p3', 'u1', 'f1', 'f2']));
 
     // Reordering in Favorites rolls back gracefully if backend fails.
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p3', 'f2', 'f1']));
     const baseImpl = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -215,12 +223,76 @@ describe('clipboard drag-to-reorder UI & smart handoff', () => {
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'p3', action: 'activate' }));
     expect(visibleIds().slice(0, 3)).toEqual(['p1', 'p2', 'p3']);
 
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p3', 'f1', 'f2']));
     await act(async () => {
       fireEvent.click(rowButton('f2'));
     });
     await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(2));
     expect(visibleIds()).toEqual(['p1', 'p3', 'f1', 'f2']);
+  });
+
+  it('reorders tall screenshot rows past short text rows in both pinned and bookmark groups', async () => {
+    records = [
+      { id: 'p-img', kind: 'image', text: '', date: '2026-11-15T04:00:00Z', isPinned: true, isFavorite: true, bookmarkId: 'bm-1' },
+      { id: 'p-txt', kind: 'text', text: 'Short Pin', date: '2026-11-15T03:00:00Z', isPinned: true, isFavorite: false, bookmarkId: null },
+      { id: 'f-img', kind: 'image', text: '', date: '2026-11-15T06:00:00Z', isPinned: false, isFavorite: true, bookmarkId: 'bm-1' },
+      { id: 'f-txt', kind: 'text', text: 'Short Fav', date: '2026-11-15T05:00:00Z', isPinned: false, isFavorite: true, bookmarkId: 'bm-1' },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(visibleIds()).toEqual(['p-img', 'p-txt', 'f-img', 'f-txt']));
+
+    // Drag tall pinned screenshot (200px) down past short text row (38px).
+    mockVerticalGeometry(['p-img', 'p-txt'], [200, 38]);
+    await act(async () => {
+      fireEvent.pointerDown(rowButton('p-img'), { button: 0, isPrimary: true, pointerId: 10, clientX: 120, clientY: 160 });
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 10, clientX: 120, clientY: 205 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 10, clientX: 120, clientY: 205 }));
+    });
+    await waitFor(() => {
+      expect(calls('clipboard_record_reorder').at(-1)?.[1]).toEqual({
+        scope: 'pinned',
+        recordId: 'p-img',
+        beforeId: 'p-txt',
+        afterId: null,
+      });
+    });
+    expect(visibleIds().slice(0, 2)).toEqual(['p-txt', 'p-img']);
+
+    // Drag tall pinned screenshot (200px) back up past short text row (38px).
+    mockVerticalGeometry(['p-txt', 'p-img'], [38, 200]);
+    await act(async () => {
+      fireEvent.pointerDown(rowButton('p-img'), { button: 0, isPrimary: true, pointerId: 11, clientX: 120, clientY: 200 });
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, clientX: 120, clientY: 155 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, clientX: 120, clientY: 155 }));
+    });
+    await waitFor(() => {
+      expect(calls('clipboard_record_reorder').at(-1)?.[1]).toEqual({
+        scope: 'pinned',
+        recordId: 'p-img',
+        beforeId: null,
+        afterId: 'p-txt',
+      });
+    });
+    expect(visibleIds().slice(0, 2)).toEqual(['p-img', 'p-txt']);
+
+    // Switch to bookmark group and drag tall screenshot (200px) down past short text row (38px).
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(visibleIds()).toEqual(['p-img', 'f-img', 'f-txt']));
+    mockVerticalGeometry(['f-img', 'f-txt'], [200, 38]);
+    await act(async () => {
+      fireEvent.pointerDown(rowButton('f-img'), { button: 0, isPrimary: true, pointerId: 12, clientX: 120, clientY: 240 });
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 12, clientX: 120, clientY: 285 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 12, clientX: 120, clientY: 285 }));
+    });
+    await waitFor(() => {
+      expect(calls('clipboard_record_reorder').at(-1)?.[1]).toEqual({
+        scope: 'favorites',
+        recordId: 'f-img',
+        beforeId: 'f-txt',
+        afterId: null,
+      });
+    });
+    expect(visibleIds()).toEqual(['p-img', 'f-txt', 'f-img']);
   });
 });
