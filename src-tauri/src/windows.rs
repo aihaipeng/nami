@@ -415,11 +415,15 @@ fn divider_accessibility_label(app: &AppHandle) -> &'static str {
     divider_accessibility_label_for_locale(&locale)
 }
 
+const DIVIDER_STROKE_WIDTH: f64 = 1.0;
+const DIVIDER_GRADIENT_LOCATIONS: [f64; 9] = [0.0, 0.06, 0.16, 0.30, 0.50, 0.70, 0.84, 0.94, 1.0];
+const DIVIDER_GRADIENT_WEIGHTS: [f64; 9] = [0.0, 0.12, 0.44, 0.80, 1.0, 0.80, 0.44, 0.12, 0.0];
+
 fn divider_alpha(dark: bool) -> f64 {
     if dark {
-        0.14
+        0.26
     } else {
-        0.10
+        0.22
     }
 }
 
@@ -431,8 +435,9 @@ fn normalized_backing_scale(scale: f64) -> f64 {
     }
 }
 
-fn divider_hairline_width(scale: f64) -> f64 {
-    1.0 / normalized_backing_scale(scale)
+fn divider_stroke_width(scale: f64) -> f64 {
+    let scale = normalized_backing_scale(scale);
+    (DIVIDER_STROKE_WIDTH * scale).round() / scale
 }
 
 objc2::define_class!(
@@ -455,20 +460,19 @@ objc2::define_class!(
                     objc2::msg_send![window, backingScaleFactor]
                 };
                 let scale = normalized_backing_scale(raw_scale);
-                let hairline = divider_hairline_width(scale);
+                let stroke = divider_stroke_width(scale);
                 let peak = divider_alpha(dark);
                 let colors: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSMutableArray), new];
-                for alpha in [0.0_f64, peak, peak, peak, 0.0] {
-                    let color = palette_ink_color(dark, alpha);
+                for weight in DIVIDER_GRADIENT_WEIGHTS {
+                    let color = palette_ink_color(dark, peak * weight);
                     let _: () = objc2::msg_send![&*colors, addObject: color];
                 }
-                let positions = [0.0_f64, 0.18, 0.5, 0.82, 1.0];
                 let space: *mut AnyObject = objc2::msg_send![objc2::class!(NSColorSpace), sRGBColorSpace];
                 let gradient: *mut AnyObject = objc2::msg_send![objc2::class!(NSGradient), alloc];
-                let gradient: *mut AnyObject = objc2::msg_send![gradient, initWithColors: &*colors, atLocations: positions.as_ptr(), colorSpace: space];
+                let gradient: *mut AnyObject = objc2::msg_send![gradient, initWithColors: &*colors, atLocations: DIVIDER_GRADIENT_LOCATIONS.as_ptr(), colorSpace: space];
                 if let Some(gradient) = Retained::from_raw(gradient) {
-                    let x = ((bounds.size.width - hairline) * scale).floor() / scale;
-                    let _: () = objc2::msg_send![&*gradient, drawInRect: NSRect::new(NSPoint::new(x, 0.0), NSSize::new(hairline, bounds.size.height)), angle: 90.0_f64];
+                    let x = ((bounds.size.width - stroke) * scale).floor() / scale;
+                    let _: () = objc2::msg_send![&*gradient, drawInRect: NSRect::new(NSPoint::new(x, 0.0), NSSize::new(stroke, bounds.size.height)), angle: 90.0_f64];
                 }
             }
         }
@@ -3873,12 +3877,33 @@ mod stage_layout_tests {
         let (dark_top_opaque, dark_bottom_opaque) = translation_surface_gradient_rgba(true, true);
         assert_eq!(dark_top_opaque[3], 1.0);
         assert_eq!(dark_bottom_opaque[3], 1.0);
+    }
 
-        assert_eq!(divider_alpha(false), 0.10);
-        assert_eq!(divider_alpha(true), 0.14);
-        assert_eq!(divider_hairline_width(1.0), 1.0);
-        assert_eq!(divider_hairline_width(2.0), 0.5);
-        assert_eq!(divider_hairline_width(0.0), 1.0);
+    #[test]
+    fn divider_stroke_and_gradient_match_spec() {
+        assert_eq!(divider_alpha(false), 0.22);
+        assert_eq!(divider_alpha(true), 0.26);
+        assert_eq!(divider_stroke_width(1.0), 1.0);
+        assert_eq!(divider_stroke_width(2.0), 1.0);
+        assert_eq!(divider_stroke_width(0.0), 1.0);
+        assert_eq!(
+            DIVIDER_GRADIENT_LOCATIONS.len(),
+            DIVIDER_GRADIENT_WEIGHTS.len()
+        );
+        assert_eq!(DIVIDER_GRADIENT_WEIGHTS[0], 0.0);
+        assert_eq!(DIVIDER_GRADIENT_WEIGHTS[4], 1.0);
+        assert_eq!(DIVIDER_GRADIENT_LOCATIONS[4], 0.50);
+        for index in 0..4 {
+            assert_eq!(
+                DIVIDER_GRADIENT_WEIGHTS[index],
+                DIVIDER_GRADIENT_WEIGHTS[8 - index]
+            );
+            assert!(
+                (DIVIDER_GRADIENT_LOCATIONS[index] + DIVIDER_GRADIENT_LOCATIONS[8 - index] - 1.0)
+                    .abs()
+                    < 1e-12
+            );
+        }
     }
 
     #[test]

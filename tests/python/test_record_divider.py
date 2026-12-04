@@ -2,8 +2,19 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-HORIZONTAL = 'linear-gradient(to right, transparent, var(--divider-color) 18%, var(--divider-color) 82%, transparent)'
+HORIZONTAL = (
+    'linear-gradient(to right, transparent, var(--divider-edge-color) 6%, '
+    'var(--divider-soft-color) 16%, var(--divider-mid-color) 30%, '
+    'var(--divider-color) 50%, var(--divider-mid-color) 70%, '
+    'var(--divider-soft-color) 84%, var(--divider-edge-color) 94%, transparent)'
+)
 VERTICAL = HORIZONTAL.replace('to right', 'to bottom')
+SUBTLE_HORIZONTAL = (
+    'linear-gradient(to right, transparent, var(--divider-subtle-edge-color) 6%, '
+    'var(--divider-subtle-soft-color) 16%, var(--divider-subtle-mid-color) 30%, '
+    'var(--divider-subtle-color) 50%, var(--divider-subtle-mid-color) 70%, '
+    'var(--divider-subtle-soft-color) 84%, var(--divider-subtle-edge-color) 94%, transparent)'
+)
 
 
 def test_detail_metadata_and_pane_seams_match_the_pinned_divider():
@@ -12,19 +23,26 @@ def test_detail_metadata_and_pane_seams_match_the_pinned_divider():
     native = (ROOT / 'src-tauri/src/windows.rs').read_text()
     assert '--hairline: 1px;' in styles
     assert '--hairline: .5px;' in styles
-    assert '--divider-color: hsl(var(--foreground) / .1);' in styles
-    assert '--divider-color: hsl(var(--foreground) / .14);' in styles
-    assert HORIZONTAL in styles
-    assert VERTICAL in styles
+    assert '--divider-thickness: 1px;' in styles
+    assert '--divider-color: hsl(var(--foreground) / .22);' in styles
+    assert '--divider-color: hsl(var(--foreground) / .26);' in styles
+    assert f'--divider-gradient-x: {HORIZONTAL};' in styles
+    assert f'--divider-gradient-y: {VERTICAL};' in styles
+    assert f'--divider-subtle-gradient-x: {SUBTLE_HORIZONTAL};' in styles
+    assert 'var(--divider-gradient-x)' in styles
+    assert 'var(--divider-gradient-y)' in styles
+    assert 'var(--divider-subtle-gradient-x)' in styles
     assert 'top: 3%; width: 8px; height: 94%' in styles
-    assert 'top: 3%; height: 94%; width: var(--hairline)' in styles
+    assert 'top: 3%; height: 94%; width: var(--divider-thickness)' in styles
     assert 'hsl(var(--foreground) / .28) 25%' not in styles
     assert 'hsl(var(--foreground) / .28) 25%' not in clipboard
-    assert HORIZONTAL in clipboard
+    assert 'var(--divider-gradient-x)' in clipboard
+    assert 'var(--divider-subtle-gradient-x)' in clipboard
+    assert 'height: var(--divider-thickness)' in clipboard
     assert 'left: 3%; width: 94%' in clipboard
-    assert '[0.0_f64, peak, peak, peak, 0.0]' in native
-    assert '[0.0_f64, 0.18, 0.5, 0.82, 1.0]' in native
-    assert 'divider_hairline_width' in native
+    assert 'DIVIDER_GRADIENT_WEIGHTS' in native
+    assert 'DIVIDER_GRADIENT_LOCATIONS' in native
+    assert 'divider_stroke_width' in native
     assert 'bounds.size.height * 0.03' in native
     assert 'bounds.size.height * 0.94' in native
 
@@ -99,10 +117,26 @@ def test_loading_glow_sweeps_with_six_blur_layers_and_reduced_motion_stops_it():
     assert 'transition: opacity 300ms ease-in' in visible
     assert 'activity-beam-sweep 1500ms cubic-bezier(.45, 0, .55, 1) infinite paused' in sweep_rule
     assert 'height: 1px' in glow
-    assert 'hsl(var(--loader)) 50%' in glow
-    assert 'transparent 4%' in glow and 'transparent 96%' in glow
+    assert '--loader' not in glow
+    assert 'var(--activity-beam-halo)' in glow
+    assert '.activity-beam-glow:nth-child(6) { background-image: var(--activity-beam-core); }' in styles
     for index, radius in enumerate([10, 8, 6, 4, 2], start=1):
         assert f'.activity-beam-glow:nth-child({index}) {{ filter: blur({radius}px); }}' in styles
+    halo_def = styles.split('--activity-beam-halo:')[1].split(';')[0]
+    core_def = styles.split('--activity-beam-core:')[1].split(';')[0]
+    assert 'transparent 4%' in halo_def and 'transparent 96%' in halo_def and '--loader' not in halo_def
+    assert 'transparent 4%' in core_def and 'transparent 96%' in core_def and '--loader' not in core_def
+    for idx in range(1, 6):
+        assert f'var(--beam-c{idx})' in halo_def
+        assert f'var(--beam-core-c{idx})' in core_def
+    dark_explicit = styles.split(':root[data-appearance="dark"] {')[1].split('}')[0]
+    dark_media = styles.split(':root:not([data-appearance="light"]) {')[1].split('}')[0]
+    for dark_block in (dark_explicit, dark_media):
+        assert '--beam-c1: 194 92% 68%;' in dark_block
+        assert '--beam-core-c1: 194 96% 85%;' in dark_block
+    for block in styles.split('}'):
+        if 'data-theme' in block:
+            assert '--beam-' not in block and '--activity-beam-' not in block
     assert 'beam-travel' not in styles
     assert '--beam-distance' not in styles
     sweep_keyframes = styles.split('@keyframes activity-beam-sweep')[1].split('@media')[0]
