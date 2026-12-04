@@ -445,14 +445,24 @@ mod worker {
             }
         }
 
-        fn kill_now(mut self) {
-            self.stdin.take();
-            drop(self.responses.take());
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        fn join_reader(&mut self) {
             if let Some(reader) = self.reader.take() {
                 let _ = reader.join();
             }
+        }
+
+        fn terminate_and_join(&mut self) {
+            self.stdin.take();
+            drop(self.responses.take());
+            if matches!(self.child.try_wait(), Ok(None)) {
+                let _ = self.child.kill();
+            }
+            let _ = self.child.wait();
+            self.join_reader();
+        }
+
+        fn kill_now(mut self) {
+            self.terminate_and_join();
         }
 
         fn shutdown(mut self) {
@@ -461,34 +471,20 @@ mod worker {
             for _ in 0..20 {
                 match self.child.try_wait() {
                     Ok(Some(_)) => {
-                        if let Some(reader) = self.reader.take() {
-                            let _ = reader.join();
-                        }
+                        self.join_reader();
                         return;
                     }
                     Ok(None) => std::thread::sleep(Duration::from_millis(15)),
                     Err(_) => break,
                 }
             }
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-            if let Some(reader) = self.reader.take() {
-                let _ = reader.join();
-            }
+            self.terminate_and_join();
         }
     }
 
     impl Drop for WorkerProcess {
         fn drop(&mut self) {
-            self.stdin.take();
-            drop(self.responses.take());
-            if matches!(self.child.try_wait(), Ok(None)) {
-                let _ = self.child.kill();
-            }
-            let _ = self.child.wait();
-            if let Some(reader) = self.reader.take() {
-                let _ = reader.join();
-            }
+            self.terminate_and_join();
         }
     }
 

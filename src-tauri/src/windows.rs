@@ -1436,23 +1436,31 @@ impl PanelLayoutSnapshot {
 }
 
 fn sync_webview_visibility(app: &AppHandle, layout: PanelLayoutSnapshot) -> Result<(), String> {
-    if let Some(view) = app.get_webview("clipboard") {
-        let hidden =
-            !layout.any_visible() || (!layout.clipboard_visible && layout.clipboard_extent <= 0.0);
-        view.with_webview(move |webview| unsafe {
-            let _: () = objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
-        })
-        .map_err(|_| "window_geometry")?;
-    }
-    if let Some(view) = app.get_webview("translation") {
-        let hidden =
-            !layout.any_visible() || (!layout.right_visible() && layout.right_extent <= 0.0);
-        view.with_webview(move |webview| unsafe {
-            let _: () = objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
-        })
-        .map_err(|_| "window_geometry")?;
+    for (label, visible, extent) in [
+        (
+            "clipboard",
+            layout.clipboard_visible,
+            layout.clipboard_extent,
+        ),
+        ("translation", layout.right_visible(), layout.right_extent),
+    ] {
+        if let Some(view) = app.get_webview(label) {
+            let hidden = !layout.any_visible() || (!visible && extent <= 0.0);
+            view.with_webview(move |webview| unsafe {
+                let _: () =
+                    objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
+            })
+            .map_err(|_| "window_geometry")?;
+        }
     }
     Ok(())
+}
+
+fn sync_deferred_unhide(app: &AppHandle) -> Result<(), String> {
+    let layout = PanelLayoutSnapshot::from_window_state(&nami::lock_or_recover(
+        &app.state::<AppState>().windows,
+    ));
+    sync_webview_visibility(app, layout)
 }
 
 pub fn emit_state(app: &AppHandle) -> Result<(), String> {
@@ -2665,10 +2673,7 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     window.set_focus().map_err(|_| "window_focus")?;
     activate_application();
     if defer_unhide {
-        let layout = PanelLayoutSnapshot::from_window_state(&nami::lock_or_recover(
-            &app.state::<AppState>().windows,
-        ));
-        sync_webview_visibility(app, layout)?;
+        sync_deferred_unhide(app)?;
     }
     if let Some(view) = app.get_webview(target) {
         view.set_focus().map_err(|_| "window_focus")?;
@@ -2761,10 +2766,7 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
         reveal_without_focus(&window)?;
     }
     if defer_unhide {
-        let layout = PanelLayoutSnapshot::from_window_state(&nami::lock_or_recover(
-            &app.state::<AppState>().windows,
-        ));
-        sync_webview_visibility(app, layout)?;
+        sync_deferred_unhide(app)?;
     }
     Ok(())
 }

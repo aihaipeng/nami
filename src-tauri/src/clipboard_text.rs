@@ -41,6 +41,34 @@ pub(crate) struct ImageTextCache {
 static IMAGE_TEXT_CACHE: std::sync::Mutex<ImageTextCache> =
     std::sync::Mutex::new(ImageTextCache::new());
 
+fn lru_get<V: Clone>(entries: &mut VecDeque<(String, V)>, key: &str) -> Option<V> {
+    let index = entries.iter().position(|(stored, _)| stored == key)?;
+    let entry = entries.remove(index)?;
+    let value = entry.1.clone();
+    entries.push_back(entry);
+    Some(value)
+}
+
+fn lru_insert<V>(
+    entries: &mut VecDeque<(String, V)>,
+    key: String,
+    value: V,
+    size_of: impl Fn(&V) -> usize,
+) {
+    const BUDGET: usize = 4 * 1024 * 1024;
+    let size = size_of(&value);
+    if size > BUDGET {
+        return;
+    }
+    entries.retain(|(stored, _)| stored != &key);
+    while entries.len() >= 64
+        || entries.iter().map(|(_, v)| size_of(v)).sum::<usize>() + size > BUDGET
+    {
+        entries.pop_front();
+    }
+    entries.push_back((key, value));
+}
+
 impl ImageTextCache {
     const fn new() -> Self {
         Self {
@@ -50,54 +78,21 @@ impl ImageTextCache {
     }
 
     fn get(&mut self, key: &str) -> Option<String> {
-        let index = self.ocr.iter().position(|(stored, _)| stored == key)?;
-        let entry = self.ocr.remove(index)?;
-        let text = entry.1.clone();
-        self.ocr.push_back(entry);
-        Some(text)
+        lru_get(&mut self.ocr, key)
     }
 
     fn insert(&mut self, key: String, text: String) {
-        const BUDGET: usize = 4 * 1024 * 1024;
-        if text.len() > BUDGET {
-            return;
-        }
-        self.ocr.retain(|(stored, _)| stored != &key);
-        while self.ocr.len() >= 64
-            || self.ocr.iter().map(|(_, text)| text.len()).sum::<usize>() + text.len() > BUDGET
-        {
-            self.ocr.pop_front();
-        }
-        self.ocr.push_back((key, text));
+        lru_insert(&mut self.ocr, key, text, String::len);
     }
 
     fn get_qr(&mut self, key: &str) -> Option<Vec<String>> {
-        let index = self.qr.iter().position(|(stored, _)| stored == key)?;
-        let entry = self.qr.remove(index)?;
-        let codes = entry.1.clone();
-        self.qr.push_back(entry);
-        Some(codes)
+        lru_get(&mut self.qr, key)
     }
 
     fn insert_qr(&mut self, key: String, codes: Vec<String>) {
-        const BUDGET: usize = 4 * 1024 * 1024;
-        let size: usize = codes.iter().map(String::len).sum();
-        if size > BUDGET {
-            return;
-        }
-        self.qr.retain(|(stored, _)| stored != &key);
-        while self.qr.len() >= 64
-            || self
-                .qr
-                .iter()
-                .map(|(_, items)| items.iter().map(String::len).sum::<usize>())
-                .sum::<usize>()
-                + size
-                > BUDGET
-        {
-            self.qr.pop_front();
-        }
-        self.qr.push_back((key, codes));
+        lru_insert(&mut self.qr, key, codes, |items| {
+            items.iter().map(String::len).sum()
+        });
     }
 
     pub(crate) fn clear(&mut self) {
@@ -167,6 +162,21 @@ fn image_bytes(
     }
     nami::clipboard::read_image(root, record.image_path.as_deref().ok_or("storage_corrupt")?)
         .map(ManagedImageBytes)
+}
+
+async fn load_image_with_fingerprint(
+    app: &AppHandle,
+    record: ClipboardRecord,
+) -> Result<(ManagedImageBytes, String), String> {
+    let root = clipboard_runtime::image_root(app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        image_bytes(&record, &root).map(|bytes| {
+            let fingerprint = nami::clipboard::fingerprint("image", &bytes);
+            (bytes, fingerprint)
+        })
+    })
+    .await
+    .map_err(|_| "storage_worker")?
 }
 
 struct PreviewQr {
@@ -438,16 +448,7 @@ async fn text(
                     return Ok(text);
                 }
             }
-            let root = clipboard_runtime::image_root(app)?;
-            let source = record_for_ocr;
-            let (bytes, fingerprint) = tauri::async_runtime::spawn_blocking(move || {
-                image_bytes(&source, &root).map(|bytes| {
-                    let fingerprint = nami::clipboard::fingerprint("image", &bytes);
-                    (bytes, fingerprint)
-                })
-            })
-            .await
-            .map_err(|_| "storage_worker")??;
+            let (bytes, fingerprint) = load_image_with_fingerprint(app, record_for_ocr).await?;
             if let Some(text) = cache_get_ocr(&fingerprint) {
                 drop(bytes);
                 return Ok(text);
@@ -574,16 +575,7 @@ pub(crate) async fn extract_for_paste(
         return Ok(Some(text.clone()));
     }
     let already_indexed_empty = persisted_now.is_some();
-    let root = clipboard_runtime::image_root(app)?;
-    let source = record.clone();
-    let (bytes, fingerprint) = tauri::async_runtime::spawn_blocking(move || {
-        image_bytes(&source, &root).map(|bytes| {
-            let fingerprint = nami::clipboard::fingerprint("image", &bytes);
-            (bytes, fingerprint)
-        })
-    })
-    .await
-    .map_err(|_| "storage_worker")??;
+    let (bytes, fingerprint) = load_image_with_fingerprint(app, record.clone()).await?;
     let mut bytes = Some(bytes);
     if !already_indexed_empty {
         let ocr_text = if let Some(text) = cache_get_ocr(&fingerprint) {

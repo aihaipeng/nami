@@ -828,18 +828,19 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     }
   }
 
+  const activeIndex = activeItem === 'secondary' ? 1 : 0;
+  const activeEngine: Engine = (activeItem !== 'source'
+    ? (completedOutputState?.translation.targetEngines?.[activeIndex]
+      ?? completedOutputState?.translation.engine
+      ?? partialEngine
+      ?? failedRequest?.engine)
+    : (completedOutputState?.translation.engine
+      ?? partialEngine
+      ?? failedRequest?.engine)) ?? effectiveEngine;
+
   function selectEngine(nextEngine: Engine) {
     setPopup(null);
-    const currentIndex = activeItem === 'secondary' ? 1 : 0;
-    const currentActiveEngine: Engine = (activeItem !== 'source'
-      ? (completedOutputState?.translation.targetEngines?.[currentIndex]
-        ?? completedOutputState?.translation.engine
-        ?? partialEngine
-        ?? failedRequest?.engine)
-      : (completedOutputState?.translation.engine
-        ?? partialEngine
-        ?? failedRequest?.engine)) ?? effectiveEngine;
-    if (nextEngine === currentActiveEngine && !serviceError && !partial) return;
+    if (nextEngine === activeEngine && !serviceError && !partial) return;
     clearDebounce();
     const nextSource = supportsLanguage(nextEngine, 'source', sourceRef.current) ? sourceRef.current : 'auto';
     setSessionEngine(nextEngine);
@@ -924,7 +925,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     }
   }, [showResultsBody]);
 
-  const activeIndex = activeItem === 'secondary' ? 1 : 0;
   const activeResult = activeItem === 'source' ? '' : (notice ? '' : cachedResults[activeIndex] ?? '');
   const activePartialError = activeItem === 'source' ? null : partial?.errors[activeIndex] ?? null;
   const displayedText = activeItem === 'source' ? draft : activeResult;
@@ -938,14 +938,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const taskStatus = displayedServiceError ?? (notice ? t(notice) : !activeItemSupported ? t('languageNotSupported') : null);
   const activeColumnPending = activeItem !== 'source' && translating && !activeResult && !activePartialError && !taskStatus;
   const activeColumnBusy = activeItem !== 'source' && !activeResult.trim() && (translating || retrying);
-  const activeEngine: Engine = (activeItem !== 'source'
-    ? (completedOutputState?.translation.targetEngines?.[activeIndex]
-      ?? completedOutputState?.translation.engine
-      ?? partialEngine
-      ?? failedRequest?.engine)
-    : (completedOutputState?.translation.engine
-      ?? partialEngine
-      ?? failedRequest?.engine)) ?? effectiveEngine;
   const serviceMeta = translationServices[activeEngine];
   const engineItems = availableTranslationServices(capabilities.appleTranslation);
 

@@ -83,11 +83,7 @@ export function HistoryDivider({ t, width, detailSide = 'right', command, onStar
     if (!current.nativeHistory) {
       applyLocalPreview(divider, next, false);
     }
-    if (divider.hasPointerCapture?.(pointerId)) {
-      divider.releasePointerCapture?.(pointerId);
-    } else {
-      divider.releasePointerCapture?.(pointerId);
-    }
+    divider.releasePointerCapture?.(pointerId);
     void command('clipboard_width_set', { width: next, initialize: false });
   }
 

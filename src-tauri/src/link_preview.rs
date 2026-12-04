@@ -676,6 +676,14 @@ fn validate_resolved_ips(ips: &[IpAddr], allow_loopback: bool) -> bool {
     }
 }
 
+fn validate_literal_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    if allow_loopback {
+        ip.is_loopback()
+    } else {
+        is_public_ip(ip)
+    }
+}
+
 async fn verify_target_host_dns(url: &Url, policy: &FetchPolicy) -> Result<(), FetchErrorKind> {
     let Some(raw_host) = url.host_str() else {
         return Err(FetchErrorKind::Blocked("missing_host"));
@@ -684,12 +692,7 @@ async fn verify_target_host_dns(url: &Url, policy: &FetchPolicy) -> Result<(), F
     let allow_loopback = policy_allow_loopback(policy);
 
     if let Some(ip) = parse_host_ip(host) {
-        let ok = if allow_loopback {
-            ip.is_loopback()
-        } else {
-            is_public_ip(ip)
-        };
-        return ok
+        return validate_literal_ip(ip, allow_loopback)
             .then_some(())
             .ok_or(FetchErrorKind::Blocked("private_dns_target"));
     }
@@ -720,12 +723,7 @@ impl Resolve for SafePublicResolver {
         let dns_override = self.dns_override;
         Box::pin(async move {
             if let Some(ip) = parse_host_ip(&domain) {
-                let ok = if allow_loopback {
-                    ip.is_loopback()
-                } else {
-                    is_public_ip(ip)
-                };
-                if !ok {
+                if !validate_literal_ip(ip, allow_loopback) {
                     return Err(Box::new(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "private_dns_target",
@@ -1219,26 +1217,16 @@ fn http_client(
     #[cfg(test)]
     let dns_override = policy.dns_override;
 
-    if allow_loopback {
-        if let Some(proxy_url) = proxy {
-            let proxy_cfg = reqwest::Proxy::all(proxy_url)
-                .map_err(|_| FetchErrorKind::Transient("proxy_invalid"))?;
-            builder = builder.proxy(proxy_cfg);
-        } else {
-            builder = builder.no_proxy();
-        }
-        builder = builder.dns_resolver(Arc::new(SafePublicResolver {
-            allow_loopback: true,
-            #[cfg(test)]
-            dns_override,
-        }));
-    } else if let Some(proxy_url) = proxy {
+    if let Some(proxy_url) = proxy {
         let proxy_cfg = reqwest::Proxy::all(proxy_url)
             .map_err(|_| FetchErrorKind::Transient("proxy_invalid"))?;
         builder = builder.proxy(proxy_cfg);
-    } else if pinned_resolver {
+    } else if allow_loopback {
+        builder = builder.no_proxy();
+    }
+    if pinned_resolver {
         builder = builder.dns_resolver(Arc::new(SafePublicResolver {
-            allow_loopback: false,
+            allow_loopback,
             #[cfg(test)]
             dns_override,
         }));
@@ -3231,23 +3219,15 @@ pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> Favi
             .status
             .get(&host)
             .copied();
-        match cached_status {
-            Some(FaviconMemoryStatus::Ready) => {
-                if root.as_ref().is_some_and(|r| favicon_file_exists(r, &host)) {
-                    ready.push(host);
-                    continue;
-                }
-            }
-            Some(FaviconMemoryStatus::FailedUntil(until)) if now < until => {
-                missing.push(host);
-                continue;
-            }
-            _ => {}
+        if matches!(cached_status, Some(FaviconMemoryStatus::FailedUntil(until)) if now < until) {
+            missing.push(host);
+            continue;
         }
-
         if root.as_ref().is_some_and(|r| favicon_file_exists(r, &host)) {
-            nami::lock_or_recover(&state.link_preview.favicon_state)
-                .record_status(host.clone(), FaviconMemoryStatus::Ready);
+            if !matches!(cached_status, Some(FaviconMemoryStatus::Ready)) {
+                nami::lock_or_recover(&state.link_preview.favicon_state)
+                    .record_status(host.clone(), FaviconMemoryStatus::Ready);
+            }
             ready.push(host);
             continue;
         }
