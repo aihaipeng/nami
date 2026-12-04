@@ -34,11 +34,11 @@ function parseCssAlpha(css: string, varName: string): { light: number; dark: num
 }
 
 describe('theme catalog and compiler', () => {
-  it('loads all theme JSON files with unique non-color names, default nebula, and full WCAG contrast', () => {
+  it('loads all theme JSON files with unique non-color names, default lunar, and full WCAG contrast', () => {
     const rawThemes = Object.values(rawThemeModules);
     expect(rawThemes.length).toBeGreaterThanOrEqual(6);
-    expect(THEME_PRESETS.map((theme) => theme.id)).toContain(DEFAULT_THEME_ID);
-    expect(THEME_PRESETS[0]?.id).toBe(DEFAULT_THEME_ID);
+    expect(DEFAULT_THEME_ID).toBe('lunar');
+    expect(THEME_PRESETS.map((theme) => theme.id)).toEqual(['lunar', 'nebula', 'fjord', 'moss', 'sakura', 'dune']);
     expect(new Set(THEME_PRESETS.map((theme) => theme.id)).size).toBe(THEME_PRESETS.length);
 
     const mutedAlphas = parseCssAlpha(stylesCss, '--muted-foreground');
@@ -127,9 +127,9 @@ describe('theme catalog and compiler', () => {
     expect(normalizeThemeId('lunar')).toBe('lunar');
     expect(normalizeThemeId('nonexistent')).toBe(DEFAULT_THEME_ID);
     expect(normalizeThemeId(undefined)).toBe(DEFAULT_THEME_ID);
-    const nebula = THEME_PRESETS.find((theme) => theme.id === DEFAULT_THEME_ID)!;
-    expect(themeDisplayName(nebula, 'zh-CN')).toBe('星云');
-    expect(themeDisplayName(nebula, 'en')).toBe('Nebula');
+    const lunar = THEME_PRESETS.find((theme) => theme.id === DEFAULT_THEME_ID)!;
+    expect(themeDisplayName(lunar, 'zh-CN')).toBe('月影');
+    expect(themeDisplayName(lunar, 'en')).toBe('Lunar');
   });
 
   it('derives optional and WCAG-safe semantic text tokens from a minimal 5-color theme file', () => {
@@ -158,10 +158,11 @@ describe('theme catalog and compiler', () => {
 
     const css = compileThemesCss([...Object.values(rawThemeModules), minimal]);
     expect(css).toContain(':root {');
-    expect(css).toContain('--background: 334.3 100% 97.3%;');
+    expect(css).toContain('--background: 40 23.1% 97.5%;');
     expect(css).toContain('--destructive-text:');
     expect(css).toContain('--success-text:');
-    expect(css).toContain(':root[data-theme="lunar"] {');
+    expect(css).toContain(':root[data-theme="nebula"] {');
+    expect(css).not.toContain(':root[data-theme="lunar"] {');
     expect(css).toContain(':root[data-theme="tide"] {');
     expect(css).toContain(':root[data-theme="tide"][data-appearance="dark"] {');
     expect(css).toContain(':root[data-theme="tide"]:not([data-appearance="light"]) {');

@@ -91,7 +91,7 @@ describe('Settings', () => {
     bridge.snapshot.theme = 'nebula';
     const view = await mount('settings');
     const picker = screen.getByRole('button', { name: /^Appearance:/i });
-    expect(picker.textContent).toContain('Dark');
+    expect(picker.textContent).toContain('Night');
     expect(screen.getByText('Theme')).toBeTruthy();
     expect(document.documentElement.dataset.appearance).toBe('dark');
     expect(document.documentElement.dataset.theme).toBe('nebula');
@@ -99,7 +99,6 @@ describe('Settings', () => {
     const swatches = screen.getByRole('radiogroup', { name: 'Color theme' });
     const nebulaSwatch = within(swatches).getByRole('radio', { name: 'Nebula' });
     const lunarSwatch = within(swatches).getByRole('radio', { name: 'Lunar' });
-    const fjordSwatch = within(swatches).getByRole('radio', { name: 'Fjord' });
     expect(within(swatches).getAllByRole('radio')).toHaveLength(6);
     expect(nebulaSwatch.getAttribute('aria-checked')).toBe('true');
     expect(lunarSwatch.getAttribute('aria-checked')).toBe('false');
@@ -115,9 +114,9 @@ describe('Settings', () => {
 
     // Arrow key navigation within radiogroup selects and focuses the next theme.
     fireEvent.keyDown(lunarSwatch, { key: 'ArrowRight' });
-    expect(calls('theme_set').at(-1)?.[1]).toEqual({ theme: 'fjord' });
-    expect(document.documentElement.dataset.theme).toBe('fjord');
-    expect(document.activeElement).toBe(fjordSwatch);
+    expect(calls('theme_set').at(-1)?.[1]).toEqual({ theme: 'nebula' });
+    expect(document.documentElement.dataset.theme).toBe('nebula');
+    expect(document.activeElement).toBe(nebulaSwatch);
 
     await emit('theme_changed', 'sakura');
     expect(document.documentElement.dataset.theme).toBe('sakura');
@@ -133,10 +132,10 @@ describe('Settings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Appearance:/i }));
     expect(screen.getByRole('listbox', { name: 'Appearance' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('option', { name: 'Light' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Day' }));
     expect(calls('appearance_set').at(-1)?.[1]).toEqual({ mode: 'light' });
     await emit('appearance_changed', 'system');
-    expect(screen.getByRole('button', { name: /^Appearance:/i }).textContent).toContain('Follow system');
+    expect(screen.getByRole('button', { name: /^Appearance:/i }).textContent).toContain('System');
     expect(document.documentElement.dataset.appearance).toBe('system');
     view.unmount();
 

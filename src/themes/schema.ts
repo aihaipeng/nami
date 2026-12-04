@@ -1,4 +1,4 @@
-export const DEFAULT_THEME_ID = 'nebula';
+export const DEFAULT_THEME_ID = 'lunar';
 const DEFAULT_THEME_ORDER = 100;
 
 export type ThemeId = string;

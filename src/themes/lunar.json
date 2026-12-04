@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "lunar",
-  "order": 1,
+  "order": 0,
   "name": {
     "zh-CN": "月影",
     "en": "Lunar"
