@@ -30,7 +30,7 @@ export const HISTORY_FILTER_OPTIONS: readonly HistoryFilterOption[] = [
 
 function FilterCategoryIcon({ id }: { id: HistoryFilterId }) {
   if (id === 'all') return <HistoryIcon name="list.bullet" />;
-  if (id === 'favorites') return <HistoryIcon name="star" />;
+  if (id === 'favorites') return <HistoryIcon name="bookmark" />;
   if (id === 'text') return <Type className="history-filter-svg" aria-hidden="true" />;
   if (id === 'image' || id === 'files') return <HistoryIcon name={id} />;
   if (id === 'link') return <Link className="history-filter-svg" aria-hidden="true" />;

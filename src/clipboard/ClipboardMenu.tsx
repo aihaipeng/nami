@@ -22,7 +22,7 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
     keyHint: canPaste && !snapshot.storageError ? keycapLabels({ code: 'Enter', modifiers: [] }, mac, t)[0] : undefined,
   };
   const marks: Item[] = [
-    { action: 'favorite', label: record.isFavorite ? t('clipboardMenuUnfavorite') : t('favorite'), icon: <HistoryIcon name="star" />, active: record.isFavorite },
+    { action: 'favorite', label: record.isFavorite ? t('clipboardMenuUnfavorite') : t('favorite'), icon: <HistoryIcon name="bookmark" />, active: record.isFavorite },
     { action: 'pin', label: record.isPinned ? t('clipboardMenuUnpin') : t('clipboardMenuPin'), icon: <HistoryIcon name={record.isPinned ? 'pin.fill' : 'pin'} /> },
     { action: 'note', label: t('recordNote'), icon: <HistoryIcon name="note" />, active: Boolean(record.title) },
   ];

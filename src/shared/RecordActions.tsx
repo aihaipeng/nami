@@ -105,7 +105,7 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
   const trailingActions = [
     ...(!detailMode ? translateAction : []),
     ...(onNote ? [{ id: 'note', label: t('noteActionAria'), icon: 'note' as const, onClick: onNote }] : []),
-    { id: 'favorite', label: favorite ? t('unfavorite') : t('favorite'), icon: 'star' as const, pressed: favorite, onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite, announcement: favorite ? t('unfavorite') : t('favorite') }); } },
+    { id: 'favorite', label: favorite ? t('unfavorite') : t('favorite'), icon: 'bookmark' as const, pressed: favorite, onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite, announcement: favorite ? t('unfavorite') : t('favorite') }); } },
     { id: 'pin', label: pinned ? t('unpinRecord') : t('pinRecord'), icon: pinned ? 'pin.fill' as const : 'pin' as const, pressed: pinned, onClick: () => { void run('pin', () => onUpdate('pin'), { animate: !pinned, announcement: pinned ? t('unpinRecord') : t('pinRecord') }); } },
     ...(!animatedDelete && (!protectedRecord || retainDelete) ? [{ id: 'delete', label: deleteLabel, icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } }] : []),
   ];
