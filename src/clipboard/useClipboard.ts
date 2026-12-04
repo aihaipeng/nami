@@ -38,7 +38,7 @@ const matchesCache = (record: ClipboardRecord, key: string) => {
     || key === cacheKey(null, false)
     || (record.isFavorite && key === cacheKey(null, true));
 };
-export interface ClipboardCursor { pinned: boolean; createdAt: number; sequence: number }
+export interface ClipboardCursor { pinned: boolean; createdAt: number; sequence: number; favoriteOrder?: number }
 export interface ClipboardPage { records: ClipboardRecord[]; pinPasteKeys?: { id: string; key: string }[]; cursor: ClipboardCursor | null; hasMore: boolean; totalRecords: number }
 interface ClipboardWirePage extends Omit<ClipboardPage, 'records'> {
   records: (Omit<ClipboardRecord, 'sourceApp' | 'imagePath'> & { sourceAppId: number | null })[];
@@ -67,13 +67,19 @@ export function truncateScalars(text: string, maxScalars: number): string {
 }
 type ClipboardChangedPayload = number | { revision?: number; immediate?: boolean } | null | undefined;
 const isImmediateChange = (payload: ClipboardChangedPayload) => typeof payload === 'object' && payload !== null && Boolean(payload.immediate);
-function placeCopied(records: ClipboardRecord[], mark: { id: string; date: string }) {
+function placeCopied(records: ClipboardRecord[], mark: { id: string; date: string }, favoritesOnly = false) {
   const index = records.findIndex((record) => record.id === mark.id);
   if (index < 0) return records;
   const current = records[index];
   const record = current.date === mark.date ? current : { ...current, date: mark.date };
+  if (record.isPinned || favoritesOnly) {
+    if (record === current) return records;
+    const next = records.slice();
+    next[index] = record;
+    return next;
+  }
   let insert = 0;
-  if (!record.isPinned) while (insert < records.length && records[insert].isPinned) insert += 1;
+  while (insert < records.length && records[insert].isPinned) insert += 1;
   if (insert === index && record === current) return records;
   const next = records.slice();
   next.splice(index, 1);
@@ -82,14 +88,55 @@ function placeCopied(records: ClipboardRecord[], mark: { id: string; date: strin
 }
 
 // Keep local copy order only until the server acknowledges the changed copy date.
-// A later pin can lead the group while retaining its older display date.
-function retainCopied(records: ClipboardRecord[], mark: { id: string; date: string; previousDate: string | undefined }) {
+// Pinned records and Favorites views preserve their custom slot and only update display date.
+function retainCopied(records: ClipboardRecord[], mark: { id: string; date: string; previousDate: string | undefined }, favoritesOnly = false) {
   const index = records.findIndex((record) => record.id === mark.id);
   if (index < 0) return { records, drop: false };
+  if (records[index].isPinned || favoritesOnly) {
+    if (records[index].date !== mark.previousDate) return { records, drop: true };
+    return { records: placeCopied(records, mark, favoritesOnly), drop: false };
+  }
   let head = 0;
   while (head < records.length && records[head].isPinned !== records[index].isPinned) head += 1;
   if (head === index || records[index].date !== mark.previousDate || Date.parse(records[head].date) >= Date.parse(mark.date)) return { records, drop: true };
-  return { records: placeCopied(records, mark), drop: false };
+  return { records: placeCopied(records, mark, false), drop: false };
+}
+
+function insertAtUnpinnedHead(records: ClipboardRecord[], record: ClipboardRecord) {
+  let index = 0;
+  while (index < records.length && records[index].isPinned) index += 1;
+  records.splice(index, 0, record);
+}
+
+export function applyLocalReorder(
+  records: readonly ClipboardRecord[],
+  scope: 'pinned' | 'favorites',
+  recordId: string,
+  beforeId: string | null,
+  afterId: string | null,
+): { records: ClipboardRecord[]; applied: boolean; touchedTail: boolean } {
+  const from = records.findIndex((record) => record.id === recordId);
+  if (from < 0) return { records: records as ClipboardRecord[], applied: false, touchedTail: false };
+  const record = records[from];
+  if (scope === 'pinned' && !record.isPinned) return { records: records as ClipboardRecord[], applied: false, touchedTail: false };
+  if (scope === 'favorites' && (record.isPinned || !record.isFavorite)) return { records: records as ClipboardRecord[], applied: false, touchedTail: false };
+
+  const without = records.filter((item) => item.id !== recordId);
+  let insertAt = -1;
+  if (beforeId) {
+    const idx = without.findIndex((item) => item.id === beforeId);
+    if (idx >= 0) insertAt = idx + 1;
+  }
+  if (insertAt < 0 && afterId) {
+    const idx = without.findIndex((item) => item.id === afterId);
+    if (idx >= 0) insertAt = idx;
+  }
+  if (insertAt < 0) return { records: records as ClipboardRecord[], applied: false, touchedTail: false };
+
+  const lastIndex = records.length - 1;
+  const touchedTail = from === lastIndex || insertAt >= without.length;
+  without.splice(insertAt, 0, record);
+  return { records: without, applied: true, touchedTail };
 }
 
 function insertByLastCopy(records: ClipboardRecord[], record: ClipboardRecord) {
@@ -218,7 +265,7 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
         merged.records = records;
       }
       if (epochAtStart === copyEpoch.current && copiedMark.current) {
-        const applied = retainCopied(merged.records, copiedMark.current);
+        const applied = retainCopied(merged.records, copiedMark.current, queryFilters.favoritesOnly);
         merged.records = applied.records;
         if (applied.drop) copiedMark.current = null;
       }
@@ -227,7 +274,7 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
         const alternate = result.alternate ? hydrate(result.alternate) : null;
         if (alternate) {
           if (epochAtStart === copyEpoch.current && copiedMark.current) {
-            const applied = retainCopied(alternate.records, copiedMark.current);
+            const applied = retainCopied(alternate.records, copiedMark.current, !queryFilters.favoritesOnly);
             alternate.records = applied.records;
             if (applied.drop) copiedMark.current = null;
           }
@@ -489,7 +536,8 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
                 const index = records.findIndex((record) => !record.isPinned || pinOrder.get(record.id)! > pinOrder.get(recordId)!);
                 records.splice(index < 0 ? records.length : index, 0, updated);
               } else if (oldIndex < 0) {
-                insertUnpinnedWithinPage(records, updated, cached.hasMore);
+                if (action === 'favorite' && key.endsWith(':true')) insertAtUnpinnedHead(records, updated);
+                else insertUnpinnedWithinPage(records, updated, cached.hasMore);
               } else records.splice(oldIndex, 0, updated);
             }
           }
@@ -529,12 +577,99 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
     copyEpoch.current += 1;
     const mark = { id: recordId, date: new Date().toISOString(), previousDate: latest.current.records.find(({ id }) => id === recordId)?.date };
     copiedMark.current = mark;
-    const reorder = (cached: ClipboardPage): ClipboardPage => ({ ...cached, records: placeCopied(cached.records, mark) });
-    for (const [key, cached] of pages.current) pages.current.set(key, reorder(cached));
-    if (defaultPage.current) defaultPage.current = { ...defaultPage.current, page: reorder(defaultPage.current.page) };
-    latest.current = reorder(latest.current);
+    for (const [key, cached] of pages.current) {
+      pages.current.set(key, { ...cached, records: placeCopied(cached.records, mark, key.endsWith(':true')) });
+    }
+    if (defaultPage.current) {
+      defaultPage.current = {
+        ...defaultPage.current,
+        page: { ...defaultPage.current.page, records: placeCopied(defaultPage.current.page.records, mark, false) },
+      };
+    }
+    latest.current = { ...latest.current, records: placeCopied(latest.current.records, mark, filters.current.favoritesOnly) };
     setPage(latest.current);
   }, []);
+
+  const reorder = useCallback(async (
+    scope: 'pinned' | 'favorites',
+    recordId: string,
+    beforeId: string | null,
+    afterId: string | null,
+  ): Promise<boolean> => {
+    if (!native || !active.current) return false;
+    setWriteError(false);
+    const session = lifecycle.current;
+    const prevDefaultRevision = defaultRevision.current;
+    ++defaultRevision.current;
+    if (scope === 'pinned' || copiedMark.current?.id === recordId) copiedMark.current = null;
+
+    const currentApplied = applyLocalReorder(latest.current.records, scope, recordId, beforeId, afterId);
+    const touchedTail = currentApplied.touchedTail;
+    if (currentApplied.applied) {
+      const nextCurrent = { ...latest.current, records: currentApplied.records };
+      latest.current = nextCurrent;
+      setPage(nextCurrent);
+    }
+
+    if (defaultPage.current && scope === 'pinned') {
+      const defResult = applyLocalReorder(defaultPage.current.page.records, 'pinned', recordId, beforeId, afterId);
+      const inDefaultView = !filters.current.query && !filters.current.kind && !filters.current.favoritesOnly;
+      const nextRevision = inDefaultView && defaultPage.current.revision === prevDefaultRevision
+        ? defaultRevision.current
+        : defaultPage.current.revision;
+      if (defResult.applied) {
+        defaultPage.current = { revision: nextRevision, page: { ...defaultPage.current.page, records: defResult.records } };
+      } else {
+        defaultPage.current = null;
+      }
+    }
+
+    for (const [key, cached] of pages.current) {
+      const isFavoritesCache = key.endsWith(':true');
+      if (scope === 'favorites' && !isFavoritesCache) continue;
+      if (invalidPages.current.has(key)) continue;
+      const res = applyLocalReorder(cached.records, scope, recordId, beforeId, afterId);
+      if (res.applied) {
+        pages.current.set(key, { ...cached, records: res.records });
+      } else if (cached.records.some((record) => record.id === recordId)) {
+        invalidPages.current.set(key, cached.records.length);
+      }
+    }
+
+    const pending = writeQueue.current;
+    let release!: () => void;
+    writeQueue.current = new Promise<void>((resolve) => { release = resolve; });
+    ++localWrites.current;
+    await pending;
+    if (!active.current || session !== lifecycle.current) {
+      --localWrites.current;
+      release();
+      return false;
+    }
+    try {
+      await invoke('clipboard_record_reorder', { scope, recordId, beforeId, afterId });
+      if (!active.current || session !== lifecycle.current) return false;
+      if (touchedTail && latest.current.hasMore) {
+        const currentKey = cacheKey(filters.current.kind, filters.current.favoritesOnly);
+        invalidPages.current.set(currentKey, latest.current.records.length);
+        void fetchPage(false, false);
+      }
+      return true;
+    } catch {
+      if (active.current && session === lifecycle.current) {
+        setWriteError(true);
+        pages.current.clear();
+        invalidPages.current.clear();
+        defaultPage.current = null;
+        void fetchPage(false, false);
+      }
+      return false;
+    } finally {
+      --localWrites.current;
+      release();
+      if (panelActiveRef.current && hiddenDirty.current) void fetchPage(false, false);
+    }
+  }, [native, fetchPage]);
 
   function applyEdit(recordId: string, detail: { title: string; text: string }) {
     ++defaultRevision.current;
@@ -626,5 +761,5 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
   const displayReady = !refreshPending && (hasRestoredDefault || filtersMatchLoaded);
   const isLoading = refreshPending || (!hasRestoredDefault && (loading || clearingSearch));
   const activityVisible = restoringDefault || clearingSearch ? false : showActivity;
-  return { applyEdit, saveEdit, noteCopied, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
+  return { applyEdit, saveEdit, noteCopied, reorder, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
 }

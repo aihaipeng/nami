@@ -55,6 +55,7 @@ fn main() {
             "clipboard_record_process",
             "clipboard_translation_take",
             "clipboard_record_update",
+            "clipboard_record_reorder",
             "clipboard_link_favicons_prefetch",
             "clipboard_link_preview_get",
             "clipboard_link_preview_cancel",

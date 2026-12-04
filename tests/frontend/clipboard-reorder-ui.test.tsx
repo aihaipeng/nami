@@ -1,0 +1,226 @@
+// @vitest-environment jsdom
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { bridge, calls, emit, mount } from './harness';
+import type { ClipboardKind, ClipboardPage, ClipboardRecord } from '../../src/clipboard/useClipboard';
+import { recordFilterKind } from '../../src/clipboard/useClipboard';
+import type { HistoryFilterId } from '../../src/shared/RecordToolbar';
+
+let records: ClipboardRecord[];
+
+function queryPage(query = '', favoritesOnly = false, kind?: ClipboardKind): ClipboardPage {
+  const pinned = records.filter((r) => r.isPinned);
+  const unpinned = records.filter((r) => !r.isPinned);
+  const ordered = favoritesOnly
+    ? [...pinned, ...unpinned]
+    : [...pinned, ...[...unpinned].sort((a, b) => Date.parse(b.date) - Date.parse(a.date))];
+  const matches = ordered.filter(
+    (record) => (!favoritesOnly || record.isFavorite)
+      && (!kind || recordFilterKind(record) === kind)
+      && record.text.toLowerCase().includes(query.toLowerCase()),
+  );
+  return { records: structuredClone(matches), cursor: null, hasMore: false, totalRecords: matches.length };
+}
+
+const row = (id: string) => document.querySelector<HTMLElement>(`[data-record-id="${id}"]`)!;
+const rowButton = (id: string) => row(id).querySelector<HTMLButtonElement>('.history-row-select')!;
+const visibleIds = () => [...document.querySelectorAll<HTMLElement>('.clipboard-panel .history-row:not([hidden])')]
+  .map((el) => el.dataset.recordId!);
+
+function selectFooterFilter(id: HistoryFilterId) {
+  fireEvent.click(document.querySelector<HTMLButtonElement>('.clipboard-panel .history-filter-trigger')!);
+  fireEvent.click(document.querySelector<HTMLButtonElement>(`.history-filter-popover [data-filter-option="${id}"]`)!);
+}
+
+function mockVerticalGeometry(rowOrder: string[], rowHeight = 68, gap = 4) {
+  const viewport = document.querySelector<HTMLElement>('.history-viewport')!;
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
+    left: 20, right: 360, top: 60, bottom: 520, width: 340, height: 460, x: 20, y: 60, toJSON: () => ({}),
+  });
+  rowOrder.forEach((id, idx) => {
+    const el = row(id);
+    if (!el) return;
+    Object.defineProperties(el, {
+      offsetTop: { value: idx * (rowHeight + gap), configurable: true },
+      offsetHeight: { value: rowHeight, configurable: true },
+    });
+  });
+}
+
+describe('clipboard drag-to-reorder UI & smart handoff', () => {
+  beforeEach(() => {
+    records = [
+      { id: 'p1', kind: 'text', text: 'Pin One', date: '2026-11-15T04:00:00Z', isPinned: true, isFavorite: true },
+      { id: 'p2', kind: 'text', text: 'Pin Two', date: '2026-11-15T03:00:00Z', isPinned: true, isFavorite: false },
+      { id: 'p3', kind: 'text', text: 'Pin Three', date: '2026-11-15T02:00:00Z', isPinned: true, isFavorite: true },
+      { id: 'f1', kind: 'text', text: 'Fav One', date: '2026-11-15T06:00:00Z', isPinned: false, isFavorite: true },
+      { id: 'f2', kind: 'text', text: 'Fav Two', date: '2026-11-15T05:00:00Z', isPinned: false, isFavorite: true },
+      { id: 'u1', kind: 'text', text: 'Plain One', date: '2026-11-15T07:00:00Z', isPinned: false, isFavorite: false },
+    ];
+    const original = bridge.invoke.getMockImplementation()!;
+    let rev = 0;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_query') {
+        const req = args as { query: string; favoritesOnly: boolean; kind?: ClipboardKind };
+        const encode = (p: ClipboardPage) => ({
+          ...p,
+          records: p.records.map((r) => ({ ...r, sourceAppId: null })),
+          sources: {},
+        });
+        return { page: encode(queryPage(req.query, req.favoritesOnly, req.kind)), alternate: null };
+      }
+      if (name === 'clipboard_record_reorder') {
+        const { scope, recordId, beforeId, afterId } = args as {
+          scope: 'pinned' | 'favorites'; recordId: string; beforeId: string | null; afterId: string | null;
+        };
+        const moving = records.find((r) => r.id === recordId)!;
+        const next = records.filter((r) => r.id !== recordId);
+        let idx = beforeId ? next.findIndex((r) => r.id === beforeId) + 1 : next.findIndex((r) => r.id === afterId);
+        if (idx < 0) idx = scope === 'pinned' ? 0 : next.length;
+        next.splice(idx, 0, moving);
+        records = next;
+        bridge.listeners.get('clipboard_changed')?.forEach((cb) => cb({ payload: { revision: ++rev, immediate: true } }));
+        return;
+      }
+      if (name === 'clipboard_record_use') {
+        return { status: 'dispatched', copyStatus: 'current', code: null };
+      }
+      return original(name, args);
+    });
+  });
+
+  it('reorders pinned records via pointer drag, suppresses trailing click, and keeps unpinned items on external drag', async () => {
+    await mount('clipboard');
+    await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p2', 'p3', 'u1', 'f1', 'f2']));
+
+    // Pinned rows with >= 2 items are reorderable (draggable="false"); unpinned All rows stay draggable="true".
+    expect(rowButton('p1').getAttribute('draggable')).toBe('false');
+    expect(rowButton('u1').getAttribute('draggable')).toBe('true');
+
+    mockVerticalGeometry(['p1', 'p2', 'p3']);
+
+    await act(async () => {
+      fireEvent.pointerDown(rowButton('p1'), { button: 0, isPrimary: true, pointerId: 1, clientX: 120, clientY: 30 });
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 120, clientY: 200 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 120, clientY: 200 }));
+    });
+
+    // Trailing click synthesized after drag drop must NOT activate/paste the record.
+    fireEvent.click(rowButton('p1'));
+    expect(calls('clipboard_record_use')).toHaveLength(0);
+
+    await waitFor(() => {
+      expect(calls('clipboard_record_reorder').at(-1)?.[1]).toEqual({
+        scope: 'pinned',
+        recordId: 'p1',
+        beforeId: 'p3',
+        afterId: null,
+      });
+    });
+    expect(visibleIds().slice(0, 3)).toEqual(['p2', 'p3', 'p1']);
+  });
+
+  it('reorders unpinned favorites in Favorites view without affecting All view, and rolls back on failure', async () => {
+    await mount('clipboard');
+    await waitFor(() => expect(visibleIds()).toHaveLength(6));
+    selectFooterFilter('favorites');
+    await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p3', 'f1', 'f2']));
+
+    expect(rowButton('f1').getAttribute('draggable')).toBe('false');
+    mockVerticalGeometry(['f1', 'f2']);
+
+    await act(async () => {
+      fireEvent.pointerDown(rowButton('f2'), { button: 0, isPrimary: true, pointerId: 2, clientX: 120, clientY: 100 });
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 2, clientX: 120, clientY: 20 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, clientX: 120, clientY: 20 }));
+    });
+
+    await waitFor(() => {
+      expect(calls('clipboard_record_reorder').at(-1)?.[1]).toEqual({
+        scope: 'favorites',
+        recordId: 'f2',
+        beforeId: null,
+        afterId: 'f1',
+      });
+    });
+    expect(visibleIds()).toEqual(['p1', 'p3', 'f2', 'f1']);
+
+    // All view remains sorted by copy date (`f1` before `f2`).
+    selectFooterFilter('all');
+    await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p2', 'p3', 'u1', 'f1', 'f2']));
+
+    // Reordering in Favorites rolls back gracefully if backend fails.
+    selectFooterFilter('favorites');
+    await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p3', 'f2', 'f1']));
+    const baseImpl = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_record_reorder') throw new Error('storage_busy');
+      return baseImpl(name, args);
+    });
+    mockVerticalGeometry(['f2', 'f1']);
+    await act(async () => {
+      fireEvent.pointerDown(rowButton('f1'), { button: 0, isPrimary: true, pointerId: 3, clientX: 120, clientY: 100 });
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 3, clientX: 120, clientY: 20 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 3, clientX: 120, clientY: 20 }));
+    });
+    await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p3', 'f2', 'f1']));
+  });
+
+  it('hands off seamlessly to native external drag when pointer leaves list horizontal bounds and respects Escape/search/single-item guards', async () => {
+    await mount('clipboard');
+    await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p2', 'p3', 'u1', 'f1', 'f2']));
+    mockVerticalGeometry(['p1', 'p2', 'p3']);
+
+    // 1. Escape cancels active reorder without calling clipboard_record_reorder.
+    await act(async () => {
+      fireEvent.pointerDown(rowButton('p1'), { button: 0, isPrimary: true, pointerId: 4, clientX: 120, clientY: 30 });
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 4, clientX: 120, clientY: 120 }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(calls('clipboard_record_reorder')).toHaveLength(0);
+    expect(row( 'p1' ).hasAttribute('data-dragging')).toBe(false);
+
+    // 2. Smart handoff: dragging pointer outside list horizontal bounds (left < 16) invokes clipboard_record_drag.
+    await act(async () => {
+      fireEvent.pointerDown(rowButton('p2'), { button: 0, isPrimary: true, pointerId: 5, clientX: 120, clientY: 100 });
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 5, clientX: 120, clientY: 140 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 5, clientX: 10, clientY: 140 }));
+    });
+    await waitFor(() => {
+      expect(calls('clipboard_record_drag').at(-1)?.[1]).toEqual({ recordId: 'p2' });
+    });
+    expect(calls('clipboard_record_reorder')).toHaveLength(0);
+
+    // 3. Search query disables reorder so even multiple pinned items keep draggable="true" directly.
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search clipboard' }), { target: { value: 'Pin' } });
+    await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p2', 'p3']));
+    expect(rowButton('p1').getAttribute('draggable')).toBe('true');
+
+    // 4. Single pinned item is not reorderable (draggable="true").
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search clipboard' }), { target: { value: '' } });
+    await waitFor(() => expect(visibleIds()).toHaveLength(6));
+    records = records.filter((r) => !r.isPinned || r.id === 'p1');
+    await emit('clipboard_changed', { revision: 99, immediate: true });
+    await waitFor(() => expect(visibleIds()).toEqual(['p1', 'u1', 'f1', 'f2']));
+    expect(rowButton('p1').getAttribute('draggable')).toBe('true');
+  });
+
+  it('keeps pinned and Favorites order stable when a record is activated/copied', async () => {
+    await mount('clipboard');
+    await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p2', 'p3', 'u1', 'f1', 'f2']));
+
+    await act(async () => {
+      fireEvent.click(rowButton('p3'));
+    });
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'p3', action: 'activate' }));
+    expect(visibleIds().slice(0, 3)).toEqual(['p1', 'p2', 'p3']);
+
+    selectFooterFilter('favorites');
+    await waitFor(() => expect(visibleIds()).toEqual(['p1', 'p3', 'f1', 'f2']));
+    await act(async () => {
+      fireEvent.click(rowButton('f2'));
+    });
+    await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(2));
+    expect(visibleIds()).toEqual(['p1', 'p3', 'f1', 'f2']);
+  });
+});

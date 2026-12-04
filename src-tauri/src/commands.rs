@@ -3070,6 +3070,32 @@ pub async fn clipboard_record_update(
 }
 
 #[tauri::command]
+pub async fn clipboard_record_reorder(
+    window: Webview,
+    app: AppHandle,
+    scope: String,
+    record_id: String,
+    before_id: Option<String>,
+    after_id: Option<String>,
+) -> Result<(), String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let parsed_scope = nami::clipboard::ClipboardReorderScope::parse(&scope)?;
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    crate::clipboard_runtime::database(&app, move |database| {
+        database.clipboard_reorder(
+            parsed_scope,
+            &record_id,
+            before_id.as_deref(),
+            after_id.as_deref(),
+        )
+    })
+    .await?;
+    crate::clipboard_runtime::changed_immediate(&app)?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn clipboard_link_favicons_prefetch(
     window: Webview,
     app: AppHandle,

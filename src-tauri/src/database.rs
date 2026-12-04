@@ -17,7 +17,7 @@ use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::{cell::Cell, path::Path, time::Duration};
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 16;
+const VERSION: i64 = 17;
 pub const PAGE_SIZE: usize = 100;
 
 #[derive(Clone, Copy)]
@@ -28,6 +28,7 @@ pub(crate) struct SchemaFlags {
     pub(crate) has_ocr_original: bool,
     pub(crate) has_directory_paths: bool,
     pub(crate) has_text_subtype: bool,
+    pub(crate) has_favorite_order: bool,
 }
 
 pub struct HistoryDatabase {
@@ -281,6 +282,9 @@ impl HistoryDatabase {
         if version < 16 {
             clipboard::migrate_v16(&mut connection)?;
         }
+        if version < 17 {
+            clipboard::migrate_v17(&mut connection)?;
+        }
         clipboard::ensure_filter_indexes(&connection)?;
         clipboard::ensure_translation_preferences(&connection)?;
         clipboard::sync_pin_paste_keys(&connection)?;
@@ -350,6 +354,11 @@ impl HistoryDatabase {
                 &self.connection,
                 "clipboard_records",
                 "text_subtype",
+            )?,
+            has_favorite_order: clipboard::has_column(
+                &self.connection,
+                "clipboard_records",
+                "favorite_order",
             )?,
         };
         self.schema_flags.set(Some(flags));
@@ -564,6 +573,7 @@ mod tests {
                 .execute_batch(
                     "DROP INDEX IF EXISTS clipboard_kind_subtype_order;
                      DROP INDEX IF EXISTS clipboard_kind_subtype_favorites;
+                     DROP INDEX IF EXISTS clipboard_kind_subtype_favorites_order;
                      ALTER TABLE clipboard_records DROP COLUMN text_subtype;
                      PRAGMA user_version = 13;",
                 )
@@ -760,6 +770,7 @@ mod tests {
                 .execute_batch(
                     "DROP INDEX IF EXISTS clipboard_kind_subtype_order;
                      DROP INDEX IF EXISTS clipboard_kind_subtype_favorites;
+                     DROP INDEX IF EXISTS clipboard_kind_subtype_favorites_order;
                      ALTER TABLE clipboard_records DROP COLUMN text_subtype;
                      PRAGMA user_version = 13;",
                 )
@@ -833,6 +844,7 @@ mod tests {
                 .execute_batch(
                     "DROP INDEX IF EXISTS clipboard_kind_subtype_order;
                      DROP INDEX IF EXISTS clipboard_kind_subtype_favorites;
+                     DROP INDEX IF EXISTS clipboard_kind_subtype_favorites_order;
                      ALTER TABLE clipboard_records DROP COLUMN text_subtype;
                      PRAGMA user_version = 13;",
                 )

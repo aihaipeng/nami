@@ -376,6 +376,24 @@ pub struct ClipboardCursor {
     pub pinned: bool,
     pub created_at: i64,
     pub sequence: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorite_order: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardReorderScope {
+    Pinned,
+    Favorites,
+}
+
+impl ClipboardReorderScope {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "pinned" => Ok(Self::Pinned),
+            "favorites" => Ok(Self::Favorites),
+            _ => Err("invalid_argument".into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
