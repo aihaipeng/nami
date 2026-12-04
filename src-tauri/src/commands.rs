@@ -1330,6 +1330,7 @@ pub async fn translation_preferences_set(
     secondary_language: Option<String>,
     proxy_url: Option<String>,
     proxy_enabled: Option<bool>,
+    proxy_scopes: Option<crate::translation::ProxyScopes>,
     selection_enabled: Option<bool>,
 ) -> Result<(), String> {
     authorize(&window, &["settings", "translation"])?;
@@ -1340,6 +1341,7 @@ pub async fn translation_preferences_set(
         secondary_language,
         proxy_url,
         proxy_enabled,
+        proxy_scopes,
         selection_enabled,
     };
     let state = app.state::<AppState>();
@@ -1955,7 +1957,7 @@ where
         .as_ref()
         .map(|_| RetryDraftGuard::new(slot, revision));
     let proxy_url = preferences.proxy_url.clone();
-    let proxy_enabled = preferences.proxy_enabled;
+    let proxy_enabled = preferences.proxy_enabled && preferences.proxy_scopes.translation;
     let previous = retried
         .as_ref()
         .map(|draft| &draft.output)

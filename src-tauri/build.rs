@@ -72,6 +72,7 @@ fn main() {
             "clipboard_ignored_type_add",
             "clipboard_ignored_type_update",
             "clipboard_ignored_type_remove",
+            "clipboard_ignored_types_reset",
             "clipboard_ignored_regex_add",
             "clipboard_ignored_regex_remove",
             "clipboard_ignore_secrets_set",

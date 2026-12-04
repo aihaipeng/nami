@@ -15,6 +15,7 @@ mod text;
 
 pub use preferences::{
     configured_proxy, proxy_contains_credentials, reusable_results, PreferencePatch, Preferences,
+    ProxyScopes,
 };
 
 pub const STRATEGY_VERSION: u32 = 1;
@@ -359,7 +360,7 @@ fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, St
         if proxy_enabled {
             proxy_url.trim().to_string()
         } else {
-            String::new()
+            crate::net_proxy::system_proxy_signature()
         },
     );
     {
@@ -1242,8 +1243,11 @@ mod tests {
         let _c2 = translation_client("http://127.0.0.1:8080", false).unwrap();
         let _c3 = translation_client("http://127.0.0.1:8080", true).unwrap();
         let _c4 = translation_client("http://127.0.0.1:8080", true).unwrap();
+        let sys_sig = crate::net_proxy::system_proxy_signature();
         let cache = crate::lock_or_recover(translation_client_cache());
-        assert!(cache.iter().any(|(key, _)| *key == (false, String::new())));
+        assert!(cache
+            .iter()
+            .any(|(key, _)| *key == (false, sys_sig.clone())));
         assert!(cache
             .iter()
             .any(|(key, _)| *key == (true, "http://127.0.0.1:8080".to_string())));
