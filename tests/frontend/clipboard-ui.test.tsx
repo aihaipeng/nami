@@ -7,8 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { BuiltinBrandIcon, resolveBuiltinSite, type BuiltinBrandId } from '../../src/clipboard/BrandIcons';
-import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
-import { IMAGE_HIBERNATE_MS } from '../../src/clipboard/ClipboardMedia';
+import { ClipboardNotePreview, NOTE_COLLAPSE_MS, NOTE_REVEAL_DELAY_MS } from '../../src/clipboard/ClipboardNotePreview';
 import { classifyRecordTextSubtype, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
 import { HistoryFooter } from '../../src/shared/HistoryFooter';
@@ -1521,91 +1520,131 @@ describe('database clipboard history', () => {
     expect(content.value).toBe('Saved text');
   });
 
-  it('shows a note title, lazily expands complete content on hover, and reuses nodes and the loaded content', async () => {
+  it('renders styled note titles with note badge, reveals clamped accordion summary on hover without IPC, and unmounts tray after collapse', async () => {
     records[0].title = 'A compact note';
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
     const record = row('first');
-    const title = record.querySelector('.clipboard-record-title')!;
-    const content = record.querySelector('.clipboard-record-content')!;
-    const preview = content.querySelector('.history-preview');
-    expect(title.textContent).toBe('A compact note');
-    expect(content.textContent).toBe('');
+    expect(record.querySelector('.clipboard-record-title')?.textContent).toBe('A compact note');
+    expect(record.querySelector('.clipboard-note-title-text')?.textContent).toBe('A compact note');
+    expect(record.querySelector('.clipboard-note-badge')).toBeNull();
+    expect(record.querySelector('.clipboard-record-tray')).toBeNull();
+    expect(record.querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('false');
     expect(calls('clipboard_record_detail')).toHaveLength(0);
-    expect(title.getAttribute('aria-hidden')).toBe('false');
-    expect(content.getAttribute('aria-hidden')).toBe('true');
-    for (let index = 0; index < 5; index++) {
+
+    // Sweeping across the row before NOTE_REVEAL_DELAY_MS cancels reveal without expanding.
+    fireEvent.mouseEnter(record);
+    expect(record.dataset.noteRevealed).toBe('false');
+    expect(record.querySelector('.clipboard-record-tray')).toBeNull();
+    fireEvent.mouseLeave(record);
+    await new Promise((resolve) => setTimeout(resolve, NOTE_REVEAL_DELAY_MS + 40));
+    expect(record.dataset.noteRevealed).toBe('false');
+    expect(record.querySelector('.clipboard-record-tray')).toBeNull();
+
+    for (let index = 0; index < 2; index++) {
       fireEvent.mouseEnter(record);
-      expect(record.dataset.noteRevealed).toBe('true');
-      await waitFor(() => expect(title.getAttribute('aria-hidden')).toBe('true'));
-      expect(content.getAttribute('aria-hidden')).toBe('false');
-      expect(content.textContent).toBe('Saved text');
+      await waitFor(() => expect(record.dataset.noteRevealed).toBe('true'));
+      expect(record.querySelector('.clipboard-record-title')?.textContent).toBe('A compact note');
+      expect(record.querySelector('.clipboard-record-tray')).toBeTruthy();
+      const noteText = record.querySelector('.clipboard-record-content .clipboard-note-text');
+      expect(noteText?.textContent).toBe('Saved text');
+      expect(record.querySelector('.clipboard-record-original')).toBeNull();
       fireEvent.mouseLeave(record);
       expect(record.dataset.noteRevealed).toBe('false');
-      await waitFor(() => expect(title.getAttribute('aria-hidden')).toBe('false'));
-      expect(content.getAttribute('aria-hidden')).toBe('true');
-      expect(content.querySelector('.history-preview')).toBe(preview);
+      await waitFor(() => expect(record.querySelector('.clipboard-record-content')).toBeNull());
+      expect(record.querySelector('.clipboard-record-title')?.textContent).toBe('A compact note');
     }
     expect(calls('clipboard_record_use')).toHaveLength(0);
-    expect(calls('clipboard_record_detail')).toHaveLength(1);
+    expect(calls('clipboard_record_detail')).toHaveLength(0);
     expect(row('pinned').querySelector('.clipboard-record-body')).toBeNull();
   });
 
-  it('loads beyond the list summary and never reveals a late response after the pointer leaves', async () => {
+  it('uses the 256-char summary for long notes without loading detail IPC or progress bars', async () => {
     records[0].title = 'Long note';
-    records[0].text = 'Line of full clipboard text\n'.repeat(30) + 'full-content-tail';
-    queryHandler = async (request) => ({ ...page(request.query, request.favoritesOnly), records: page(request.query, request.favoritesOnly).records.map((record) => ({ ...record, text: record.text.slice(0, 256) })) });
+    const longSummary = 'Line of clipboard text\n'.repeat(15).slice(0, 256);
+    records[0].text = longSummary;
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
-    const original = bridge.invoke.getMockImplementation()!;
-    let finish: (value: unknown) => void = () => {};
-    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => name === 'clipboard_record_detail' ? new Promise((resolve) => { finish = resolve; }) : original(name, args));
     fireEvent.mouseEnter(row('first'));
-    expect(within(row('first')).getByRole('progressbar')).toBeTruthy();
+    expect(within(row('first')).queryByRole('progressbar')).toBeNull();
     fireEvent.mouseLeave(row('first'));
-    await act(async () => finish({ text: records[0].text }));
+    await new Promise((resolve) => setTimeout(resolve, NOTE_REVEAL_DELAY_MS + 40));
     expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('false');
-    bridge.invoke.mockImplementation(original);
+
     fireEvent.mouseEnter(row('first'));
-    await waitFor(() => expect(row('first').querySelector('.clipboard-record-content')?.textContent).toBe(records[0].text));
-    expect(row('first').querySelector('.clipboard-record-content')?.textContent).toContain('full-content-tail');
     await waitFor(() => expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
+    const previewText = row('first').querySelector('.clipboard-note-text')?.textContent ?? '';
+    expect(previewText).toBe(`${longSummary}…`);
+    expect(within(row('first')).queryByRole('progressbar')).toBeNull();
+    expect(calls('clipboard_record_detail')).toHaveLength(0);
   });
 
-  it('keeps the note available after content loading fails and retries on the next hover', async () => {
-    records[0].title = 'Retryable note';
+  it('allows inline note expansion whether the Detail pane is syncing, locked, or closed, and triggers on mousemove', async () => {
+    records[0].title = 'Synced note';
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.recordsBrowsing = true;
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
-    const original = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'clipboard_record_detail') throw new Error('synthetic failure');
-      return original(name, args);
-    });
+
+    // Detail syncing: hover reveals inline preview normally.
     fireEvent.mouseEnter(row('first'));
-    await within(row('first')).findByRole('alert');
+    await waitFor(() => expect(row('first').dataset.noteRevealed).toBe('true'));
+    expect(row('first').querySelector('.clipboard-note-text')?.textContent).toBe('Saved text');
     fireEvent.mouseLeave(row('first'));
-    await waitFor(() => expect(row('first').querySelector('.clipboard-record-title')?.getAttribute('aria-hidden')).toBe('false'));
-    bridge.invoke.mockImplementation(original);
-    fireEvent.mouseEnter(row('first'));
-    await waitFor(() => expect(row('first').querySelector('.clipboard-record-content')?.textContent).toBe('Saved text'));
-    expect(within(row('first')).queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(row('first').querySelector('.clipboard-record-tray')).toBeNull());
+
+    // Detail closed + context menu close while cursor remains inside row: mousemove recovers reveal.
+    await windowState({ clipboardDetailVisible: false });
+    fireEvent.contextMenu(row('first'), { clientX: 60, clientY: 60 });
+    expect(await screen.findByRole('menu', { name: 'Actions' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull());
+    fireEvent.mouseMove(row('first'), { clientX: 62, clientY: 62 });
+    await waitFor(() => expect(row('first').dataset.noteRevealed).toBe('true'));
+    expect(row('first').querySelector('.clipboard-note-text')?.textContent).toBe('Saved text');
+
+    // Detail locked on another record: hover reveals inline preview normally too.
+    await windowState({ clipboardDetailVisible: true, recordsBrowsing: false });
+    expect(row('first').dataset.noteRevealed).toBe('true');
+    fireEvent.mouseLeave(row('first'));
+    await waitFor(() => expect(row('first').dataset.noteRevealed).toBe('false'));
+    fireEvent.mouseMove(row('first'), { clientX: 64, clientY: 64 });
+    await waitFor(() => expect(row('first').dataset.noteRevealed).toBe('true'));
   });
 
-  it('matches EcoPaste by switching hover state immediately without enter or exit timers', () => {
+  it('collapses ClipboardNotePreview tray cleanly without ResizeObserver and leaves zero timers once settled', () => {
     vi.useFakeTimers();
+    const observerSpy = vi.fn();
+    const previousObserver = globalThis.ResizeObserver;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor() { observerSpy(); }
+      observe() {}
+      disconnect() {}
+    });
     try {
       const record: ClipboardRecord = { ...records[0], title: 'Note', kind: 'image' };
       const view = render(<ClipboardNotePreview record={record} revealed={false} native />);
       const expanded = () => view.container.querySelector('.clipboard-record-body')?.getAttribute('data-expanded');
-      for (let index = 0; index < 5; index++) {
+      for (let index = 0; index < 3; index++) {
         view.rerender(<ClipboardNotePreview record={record} revealed native />);
         expect(expanded()).toBe('true');
+        expect(view.container.querySelector('.clipboard-record-tray')).toBeTruthy();
+        act(() => { vi.advanceTimersByTime(220); });
+        expect(view.container.querySelector('.clipboard-record-tray')?.getAttribute('data-open')).toBe('true');
+
         view.rerender(<ClipboardNotePreview record={record} revealed={false} native />);
         expect(expanded()).toBe('false');
+        expect(view.container.querySelector('.clipboard-record-tray')?.getAttribute('data-open')).toBe('false');
+        act(() => { vi.advanceTimersByTime(NOTE_COLLAPSE_MS); });
+        expect(view.container.querySelector('.clipboard-record-tray')).toBeNull();
       }
       expect(vi.getTimerCount()).toBe(0);
+      expect(observerSpy).not.toHaveBeenCalled();
       view.unmount();
-    } finally { vi.useRealTimers(); }
+    } finally {
+      vi.stubGlobal('ResizeObserver', previousObserver);
+      vi.useRealTimers();
+    }
   });
 
-  it('switches adjacent notes without repeatedly restoring the scroll anchor or reloading their content', async () => {
+  it('switches adjacent notes without restoring the scroll anchor or calling detail IPC', async () => {
     records = [0, 1].map((index) => ({ ...records[0], id: `adjacent-${index}`, title: `Note ${index}`, text: `Complete adjacent text ${index}` }));
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
@@ -1630,7 +1669,7 @@ describe('database clipboard history', () => {
       fireEvent.mouseLeave(second);
     }
     expect(writes).not.toHaveBeenCalled();
-    expect(calls('clipboard_record_detail')).toHaveLength(2);
+    expect(calls('clipboard_record_detail')).toHaveLength(0);
   });
 
   it.each([false, true])('uses full workspace sessions to dismiss drafts and restore defaults when pinned=%s', async (pinned) => {
@@ -2223,20 +2262,24 @@ describe('database clipboard history', () => {
       const pureImage = row('image-row').querySelector<HTMLImageElement>('.clipboard-image-preview img')!;
       expect(opacityOf(pureImage)).not.toBe('0');
 
-      // Noted rows: collapsed uses replace; expanding text/image notes switches to overlay while file notes stay replace.
+      // Noted rows: top-left leading icon stays stationary when expanded, so quick hint keeps replace placement pinned at top-left.
       expect(row('note-text').dataset.quickHint).toBe('replace');
       expect(row('note-image').dataset.quickHint).toBe('replace');
       expect(row('pinned-note-file').dataset.quickHint).toBe('replace');
       expect(opacityOf(row('note-text').querySelector('.clipboard-row-icon')!)).toBe('0');
 
       fireEvent.mouseEnter(row('note-text'));
-      await waitFor(() => expect(row('note-text').dataset.quickHint).toBe('overlay'));
+      await waitFor(() => expect(row('note-text').dataset.noteRevealed).toBe('true'));
+      expect(row('note-text').dataset.quickHint).toBe('replace');
       expect(getComputedStyle(badge('note-text')!).top).toBe('9px');
 
       fireEvent.mouseEnter(row('note-image'));
-      await waitFor(() => expect(row('note-image').dataset.quickHint).toBe('overlay'));
+      await waitFor(() => expect(row('note-image').dataset.noteRevealed).toBe('true'));
+      expect(row('note-image').dataset.quickHint).toBe('replace');
+      expect(getComputedStyle(badge('note-image')!).top).toBe('9px');
 
       fireEvent.mouseEnter(row('pinned-note-file'));
+      await waitFor(() => expect(row('pinned-note-file').dataset.noteRevealed).toBe('true'));
       expect(row('pinned-note-file').dataset.quickHint).toBe('replace');
 
       fireEvent.keyUp(window, { key: 'Meta', code: 'MetaLeft', metaKey: false });
@@ -3362,11 +3405,14 @@ describe('database clipboard history', () => {
       };
     });
     await mount('clipboard');
-    await screen.findByText('a.png');
-    // Collapsed noted multi-file row reuses count badge instead of a generic folder icon.
+    // Collapsed noted multi-file row reuses count badge instead of a generic folder icon, without mounting hidden content.
+    await waitFor(() => {
+      const collapsedMultiTitle = row('first').querySelector('.clipboard-record-title');
+      expect(collapsedMultiTitle?.querySelector('.clipboard-file-count-slot[data-file-icon="files"] .clipboard-file-count-badge')?.textContent).toBe('2');
+    });
     const collapsedMultiTitle = row('first').querySelector('.clipboard-record-title')!;
-    expect(collapsedMultiTitle.querySelector('.clipboard-file-count-slot[data-file-icon="files"] .clipboard-file-count-badge')?.textContent).toBe('2');
     expect(collapsedMultiTitle.querySelector('[data-icon-kind="files"]')).toBeNull();
+    expect(row('first').querySelector('.clipboard-record-content')).toBeNull();
     // Collapsed noted single-image row reuses the vector thumbnail and shares failure fallback.
     const collapsedSvgTitle = row('noted-svg').querySelector('.clipboard-record-title')!;
     const collapsedSvgThumb = await waitFor(() => {
@@ -3380,10 +3426,12 @@ describe('database clipboard history', () => {
     expect(row('noted-svg').querySelector('.clipboard-file-thumb')).toBeNull();
 
     fireEvent.mouseEnter(row('first'));
-    expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true');
+    await waitFor(() => expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
     expect(row('first').querySelectorAll('.clipboard-file')).toHaveLength(1);
-    expect(row('first').querySelector('.clipboard-record-content .clipboard-file-count-slot[data-file-icon="files"] .clipboard-file-count-badge')?.textContent).toBe('2');
+    expect(row('first').querySelector('.clipboard-record-title .clipboard-file-count-slot[data-file-icon="files"] .clipboard-file-count-badge')?.textContent).toBe('2');
+    expect(row('first').querySelector('.clipboard-record-content .clipboard-file-count-badge')).toBeNull();
     expect(row('first').querySelector('.clipboard-file-name')?.textContent).toBe('a.png, b.png');
+    expect(calls('clipboard_files')).toHaveLength(2);
     expect(calls('clipboard_image')).toHaveLength(0);
     expect(calls('clipboard_record_detail')).toHaveLength(0);
   });
@@ -5432,28 +5480,16 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: focusedId, action: 'activate' }));
   });
 
-  it('reuses stable note preview cache across refreshes, invalidates stale note previews after remote/local edits past summary length, keeps brief-inactive file image previews warm, and localizes zh-CN chrome a11y labels (C9, C10, C12)', async () => {
+  it('renders 256-char note summary on hover without detail IPC, reflects updated summary after immediate refresh, keeps brief-inactive file image previews warm, and localizes zh-CN chrome a11y labels (C9, C10, C12)', async () => {
     bridge.snapshot.locale = 'zh-CN';
     const prefix = 'P'.repeat(260);
-    let noteBody = `${prefix}${'X'.repeat(5740)}`;
+    let noteSummary = prefix.slice(0, 256);
     records = [
-      { id: 'note-1', kind: 'text', title: 'Pinned Note', text: prefix.slice(0, 256), date: '2026-11-30T12:00:00Z', isFavorite: false, isPinned: true },
+      { id: 'note-1', kind: 'text', title: 'Pinned Note', text: noteSummary, date: '2026-11-30T12:00:00Z', isFavorite: false, isPinned: true },
       { id: 'file-img', kind: 'files', text: '["/synthetic/pic.png"]', date: '2026-11-30T11:59:00Z', isFavorite: false, isPinned: false },
     ];
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'clipboard_record_detail') {
-        return {
-          ...(args as { recordId: string }),
-          id: 'note-1',
-          kind: 'text',
-          title: 'Pinned Note',
-          text: noteBody,
-          date: '2026-11-30T12:00:00Z',
-          isFavorite: false,
-          isPinned: true,
-        };
-      }
       if (name === 'clipboard_files') {
         return [{ path: '/synthetic/pic.png', name: 'pic.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }];
       }
@@ -5469,26 +5505,27 @@ describe('clipboard open target', () => {
     expect(await screen.findByRole('menu', { name: '操作' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
 
-    // C9: Note hover fetches detail once, truncates oversized preview, and survives routine background refreshes.
+    // C9: Note hover renders existing 256-char summary directly without clipboard_record_detail IPC.
     fireEvent.mouseEnter(row('note-1'));
-    await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-content')?.textContent?.length).toBeLessThan(5000));
-    expect(row('note-1').querySelector('.clipboard-record-content')?.textContent?.endsWith('…')).toBe(true);
-    expect(calls('clipboard_record_detail')).toHaveLength(1);
+    await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
+    expect(row('note-1').querySelector('.clipboard-note-text')?.textContent).toBe(`${noteSummary}…`);
+    expect(calls('clipboard_record_detail')).toHaveLength(0);
     fireEvent.mouseLeave(row('note-1'));
     await emit('clipboard_changed', { revision: 2 });
     await act(async () => {});
     fireEvent.mouseEnter(row('note-1'));
     await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
-    expect(calls('clipboard_record_detail')).toHaveLength(1);
+    expect(calls('clipboard_record_detail')).toHaveLength(0);
     fireEvent.mouseLeave(row('note-1'));
 
-    // C9: Remote edit beyond the 256-char summary emits immediate clipboard_changed -> invalidates cached note body.
-    noteBody = `${prefix}UPDATED_TAIL`;
+    // C9: Immediate clipboard_changed updates list summary reflected on next hover.
+    noteSummary = 'UPDATED_SUMMARY';
+    records[0] = { ...records[0], text: noteSummary };
     await emit('clipboard_changed', { revision: 3, immediate: true });
     await act(async () => {});
     fireEvent.mouseEnter(row('note-1'));
-    await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-content')?.textContent).toContain('UPDATED_TAIL'));
-    expect(calls('clipboard_record_detail')).toHaveLength(2);
+    await waitFor(() => expect(row('note-1').querySelector('.clipboard-note-text')?.textContent).toBe('UPDATED_SUMMARY'));
+    expect(calls('clipboard_record_detail')).toHaveLength(0);
 
     // C10: Brief inactivity (< 20s) keeps single-image file thumbnail mounted instead of flashing white.
     await waitFor(() => expect(row('file-img').querySelector('.clipboard-file-thumb img')).toBeTruthy());
@@ -5899,24 +5936,28 @@ describe('clipboard open target', () => {
   });
 
   it('truncates long note previews on a valid UTF-16 surrogate boundary and expands text notes in non-native preview', () => {
-    const emojiBoundary = `${'a'.repeat(4095)}🚀tail`;
-    const record = {
+    const emojiAt256 = `${'a'.repeat(255)}🚀tail`;
+    const record: ClipboardRecord = {
       id: 'note-surrogate',
-      kind: 'text' as const,
+      kind: 'text',
       title: 'Emoji note',
-      text: emojiBoundary,
+      text: emojiAt256,
       date: '2026-12-02T12:00:00Z',
       isFavorite: false,
       isPinned: false,
     };
-    const { container } = render(<ClipboardNotePreview record={record} revealed native={false} />);
+    const { container, rerender } = render(<ClipboardNotePreview record={record} revealed native={false} />);
     const body = container.querySelector<HTMLElement>('.clipboard-record-body')!;
     expect(body.dataset.expanded).toBe('true');
-    const previewText = container.querySelector('.clipboard-record-original')?.textContent ?? '';
-    expect(previewText.endsWith('…')).toBe(true);
+    const previewText = container.querySelector('.clipboard-note-text')?.textContent ?? '';
+    expect(previewText).toBe(`${'a'.repeat(255)}🚀…`);
     // Must not leave an unpaired high surrogate before the ellipsis.
     const charBeforeEllipsis = previewText.charCodeAt(previewText.length - 2);
     expect(charBeforeEllipsis < 0xd800 || charBeforeEllipsis > 0xdbff).toBe(true);
+
+    rerender(<ClipboardNotePreview record={{ ...record, text: `${'a'.repeat(4095)}🚀tail` }} revealed native={false} />);
+    const cappedText = container.querySelector('.clipboard-note-text')?.textContent ?? '';
+    expect(cappedText).toBe(`${'a'.repeat(256)}…`);
   });
 
   it('allows right-click passthrough outside ShortcutsPopover and restricts isEditableOutsideTarget to editable text controls', async () => {
@@ -6052,7 +6093,7 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
-  it('defers noted image media mounting until first reveal and preserves it across hover-out without timers', () => {
+  it('defers noted image media mounting until reveal and unmounts it once the collapse transition settles', () => {
     vi.useFakeTimers();
     try {
       const record: ClipboardRecord = {
@@ -6067,33 +6108,40 @@ describe('clipboard open target', () => {
       const view = render(<ClipboardNotePreview record={record} revealed={false} native />);
       expect(view.container.querySelector('.clipboard-image-preview')).toBeNull();
       expect(view.container.querySelector('img')).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
 
       view.rerender(<ClipboardNotePreview record={record} revealed native />);
       expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
+      act(() => { vi.advanceTimersByTime(220); });
+      expect(view.container.querySelector('.clipboard-record-tray')?.getAttribute('data-open')).toBe('true');
 
+      // Leaving hover keeps image mounted during collapse transition, then unmounts once settled with zero remaining timers.
       view.rerender(<ClipboardNotePreview record={record} revealed={false} native />);
-      expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
-      expect(vi.getTimerCount()).toBe(0);
-
-      // Brief hide (< IMAGE_HIBERNATE_MS) preserves warm media; full hibernation releases it until hovered again.
-      view.rerender(<ClipboardNotePreview record={record} revealed={false} mediaActive={false} native />);
-      act(() => { vi.advanceTimersByTime(IMAGE_HIBERNATE_MS / 2); });
-      view.rerender(<ClipboardNotePreview record={record} revealed={false} mediaActive native />);
-      expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
-
-      view.rerender(<ClipboardNotePreview record={record} revealed={false} mediaActive={false} native />);
-      act(() => { vi.advanceTimersByTime(IMAGE_HIBERNATE_MS); });
-      view.rerender(<ClipboardNotePreview record={record} revealed={false} mediaActive native />);
+      expect(view.container.querySelector('.clipboard-record-tray')?.getAttribute('data-open')).toBe('false');
+      act(() => { vi.advanceTimersByTime(NOTE_COLLAPSE_MS); });
       expect(view.container.querySelector('.clipboard-image-preview')).toBeNull();
       expect(view.container.querySelector('img')).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
 
-      // Re-hovering after wake cleanly mounts media again.
-      view.rerender(<ClipboardNotePreview record={record} revealed mediaActive native />);
+      // Re-hovering cleanly mounts media again.
+      view.rerender(<ClipboardNotePreview record={record} revealed native />);
       expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
       view.unmount();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('disables text selection across .history-panel while preserving selectable search and note editor inputs', () => {
+    const stylesCss = readFileSync('/Users/apple/Work/Nami/src/styles.css', 'utf8');
+    const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
+    expect(stylesCss).toMatch(/\.history-panel\s*\{[^}]*user-select:\s*none;\s*-webkit-user-select:\s*none;/);
+    expect(stylesCss).toMatch(/\.history-search input\s*\{[^}]*user-select:\s*text;\s*-webkit-user-select:\s*text;/);
+    expect(clipboardCss).toMatch(/\.clipboard-editor input,\s*\.clipboard-editor textarea\s*\{[^}]*user-select:\s*text;\s*-webkit-user-select:\s*text;/);
+    expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#0D7A7E;/);
+    expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#5EEAD4;/);
+    expect(clipboardCss).toMatch(/\.clipboard-note-title-text\s*\{[^}]*color:\s*var\(--clipboard-note-title-color\);[^}]*font-family:\s*'New York'[^}]*font-weight:\s*700;[^}]*font-style:\s*italic;/);
+    expect(clipboardCss).toMatch(/\.clipboard-record-content-inner\s*\{[^}]*padding:\s*5px 0 1px 0;/);
   });
 
   it('mirrors the details toggle chevron direction for left and right detail placement', async () => {

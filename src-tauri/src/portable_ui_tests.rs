@@ -251,19 +251,24 @@ const SCRIPT: &str = r#"
       await invoke('clipboard_record_update',{recordId:'portable-clipboard-sample',action:'pin'});
       pass(currentCase);
 
-      currentCase = 'adjacent notes use measured reversible height transitions';
+      currentCase = 'adjacent notes use accordion previews without sub-scrollbars';
+      const panelStyle=getComputedStyle(clipboardPanel());
+      assert(panelStyle.userSelect==='none' || panelStyle.webkitUserSelect==='none','clipboard panel must disable text selection');
       const notes=['portable-note-one','portable-note-two'].map(id=>row(id));
       assert(notes.every(Boolean),'adjacent note fixtures missing');
       const noteBody=node=>node.querySelector('.clipboard-record-body');
       const hover=(node,enter)=>node.dispatchEvent(new MouseEvent(enter?'mouseover':'mouseout',{bubbles:true,relatedTarget:document.body}));
       for(const node of notes) {
-        const title=node.querySelector('.clipboard-record-title'),content=node.querySelector('.clipboard-record-content');
-        assert(getComputedStyle(title).position==='absolute'&&getComputedStyle(content).position==='absolute','hidden note layers still take part in layout');
+        const title=node.querySelector('.clipboard-record-title');
+        assert(title && title.querySelector('.clipboard-note-title-text') && !title.querySelector('.clipboard-note-badge') && !node.querySelector('.clipboard-record-tray') && noteBody(node).dataset.expanded==='false','collapsed note should only mount styled title without badge');
         await waitFor(()=>Math.abs(noteBody(node).getBoundingClientRect().height-title.getBoundingClientRect().height)<1,'collapsed note height does not match its title');
         hover(node,true);
-        await waitFor(()=>noteBody(node).dataset.expanded==='true','note original did not load');
-        await waitFor(()=>Math.abs(noteBody(node).getBoundingClientRect().height-content.getBoundingClientRect().height)<1,'expanded note height does not match complete content');
+        await waitFor(()=>noteBody(node).dataset.expanded==='true' && node.querySelector('.clipboard-record-tray[data-open="true"]'),'note summary did not expand');
+        const tray=node.querySelector('.clipboard-record-tray'),content=node.querySelector('.clipboard-record-content'),noteText=node.querySelector('.clipboard-note-text');
+        assert(node.contains(title) && tray && content && noteText && getComputedStyle(noteText).overflowY==='hidden','expanded note must keep stationary title and clamped accordion summary without sub-scrollbar');
+        await waitFor(()=>Math.abs(noteBody(node).getBoundingClientRect().height-(title.getBoundingClientRect().height+tray.getBoundingClientRect().height))<1,'expanded note height does not match accordion layout');
         hover(node,false);
+        await waitFor(()=>noteBody(node).dataset.expanded==='false' && !node.querySelector('.clipboard-record-tray'),'note did not collapse and unmount tray');
         await waitFor(()=>Math.abs(noteBody(node).getBoundingClientRect().height-title.getBoundingClientRect().height)<1,'note did not settle back to title height');
       }
       pass(currentCase);
