@@ -26,6 +26,24 @@ describe('useClipboardReorder pure geometry & optimistic reorder', () => {
 
     expect(computeTargetIndex(tops, heights, 3, -80)).toBe(2);
     expect(computeTargetIndex(tops, heights, 3, -240)).toBe(0);
+
+    // Tall screenshot row dragged past shorter text rows must reach every index within drag bounds.
+    const mixedTops = [0, 204, 246, 288];
+    const mixedHeights = [200, 38, 38, 160];
+    expect(computeTargetIndex(mixedTops, mixedHeights, 0, 20)).toBe(0);
+    expect(computeTargetIndex(mixedTops, mixedHeights, 0, 24)).toBe(1);
+    expect(computeTargetIndex(mixedTops, mixedHeights, 0, 66)).toBe(2);
+    expect(computeTargetIndex(mixedTops, mixedHeights, 0, 170)).toBe(3);
+
+    // Two-item tall-over-short and short-over-tall swaps succeed well before clamp limits (maxDy/minDy = ±50).
+    expect(computeTargetIndex([0, 204], [200, 38], 0, 42)).toBe(1);
+    expect(computeTargetIndex([0, 42], [38, 200], 1, -42)).toBe(0);
+    expect(computeTargetIndex([0, 42], [38, 200], 0, 105)).toBe(1);
+    expect(computeTargetIndex([0, 204], [200, 38], 1, -105)).toBe(0);
+
+    // Two tall screenshots swap cleanly once the leading edge crosses the neighbor's midpoint.
+    expect(computeTargetIndex([0, 204], [200, 200], 0, 105)).toBe(1);
+    expect(computeTargetIndex([0, 204], [200, 200], 1, -105)).toBe(0);
   });
 
   it('computes beforeId/afterId anchors accurately for top, middle, and bottom drops', () => {
