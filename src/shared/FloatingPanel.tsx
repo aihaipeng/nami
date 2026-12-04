@@ -118,15 +118,17 @@ export function panelHorizontalPosition(anchorLeft: number, width: number, visib
   return { left: Math.max(visibleLeft + 8, Math.min(anchorLeft, visibleLeft + visibleWidth - maxWidth - 8)), maxWidth };
 }
 
-export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, onClose, id, label, role, width, side, align = 'start', swallowOutside = false, children, className = '', dismissOnSettingsScroll = false }: {
+export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, onClose, id, label, role, width, side, align = 'start', swallowOutside = false, children, className = '', dismissOnSettingsScroll = false, suspended = false }: {
   anchor: RefObject<HTMLElement | null>; returnFocus?: RefObject<HTMLElement | null>; onRestoreFocus?: () => void; onClose: () => void; id?: string; label?: string;
-  role: 'dialog' | 'menu' | 'tooltip'; width: number; side: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; swallowOutside?: boolean; children: ReactNode; className?: string; dismissOnSettingsScroll?: boolean;
+  role: 'dialog' | 'menu' | 'tooltip'; width: number; side: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; swallowOutside?: boolean; children: ReactNode; className?: string; dismissOnSettingsScroll?: boolean; suspended?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
   const restoreCallback = useRef(onRestoreFocus);
   restoreCallback.current = onRestoreFocus;
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
   const [position, setPosition] = useState<{ left: number; top: number; maxWidth: number; maxHeight?: number; side: 'top' | 'bottom'; originX: number }>({ left: 8, top: 8, maxWidth: width, side, originX: 0 });
 
   useLayoutEffect(() => {
@@ -190,6 +192,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
       (element.querySelector<HTMLElement>('input') ?? element.querySelector<HTMLElement>('[data-active=true]') ?? element.querySelector<HTMLElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
     }
     const outside = (event: PointerEvent) => {
+      if (suspendedRef.current) return;
       if (event.target instanceof Node && !element.contains(event.target) && !trigger.contains(event.target)) {
         const clickedEditable = isEditableOutsideTarget(event.target);
         if (swallowOutside && event.button !== 2 && !clickedEditable) {
@@ -213,7 +216,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
       }
     };
     const onEscape = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (suspendedRef.current || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
@@ -257,7 +260,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
     else restorePanelFocus(returnFocus.current);
   }
 
-  return createPortal(<div ref={panel} id={id} role={role} aria-label={label} tabIndex={-1} data-side={position.side} className={`floating-panel ${className}`}
+  return createPortal(<div ref={panel} id={id} role={role} aria-label={label} tabIndex={-1} data-side={position.side} data-suspended={suspended || undefined} inert={suspended || undefined} className={`floating-panel ${className}`}
     style={{ left: position.left, top: position.top, maxWidth: position.maxWidth, maxHeight: position.maxHeight, width: role === 'tooltip' ? 'max-content' : width, '--panel-origin-x': `${Math.round(position.originX)}px` } as CSSProperties}
     onMouseDown={(event) => {
       const target = event.target;

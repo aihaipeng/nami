@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { ViewProps } from '../App';
+import { bookmarkColorVar, type BookmarkGroup } from './bookmarks';
 import { clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
 import { translationShortcutEnabled } from './contracts';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, type ShortcutAction } from './shortcuts';
@@ -282,8 +283,8 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
   </div>;
 }
 
-export function HistoryFooter({ t, snapshot, command, native, active, search, total, clipboard = false, favoritesOnly = false, onFavorites, kind = null, shortcutsHint, onShortcutsOpen, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
-  active: boolean; search: RefObject<HTMLInputElement | null>; total: number; clipboard?: boolean; favoritesOnly?: boolean; onFavorites?: () => void;
+export function HistoryFooter({ t, snapshot, command, native, active, search, total, clipboard = false, favoritesOnly = false, bookmarkGroup = null, onFavorites, kind = null, shortcutsHint, onShortcutsOpen, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
+  active: boolean; search: RefObject<HTMLInputElement | null>; total: number; clipboard?: boolean; favoritesOnly?: boolean; bookmarkGroup?: BookmarkGroup | null; onFavorites?: () => void;
   kind?: ClipboardKind | null; shortcutsHint?: string; onShortcutsOpen?: () => void; resetSignal?: number; primaryModifier?: 'meta' | 'control';
 }) {
   const [panelState, setPanelState] = useState<'closed' | 'open' | 'closing'>('closed');
@@ -298,7 +299,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const popover = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
-  const previousFilter = useRef<{ favoritesOnly: boolean; kind: ClipboardKind | null } | null>(null);
+  const previousFilter = useRef<{ favoritesOnly: boolean; bookmarkId: string | null; kind: ClipboardKind | null } | null>(null);
   const filterAnnounce = useRef(false);
   const outsideSwallower = useRef<ReturnType<typeof createOutsideInteractionSwallower> | null>(null);
   if (!outsideSwallower.current) outsideSwallower.current = createOutsideInteractionSwallower();
@@ -357,22 +358,25 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     lastResetSignal.current = resetSignal;
     clearOutsideSwallow();
     previousFocus.current = null;
-    previousFilter.current = { favoritesOnly, kind };
+    previousFilter.current = { favoritesOnly, bookmarkId: bookmarkGroup?.id ?? null, kind };
     filterAnnounce.current = false;
     setAnnouncement('');
     closePopover(true);
   }, [resetSignal]);
   useEffect(() => {
     const previous = previousFilter.current;
-    previousFilter.current = { favoritesOnly, kind };
+    const bookmarkId = bookmarkGroup?.id ?? null;
+    previousFilter.current = { favoritesOnly, bookmarkId, kind };
     if (!active) { filterAnnounce.current = false; setAnnouncement(''); return; }
-    if (previous && (previous.favoritesOnly !== favoritesOnly || previous.kind !== kind)) filterAnnounce.current = true;
+    if (previous && (previous.favoritesOnly !== favoritesOnly || previous.bookmarkId !== bookmarkId || previous.kind !== kind)) filterAnnounce.current = true;
     if (!filterAnnounce.current) return;
-    const filterLabelKey: MessageKey = favoritesOnly
-      ? 'clipboardCleanupFavorites'
-      : (kind ? KIND_FILTER_LABELS[kind] : 'clipboardAllRecords');
-    setAnnouncement(`${t(filterLabelKey)}, ${recordCountText}`);
-  }, [active, favoritesOnly, kind, recordCountText, t]);
+    const filterLabel = bookmarkGroup
+      ? bookmarkGroup.name
+      : t(favoritesOnly
+        ? 'clipboardCleanupFavorites'
+        : (kind ? KIND_FILTER_LABELS[kind] : 'clipboardAllRecords'));
+    setAnnouncement(`${filterLabel}, ${recordCountText}`);
+  }, [active, favoritesOnly, bookmarkGroup, kind, recordCountText, t]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
@@ -407,23 +411,27 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     return () => { window.removeEventListener('blur', dismiss); window.removeEventListener('resize', dismiss); window.removeEventListener('nami:window-moved', dismiss); };
   }, [mounted]);
   const { capabilities, translationPreferences: preferences, window: state } = snapshot;
-  const panelShortcuts = clipboardPanelShortcuts(snapshot);
-  const localShortcuts = panelShortcuts.filter(({ action, enabled, globalConflict, binding }) =>
-    binding && enabled && !globalConflict && (clipboard || sharedRecordActions.some((shared) => shared === action)) && clipboardShortcutAvailable(snapshot, native, action));
-  const shortcuts = recordWindowActions.flatMap((action) => {
-    const binding = preferences.shortcuts[action];
-    // Older clipboard bindings could overlap the translation window's pin shortcut.
-    return binding && translationShortcutEnabled(preferences, action) && !localShortcuts.some((local) => local.binding && sameBinding(local.binding, binding))
-      ? [{ action, binding }] : [];
-  });
-  const contextualShortcuts = clipboard
-    ? snapshot.clipboardShortcutEnabled && snapshot.clipboardBinding && capabilities.selection && native && !snapshot.storageError
-      ? [{ label: 'clipboardOpenHistory' as const, binding: snapshot.clipboardBinding }] : []
-    : (capabilities.selection ? globalTranslationActions : []).flatMap((action) => {
+  const { localShortcuts, shortcuts, contextualShortcuts } = useMemo(() => {
+    const panelShortcuts = clipboardPanelShortcuts(snapshot);
+    const local = panelShortcuts.filter(({ action, enabled, globalConflict, binding }) =>
+      binding && enabled && !globalConflict
+      && (clipboard || sharedRecordActions.some((shared) => shared === action)) && clipboardShortcutAvailable(snapshot, native, action));
+    const windowShortcuts = recordWindowActions.flatMap((action) => {
       const binding = preferences.shortcuts[action];
-      return binding && translationShortcutEnabled(preferences, action)
-        ? [{ label: shortcutTitles[action], binding }] : [];
+      // Older clipboard bindings could overlap the translation window's pin shortcut.
+      return binding && translationShortcutEnabled(preferences, action) && !local.some((item) => item.binding && sameBinding(item.binding, binding))
+        ? [{ action, binding }] : [];
     });
+    const contextual = clipboard
+      ? snapshot.clipboardShortcutEnabled && snapshot.clipboardBinding && capabilities.selection && native && !snapshot.storageError
+        ? [{ label: 'clipboardOpenHistory' as const, binding: snapshot.clipboardBinding }] : []
+      : (capabilities.selection ? globalTranslationActions : []).flatMap((action) => {
+        const binding = preferences.shortcuts[action];
+        return binding && translationShortcutEnabled(preferences, action)
+          ? [{ label: shortcutTitles[action], binding }] : [];
+      });
+    return { localShortcuts: local, shortcuts: windowShortcuts, contextualShortcuts: contextual };
+  }, [snapshot, native, clipboard, preferences, capabilities.selection]);
   const keyLabels = (binding: Parameters<typeof keycapLabels>[0]) => keycapLabels(binding, capabilities.platform === 'macos', t);
   // Registered once per activation. Holding Command re-renders the panel during the same key dispatch, and a
   // listener removed mid-dispatch never runs for that key in WebKit.
@@ -487,6 +495,12 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   }}>
     <span className="history-record-count">{recordCountText}</span>
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
+    {clipboard && bookmarkGroup && <span className="history-footer-bookmark" data-bookmark-id={bookmarkGroup.id}>
+      <span className="history-footer-bookmark-icon" style={{ color: bookmarkColorVar(bookmarkGroup.color) } as CSSProperties}>
+        <HistoryIcon name="bookmark" />
+      </span>
+      <span className="history-footer-bookmark-name">{bookmarkGroup.name}</span>
+    </span>}
     {!clipboard && onFavorites && <div className="history-filters" role="group" aria-label={t('filterRecordsAria')}>
       <button type="button" className={`icon-button history-favorites${favoritesOnly ? ' record-favorite' : ''}`} aria-label={t('favoriteHistoryAria')} data-tooltip={t('clipboardCleanupFavorites')} aria-pressed={favoritesOnly} onClick={onFavorites}><HistoryIcon name="bookmark" /></button>
     </div>}
@@ -514,7 +528,10 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
             ...localShortcuts
               .filter(({ action, binding }) => action === 'preview' && Boolean(binding))
               .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
-            ...(clipboard ? [{ key: 'switch-category', label: t('switchCategory'), chords: [['←'], ['→']] }] : []),
+            ...(clipboard ? [
+              { key: 'open-group-menu', label: t('openFilterMenu'), chords: [['Tab']] },
+              { key: 'switch-category', label: t('switchCategory'), chords: [['←'], ['→']] },
+            ] : []),
           ],
         },
         {
@@ -525,6 +542,14 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
             .sort((a, b) => orderIndex(RECORD_SHORTCUT_ORDER, a.action) - orderIndex(RECORD_SHORTCUT_ORDER, b.action))
             .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
         },
+        ...(clipboard && snapshot.bookmarkGroups.length > 0 && localShortcuts.some(({ action }) => action === 'favorite') ? [{
+          id: 'bookmarks',
+          title: t('hotkeyGroupBookmarks'),
+          items: [
+            { key: 'bookmark-menu-delete', label: t('hotkeyGroupDeleteBookmark'), chords: [['←']] },
+            { key: 'bookmark-menu-edit', label: t('hotkeyGroupEditBookmark'), chords: [['→']] },
+          ],
+        }] : []),
         {
           id: 'window',
           title: t('hotkeyGroupWindowGlobal'),

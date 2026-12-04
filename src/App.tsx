@@ -6,6 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { initialSnapshot, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type ThemeId, type TranslationPreferences, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
+import type { BookmarkGroup } from './shared/bookmarks';
 import { normalizeThemeId } from './themes';
 import { setRuntimeProviderLanguages } from './shared/runtimeLanguages';
 import { resolveLanguage, translator } from './shared/i18n';
@@ -62,6 +63,7 @@ export default function App() {
     let latestCapture: boolean | undefined;
     let latestRecordingTypes: AppSnapshot['clipboardRecordingTypes'] | undefined;
     let latestClipboardControls: AppSnapshot['clipboardControls'] | undefined;
+    let latestBookmarkGroups: BookmarkGroup[] | undefined;
     let latestClipboardBinding: ClipboardBindingChange | undefined;
     let latestLaunchAtLogin: boolean | undefined;
     async function connect() {
@@ -109,6 +111,10 @@ export default function App() {
           latestClipboardControls = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, clipboardControls: payload }));
         }),
+        () => listen<BookmarkGroup[]>('bookmark_groups_changed', ({ payload }) => {
+          latestBookmarkGroups = payload;
+          if (!disposed) setSnapshot((current) => ({ ...current, bookmarkGroups: payload }));
+        }),
         () => listen<string>('storage_error', ({ payload }) => { if (!disposed) setSnapshot((current) => ({ ...current, storageError: payload })); }),
         () => listen('layout_error', () => { if (!disposed) setError(true); }),
         () => listen<WindowState>('window_state', ({ payload }) => {
@@ -153,7 +159,7 @@ export default function App() {
           setRuntimeProviderLanguages('apple', data.appleLanguages);
           document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
           document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
-          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, appearance: latestAppearance ?? data.appearance, theme: latestTheme ?? data.theme, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, appearance: latestAppearance ?? data.appearance, theme: latestTheme ?? data.theme, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
           setConnected(true);
         }
       } catch (err) {

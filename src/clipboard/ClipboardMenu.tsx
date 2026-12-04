@@ -1,7 +1,9 @@
+import type { CSSProperties } from 'react';
 import type { Translate } from '../shared/i18n';
 import { ClipboardPaste, ExternalLink, FolderOpen, Send } from 'lucide-react';
 import { RecordMenu, recordMenuItems, type RecordMenuItem } from '../shared/RecordMenu';
 import type { AppSnapshot } from '../shared/contracts';
+import { bookmarkColorVar, type BookmarkGroup } from '../shared/bookmarks';
 import { clipboardPanelShortcuts } from '../shared/clipboardShortcuts';
 import { keycapLabels } from '../shared/shortcuts';
 import { HistoryIcon } from '../translation/HistoryIcon';
@@ -11,8 +13,8 @@ import type { ClipboardRecord } from './useClipboard';
 type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'translate' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
 type Item = RecordMenuItem & { action: Action };
 
-export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, canPaste, canTranslate, translateDisabled = false, canOpenTarget, t, deleteBusy = false, onClose, onReturnFocus, onAction }: {
-  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; openTargetKind?: TextOpenTargetKind | null; canPaste: boolean; canTranslate: boolean; translateDisabled?: boolean; canOpenTarget: boolean; t: Translate; deleteBusy?: boolean;
+export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, canPaste, canTranslate, translateDisabled = false, canOpenTarget, t, deleteBusy = false, bookmarkGroups = snapshot.bookmarkGroups, onClose, onReturnFocus, onAction }: {
+  record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; openTargetKind?: TextOpenTargetKind | null; canPaste: boolean; canTranslate: boolean; translateDisabled?: boolean; canOpenTarget: boolean; t: Translate; deleteBusy?: boolean; bookmarkGroups?: readonly BookmarkGroup[];
   onReturnFocus: (action?: Action) => void; onClose: () => void; onAction: (action: Action) => void;
 }) {
   const mac = snapshot.capabilities.platform === 'macos';
@@ -21,8 +23,12 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
     action: 'paste', label: t('clipboardMenuPaste'), icon: pasteIcon, disabled: !canPaste,
     keyHint: canPaste && !snapshot.storageError ? keycapLabels({ code: 'Enter', modifiers: [] }, mac, t)[0] : undefined,
   };
+  const assignedGroup = record.bookmarkId ? bookmarkGroups.find((group) => group.id === record.bookmarkId) : undefined;
+  const bookmarkIcon = assignedGroup
+    ? <span className="clipboard-menu-bookmark-icon" style={{ color: bookmarkColorVar(assignedGroup.color) } as CSSProperties}><HistoryIcon name="bookmark" /></span>
+    : <HistoryIcon name="bookmark" />;
   const marks: Item[] = [
-    { action: 'favorite', label: record.isFavorite ? t('clipboardMenuUnfavorite') : t('favorite'), icon: <HistoryIcon name="bookmark" />, active: record.isFavorite },
+    { action: 'favorite', label: t('bookmarkMenuManage'), icon: bookmarkIcon, active: Boolean(assignedGroup) },
     { action: 'pin', label: record.isPinned ? t('clipboardMenuUnpin') : t('clipboardMenuPin'), icon: <HistoryIcon name={record.isPinned ? 'pin.fill' : 'pin'} /> },
     { action: 'note', label: t('recordNote'), icon: <HistoryIcon name="note" />, active: Boolean(record.title) },
   ];
