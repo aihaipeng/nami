@@ -5,6 +5,91 @@ use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 use tauri::Listener;
 
+unsafe fn gradient_stop_srgb(
+    layer: *mut objc2::runtime::AnyObject,
+    idx: usize,
+) -> Result<(f64, f64, f64, f64), String> {
+    let colors: *mut objc2::runtime::AnyObject = objc2::msg_send![layer, colors];
+    let cg_obj: *mut objc2::runtime::AnyObject = objc2::msg_send![colors, objectAtIndex: idx];
+    let ns: Option<Retained<objc2::runtime::AnyObject>> = objc2::msg_send![
+        objc2::class!(NSColor),
+        colorWithCGColor: cg_obj.cast::<std::ffi::c_void>()
+    ];
+    let ns = ns.ok_or("failed to convert CGColor stop")?;
+    let srgb: *mut objc2::runtime::AnyObject =
+        objc2::msg_send![objc2::class!(NSColorSpace), sRGBColorSpace];
+    let converted: Option<Retained<objc2::runtime::AnyObject>> =
+        objc2::msg_send![&*ns, colorUsingColorSpace: srgb];
+    let converted = converted.unwrap_or(ns);
+    let r: f64 = objc2::msg_send![&*converted, redComponent];
+    let g: f64 = objc2::msg_send![&*converted, greenComponent];
+    let b: f64 = objc2::msg_send![&*converted, blueComponent];
+    let a: f64 = objc2::msg_send![&*converted, alphaComponent];
+    Ok((r, g, b, a))
+}
+
+unsafe fn verify_gradient_surface(
+    view: *mut objc2::runtime::AnyObject,
+    check_live_switch: bool,
+) -> Result<(), String> {
+    let layer: *mut objc2::runtime::AnyObject = objc2::msg_send![view, layer];
+    if layer.is_null() {
+        return Err("shared native surface layer missing".into());
+    }
+    let Some(grad_cls) = objc2::runtime::AnyClass::get(c"CAGradientLayer") else {
+        return Ok(());
+    };
+    let is_grad: bool = objc2::msg_send![layer, isKindOfClass: grad_cls];
+    if !is_grad {
+        return Err("shared native surface does not use CAGradientLayer".into());
+    }
+    let colors: *mut objc2::runtime::AnyObject = objc2::msg_send![layer, colors];
+    let color_count: usize = if colors.is_null() {
+        0
+    } else {
+        objc2::msg_send![colors, count]
+    };
+    if color_count != 2 {
+        return Err(format!(
+            "shared native gradient stop count {color_count} != 2"
+        ));
+    }
+    if !check_live_switch {
+        return Ok(());
+    }
+    crate::platform::test_set_app_appearance(Some("dark"));
+    let dark_top = gradient_stop_srgb(layer, 0)?;
+    let dark_bottom = gradient_stop_srgb(layer, 1)?;
+    crate::platform::test_set_app_appearance(Some("light"));
+    let light_top = gradient_stop_srgb(layer, 0)?;
+    let light_bottom = gradient_stop_srgb(layer, 1)?;
+    crate::platform::test_set_app_appearance(Some("dark"));
+    let dark_top_again = gradient_stop_srgb(layer, 0)?;
+    crate::platform::test_set_app_appearance(None);
+    if dark_top.0 > 0.08 || dark_top.2 < 0.15 || dark_bottom.2 < 0.30 {
+        return Err(format!(
+            "dark gradient did not apply Midnight colors: top={dark_top:?} bottom={dark_bottom:?}"
+        ));
+    }
+    if light_top.0 < 0.95
+        || light_top.1 < 0.90
+        || light_top.2 < 0.92
+        || light_bottom.0 < 0.78
+        || light_bottom.1 < 0.72
+        || light_bottom.2 < 0.95
+    {
+        return Err(format!(
+            "light gradient did not refresh to Dawn colors: top={light_top:?} bottom={light_bottom:?}"
+        ));
+    }
+    if dark_top_again.0 > 0.08 || dark_top_again.2 < 0.15 {
+        return Err(format!(
+            "dark gradient did not refresh back from Dawn: top={dark_top_again:?}"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LayerFrame {
@@ -883,7 +968,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
         "shared native background covers sibling views without viewport focus outlines",
         |samples| {
             on_main(app, |app| reset(app, 360.0, 700.0))?;
-            for h in [280.0, 620.0, 360.0] {
+            for (step, h) in [280.0, 620.0, 360.0].into_iter().enumerate() {
                 let current = on_main(app, move |app| {
                     resize_clipboard(app, h, false)?;
                     let window = app.get_window("translation").unwrap();
@@ -913,6 +998,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
                                 if !hit.is_null() {
                                     return Err("background intercepts pointer events".into());
                                 }
+                                verify_gradient_surface(view, step == 0)?;
                             }
                         }
                         if !found {
@@ -3491,7 +3577,7 @@ return {copyShortcutUnhandled:true};
             )?;
             let footer = wait_records(
                 app,
-                r#"const b=document.querySelector('.clipboard-panel .history-filter-trigger'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(224, 162, 58)':'rgb(144, 97, 2)';return {ready:b?.dataset.filter==='favorites'&&color===warning,symbol:i?.dataset.symbol,color};"#,
+                r#"const b=document.querySelector('.clipboard-panel .history-filter-trigger'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(255, 193, 0)':'rgb(200, 85, 27)';return {ready:b?.dataset.filter==='favorites'&&color===warning,symbol:i?.dataset.symbol,color};"#,
             )?;
             if footer["symbol"] != "star" {
                 return Err(format!("footer favorite: {footer}"));
@@ -3504,7 +3590,7 @@ return {copyShortcutUnhandled:true};
             evaluate_view_dom(app,"clipboard","document.querySelector('[data-record-id=action-feedback]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:40,clientY:100}));return true;")?;
             let menu = wait_records(
                 app,
-                r#"const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.querySelector('.record-menu-label')?.textContent==='Unfavorite'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(224, 162, 58)':'rgb(144, 97, 2)';return {ready:!!i&&color===warning,symbol:i?.dataset.symbol,color};"#,
+                r#"const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.querySelector('.record-menu-label')?.textContent==='Unfavorite'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(255, 193, 0)':'rgb(200, 85, 27)';return {ready:!!i&&color===warning,symbol:i?.dataset.symbol,color};"#,
             )?;
             if menu["symbol"] != "star" {
                 return Err(format!("menu favorite: {menu}"));

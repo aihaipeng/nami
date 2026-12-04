@@ -1,18 +1,22 @@
 .settings-shell {
-  --settings-sidebar: 237 235 230;
-  --settings-page: 243 241 236;
-  --settings-card: 248 247 244;
+  --settings-sidebar: 236 230 255;
+  --settings-page-gradient: linear-gradient(to bottom, rgb(255 241 247 / .92), rgb(224 213 255 / .92));
+  --settings-page-opaque: linear-gradient(to bottom, #FFF1F7, #E0D5FF);
+  --settings-card: 255 249 252;
+  --settings-card-border: hsl(var(--foreground) / .06);
+  --settings-dialog-shadow: 0 18px 50px rgb(18 0 50 / .22);
+  --settings-dialog-backdrop: rgb(18 0 50 / .24);
   --settings-group-inset: 12px;
-  --settings-stroke: hsl(var(--foreground) / .09);
-  --settings-secondary: hsl(var(--foreground) / .72);
-  --settings-muted-icon: hsl(var(--foreground) / .55);
+  --settings-stroke: hsl(var(--foreground) / .07);
+  --settings-secondary: hsl(var(--foreground) / .68);
+  --settings-muted-icon: hsl(var(--foreground) / .52);
   display: flex;
   height: 100%;
   color: hsl(var(--foreground));
   font-size: 13px;
   line-height: 1.45;
 }
-.settings-sidebar { flex: 0 0 176px; display: flex; flex-direction: column; padding: 26px 10px 16px; background: rgb(var(--settings-sidebar) / .85); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); }
+.settings-sidebar { flex: 0 0 176px; display: flex; flex-direction: column; padding: 26px 10px 16px; border-right: 1px solid var(--settings-stroke); background: rgb(var(--settings-sidebar) / .82); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); }
 .settings-brand { padding: 3px 10px 16px; font-size: 16px; font-weight: 650; }
 .settings-sidebar nav { display: grid; gap: 3px; }
 .settings-sidebar nav button { display: flex; align-items: center; gap: 9px; min-height: 35px; padding: 5px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: start; font: inherit; }
@@ -20,7 +24,7 @@
 .settings-sidebar nav button[aria-current=page] svg { color: hsl(var(--primary)); }
 :where(:root:not([data-window-moving=true])) .settings-sidebar nav button:not([aria-current]):hover { background: hsl(var(--foreground) / .055); }
 .settings-sidebar nav svg { width: 16px; height: 16px; }
-.settings-content { flex: 1; min-width: 0; overflow: auto; scrollbar-gutter: stable; padding: 24px 26px; background: rgb(var(--settings-page) / .92); }
+.settings-content { flex: 1; min-width: 0; overflow: auto; scrollbar-gutter: stable; padding: 24px 26px; background: var(--settings-page-gradient); }
 .settings-page { max-width: 640px; margin-inline: auto; }
 .settings-page-heading { margin-bottom: 16px; }
 .settings-page-heading h1 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 650; letter-spacing: -.2px; }
@@ -28,7 +32,7 @@
 .settings-page h2 { margin: 0 0 8px; padding-inline: 2px; font-size: 16px; line-height: 22px; font-weight: 650; }
 .settings-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; margin: 0 0 8px; }
 .settings-section-heading h2 { margin: 0; }
-.settings-group { min-width: 0; padding: 0 var(--settings-group-inset); border-radius: 12px; background: rgb(var(--settings-card)); }
+.settings-group { min-width: 0; padding: 0 var(--settings-group-inset); border: 1px solid var(--settings-card-border); border-radius: 12px; background: rgb(var(--settings-card)); }
 .settings-field { display: flex; align-items: center; gap: 12px; min-height: 40px; padding-block: 6px; }
 .settings-field + .settings-field { border-top: 1px solid var(--settings-stroke); }
 .settings-field-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -154,8 +158,8 @@
 .settings-shell .clipboard-composer-submit { flex: none; min-height: 30px; padding-inline: 11px; background: hsl(var(--foreground) / .08); border-color: hsl(var(--foreground) / .08); }
 .settings-shell .clipboard-composer-submit:disabled { background: transparent; border-color: transparent; }
 
-.settings-dialog { box-sizing: border-box; width: min(410px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 20px; border: 1px solid var(--settings-stroke); border-radius: 12px; background: rgb(var(--settings-card)); color: hsl(var(--foreground)); box-shadow: 0 18px 50px rgb(22 21 19 / .28); }
-.settings-dialog::backdrop { background: rgb(22 21 19 / .32); }
+.settings-dialog { box-sizing: border-box; width: min(410px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 20px; border: 1px solid var(--settings-stroke); border-radius: 12px; background: rgb(var(--settings-card)); color: hsl(var(--foreground)); box-shadow: var(--settings-dialog-shadow); }
+.settings-dialog::backdrop { background: var(--settings-dialog-backdrop); }
 .settings-dialog h3 { margin: 0 0 6px; font-size: 16px; line-height: 22px; font-weight: 650; }
 .settings-dialog p { margin: 0; color: var(--settings-secondary); }
 .settings-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
@@ -169,12 +173,35 @@
   .settings-popover, .settings-dialog[open] { animation: settings-appear 110ms ease-out; }
   @keyframes settings-appear { from { opacity: .68; } }
 }
-:root[data-appearance="dark"] .settings-shell { --settings-sidebar: 31 30 28; --settings-page: 22 21 19; --settings-card: 31 30 28; }
+:root[data-appearance="dark"] .settings-shell {
+  --settings-sidebar: 30 23 59;
+  --settings-page-gradient: linear-gradient(to bottom, rgb(26 23 44 / .94), rgb(30 23 59 / .94));
+  --settings-page-opaque: linear-gradient(to bottom, #1A172C, #1E173B);
+  --settings-card: 37 34 54;
+  --settings-card-border: hsl(var(--foreground) / .08);
+  --settings-stroke: hsl(var(--foreground) / .09);
+  --settings-dialog-shadow: 0 18px 50px rgb(4 0 24 / .52);
+  --settings-dialog-backdrop: rgb(4 0 24 / .48);
+  --settings-secondary: hsl(var(--foreground) / .72);
+  --settings-muted-icon: hsl(var(--foreground) / .56);
+}
 @media (prefers-color-scheme: dark) {
-  :root:not([data-appearance="light"]) .settings-shell { --settings-sidebar: 31 30 28; --settings-page: 22 21 19; --settings-card: 31 30 28; }
+  :root:not([data-appearance="light"]) .settings-shell {
+    --settings-sidebar: 30 23 59;
+    --settings-page-gradient: linear-gradient(to bottom, rgb(26 23 44 / .94), rgb(30 23 59 / .94));
+    --settings-page-opaque: linear-gradient(to bottom, #1A172C, #1E173B);
+    --settings-card: 37 34 54;
+    --settings-card-border: hsl(var(--foreground) / .08);
+    --settings-stroke: hsl(var(--foreground) / .09);
+    --settings-dialog-shadow: 0 18px 50px rgb(4 0 24 / .52);
+    --settings-dialog-backdrop: rgb(4 0 24 / .48);
+    --settings-secondary: hsl(var(--foreground) / .72);
+    --settings-muted-icon: hsl(var(--foreground) / .56);
+  }
 }
 @media (prefers-reduced-transparency: reduce) {
-  .settings-sidebar, .settings-content { background: rgb(var(--settings-page)); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .settings-sidebar, .settings-content { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .settings-content { background: var(--settings-page-opaque); }
   .settings-sidebar { background: rgb(var(--settings-sidebar)); }
 }
 @media (max-width: 700px) {

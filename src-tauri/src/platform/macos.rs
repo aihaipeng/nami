@@ -1539,6 +1539,24 @@ unsafe fn cached_checkerboard_pattern_color(dark: bool) -> Option<Retained<AnyOb
     Some(created)
 }
 
+unsafe fn srgb_color(r: f64, g: f64, b: f64, alpha: f64) -> Retained<AnyObject> {
+    msg_send![
+        class!(NSColor),
+        colorWithSRGBRed: r,
+        green: g,
+        blue: b,
+        alpha: alpha
+    ]
+}
+
+unsafe fn enlarged_preview_ink_color(dark: bool, alpha: f64) -> Retained<AnyObject> {
+    if dark {
+        srgb_color(250.0 / 255.0, 240.0 / 255.0, 1.0, alpha)
+    } else {
+        srgb_color(18.0 / 255.0, 0.0, 50.0 / 255.0, alpha)
+    }
+}
+
 unsafe fn apply_enlarged_preview_appearance(
     content: *mut AnyObject,
     stage_view: *mut AnyObject,
@@ -1548,41 +1566,12 @@ unsafe fn apply_enlarged_preview_appearance(
     if !content.is_null() {
         let content_layer: *mut AnyObject = msg_send![content, layer];
         if !content_layer.is_null() {
-            let (bg_color, border_color): (Retained<AnyObject>, Retained<AnyObject>) = if dark {
-                (
-                    msg_send![
-                        class!(NSColor),
-                        colorWithSRGBRed: 31.0 / 255.0,
-                        green: 30.0 / 255.0,
-                        blue: 28.0 / 255.0,
-                        alpha: 0.98_f64
-                    ],
-                    msg_send![
-                        class!(NSColor),
-                        colorWithSRGBRed: 248.0 / 255.0,
-                        green: 247.0 / 255.0,
-                        blue: 244.0 / 255.0,
-                        alpha: 0.14_f64
-                    ],
-                )
+            let bg_color = if dark {
+                srgb_color(37.0 / 255.0, 34.0 / 255.0, 54.0 / 255.0, 0.98)
             } else {
-                (
-                    msg_send![
-                        class!(NSColor),
-                        colorWithSRGBRed: 248.0 / 255.0,
-                        green: 247.0 / 255.0,
-                        blue: 244.0 / 255.0,
-                        alpha: 0.98_f64
-                    ],
-                    msg_send![
-                        class!(NSColor),
-                        colorWithSRGBRed: 31.0 / 255.0,
-                        green: 30.0 / 255.0,
-                        blue: 28.0 / 255.0,
-                        alpha: 0.10_f64
-                    ],
-                )
+                srgb_color(243.0 / 255.0, 237.0 / 255.0, 242.0 / 255.0, 0.98)
             };
+            let border_color = enlarged_preview_ink_color(dark, if dark { 0.16 } else { 0.12 });
             let cg_bg: *const c_void = msg_send![&*bg_color, CGColor];
             let cg_border: *const c_void = msg_send![&*border_color, CGColor];
             let _: () = msg_send![content_layer, setBackgroundColor: cg_bg];
@@ -1596,23 +1585,7 @@ unsafe fn apply_enlarged_preview_appearance(
             if !stage_layer.is_null() {
                 let _: () = msg_send![stage_layer, setCornerRadius: 10.0_f64];
                 let _: () = msg_send![stage_layer, setMasksToBounds: true];
-                let hairline: Retained<AnyObject> = if dark {
-                    msg_send![
-                        class!(NSColor),
-                        colorWithSRGBRed: 248.0 / 255.0,
-                        green: 247.0 / 255.0,
-                        blue: 244.0 / 255.0,
-                        alpha: 0.08_f64
-                    ]
-                } else {
-                    msg_send![
-                        class!(NSColor),
-                        colorWithSRGBRed: 31.0 / 255.0,
-                        green: 30.0 / 255.0,
-                        blue: 28.0 / 255.0,
-                        alpha: 0.08_f64
-                    ]
-                };
+                let hairline = enlarged_preview_ink_color(dark, if dark { 0.10 } else { 0.08 });
                 let cg_hairline: *const c_void = msg_send![&*hairline, CGColor];
                 let _: () = msg_send![stage_layer, setBorderColor: cg_hairline];
                 let _: () = msg_send![stage_layer, setBorderWidth: 0.5_f64];
@@ -1683,9 +1656,9 @@ unsafe fn checkerboard_pattern_color(dark: bool) -> Option<Retained<AnyObject>> 
         return None;
     }
     let (a, b): ([u8; 4], [u8; 4]) = if dark {
-        ([0x1f, 0x1e, 0x1c, 0xff], [0x3b, 0x3a, 0x38, 0xff])
+        ([0x1a, 0x17, 0x2c, 0xff], [0x31, 0x2b, 0x4b, 0xff])
     } else {
-        ([0xf3, 0xf1, 0xec, 0xff], [0xd9, 0xd7, 0xd2, 0xff])
+        ([0xff, 0xf9, 0xfc, 0xff], [0xe4, 0xdb, 0xf3, 0xff])
     };
     let slice = std::slice::from_raw_parts_mut(ptr, tile_px * tile_px * 4);
     for y in 0..tile_px {
