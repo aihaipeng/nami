@@ -637,6 +637,7 @@ fn main() {
             clipboard_preferences::clipboard_ignored_type_add,
             clipboard_preferences::clipboard_ignored_type_update,
             clipboard_preferences::clipboard_ignored_type_remove,
+            clipboard_preferences::clipboard_ignored_types_reset,
             clipboard_preferences::clipboard_ignore_secrets_set,
             clipboard_preferences::clipboard_ignored_regex_add,
             clipboard_preferences::clipboard_ignored_regex_remove,

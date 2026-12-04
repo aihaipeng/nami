@@ -563,6 +563,44 @@ pub async fn clipboard_ignored_type_update(
     Ok(types)
 }
 
+fn reset_ignored_pasteboard_types_list(current: &[String]) -> Vec<String> {
+    let mut types: Vec<String> = nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if current
+        .iter()
+        .any(|existing| existing == nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE)
+    {
+        types.push(nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE.to_owned());
+    }
+    types
+}
+
+#[tauri::command]
+pub async fn clipboard_ignored_types_reset(
+    window: Webview,
+    app: AppHandle,
+) -> Result<Vec<String>, String> {
+    authorize(&window, &["settings"])?;
+    if !platform::capabilities().clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let current = nami::lock_or_recover(&state.clipboard_options)
+        .ignored_pasteboard_types
+        .clone();
+    let types = reset_ignored_pasteboard_types_list(&current);
+    let value = serde_json::to_string(&types).map_err(|_| "storage_record")?;
+    database(&app, move |db| {
+        db.preference_set("clipboard_ignored_pasteboard_types", &value)
+    })
+    .await?;
+    nami::lock_or_recover(&state.clipboard_options).ignored_pasteboard_types = types.clone();
+    Ok(types)
+}
+
 #[tauri::command]
 pub async fn clipboard_ignore_secrets_set(
     window: Webview,
@@ -1500,6 +1538,31 @@ mod tests {
         assert!(options.ignores_text("-----BEGIN OPENSSH PRIVATE KEY-----\nabc"));
         assert!(!options.ignores_text("plain note"));
         assert_eq!(options.ignored_regexps, vec!["^sk-[A-Za-z0-9]{6,}$"]);
+    }
+
+    #[test]
+    fn reset_ignored_pasteboard_types_restores_defaults_preserving_universal_clipboard() {
+        let without_universal = vec!["org.example.Custom".to_string()];
+        let restored = super::reset_ignored_pasteboard_types_list(&without_universal);
+        assert_eq!(
+            restored,
+            nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        );
+
+        let with_universal = vec![
+            "org.example.Custom".to_string(),
+            nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE.to_string(),
+        ];
+        let restored_with_universal = super::reset_ignored_pasteboard_types_list(&with_universal);
+        let mut expected: Vec<String> = nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        expected.push(nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE.to_string());
+        assert_eq!(restored_with_universal, expected);
     }
 
     #[test]

@@ -1149,6 +1149,7 @@ struct ClientCacheKey {
     proxy: String,
     pinned_resolver: bool,
     allow_loopback: bool,
+    system_proxy_sig: String,
 }
 
 fn http_client_pool() -> &'static Mutex<Vec<(ClientCacheKey, Client)>> {
@@ -1174,6 +1175,11 @@ fn build_client_cache_key(proxy: Option<&str>, policy: &FetchPolicy) -> ClientCa
         },
         pinned_resolver,
         allow_loopback,
+        system_proxy_sig: if allow_loopback || explicit_proxy {
+            String::new()
+        } else {
+            nami::net_proxy::system_proxy_signature()
+        },
     }
 }
 
@@ -2746,7 +2752,7 @@ pub(crate) fn prune_caches(app: &AppHandle) -> (usize, u64) {
 fn app_proxy(app: &AppHandle) -> Option<String> {
     let state = app.state::<AppState>();
     let prefs = nami::lock_or_recover(&state.translation_preferences);
-    if !prefs.proxy_enabled {
+    if !prefs.proxy_enabled || !prefs.proxy_scopes.link_preview {
         return None;
     }
     nami::translation::configured_proxy(&prefs.proxy_url, true)
