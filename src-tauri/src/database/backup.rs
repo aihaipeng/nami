@@ -1048,6 +1048,7 @@ impl HistoryDatabase {
         let mut imported_clipboard = 0usize;
         let has_dir_paths = backup_has_column(backup, "clipboard_contents", "directory_paths")?;
         let has_pin_paste_key = backup_has_column(backup, "clipboard_records", "pin_paste_key")?;
+        let has_favorite_order = backup_has_column(backup, "clipboard_records", "favorite_order")?;
         let dir_paths_col = if has_dir_paths {
             "c.directory_paths"
         } else {
@@ -1055,6 +1056,11 @@ impl HistoryDatabase {
         };
         let pin_paste_col = if has_pin_paste_key {
             "r.pin_paste_key"
+        } else {
+            "NULL"
+        };
+        let fav_order_col = if has_favorite_order {
+            "r.favorite_order"
         } else {
             "NULL"
         };
@@ -1068,7 +1074,8 @@ impl HistoryDatabase {
                         t.search_folded,
                         o.original_text, o.search_folded,
                         fmt.html, fmt.rtf,
-                        {pin_paste_col}
+                        {pin_paste_col},
+                        {fav_order_col}
                  FROM clipboard_records r
                  JOIN clipboard_contents c ON c.sequence = r.sequence
                  LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
@@ -1103,6 +1110,7 @@ impl HistoryDatabase {
                         row.get::<_, Option<Vec<u8>>>(20)?,
                         row.get::<_, Option<Vec<u8>>>(21)?,
                         row.get::<_, Option<String>>(22)?,
+                        row.get::<_, Option<i64>>(23)?,
                     ))
                 })
                 .map_err(backup_error)?;
@@ -1130,6 +1138,7 @@ impl HistoryDatabase {
                     html,
                     rtf,
                     pin_paste_key,
+                    favorite_order,
                 ) = row.map_err(backup_error)?;
 
                 validate_imported_record_row(
@@ -1192,9 +1201,11 @@ impl HistoryDatabase {
                     .then(|| crate::clipboard::classify::classify_text_subtype(&text))
                     .flatten()
                     .unwrap_or("");
+                let fav_order =
+                    favorite_order.unwrap_or(if is_favorite == 1 { created_at } else { 0 });
                 tx.execute(
-                    "INSERT INTO clipboard_records(id, kind, text_subtype, summary, title, date, created_at, is_favorite, is_pinned, source_app_id, image_path, fingerprint)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    "INSERT INTO clipboard_records(id, kind, text_subtype, summary, title, date, created_at, favorite_order, is_favorite, is_pinned, source_app_id, image_path, fingerprint)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![
                         id,
                         kind,
@@ -1203,6 +1214,7 @@ impl HistoryDatabase {
                         title,
                         date,
                         created_at,
+                        fav_order,
                         is_favorite,
                         is_pinned,
                         mapped_src,
@@ -2067,6 +2079,90 @@ mod tests {
 
         drop(src);
         drop(dst);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_export_and_import_preserve_favorite_order_and_accept_legacy_backups() {
+        let root = std::env::temp_dir().join(format!("nami-bk-fav-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let src_img_root = root.join("src_img");
+        let dst_img_root = root.join("dst_img");
+        std::fs::create_dir_all(&src_img_root).unwrap();
+        std::fs::create_dir_all(&dst_img_root).unwrap();
+
+        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        for (id, date) in [
+            ("fav-a", "2026-11-20T01:00:00.000Z"),
+            ("fav-b", "2026-11-20T02:00:00.000Z"),
+            ("fav-c", "2026-11-20T03:00:00.000Z"),
+        ] {
+            let mut item = clipboard::ClipboardRecord {
+                id: id.into(),
+                kind: "text".into(),
+                text: id.into(),
+                date: date.into(),
+                is_favorite: true,
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+                fingerprint: clipboard::fingerprint("text", id.as_bytes()),
+            };
+            src.clipboard_insert(&item).unwrap();
+            item.is_pinned = false;
+        }
+        src.clipboard_reorder(
+            clipboard::ClipboardReorderScope::Favorites,
+            "fav-a",
+            None,
+            Some("fav-c"),
+        )
+        .unwrap();
+
+        let staging = root.join("backup.namibak");
+        src.export_backup(&src_img_root, &staging).unwrap();
+
+        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+        dst.import_backup(&staging, &dst_img_root, BackupImportMode::Replace)
+            .unwrap();
+        let restored: Vec<_> = dst
+            .clipboard_page("", true, None, 10)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(restored, vec!["fav-a", "fav-c", "fav-b"]);
+
+        // Legacy backup without favorite_order column falls back to created_at.
+        let legacy_backup = root.join("legacy.namibak");
+        std::fs::copy(&staging, &legacy_backup).unwrap();
+        {
+            let conn = Connection::open(&legacy_backup).unwrap();
+            conn.execute_batch(
+                "DROP INDEX IF EXISTS clipboard_favorites_order;
+                 DROP INDEX IF EXISTS clipboard_kind_favorites_order;
+                 DROP INDEX IF EXISTS clipboard_kind_subtype_favorites_order;
+                 ALTER TABLE clipboard_records DROP COLUMN favorite_order;",
+            )
+            .unwrap();
+        }
+        let mut legacy_dst = HistoryDatabase::open(&root.join("legacy_dst.sqlite3")).unwrap();
+        legacy_dst
+            .import_backup(&legacy_backup, &dst_img_root, BackupImportMode::Replace)
+            .unwrap();
+        let legacy_restored: Vec<_> = legacy_dst
+            .clipboard_page("", true, None, 10)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(legacy_restored, vec!["fav-c", "fav-b", "fav-a"]);
+
+        drop(src);
+        drop(dst);
+        drop(legacy_dst);
         let _ = std::fs::remove_dir_all(root);
     }
 }

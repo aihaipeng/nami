@@ -13,6 +13,7 @@ import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
 import { useRecordBrowser } from '../shared/useRecordBrowser';
 import { cn } from '../lib/utils';
 import { useClipboard, type ClipboardKind, type ClipboardRecord } from './useClipboard';
+import { useClipboardReorder } from './useClipboardReorder';
 import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
@@ -65,6 +66,7 @@ interface ClipboardRowHandlers {
   onContextMenuRow: (event: ReactMouseEvent<HTMLElement>, id: string) => void;
   onRowRef: (id: string, element: HTMLButtonElement | null) => void;
   onDragStartRow: (event: ReactDragEvent<HTMLButtonElement>, id: string) => void;
+  onPointerDownRow: (event: ReactPointerEvent<HTMLButtonElement>, record: ClipboardRecord) => void;
   onClickRow: (id: string) => void;
 }
 
@@ -82,6 +84,8 @@ const ClipboardRow = memo(function ClipboardRow({
   quickHint,
   revealed,
   draggable,
+  reorderable,
+  detachedTop,
   imageHeight,
   linkPreviewEnabled,
   primaryModifier,
@@ -101,6 +105,8 @@ const ClipboardRow = memo(function ClipboardRow({
   quickHint: string | undefined;
   revealed: boolean;
   draggable: boolean;
+  reorderable: boolean;
+  detachedTop?: number;
   imageHeight: number;
   linkPreviewEnabled: boolean;
   primaryModifier: 'meta' | 'control';
@@ -134,6 +140,8 @@ const ClipboardRow = memo(function ClipboardRow({
     hidden={!visible}
     data-record-id={record.id}
     data-quick-hint={quickHintPlacement}
+    data-drag-detached={detachedTop !== undefined || undefined}
+    style={detachedTop !== undefined ? { top: detachedTop } : undefined}
     className={cn('history-row', isSelected && 'selected', isMenuTarget && 'context-target', record.isPinned && 'pinned')}
   >
     <button
@@ -141,8 +149,9 @@ const ClipboardRow = memo(function ClipboardRow({
       tabIndex={tabbable ? 0 : -1}
       ref={(element) => handlersRef.current.onRowRef(record.id, element)}
       className="history-row-select"
-      draggable={draggable}
+      draggable={draggable && !reorderable}
       onDragStart={(event) => handlersRef.current.onDragStartRow(event, record.id)}
+      onPointerDown={reorderable ? (event) => handlersRef.current.onPointerDownRow(event, record) : undefined}
       aria-label={`${t('clipboard')}: ${record.text || kind}`}
       aria-description={description}
       aria-keyshortcuts={quickKey ? `${keyShortcutModifier}+${quickKey}` : undefined}
@@ -975,6 +984,34 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   function loadNearEnd(element: HTMLDivElement) {
     if (element.clientHeight > 0 && element.scrollHeight - element.scrollTop - element.clientHeight < 180) void clipboard.loadMore();
   }
+  const draggableRows = native && snapshot.capabilities.clipboardDrag && !editorBlocked && !menuOpen;
+  const canReorderBase = native && !query.trim() && !editorBlocked && !menuOpen && !pendingDelete && clipboard.displayReady && !clipboard.error && processing === null;
+  const canReorderPinned = canReorderBase && pinned.length >= 2;
+  const canReorderFavorites = canReorderBase && favoritesOnly && !kindFilter && ordinary.length >= 2;
+  const reorder = useClipboardReorder({
+    enabledPinned: canReorderPinned,
+    enabledFavorites: canReorderFavorites,
+    canExternalDrag: draggableRows,
+    listRef: list,
+    pinnedListRef: pinnedList,
+    listHandleRef: listHandle,
+    pinnedRecords: pinned,
+    ordinaryRecords: ordinary,
+    onCommit: clipboard.reorder,
+    onExternalDrag: (id) => {
+      cancelHoverPreview();
+      cancelHoverSelect();
+      setRevealed(null);
+      void dragRecord(id);
+    },
+    onDragActivate: () => {
+      cancelHoverPreview();
+      cancelHoverSelect();
+      setRevealed(null);
+    },
+    onNearEnd: loadNearEnd,
+  });
+
   const rowHandlersRef = useRef<ClipboardRowHandlers>(null!);
   rowHandlersRef.current = {
     onFocusRow: (id) => {
@@ -983,12 +1020,14 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       previewRecord(id);
     },
     onMouseEnterRow: (event, record) => {
+      if (reorder.isReordering()) return;
       if (!isWindowHoverSuppressed(event.nativeEvent) && event.buttons === 0 && record.title && active && !editorBlocked && !menuOpen && !pendingDelete && clipboard.displayReady && visibleIds.has(record.id)) {
         setRevealed(record.id);
       }
     },
     onMouseDownRow: (id) => { cancelHoverPreview(); cancelHoverSelect(); suppressedHoverRow.current = id; },
     onMouseMoveRow: (event, record) => {
+      if (reorder.isReordering()) return;
       if (isWindowHoverSuppressed(event.nativeEvent) || !active || editorBlocked || menuOpen || !clipboard.displayReady || !visibleIds.has(record.id)) return;
       if (targetOnMouseMove(event, () => {
         if (detailLocked) return;
@@ -1025,7 +1064,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       event.preventDefault();
       void dragRecord(id);
     },
+    onPointerDownRow: (event, record) => {
+      reorder.handlePointerDown(event, record);
+    },
     onClickRow: (id) => {
+      if (reorder.consumeSuppressedClick()) return;
       if (snapshot.window.clipboardPinned) previewRecord(id, true);
       void useRecord(id, 'activate');
     },
@@ -1043,18 +1086,18 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const targetId = (menuOpen ? menu?.id : undefined) ?? (snapshot.window.clipboardDetailVisible
     ? (detailLocked ? (snapshot.window.clipboardDetailId ?? selected) : (selected && visibleIds.has(selected) ? selected : snapshot.window.clipboardDetailId))
     : (selected ?? (query.trim() ? keyboardId : null)));
-  const draggableRows = native && snapshot.capabilities.clipboardDrag && !editorBlocked && !menuOpen;
   const showHintsNow = active && showQuickPasteHints && !menuOpen && !editorBlocked && !pendingDelete;
   const imageHeight = normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight);
   const primaryModifier = snapshot.capabilities.primaryModifier;
   const menuId = menu?.id;
 
-  const renderRow = useCallback((record: ClipboardRecord, tabbable: boolean) => {
+  const renderRow = useCallback((record: ClipboardRecord, tabbable: boolean, detachedTop?: number) => {
     const visible = visibleIds.has(record.id);
     const quickKey = quickPaste && clipboard.displayReady && !clipboard.error
       ? (record.isPinned ? record.pinPasteKey : quickSlotById.get(record.id))
       : undefined;
     const quickHint = showHintsNow ? quickKey : undefined;
+    const reorderable = record.isPinned ? canReorderPinned : (canReorderFavorites && record.isFavorite);
     return <ClipboardRow
       key={record.id}
       record={record}
@@ -1070,6 +1113,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       quickHint={quickHint}
       revealed={revealed === record.id}
       draggable={draggableRows}
+      reorderable={reorderable}
+      detachedTop={detachedTop}
       imageHeight={record.kind === 'text' ? DEFAULT_CLIPBOARD_IMAGE_HEIGHT : imageHeight}
       linkPreviewEnabled={linkPreviewEnabled}
       primaryModifier={primaryModifier}
@@ -1091,6 +1136,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     keyboardId,
     revealed,
     draggableRows,
+    canReorderPinned,
+    canReorderFavorites,
     imageHeight,
     linkPreviewEnabled,
     primaryModifier,
@@ -1139,6 +1186,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       handleRef={listHandle}
       pinnedCount={pinned.length}
       pinned={pinnedRows}
+      activeDragId={reorder.activeDragId}
+      onVirtualWindowSync={reorder.syncVirtualWindow}
       virtualItems={{
         items: ordinary,
         allItems: allUnpinned,
