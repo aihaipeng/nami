@@ -177,7 +177,7 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
       </span>
       : shouldMountMedia ? <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} t={t} /> : null))
     : null;
-  return <motion.span ref={useSharedFiles ? filesPreview.element : undefined} className="clipboard-record-body" data-expanded={expanded} initial={false} animate={{ height }} transition={transition}>
+  return <span ref={useSharedFiles ? filesPreview.element : undefined} className="clipboard-record-body" data-expanded={expanded} style={height === 'auto' ? undefined : { height }}>
     <motion.span ref={title} className="clipboard-record-title" aria-hidden={expanded} initial={false} animate={{ opacity: expanded ? 0 : 1 }} transition={transition}>
       <span className="clipboard-row-entry">
         {useSharedFiles
@@ -205,8 +205,8 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
       </span>
     </motion.span>
     <ActivityBeam label={t ? t('working') : 'Working'} active={revealed && !ready} />
-    <motion.span ref={content} className="clipboard-record-content" aria-hidden={!expanded} initial={false} animate={{ opacity: expanded ? 1 : 0 }} transition={transition}><span className="clipboard-record-original">
+    <motion.span ref={content} className="clipboard-record-content" aria-hidden={!expanded} initial={false} animate={{ opacity: expanded ? 1 : 0, clipPath: expanded ? 'inset(0 0 0% 0)' : 'inset(0 0 100% 0)' }} transition={transition}><span className="clipboard-record-original">
       {failedKey === stateKey ? <span role="alert">{t ? t('clipboardNoteLoadError') : 'Could not load content. Hover again to retry.'}</span> : record.kind !== 'text' ? resolvedMedia : <ClipboardTextPreview text={text} className="history-preview history-text-preview" />}
     </span></motion.span>
-  </motion.span>;
+  </span>;
 });

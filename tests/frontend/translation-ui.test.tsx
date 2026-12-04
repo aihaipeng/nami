@@ -1179,4 +1179,70 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(engineDialog.querySelectorAll('[data-active="true"]')).toHaveLength(1);
     expect(document.activeElement).toBe(googleOption);
   });
+
+  it('skips previewSingleLine when results are hidden/loading, memoizes rows across selection changes, and resets action-done via draftRevision for 99k drafts (RC-02)', async () => {
+    await mount();
+    vi.useFakeTimers();
+    const originalReplace = String.prototype.replace;
+    const previewCalls: number[] = [];
+    const replaceSpy = vi.spyOn(String.prototype, 'replace').mockImplementation(function (
+      this: string,
+      searchValue: Parameters<typeof originalReplace>[0],
+      replaceValue: Parameters<typeof originalReplace>[1],
+    ) {
+      if (searchValue instanceof RegExp && searchValue.source === '\\s{2,}') {
+        previewCalls.push(this.length);
+      }
+      return originalReplace.call(this, searchValue, replaceValue);
+    });
+    try {
+      const largeDraft = `${'word  '.repeat(16_500)}tail`;
+      expect(largeDraft.length).toBe(99_004);
+
+      // Typing/loading state (!showResultsBody) must skip previewSingleLine completely.
+      fireEvent.change(source(), { target: { value: largeDraft } });
+      expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('loading');
+      expect(previewCalls).toHaveLength(0);
+
+      // Rapidly editing the large draft while still loading never runs previewSingleLine.
+      fireEvent.change(source(), { target: { value: `${largeDraft}!` } });
+      expect(previewCalls).toHaveLength(0);
+
+      // Completing translation computes memoized previews once when results become visible.
+      await act(async () => { await vi.advanceTimersByTimeAsync(460); });
+      expect(document.querySelector('.translation-body')).toBeTruthy();
+      expect(previewCalls).toHaveLength(3);
+      expect(resultRow('source').querySelector('.translation-result-preview')?.textContent).toMatch(/^word word /);
+
+      // Switching selected row / action-done state re-renders without recomputing previewSingleLine.
+      previewCalls.length = 0;
+      fireEvent.keyDown(source(), { key: 'ArrowDown' });
+      expect(resultRow('secondary').dataset.selected).toBe('true');
+      fireEvent.keyDown(source(), { key: 'ArrowUp' });
+      expect(resultRow('primary').dataset.selected).toBe('true');
+      expect(previewCalls).toHaveLength(0);
+
+      // Copy marks action-done (.record-copied), and editing the large draft resets doneKey via draftRevision without previewSingleLine calls.
+      const copyBtn = footerBar().querySelector<HTMLButtonElement>('[data-action="copy"] button')!;
+      await act(async () => { fireEvent.click(copyBtn); });
+      expect(copyBtn.classList.contains('record-copied')).toBe(true);
+      expect(previewCalls).toHaveLength(0);
+
+      fireEvent.change(source(), { target: { value: `${largeDraft}?` } });
+      expect(document.querySelector('.translation-body')).toBeNull();
+      expect(previewCalls).toHaveLength(0);
+
+      // Complete again, trigger action-done, switch back and confirm reset worked cleanly, then hide window and re-render.
+      await act(async () => { await vi.advanceTimersByTimeAsync(460); });
+      expect(footerBar().querySelector<HTMLButtonElement>('[data-action="copy"] button')?.classList.contains('record-copied')).toBe(false);
+
+      previewCalls.length = 0;
+      await windowState({ standaloneTranslationVisible: false });
+      await emit('locale_changed', 'zh-CN');
+      expect(previewCalls).toHaveLength(0);
+    } finally {
+      replaceSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

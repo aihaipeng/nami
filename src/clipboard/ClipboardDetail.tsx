@@ -71,6 +71,12 @@ const MAX_DETAIL_CACHE_BYTES = 8 * 1024 * 1024;
 const MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES = 8;
 const MAX_FILE_TEXT_PREVIEW_CACHE_BYTES = 512 * 1024;
 
+type ClipboardChangedPayload =
+  | number
+  | { revision?: number; immediate?: boolean; id?: string; recordId?: string }
+  | null
+  | undefined;
+
 interface FileTextPreviewPayload {
   text: string;
   isCode: boolean;
@@ -257,6 +263,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     fileTextPreviewCacheRef.current.clear();
     fileTextPreviewCacheBytesRef.current = 0;
   };
+  const deleteFileTextPreviewCacheForRecord = (recordId: string) => {
+    const prefix = `${recordId}:`;
+    for (const [key, entry] of fileTextPreviewCacheRef.current.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      fileTextPreviewCacheRef.current.delete(key);
+      fileTextPreviewCacheBytesRef.current = Math.max(0, fileTextPreviewCacheBytesRef.current - entry.bytes);
+    }
+  };
   const putFileTextPreviewCache = (key: string, text: string, isCode: boolean) => {
     const cache = fileTextPreviewCacheRef.current;
     const existing = cache.get(key);
@@ -369,6 +383,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   });
   const [subAttempt, setSubAttempt] = useState(0);
   const subFailed = useRef(false);
+  const activeIdRef = useRef<string | null>(id);
+  activeIdRef.current = id;
   const loadDetailRef = useRef<((silent?: boolean) => Promise<void>) | null>(null);
   const changedListenerReady = useRef<Promise<void> | null>(null);
   useEffect(() => {
@@ -379,11 +395,34 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     }
     let disposed = false;
     subFailed.current = false;
-    const subscription = listen('clipboard_changed', () => {
-      if (!disposed) {
+    const subscription = listen<ClipboardChangedPayload>('clipboard_changed', ({ payload }) => {
+      if (disposed) return;
+      const payloadObj = typeof payload === 'object' && payload !== null ? payload : null;
+      const changedId = typeof payloadObj?.recordId === 'string'
+        ? payloadObj.recordId
+        : typeof payloadObj?.id === 'string'
+          ? payloadObj.id
+          : null;
+      const immediate = Boolean(payloadObj?.immediate);
+      const currentId = activeIdRef.current;
+      if (changedId !== null) {
+        deleteDetailCache(changedId);
+        deleteFileTextPreviewCacheForRecord(changedId);
+        const prefix = `${changedId}:`;
+        setFileTextPreviewUnavailableKey((prev) => (prev?.startsWith(prefix) ? null : prev));
+        if (changedId === currentId) {
+          void loadDetailRef.current?.(true);
+        }
+      } else if (immediate) {
         clearDetailCache();
         clearFileTextPreviewCache();
         setFileTextPreviewUnavailableKey(null);
+        void loadDetailRef.current?.(true);
+      } else if (currentId) {
+        deleteDetailCache(currentId);
+        deleteFileTextPreviewCacheForRecord(currentId);
+        const prefix = `${currentId}:`;
+        setFileTextPreviewUnavailableKey((prev) => (prev?.startsWith(prefix) ? null : prev));
         void loadDetailRef.current?.(true);
       }
     });
@@ -680,10 +719,19 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const process = type === 'translate';
     if (!current || loading || processing.current && (process || type === 'delete')) return false;
     const revision = operation.current;
+    const targetRecordId = current.id;
     if (process) { processing.current = true; setBusy(true); }
     try {
-      if (process) await invoke('clipboard_record_process', { recordId: current.id, action: type });
-      else await invoke('clipboard_record_update', { recordId: current.id, action: type });
+      if (process) await invoke('clipboard_record_process', { recordId: targetRecordId, action: type });
+      else {
+        await invoke('clipboard_record_update', { recordId: targetRecordId, action: type });
+        if (type === 'delete') {
+          deleteDetailCache(targetRecordId);
+          deleteFileTextPreviewCacheForRecord(targetRecordId);
+          const prefix = `${targetRecordId}:`;
+          setFileTextPreviewUnavailableKey((prev) => (prev?.startsWith(prefix) ? null : prev));
+        }
+      }
       return operation.current === revision;
     } catch {
       return false;
@@ -1121,7 +1169,16 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           onTranslate={showToolbarTranslate ? () => action('translate') : undefined}
           onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } return action(type); }} busy={busy} retainDelete />}
       </header>
-      <HistoryList scrollOnly active={active} scrollLabel={t('scrollClipboardDetailsAria')} list={list} pinnedList={pinned} pinned={[]} onNearEnd={() => {}}>
+      <HistoryList
+        scrollOnly
+        active={active}
+        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${current?.ocrText?.length ?? 0}:${current?.files.length ?? 0}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${showingImageText}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}`}
+        scrollLabel={t('scrollClipboardDetailsAria')}
+        list={list}
+        pinnedList={pinned}
+        pinned={[]}
+        onNearEnd={() => {}}
+      >
         {current ? <div className="clipboard-detail-content" key={current.id}>
           {current.kind === 'text'
             ? showingImageDataPreview && smart?.kind === 'imageData' && imageDataSrc

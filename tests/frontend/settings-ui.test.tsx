@@ -312,4 +312,41 @@ describe('Settings', () => {
     await mount('settings');
     expect(screen.queryByLabelText('Image Height')).toBeNull();
   });
+
+  it('shows accessible range error and blur restore explanation for Image Height in English and zh-CN (UX-06)', async () => {
+    await mount('settings');
+    const input = screen.getByLabelText('Image Height') as HTMLInputElement;
+
+    // Invalid input links role="alert" via aria-describedby with allowed range.
+    fireEvent.change(input, { target: { value: '31' } });
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    const errorId = input.getAttribute('aria-describedby');
+    expect(errorId).toBeTruthy();
+    const alert = screen.getByRole('alert');
+    expect(alert.id).toBe(errorId);
+    expect(alert.textContent).toBe('Enter a number from 32 to 200.');
+
+    // Blurring invalid input restores saved value and explains restored value + range.
+    fireEvent.blur(input);
+    expect(input.value).toBe('64');
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    const restored = screen.getByRole('status');
+    expect(input.getAttribute('aria-describedby')).toBe(restored.id);
+    expect(restored.textContent).toBe('Restored previous value (allowed: 32–200).');
+
+    // Focusing clears the restored notice.
+    fireEvent.focus(input);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(input.getAttribute('aria-describedby')).toBeNull();
+
+    // Verify zh-CN copy for both invalid range and restored blur explanation.
+    await emit('locale_changed', 'zh-CN');
+    const zhInput = screen.getByLabelText('图片高度') as HTMLInputElement;
+    fireEvent.change(zhInput, { target: { value: '201' } });
+    expect(screen.getByRole('alert').textContent).toBe('请输入 32 到 200 之间的整数。');
+    fireEvent.blur(zhInput);
+    expect(zhInput.value).toBe('64');
+    expect(screen.getByRole('status').textContent).toBe('已恢复为原值（允许范围：32–200）。');
+  });
 });

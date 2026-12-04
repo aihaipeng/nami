@@ -1073,7 +1073,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       onNearEnd={loadNearEnd}
     >
       {!clipboard.loading && !clipboard.error && !records.length && <div className="history-empty clipboard-empty" role="status">
-        <p>{query ? t('clipboardNoMatches') : favoritesOnly ? t('clipboardFavoritesEmpty') : kindFilter ? t(kindFilter === 'text' ? 'clipboardTextEmpty' : kindFilter === 'image' ? 'clipboardImagesEmpty' : kindFilter === 'files' ? 'clipboardFilesEmpty' : kindFilter === 'link' ? 'clipboardLinksEmpty' : kindFilter === 'email' ? 'clipboardEmailsEmpty' : 'clipboardColorsEmpty') : !snapshot.capabilities.clipboardWrite ? t('platformUnavailable') : snapshot.clipboardCaptureEnabled ? t('clipboardEmpty') : t('clipboardRecordingPaused')}</p>
+        <p>{query ? t('clipboardNoMatches') : favoritesOnly ? t('clipboardFavoritesEmpty') : kindFilter ? t(kindFilter === 'text' ? 'clipboardTextEmpty' : kindFilter === 'image' ? 'clipboardImagesEmpty' : kindFilter === 'files' ? 'clipboardFilesEmpty' : kindFilter === 'link' ? 'clipboardLinksEmpty' : kindFilter === 'email' ? 'clipboardEmailsEmpty' : 'clipboardColorsEmpty') : !snapshot.capabilities.clipboardWrite ? t('platformUnavailable') : snapshot.clipboardCaptureEnabled ? (Object.values(snapshot.clipboardRecordingTypes).some(Boolean) ? t('clipboardEmpty') : t('clipboardNoTypes')) : t('clipboardRecordingPaused')}</p>
         {!query && !favoritesOnly && !kindFilter && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite && !snapshot.clipboardCaptureEnabled && <button type="button" disabled={resumingCapture} onClick={() => {
           if (resumingCapture) return;
           setResumingCapture(true);

@@ -1,6 +1,6 @@
 import { editsText, listenForModifierTaps, matchesBinding } from './shared/shortcuts';
 import { installWindowMoveGuard } from './shared/windowMoveGuard';
-import { useCallback, useEffect, useEffectEvent, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useState, type ComponentType } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -9,12 +9,38 @@ import { initialSnapshot, translationShortcutEnabled, type AppearanceMode, type 
 import { normalizeThemeId } from './themes';
 import { setRuntimeProviderLanguages } from './shared/languages';
 import { resolveLanguage, translator } from './shared/i18n';
-import { Translation } from './translation/Translation';
-import { RecordsWorkspace } from './shared/RecordsWorkspace';
-import { Settings } from './settings/Settings';
 import { Waves } from 'lucide-react';
 import { cn } from './lib/utils';
 import { ActivityBeam, type ActivityTracker } from './shared/ActivityBeam';
+
+function lazyView(loader: () => Promise<{ default: ComponentType<ViewProps> }>) {
+  let promise: Promise<{ default: ComponentType<ViewProps> }> | null = null;
+  let Resolved: ComponentType<ViewProps> | null = null;
+  const load = () => (promise ??= loader()
+    .then((module) => {
+      Resolved = module.default;
+      return module;
+    })
+    .catch((err) => {
+      promise = null;
+      throw err;
+    }));
+  const Lazy = lazy(load);
+  function View(props: ViewProps) {
+    return Resolved ? <Resolved {...props} /> : <Lazy {...props} />;
+  }
+  return [View, load] as const;
+}
+
+const [Translation, loadTranslation] = lazyView(() => import('./translation/Translation').then((module) => ({ default: module.Translation })));
+const [RecordsWorkspace, loadRecordsWorkspace] = lazyView(() => import('./shared/RecordsWorkspace').then((module) => ({ default: module.RecordsWorkspace })));
+const [Settings, loadSettings] = lazyView(() => import('./settings/Settings').then((module) => ({ default: module.Settings })));
+
+function preloadTarget(target: ViewTarget) {
+  if (target === 'translation') return loadTranslation();
+  if (target === 'clipboard') return loadRecordsWorkspace();
+  return loadSettings();
+}
 
 type ClipboardBindingChange = { binding: AppSnapshot['clipboardBinding']; enabled: boolean; shortcutErrors: string[] };
 
@@ -33,6 +59,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot>(initialSnapshot);
   const [connected, setConnected] = useState(!native);
   const [error, setError] = useState(false);
+  const [connectAttempt, setConnectAttempt] = useState(0);
   const [pending, setPending] = useState(0);
   const [beamSuppressed, setBeamSuppressed] = useState(0);
   const t = translator(snapshot.locale);
@@ -57,9 +84,27 @@ export default function App() {
     let latestClipboardBinding: ClipboardBindingChange | undefined;
     let latestLaunchAtLogin: boolean | undefined;
     async function connect() {
+      const viewChunk = preloadTarget(currentTarget());
+      viewChunk.catch(() => undefined);
+      const coalesceEvent = (eventName: string) => {
+        let scheduled = false;
+        let rafId = 0;
+        removers.push(() => {
+          if (scheduled) cancelAnimationFrame(rafId);
+        });
+        return () => {
+          if (!scheduled) {
+            window.dispatchEvent(new Event(eventName));
+            scheduled = true;
+            rafId = requestAnimationFrame(() => {
+              scheduled = false;
+            });
+          }
+        };
+      };
       const subscriptions = [
-        () => getCurrentWindow().onMoved(() => window.dispatchEvent(new Event('nami:window-moved'))),
-        () => getCurrentWindow().onResized(() => window.dispatchEvent(new Event('nami:window-resized'))),
+        () => getCurrentWindow().onMoved(coalesceEvent('nami:window-moved')),
+        () => getCurrentWindow().onResized(coalesceEvent('nami:window-resized')),
         () => listen<AppSnapshot['translationEngine']>('translation_engine_changed', ({ payload }) => {
           latestEngine = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, translationEngine: payload, translationPreferences: { ...current.translationPreferences, engine: payload } }));
@@ -71,12 +116,10 @@ export default function App() {
         }),
         () => listen<boolean>('clipboard_capture_changed', ({ payload }) => { latestCapture = payload; if (!disposed) setSnapshot((current) => ({ ...current, clipboardCaptureEnabled: payload })); }),
         () => listen<boolean>('launch_at_login_changed', ({ payload }) => { latestLaunchAtLogin = payload; if (!disposed) setSnapshot((current) => ({ ...current, launchAtLogin: payload })); }),
-        ...(getCurrentWebview().label === 'settings' ? [
-          () => listen<AppSnapshot['clipboardRecordingTypes']>('clipboard_recording_types_changed', ({ payload }) => {
-            latestRecordingTypes = payload;
-            if (!disposed) setSnapshot((current) => ({ ...current, clipboardRecordingTypes: payload }));
-          }),
-        ] : []),
+        () => listen<AppSnapshot['clipboardRecordingTypes']>('clipboard_recording_types_changed', ({ payload }) => {
+          latestRecordingTypes = payload;
+          if (!disposed) setSnapshot((current) => ({ ...current, clipboardRecordingTypes: payload }));
+        }),
         () => listen<ClipboardBindingChange>('clipboard_binding_changed', ({ payload }) => {
           latestClipboardBinding = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, clipboardBinding: payload.binding, clipboardShortcutEnabled: payload.enabled, shortcutErrors: payload.shortcutErrors }));
@@ -119,18 +162,24 @@ export default function App() {
         if (failed !== null) throw failed;
         return;
       }
-      const data = await invoke<AppSnapshot>('app_snapshot');
-      if (!disposed) {
-        setRuntimeProviderLanguages('apple', data.appleLanguages);
-        document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
-        document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
-        setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, appearance: latestAppearance ?? data.appearance, theme: latestTheme ?? data.theme, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
-        setConnected(true);
+      try {
+        await viewChunk;
+        const data = await invoke<AppSnapshot>('app_snapshot');
+        if (!disposed) {
+          setRuntimeProviderLanguages('apple', data.appleLanguages);
+          document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
+          document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
+          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, appearance: latestAppearance ?? data.appearance, theme: latestTheme ?? data.theme, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+          setConnected(true);
+        }
+      } catch (err) {
+        removers.splice(0).forEach((remove) => remove());
+        throw err;
       }
     }
     void connect().catch(() => { if (!disposed) setError(true); });
-    return () => { disposed = true; removers.forEach((remove) => remove()); };
-  }, []);
+    return () => { disposed = true; removers.splice(0).forEach((remove) => remove()); };
+  }, [connectAttempt]);
 
   useEffect(() => {
     if (connected) {
@@ -285,12 +334,17 @@ export default function App() {
       <div className="preview-navigation">{(['translation', 'clipboard', 'settings'] as const).map((name) => <button key={name} aria-pressed={target === name} onClick={() => setTarget(name)}>{t(name)}</button>)}</div>
     </nav>}
     {snapshot.storageError && <div role="alert" className="global-error">{t('historyStorageError')}</div>}
-    {error && <div role="alert" className="global-error">{t('nativeError')}</div>}
+    {error && <div role="alert" className="global-error">
+      <span>{t('nativeError')}</span>
+      {!connected && <button type="button" onClick={() => { setError(false); setConnectAttempt((value) => value + 1); }}>{t('retry')}</button>}
+    </div>}
     <main className={cn('app-surface', target)}>
-      <ActivityBeam label={t('working')} active={(!connected || pending > 0) && beamSuppressed === 0} />
-      {connected && target === 'translation' && <Translation {...common} />}
-      {connected && target === 'clipboard' && <RecordsWorkspace {...common} />}
-      {connected && target === 'settings' && <Settings {...common} />}
+      <ActivityBeam label={t('working')} active={((!connected && !error) || pending > 0) && beamSuppressed === 0} />
+      <Suspense fallback={null}>
+        {connected && target === 'translation' && <Translation {...common} />}
+        {connected && target === 'clipboard' && <RecordsWorkspace {...common} />}
+        {connected && target === 'settings' && <Settings {...common} />}
+      </Suspense>
     </main>
   </>;
 }
