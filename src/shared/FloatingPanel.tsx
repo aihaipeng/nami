@@ -7,6 +7,7 @@ const NON_TEXT_INPUT_TYPES = new Set([
   'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
 ]);
 const INTERACTIVE_CONTROL_SELECTOR = 'button, a[href], label, [role="button"], [role="menuitem"], [role="option"]';
+const PANEL_FOCUSABLE_SELECTOR = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 export function isEditableOutsideTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -255,6 +256,28 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); restoreFocus(); }
       if (event.key === 'Tab') {
+        if (role === 'dialog' && panel.current) {
+          const focusables = [...panel.current.querySelectorAll<HTMLElement>(PANEL_FOCUSABLE_SELECTOR)]
+            .filter((el) => el.tabIndex >= 0 && !el.closest('[hidden], [inert]') && (!(el instanceof HTMLInputElement) || el.type !== 'hidden'));
+          if (focusables.length > 1) {
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const activeEl = document.activeElement;
+            const outsidePanel = !panel.current.contains(activeEl);
+            const pastBackward = event.shiftKey && (
+              activeEl === first
+              || activeEl === panel.current
+              || outsidePanel
+              || (activeEl instanceof HTMLElement && !focusables.includes(activeEl) && Boolean(first.compareDocumentPosition(activeEl) & Node.DOCUMENT_POSITION_PRECEDING))
+            );
+            const pastForward = !event.shiftKey && (
+              activeEl === last
+              || outsidePanel
+              || (activeEl instanceof HTMLElement && !focusables.includes(activeEl) && Boolean(last.compareDocumentPosition(activeEl) & Node.DOCUMENT_POSITION_FOLLOWING))
+            );
+            if (!pastBackward && !pastForward) return;
+          }
+        }
         if (!dismissOnSettingsScroll) event.preventDefault();
         restoreFocus();
       }

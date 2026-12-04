@@ -209,9 +209,9 @@ struct TraySnapshot {
 }
 
 fn snapshot(state: &AppState) -> TraySnapshot {
-    let is_zh = is_zh_locale(&state.locale.lock().unwrap());
+    let is_zh = is_zh_locale(&nami::lock_or_recover(&state.locale));
     let clipboard_acc = {
-        let shortcut = state.clipboard_shortcut.lock().unwrap();
+        let shortcut = nami::lock_or_recover(&state.clipboard_shortcut);
         shortcut
             .enabled
             .then_some(shortcut.binding.as_ref())
@@ -219,7 +219,7 @@ fn snapshot(state: &AppState) -> TraySnapshot {
             .and_then(binding_accelerator)
     };
     let (translation_acc, selection_acc, settings_acc) = {
-        let prefs = state.translation_preferences.lock().unwrap();
+        let prefs = nami::lock_or_recover(&state.translation_preferences);
         let enabled_binding = |action: ShortcutAction| -> Option<String> {
             let enabled = match action {
                 ShortcutAction::Selection => prefs.selection_enabled,
@@ -237,12 +237,8 @@ fn snapshot(state: &AppState) -> TraySnapshot {
         )
     };
     let recording_enabled = state.clipboard_enabled.load(Ordering::SeqCst);
-    let storage_available = state.storage_error.lock().unwrap().is_none();
-    let disk_bytes = state
-        .tray_storage_snapshot
-        .lock()
-        .unwrap()
-        .map(|usage| usage.bytes);
+    let storage_available = nami::lock_or_recover(&state.storage_error).is_none();
+    let disk_bytes = nami::lock_or_recover(&state.tray_storage_snapshot).map(|usage| usage.bytes);
     TraySnapshot {
         is_zh,
         clipboard_acc,
@@ -309,7 +305,7 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             snap.storage_available,
             None::<&str>,
         )?;
-        *state.clipboard_recording_menu.lock().unwrap() = Some(item.clone());
+        *nami::lock_or_recover(&state.clipboard_recording_menu) = Some(item.clone());
         Some(item)
     } else {
         None
@@ -344,7 +340,7 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     }
     menu.append_items(&[&disk_usage, &sep_quit, &quit])?;
 
-    *state.tray_menu.lock().unwrap() = Some(TrayMenu {
+    *nami::lock_or_recover(&state.tray_menu) = Some(TrayMenu {
         clipboard,
         translation,
         selection,
@@ -359,7 +355,7 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
 pub(crate) fn sync(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let Some(menu) = state.tray_menu.lock().unwrap().clone() else {
+    let Some(menu) = nami::lock_or_recover(&state.tray_menu).clone() else {
         return;
     };
     let snap = snapshot(&state);
@@ -406,35 +402,35 @@ pub(crate) fn sync(app: &AppHandle) {
 }
 
 pub(crate) fn start_disk_usage_loop(app: &AppHandle) {
-    if app
-        .state::<AppState>()
-        .storage_error
-        .lock()
-        .unwrap()
-        .is_some()
-    {
+    if nami::lock_or_recover(&app.state::<AppState>().storage_error).is_some() {
         return;
     }
     refresh_disk_usage(app, 0);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        loop {
-            tokio::time::sleep(DISK_USAGE_REFRESH_INTERVAL).await;
-            let state = app.state::<AppState>();
-            let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
-            if state.tray_disk_revision.load(Ordering::SeqCst) == current_rev
-                && state.tray_storage_snapshot.lock().unwrap().is_some()
-            {
-                continue;
+        crate::clipboard_runtime::supervise_loop("tray-disk-usage", || {
+            let app = app.clone();
+            async move {
+                loop {
+                    tokio::time::sleep(DISK_USAGE_REFRESH_INTERVAL).await;
+                    let state = app.state::<AppState>();
+                    let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
+                    if state.tray_disk_revision.load(Ordering::SeqCst) == current_rev
+                        && nami::lock_or_recover(&state.tray_storage_snapshot).is_some()
+                    {
+                        continue;
+                    }
+                    refresh_disk_usage(&app, 0);
+                }
             }
-            refresh_disk_usage(&app, 0);
-        }
+        })
+        .await;
     });
 }
 
 pub(crate) fn refresh_disk_usage(app: &AppHandle, debounce_ms: u64) {
     let state = app.state::<AppState>();
-    if state.storage_error.lock().unwrap().is_some() {
+    if nami::lock_or_recover(&state.storage_error).is_some() {
         return;
     }
     let generation = state
@@ -467,7 +463,7 @@ pub(crate) fn refresh_disk_usage(app: &AppHandle, debounce_ms: u64) {
         {
             return;
         }
-        *state.tray_storage_snapshot.lock().unwrap() = Some(usage);
+        *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
         state.tray_disk_revision.store(revision, Ordering::SeqCst);
         if let Some(view) = app.get_webview("settings") {
             let _ = view.emit("records_storage_changed", usage);
@@ -478,10 +474,8 @@ pub(crate) fn refresh_disk_usage(app: &AppHandle, debounce_ms: u64) {
 }
 
 pub(crate) fn open_storage_settings(app: &AppHandle) -> Result<(), String> {
-    *app.state::<AppState>()
-        .pending_settings_page
-        .lock()
-        .unwrap() = Some("storage".to_owned());
+    *nami::lock_or_recover(&app.state::<AppState>().pending_settings_page) =
+        Some("storage".to_owned());
     if crate::records_runtime::defer_navigation(app, "settings")? {
         return Ok(());
     }
@@ -495,9 +489,9 @@ pub(crate) fn finish_open_storage_settings(app: &AppHandle) -> Result<(), String
             .get_window("settings")
             .is_some_and(|window| window.is_visible().is_ok());
     if already_open {
-        *state.pending_settings_page.lock().unwrap() = None;
+        *nami::lock_or_recover(&state.pending_settings_page) = None;
     } else {
-        *state.pending_settings_page.lock().unwrap() = Some("storage".to_owned());
+        *nami::lock_or_recover(&state.pending_settings_page) = Some("storage".to_owned());
     }
     crate::windows::resume_navigation(app, "settings")?;
     if already_open {
@@ -507,7 +501,7 @@ pub(crate) fn finish_open_storage_settings(app: &AppHandle) -> Result<(), String
     }
     let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
     if state.tray_disk_revision.load(Ordering::SeqCst) != current_rev
-        || state.tray_storage_snapshot.lock().unwrap().is_none()
+        || nami::lock_or_recover(&state.tray_storage_snapshot).is_none()
     {
         refresh_disk_usage(app, 0);
     }

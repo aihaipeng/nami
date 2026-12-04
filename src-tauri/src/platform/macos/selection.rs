@@ -17,7 +17,7 @@ fn ax_manual_cache() -> &'static Mutex<HashMap<i32, Instant>> {
 }
 
 fn ax_manual_recently_enabled(pid: i32, now: Instant) -> bool {
-    let mut cache = ax_manual_cache().lock().unwrap();
+    let mut cache = nami::lock_or_recover(ax_manual_cache());
     if let Some(&recorded) = cache.get(&pid) {
         if now.duration_since(recorded) < AX_MANUAL_CACHE_TTL {
             return true;
@@ -28,7 +28,7 @@ fn ax_manual_recently_enabled(pid: i32, now: Instant) -> bool {
 }
 
 fn record_ax_manual_enabled(pid: i32, now: Instant) {
-    let mut cache = ax_manual_cache().lock().unwrap();
+    let mut cache = nami::lock_or_recover(ax_manual_cache());
     cache.retain(|_, recorded| now.duration_since(*recorded) < AX_MANUAL_CACHE_TTL);
     if cache.len() >= AX_MANUAL_CACHE_MAX_ENTRIES && !cache.contains_key(&pid) {
         if let Some((&oldest_pid, _)) = cache.iter().min_by_key(|(_, ts)| *ts) {

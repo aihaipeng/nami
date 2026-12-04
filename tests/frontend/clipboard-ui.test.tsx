@@ -1450,7 +1450,8 @@ describe('database clipboard history', () => {
     const reopenedTitle = screen.getByRole('textbox', { name: 'Title' });
     fireEvent.change(reopenedTitle, { target: { value: 'Discard this draft' } });
     fireEvent.keyDown(reopenedTitle, { key: 'Escape' });
-    expect(screen.getByRole('dialog')).toBeTruthy();
+    const discardPrompt = await screen.findByRole('alertdialog', { name: 'Save changes?' });
+    fireEvent.click(within(discardPrompt).getByRole('button', { name: 'Discard' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(calls('window_hide')).toHaveLength(0);
     expect(calls('clipboard_record_update')).toHaveLength(1);
@@ -6136,5 +6137,183 @@ describe('clipboard open target', () => {
 
     await emit('clipboard_recording_types_changed', { text: false, image: false, files: false });
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('No content types selected. New copies won’t be recorded.'));
+  });
+
+  it('guards dirty edits on Esc and backdrop pointerDown, removes aria-haspopup on row buttons, and keeps Resume Recording outside role="status"', async () => {
+    records = [{ ...records[0], id: 'dirty-1', text: 'Original body' }];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+
+    // UX-13: row activation button does not declare aria-haspopup="menu".
+    const rowButton = row('dirty-1').querySelector<HTMLButtonElement>('.history-row-select')!;
+    expect(rowButton.getAttribute('aria-haspopup')).toBeNull();
+
+    // UX-11: clean Esc and backdrop close immediately; dirty Esc and backdrop open Save changes? guard.
+    fireEvent.contextMenu(row('dirty-1'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Note' });
+    const titleInput = within(dialog).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
+    fireEvent.change(titleInput, { target: { value: 'Unsaved note' } });
+
+    const layer = dialog.closest<HTMLElement>('.clipboard-editor-layer')!;
+    fireEvent.pointerDown(layer, { button: 0 });
+    const confirmFromBackdrop = await screen.findByRole('alertdialog', { name: 'Save changes?' });
+    expect(calls('records_navigation_resolve')).toHaveLength(0);
+    fireEvent.click(within(confirmFromBackdrop).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('records_navigation_resolve')).toHaveLength(0);
+    expect(titleInput.value).toBe('Unsaved note');
+
+    fireEvent.keyDown(titleInput, { key: 'Escape' });
+    const confirmFromEsc = await screen.findByRole('alertdialog', { name: 'Save changes?' });
+    fireEvent.click(within(confirmFromEsc).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'dirty-1', action: 'edit', title: 'Unsaved note', text: 'Original body' });
+    expect(calls('records_navigation_resolve')).toHaveLength(0);
+
+    // UX-18: Resume Recording button stays outside the role="status" live region.
+    records = [];
+    bridge.snapshot.clipboardCaptureEnabled = false;
+    await emit('clipboard_changed', 10);
+    const status = await screen.findByRole('status');
+    const resumeBtn = screen.getByRole('button', { name: 'Resume Recording' });
+    expect(status.contains(resumeBtn)).toBe(false);
+    expect(status.textContent).toContain('Recording paused');
+  });
+
+  it('resolves records_navigation_requested cleanly if received while ClipboardEditor is closing or saving', async () => {
+    records = [{ ...records[0], id: 'race-1', text: 'Race body' }];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+
+    // 1) Navigation requested while closing animation is in flight resolves without reopening alertdialog.
+    fireEvent.contextMenu(row('race-1'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const dialog1 = await screen.findByRole('dialog', { name: 'Note' });
+    const title1 = within(dialog1).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
+    fireEvent.change(title1, { target: { value: 'Cancelled draft' } });
+    fireEvent.click(within(dialog1).getByRole('button', { name: 'Cancel' }));
+    expect(dialog1.parentElement?.classList.contains('closing')).toBe(true);
+    await emit('records_navigation_requested', null);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(calls('records_navigation_resolve').at(-1)?.[1]).toEqual({ proceed: true }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // 2) Navigation requested while save is in flight resolves proceed: true once save succeeds.
+    let finishSave: (() => void) | null = null;
+    const origInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name, args) => {
+      if (name === 'clipboard_record_update') return new Promise<void>((resolve) => { finishSave = resolve; });
+      return origInvoke(name, args);
+    });
+    fireEvent.contextMenu(row('race-1'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const dialog2 = await screen.findByRole('dialog', { name: 'Note' });
+    const title2 = within(dialog2).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
+    fireEvent.change(title2, { target: { value: 'Saving draft' } });
+    fireEvent.click(within(dialog2).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(finishSave).not.toBeNull());
+    await emit('records_navigation_requested', null);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await act(async () => { finishSave?.(); });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('records_navigation_resolve').at(-1)?.[1]).toEqual({ proceed: true });
+  });
+
+  it('coalesces rapid hover mouseMove detail previews per animation frame and skips empty toggleDetails', async () => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'search';
+    records = [
+      { ...records[0], id: 'h-1', text: 'First hover row' },
+      { ...records[0], id: 'h-2', text: 'Second hover row' },
+      { ...records[0], id: 'h-3', text: 'Third hover row' },
+    ];
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'h-1';
+    const view = await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(3));
+
+    // RC-07: multiple mouseMoves in the same frame emit only one clipboard_details_select for the final hovered row.
+    const selectsBefore = calls('clipboard_details_select').length;
+    fireEvent.mouseMove(row('h-2'), { clientX: 40, clientY: 90 });
+    fireEvent.mouseMove(row('h-3'), { clientX: 40, clientY: 140 });
+    expect(calls('clipboard_details_select')).toHaveLength(selectsBefore);
+    await flushFrames();
+    await waitFor(() => expect(calls('clipboard_details_select')).toHaveLength(selectsBefore + 1));
+    expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'h-3' });
+    view.unmount();
+
+    // UX-32: Expand details does not invoke records_details_toggle when ordered.length === 0, while Collapse still works if already visible.
+    records = [];
+    bridge.snapshot.window.clipboardDetailVisible = false;
+    bridge.snapshot.window.clipboardDetailId = null;
+    await mount('clipboard');
+    await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    expect(calls('records_details_toggle')).toHaveLength(0);
+
+    await windowState({ clipboardDetailVisible: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse details' }));
+    expect(calls('records_details_toggle')).toHaveLength(1);
+  });
+
+  it('uses Control aria-keyshortcuts when primaryModifier is control and renders distinct search timeout, load, and capture errors', async () => {
+    bridge.snapshot.capabilities.primaryModifier = 'control';
+    bridge.snapshot.clipboardControls.search = { mode: 'fuzzy', body: true, note: true, imageText: true };
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+
+    // UX-17: RecordToolbar uses Control+ modifier prefix when primaryModifier === 'control'.
+    const toolbarProps = {
+      t: translator('en'),
+      snapshot: { ...bridge.snapshot, capabilities: { ...bridge.snapshot.capabilities, primaryModifier: 'control' as const } },
+      command: vi.fn(async () => {}),
+      query: '',
+      onQuery: vi.fn(),
+      search: { current: null },
+      searchHint: 'F',
+      pinHint: 'P',
+    };
+    const toolbarRender = render(<RecordToolbar {...toolbarProps} />);
+    expect(within(toolbarRender.container).getByRole('searchbox').getAttribute('aria-keyshortcuts')).toBe('Control+F');
+    expect(within(toolbarRender.container).getByRole('button', { name: 'Pin records' }).getAttribute('aria-keyshortcuts')).toBe('Control+P');
+    toolbarRender.unmount();
+
+    // RB-20 & UX-19: clipboard_search_timeout maps to distinct timeout message with Retry; load and capture errors show distinct messages.
+    const hook = renderHook(() => useClipboard(true, 'Saved', false));
+    await waitFor(() => expect(hook.result.current.page.records).toHaveLength(1));
+    queryHandler = async () => { throw new Error('clipboard_search_timeout'); };
+    await act(async () => hook.result.current.refresh());
+    expect(hook.result.current.searchError).toBe('timeout');
+    expect(hook.result.current.queryError).toBe('timeout');
+    hook.unmount();
+
+    queryHandler = async ({ query }) => {
+      if (query === 'slow') throw new Error('clipboard_search_timeout');
+      if (query === 'fail') throw new Error('storage_unavailable');
+      return page(query);
+    };
+    const searchInput = screen.getByRole('searchbox', { name: 'Search clipboard' });
+    fireEvent.change(searchInput, { target: { value: 'slow' } });
+    const timeoutAlert = await screen.findByRole('alert');
+    expect(timeoutAlert.textContent).toContain('Search timed out. Try again or narrow your search.');
+    expect(within(timeoutAlert).getByRole('button', { name: 'Retry' })).toBeTruthy();
+
+    queryHandler = async () => page();
+    fireEvent.click(within(timeoutAlert).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+
+    queryHandler = async () => { throw new Error('storage_unavailable'); };
+    fireEvent.change(searchInput, { target: { value: 'fail' } });
+    const loadAlert = await screen.findByRole('alert');
+    expect(loadAlert.textContent).toContain('Unable to load clipboard history. Try again.');
+
+    queryHandler = async () => page();
+    fireEvent.click(within(loadAlert).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+
+    await emit('clipboard_capture_error', 'storage_unavailable');
+    const captureAlert = await screen.findByRole('alert');
+    expect(captureAlert.textContent).toContain('Could not save the latest clipboard item. Try again.');
+    expect(document.querySelector('.record-feedback')).toBeNull();
   });
 });

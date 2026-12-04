@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Check, ClipboardList, HardDrive, Keyboard, Languages, Settings2, ShieldCheck } from 'lucide-react';
@@ -307,6 +307,8 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
   const [savingLaunch, setSavingLaunch] = useState(false);
   const [launchError, setLaunchError] = useState(false);
   const switchingPage = useRef(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const pendingHeadingFocus = useRef(false);
   const storageTasksRef = useRef<StorageTaskStore | null>(null);
   if (!storageTasksRef.current) storageTasksRef.current = new StorageTaskStore();
   const storageTasks = storageTasksRef.current;
@@ -324,20 +326,27 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     }
     return 'ok';
   }), [storageTasks]);
-  function switchPage(next: SettingsPage) {
+  function switchPage(next: SettingsPage, focusHeading = false) {
     if (next === pageRef.current || switchingPage.current) return;
+    pendingHeadingFocus.current = focusHeading;
     const result = flushSettingsBeforeClose('navigate');
     if (result === 'ok') { setPage(next); return; }
-    if (result === 'blocked') return;
+    if (result === 'blocked') { pendingHeadingFocus.current = false; return; }
     switchingPage.current = true;
     void result.then((outcome) => {
       if (outcome === 'ok') setPage(next);
+      else pendingHeadingFocus.current = false;
     }).finally(() => {
       switchingPage.current = false;
     });
   }
   const switchPageRef = useRef(switchPage);
   switchPageRef.current = switchPage;
+  useLayoutEffect(() => {
+    if (!pendingHeadingFocus.current) return;
+    pendingHeadingFocus.current = false;
+    headingRef.current?.focus({ preventScroll: true });
+  }, [page]);
   useEffect(() => { setOpenDropdown(null); setLaunchError(false); }, [page, snapshot.locale]);
   useEffect(() => {
     if (!native) return;
@@ -371,13 +380,13 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
       <nav aria-label={t('settings')}>
         {pages.map(({ value, icon: Icon }) => {
           const label = t(value === 'storage' ? 'storagePage' : value);
-          return <button type="button" key={value} aria-label={label} aria-current={page === value ? 'page' : undefined} onClick={() => void switchPage(value)}><Icon aria-hidden="true" /><span>{label}</span></button>;
+          return <button type="button" key={value} aria-label={label} aria-current={page === value ? 'page' : undefined} onClick={() => void switchPage(value, true)}><Icon aria-hidden="true" /><span>{label}</span></button>;
         })}
       </nav>
     </aside>
     <section key={page} className="settings-content" aria-labelledby="settings-page-title">
       <div className="settings-page">
-        <header className="settings-page-heading"><h1 id="settings-page-title">{t(page === 'storage' ? 'storagePage' : page)}</h1></header>
+        <header className="settings-page-heading"><h1 id="settings-page-title" ref={headingRef} tabIndex={-1}>{t(page === 'storage' ? 'storagePage' : page)}</h1></header>
         {page === 'general' && <section aria-labelledby="settings-personalization">
           <h2 id="settings-personalization">{t('personalization')}</h2>
           <div className="settings-group">
@@ -425,7 +434,7 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
                   <span className="settings-theme-divider" aria-hidden="true" />
                   <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
                     onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
-                    label={t('theme')} items={[
+                    label={t('appearance')} items={[
                       { code: 'system', name: t('followSystem') },
                       { code: 'light', name: t('appearanceLight') },
                       { code: 'dark', name: t('appearanceDark') },

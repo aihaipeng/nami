@@ -126,13 +126,7 @@ objc2::define_class!(
         }
         #[unsafe(method(resetCursorRects))]
         fn cursors(&self) {
-            if self
-                .ivars()
-                .app
-                .state::<AppState>()
-                .windows
-                .lock()
-                .unwrap()
+            if nami::lock_or_recover(&self.ivars().app.state::<AppState>().windows)
                 .motion_anchor
                 .is_some()
             {

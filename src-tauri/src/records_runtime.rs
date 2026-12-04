@@ -21,11 +21,11 @@ pub(crate) fn defer_navigation_with_target(
     if !state.records_dirty.load(Ordering::SeqCst) {
         return Ok(false);
     }
-    *state.records_navigation.lock().unwrap() = Some(PendingNavigation {
+    *nami::lock_or_recover(&state.records_navigation) = Some(PendingNavigation {
         action: target.to_owned(),
         paste_target,
     });
-    let preferred_view = state.records_editor_view.lock().unwrap().clone();
+    let preferred_view = nami::lock_or_recover(&state.records_editor_view).clone();
     let view = preferred_view
         .as_deref()
         .and_then(|label| app.get_webview(label))
@@ -53,10 +53,7 @@ pub(crate) fn open_settings_window(app: &AppHandle) -> Result<(), String> {
 
 pub(crate) fn open_settings_page(app: &AppHandle, page: Option<&str>) -> Result<(), String> {
     let requested = normalize_settings_page(page);
-    *app.state::<AppState>()
-        .pending_settings_page
-        .lock()
-        .unwrap() = requested.clone();
+    *nami::lock_or_recover(&app.state::<AppState>().pending_settings_page) = requested.clone();
     if defer_navigation(app, "settings")? {
         return Ok(());
     }
@@ -70,9 +67,9 @@ pub(crate) fn finish_open_settings_page(app: &AppHandle, page: Option<&str>) -> 
             .get_window("settings")
             .is_some_and(|window| window.is_visible().is_ok());
     if already_open {
-        *state.pending_settings_page.lock().unwrap() = None;
+        *nami::lock_or_recover(&state.pending_settings_page) = None;
     } else {
-        *state.pending_settings_page.lock().unwrap() = page.map(str::to_owned);
+        *nami::lock_or_recover(&state.pending_settings_page) = page.map(str::to_owned);
     }
     windows::resume_navigation(app, "settings")?;
     if already_open {
@@ -97,28 +94,28 @@ pub(crate) fn dismiss_records_window(app: &AppHandle, region: &str) -> Result<()
 
 pub(crate) fn resolve_navigation(app: &AppHandle, proceed: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let pending = state.records_navigation.lock().unwrap().take();
+    let pending = nami::lock_or_recover(&state.records_navigation).take();
     let action = pending.as_ref().map(|pending| pending.action.as_str());
     if !proceed {
         if action == Some("translation") {
-            state.selection.lock().unwrap().take();
-            state.selection_presentation.lock().unwrap().take();
-            state.selection_target.lock().unwrap().take();
+            nami::lock_or_recover(&state.selection).take();
+            nami::lock_or_recover(&state.selection_presentation).take();
+            nami::lock_or_recover(&state.selection_target).take();
         } else if action == Some("settings") {
-            state.pending_settings_page.lock().unwrap().take();
+            nami::lock_or_recover(&state.pending_settings_page).take();
         }
         return Ok(());
     }
     state.records_dirty.store(false, Ordering::SeqCst);
     let paste_target = pending.as_ref().and_then(|pending| pending.paste_target);
     if let Some(target) = paste_target {
-        *state.target.lock().unwrap() = target;
+        *nami::lock_or_recover(&state.target) = target;
         state.operation.fetch_add(1, Ordering::SeqCst);
     }
     match action {
         Some("close:records") => dismiss_records_window(app, "translation"),
         Some("settings") => {
-            let requested = state.pending_settings_page.lock().unwrap().clone();
+            let requested = nami::lock_or_recover(&state.pending_settings_page).clone();
             if requested.as_deref() == Some("storage") {
                 crate::tray_menu::finish_open_storage_settings(app)
             } else {
@@ -127,10 +124,10 @@ pub(crate) fn resolve_navigation(app: &AppHandle, proceed: bool) -> Result<(), S
         }
         Some(target) => {
             if target == "translation" && paste_target.is_none() {
-                if state.selection.lock().unwrap().is_some() {
+                if nami::lock_or_recover(&state.selection).is_some() {
                     return crate::selection::dispatch(app);
                 }
-                let presentation = *state.selection_presentation.lock().unwrap();
+                let presentation = *nami::lock_or_recover(&state.selection_presentation);
                 if let Some(id) = presentation {
                     return crate::selection::present(app, id);
                 }

@@ -90,8 +90,9 @@ describe('Settings', () => {
     bridge.snapshot.appearance = 'dark';
     bridge.snapshot.theme = 'nebula';
     const view = await mount('settings');
-    const picker = screen.getByRole('button', { name: /^Theme:/i });
+    const picker = screen.getByRole('button', { name: /^Appearance:/i });
     expect(picker.textContent).toContain('Dark');
+    expect(screen.getByText('Theme')).toBeTruthy();
     expect(document.documentElement.dataset.appearance).toBe('dark');
     expect(document.documentElement.dataset.theme).toBe('nebula');
 
@@ -124,21 +125,24 @@ describe('Settings', () => {
 
     await emit('locale_changed', 'zh-CN');
     expect(screen.getByText('主题')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^外观:/i })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: '配色方案' })).toBeTruthy();
     expect(screen.getByRole('radio', { name: '星云' })).toBeTruthy();
     expect(screen.getByRole('radio', { name: '月影' })).toBeTruthy();
     await emit('locale_changed', 'en');
 
-    fireEvent.click(screen.getByRole('button', { name: /^Theme:/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Appearance:/i }));
+    expect(screen.getByRole('listbox', { name: 'Appearance' })).toBeTruthy();
     fireEvent.click(screen.getByRole('option', { name: 'Light' }));
     expect(calls('appearance_set').at(-1)?.[1]).toEqual({ mode: 'light' });
     await emit('appearance_changed', 'system');
-    expect(screen.getByRole('button', { name: /^Theme:/i }).textContent).toContain('Follow system');
+    expect(screen.getByRole('button', { name: /^Appearance:/i }).textContent).toContain('Follow system');
     expect(document.documentElement.dataset.appearance).toBe('system');
     view.unmount();
 
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
-    expect(screen.queryByRole('button', { name: /^Theme:/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Appearance:/i })).toBeNull();
     expect(screen.queryByRole('radiogroup', { name: 'Color theme' })).toBeNull();
   });
 
@@ -167,14 +171,16 @@ describe('Settings', () => {
     const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
 
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Export Backup' }));
-    const exportDialog = await screen.findByRole('alertdialog', { name: 'Export Backup' });
+    const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     fireEvent.click(within(exportDialog).getByRole('button', { name: 'Export' }));
     expect(await within(backupSection).findByRole('status')).toBeTruthy();
     expect(within(backupSection).getByRole('status').textContent).toContain('Backup exported');
     expect(within(backupSection).getByRole('status').textContent).toContain('12 Clipboard');
 
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
-    const dialog = await screen.findByRole('alertdialog', { name: 'Import Backup' });
+    const dialog = await screen.findByRole('dialog', { name: 'Import Backup' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(dialog.textContent).toContain('Nami_Backup_2026-11-24.namibak');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Merge' }));
     expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-backup-1', mode: 'merge' });
@@ -228,7 +234,7 @@ describe('Settings', () => {
 
     // Export with password validates confirmation mismatch before submitting.
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Export Backup' }));
-    const exportDialog = await screen.findByRole('alertdialog', { name: 'Export Backup' });
+    const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
     fireEvent.change(within(exportDialog).getByLabelText('Backup Password'), { target: { value: 'secret-123' } });
     fireEvent.change(within(exportDialog).getByLabelText('Confirm Password'), { target: { value: 'mismatch' } });
     fireEvent.click(within(exportDialog).getByRole('button', { name: 'Export' }));
@@ -242,14 +248,15 @@ describe('Settings', () => {
 
     // Import encrypted backup prompts for password, handles wrong password retry, then applies.
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
-    const unlockDialog = await screen.findByRole('alertdialog', { name: 'Unlock Encrypted Backup' });
+    const unlockDialog = await screen.findByRole('dialog', { name: 'Unlock Encrypted Backup' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     fireEvent.change(within(unlockDialog).getByLabelText('Backup Password'), { target: { value: 'wrong' } });
     fireEvent.click(within(unlockDialog).getByRole('button', { name: 'Unlock' }));
     expect((await within(unlockDialog).findByRole('alert')).textContent).toBe('Incorrect password or corrupted backup file.');
 
     fireEvent.change(within(unlockDialog).getByLabelText('Backup Password'), { target: { value: 'secret-123' } });
     fireEvent.click(within(unlockDialog).getByRole('button', { name: 'Unlock' }));
-    const confirmDialog = await screen.findByRole('alertdialog', { name: 'Import Backup' });
+    const confirmDialog = await screen.findByRole('dialog', { name: 'Import Backup' });
     expect(confirmDialog.textContent).toContain('Secret_Backup.namibak');
     expect(confirmDialog.textContent).toContain('Encrypted');
     fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Replace' }));
@@ -348,5 +355,77 @@ describe('Settings', () => {
     fireEvent.blur(zhInput);
     expect(zhInput.value).toBe('64');
     expect(screen.getByRole('status').textContent).toBe('已恢复为原值（允许范围：32–200）。');
+  });
+
+  it('keeps a persistent visible label bound to the translation proxy URL input (UX-08)', async () => {
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
+    const input = screen.getByLabelText<HTMLInputElement>('HTTP Proxy URL');
+    const label = document.querySelector<HTMLLabelElement>('label[for="translation-proxy-url"]');
+    expect(label).not.toBeNull();
+    expect(label?.textContent).toBe('HTTP Proxy URL');
+    expect(input.id).toBe('translation-proxy-url');
+    expect(input.closest('.settings-field')).toBe(screen.getByRole('checkbox', { name: 'Use HTTP Proxy' }).closest('.settings-field'));
+
+    // Label remains visibly rendered after typing removes the placeholder.
+    fireEvent.change(input, { target: { value: 'http://127.0.0.1:7890' } });
+    expect(screen.getByLabelText('HTTP Proxy URL')).toBe(input);
+    expect(label?.isConnected).toBe(true);
+    expect(label?.textContent).toBe('HTTP Proxy URL');
+
+    await emit('locale_changed', 'zh-CN');
+    expect(screen.getByLabelText('HTTP 代理 URL')).toBe(input);
+    expect(label?.textContent).toBe('HTTP 代理 URL');
+  });
+
+  it('moves focus to the new page h1 heading on user-initiated sidebar navigation (UX-22)', async () => {
+    const user = userEvent.setup();
+    await mount('settings');
+
+    // Initial render does not steal focus onto the heading.
+    const initialHeading = screen.getByRole('heading', { level: 1, name: 'General' });
+    expect(initialHeading.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).not.toBe(initialHeading);
+
+    // User click on sidebar button focuses the new section h1 heading.
+    await user.click(screen.getByRole('button', { name: 'Translation' }));
+    const translationHeading = screen.getByRole('heading', { level: 1, name: 'Translation' });
+    expect(translationHeading.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(translationHeading);
+
+    // Keyboard activation (Enter) on sidebar button also focuses the new section h1 heading.
+    const clipboardNav = screen.getByRole('button', { name: 'Clipboard' });
+    clipboardNav.focus();
+    await user.keyboard('{Enter}');
+    const clipboardHeading = screen.getByRole('heading', { level: 1, name: 'Clipboard' });
+    expect(clipboardHeading.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(clipboardHeading);
+
+    // Clicking the already-active sidebar page does not re-focus the heading.
+    const languageNav = screen.getByRole('button', { name: 'Clipboard' });
+    languageNav.focus();
+    fireEvent.click(languageNav);
+    expect(document.activeElement).toBe(languageNav);
+  });
+
+  it('uses alertdialog for destructive storage cleanup confirmations while backup export/unlock remain dialog (UX-14)', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'records_storage_info') {
+        return { bytes: 4000, limit: 500, autoCleanupIntervalHours: 1 };
+      }
+      if (name === 'records_cleanup_preview') {
+        return { count: 2, token: 'tok-cleanup', categories: [2, 0, 0], cacheBytes: 0 };
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Manual Cleanup' }));
+    const cleanupAlert = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
+    expect(cleanupAlert.getAttribute('role')).toBe('alertdialog');
+    fireEvent.click(within(cleanupAlert).getByRole('button', { name: /Cancel/ }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });

@@ -804,6 +804,7 @@ struct AdvancedSearchBudget {
     remaining: AtomicUsize,
     deadline: Instant,
     exhausted: AtomicBool,
+    timed_out: AtomicBool,
 }
 
 impl Default for AdvancedSearchBudget {
@@ -812,6 +813,7 @@ impl Default for AdvancedSearchBudget {
             remaining: AtomicUsize::new(128 * 1024 * 1024),
             deadline: Instant::now() + Duration::from_secs(2),
             exhausted: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
         }
     }
 }
@@ -1032,7 +1034,11 @@ impl HistoryDatabase {
                         .as_str()
                         .map_err(|_| rusqlite::Error::InvalidQuery)?;
                     let remaining = shared_budget.remaining.load(Ordering::Relaxed);
-                    if text.len() > remaining || Instant::now() >= shared_budget.deadline {
+                    if Instant::now() >= shared_budget.deadline {
+                        shared_budget.timed_out.store(true, Ordering::Relaxed);
+                        return Err(rusqlite::Error::InvalidQuery);
+                    }
+                    if text.len() > remaining {
                         shared_budget.exhausted.store(true, Ordering::Relaxed);
                         return Err(rusqlite::Error::InvalidQuery);
                     }
@@ -1047,6 +1053,9 @@ impl HistoryDatabase {
         self.connection
             .remove_function(ADVANCED_MATCH, 1)
             .map_err(storage_error)?;
+        if budget.timed_out.load(Ordering::Relaxed) {
+            return Err("clipboard_search_timeout".into());
+        }
         if budget.exhausted.load(Ordering::Relaxed) {
             return Err("clipboard_search_too_broad".into());
         }
@@ -1442,7 +1451,7 @@ impl HistoryDatabase {
         id: &str,
         directory_paths: &[String],
     ) -> Result<(), String> {
-        if !has_column(&self.connection, "clipboard_contents", "directory_paths")? {
+        if !self.schema_flags()?.has_directory_paths {
             return Ok(());
         }
         let tx = self
@@ -1664,6 +1673,7 @@ impl HistoryDatabase {
         let created = chrono::DateTime::parse_from_rfc3339(&record.date)
             .map_err(|_| "invalid_argument")?
             .timestamp_millis();
+        let schema = self.schema_flags()?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1699,8 +1709,8 @@ impl HistoryDatabase {
         } else {
             None
         };
-        let has_dir_paths = has_column(&transaction, "clipboard_contents", "directory_paths")?;
-        let has_text_subtype = has_column(&transaction, "clipboard_records", "text_subtype")?;
+        let has_dir_paths = schema.has_directory_paths;
+        let has_text_subtype = schema.has_text_subtype;
         let text_subtype = (record.kind == "text")
             .then(|| crate::clipboard::classify::classify_text_subtype(&record.text))
             .flatten()
@@ -1963,6 +1973,7 @@ impl HistoryDatabase {
         {
             return Err("invalid_argument".into());
         }
+        let has_text_subtype = self.schema_flags()?.has_text_subtype;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -2008,7 +2019,7 @@ impl HistoryDatabase {
             .map_err(storage_error)?;
             let summary = build_text_summary(text);
             let fingerprint = crate::clipboard::fingerprint("text", text.as_bytes());
-            if has_column(&tx, "clipboard_records", "text_subtype")? {
+            if has_text_subtype {
                 let text_subtype =
                     crate::clipboard::classify::classify_text_subtype(text).unwrap_or("");
                 tx.execute(
@@ -2096,7 +2107,7 @@ impl HistoryDatabase {
                     sync_pin_paste_keys(&transaction)?;
                 }
                 transaction.commit().map_err(storage_error)?;
-                self.clipboard_total_records -= 1;
+                self.clipboard_total_records = self.clipboard_total_records.saturating_sub(1);
                 return Ok(());
             }
             _ => return Err("invalid_argument".into()),
@@ -2266,7 +2277,7 @@ impl HistoryDatabase {
             }
         }
         transaction.commit().map_err(storage_error)?;
-        self.clipboard_total_records -= removed;
+        self.clipboard_total_records = self.clipboard_total_records.saturating_sub(removed);
         Ok((removed, unreferenced, removed_files))
     }
 
@@ -6387,6 +6398,102 @@ mod tests {
             "{\n  \"model\": \"gpt-4o\",\n  \"temperature\": 0.7\n}"
         );
         assert_eq!(db.clipboard_detail("indented-json").unwrap().text, padded);
+    }
+
+    #[test]
+    fn delete_and_cleanup_saturate_when_total_records_is_zero() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let mut a = record("rec-a", "alpha body");
+        a.date = "2001-01-01T00:00:00.000Z".into();
+        let mut b = record("rec-b", "beta body");
+        b.date = "2001-01-01T00:00:01.000Z".into();
+        let mut c = record("rec-c", "gamma body");
+        c.date = "2001-01-01T00:00:02.000Z".into();
+        db.clipboard_insert(&a).unwrap();
+        db.clipboard_insert(&b).unwrap();
+        db.clipboard_insert(&c).unwrap();
+
+        // Force counter to zero before single delete.
+        db.clipboard_total_records = 0;
+        db.clipboard_update("rec-a", "delete").unwrap();
+        assert_eq!(db.clipboard_total_records, 0);
+
+        // Force counter to zero before batch cleanup.
+        db.clipboard_total_records = 0;
+        let policy = Some(HistoryPolicy {
+            limit: 0,
+            max_age_days: Some(1),
+            max_storage_mb: None,
+            ..HistoryPolicy::default()
+        });
+        let preview = db.records_cleanup_preview(policy).unwrap();
+        assert_eq!(preview.count, 2);
+        let (removed, _) = db
+            .clipboard_cleanup(policy, 0, Some(&preview.token))
+            .unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(db.clipboard_total_records, 0);
+    }
+
+    #[test]
+    fn advanced_search_distinguishes_timeout_too_broad_and_sql_errors() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        db.clipboard_insert(&record(
+            "row-1",
+            "long enough text payload for budget checks",
+        ))
+        .unwrap();
+
+        let scope = ClipboardPageScope {
+            favorites_only: false,
+            kind: None,
+            cursor: None,
+            limit: 10,
+            pinned: None,
+        };
+        let options = ClipboardSearchOptions {
+            mode: ClipboardSearchMode::Fuzzy,
+            ..ClipboardSearchOptions::default()
+        };
+
+        // 1. Byte budget exhausted -> clipboard_search_too_broad
+        let broad_budget = OnceCell::new();
+        let _ = broad_budget.set(Arc::new(AdvancedSearchBudget {
+            remaining: AtomicUsize::new(4),
+            deadline: Instant::now() + Duration::from_secs(30),
+            exhausted: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
+        }));
+        assert_eq!(
+            db.clipboard_page_for_mode("text", options, scope, &broad_budget)
+                .unwrap_err(),
+            "clipboard_search_too_broad"
+        );
+
+        // 2. Deadline expired -> clipboard_search_timeout
+        let timeout_budget = OnceCell::new();
+        let _ = timeout_budget.set(Arc::new(AdvancedSearchBudget {
+            remaining: AtomicUsize::new(128 * 1024 * 1024),
+            deadline: Instant::now() - Duration::from_millis(1),
+            exhausted: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
+        }));
+        assert_eq!(
+            db.clipboard_page_for_mode("text", options, scope, &timeout_budget)
+                .unwrap_err(),
+            "clipboard_search_timeout"
+        );
+
+        // 3. Genuine SQL error -> storage_unavailable
+        db.connection
+            .execute("DROP TABLE clipboard_contents", [])
+            .unwrap();
+        let fresh_budget = OnceCell::new();
+        assert_eq!(
+            db.clipboard_page_for_mode("text", options, scope, &fresh_budget)
+                .unwrap_err(),
+            "storage_unavailable"
+        );
     }
 
     use std::path::Path;

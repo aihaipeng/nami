@@ -98,6 +98,11 @@
   ::selection { background: hsl(var(--foreground) / .2); }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+    .copy-success,
+    .settings-theme-swatch-dot,
+    .settings-theme-swatch:hover .settings-theme-swatch-dot,
+    .settings-theme-swatch[aria-checked=false]:hover .settings-theme-swatch-dot,
+    .settings-theme-swatch:active .settings-theme-swatch-dot { transform: none; }
   }
 }
 
@@ -126,6 +131,7 @@
   html[data-native-history=true] .translation-clip { flex: 1; }
   html[data-native-history=true] .translation-panel { width: 100%; }
   html:not([data-native-history=true]) .history-clip { transition: width .28s cubic-bezier(.33, 0, .67, 1); }
+  html:not([data-native-history=true]) .translation-shell[data-resizing=true] .history-clip { transition: none; }
   .translation-panel { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; height: 100%; background: transparent; user-select: none; -webkit-user-select: none; }
   .source-bar { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 12px 8px 16px; height: 48px; flex-shrink: 0; }
   .source-bar::after { content: ''; position: absolute; pointer-events: none; left: 3%; width: 94%; bottom: 0; height: var(--hairline); background: linear-gradient(to right, transparent, var(--divider-color) 18%, var(--divider-color) 82%, transparent); }

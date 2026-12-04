@@ -152,8 +152,10 @@ export function HistoryStorageSettings({
   const [storage, setStorage] = useState<Storage>();
   const [storageError, setStorageError] = useState(false);
   const [location, setLocation] = useState<StorageLocationInfo>();
+  const [locationError, setLocationError] = useState(false);
   const [toast, setToast] = useState<{ id: number; text: string; error?: boolean }>();
   const [storageVersion, setStorageVersion] = useState(0);
+  const [locationVersion, setLocationVersion] = useState(0);
   const [limitDraft, setLimitDraft] = useState<string | null>(null);
   const [ageDraft, setAgeDraft] = useState<string | null>(null);
   const [storageLimitDraft, setStorageLimitDraft] = useState<string | null>(null);
@@ -167,6 +169,7 @@ export function HistoryStorageSettings({
   const mounted = useRef(false);
   const toastSequence = useRef(0);
   const storageRequestSeq = useRef(0);
+  const locationRequestSeq = useRef(0);
   const latestStorageEventSeq = useRef(0);
   const latestStorageEvent = useRef<StorageUpdate | null>(null);
   const policyAutoSaveTimer = useRef<number | null>(null);
@@ -254,6 +257,7 @@ export function HistoryStorageSettings({
   }, [toast]);
 
   const reload = () => setStorageVersion((value) => value + 1);
+  const reloadLocation = () => setLocationVersion((value) => value + 1);
 
   function showToast(text: string, error = false) {
     toastSequence.current += 1;
@@ -266,6 +270,7 @@ export function HistoryStorageSettings({
     const endActivity = beginActivity(activityRef.current);
     const requestSeq = ++storageRequestSeq.current;
     const eventSeqAtStart = latestStorageEventSeq.current;
+    setStorageError(false);
     void invoke<Storage>('records_storage_info').then(
       (value) => {
         if (!current || !value || requestSeq !== storageRequestSeq.current) return;
@@ -282,12 +287,20 @@ export function HistoryStorageSettings({
   useEffect(() => {
     if (!locationsAvailable) return;
     let current = true;
+    const requestSeq = ++locationRequestSeq.current;
+    setLocationError(false);
     void invoke<StorageLocationInfo>('storage_location_info').then(
-      (value) => { if (current) setLocation(value); },
-      () => {},
+      (value) => {
+        if (!current || requestSeq !== locationRequestSeq.current) return;
+        if (value) setLocation(value);
+        setLocationError(false);
+      },
+      () => {
+        if (current && requestSeq === locationRequestSeq.current) setLocationError(true);
+      },
     );
     return () => { current = false; };
-  }, [locationsAvailable]);
+  }, [locationsAvailable, locationVersion]);
 
   useEffect(() => {
     if (!available) return;
@@ -512,6 +525,7 @@ export function HistoryStorageSettings({
         storageTasks.setLocationFeedback({ key: 'storageDirMigrated' });
         if (mounted.current) {
           setLocation(updated);
+          setLocationError(false);
           reload();
         }
       }
@@ -533,6 +547,7 @@ export function HistoryStorageSettings({
       storageTasks.setLocationFeedback({ key: 'storageDirResetDone' });
       if (mounted.current) {
         setLocation(updated);
+        setLocationError(false);
         reload();
       }
     } catch (error) {
@@ -641,6 +656,10 @@ export function HistoryStorageSettings({
             <span className="storage-usage-size">{storage ? storageSize(cacheBytes, locale) : '—'}</span>
           </div>
         </div>
+        {available && storageError && !storageUnavailable && <div className="settings-field" role="alert">
+          <span className="settings-field-content settings-error">{t('nativeError')}</span>
+          <button type="button" className="settings-action" onClick={reload}>{t('retry')}</button>
+        </div>}
       </div>
     </section>
 
@@ -681,6 +700,10 @@ export function HistoryStorageSettings({
             </div>
           </div>
         </div>
+        {locationError && <div className="settings-field" role="alert">
+          <span className="settings-field-content settings-error">{t('nativeError')}</span>
+          <button type="button" className="settings-action" onClick={reloadLocation}>{t('retry')}</button>
+        </div>}
         {locationFeedback && <p className={`settings-field-note${locationFeedback.error ? '' : ' storage-location-status'}`}
           role={locationFeedback.error ? 'alert' : 'status'}>{t(locationFeedback.key)}</p>}
       </div>
@@ -849,7 +872,7 @@ export function HistoryStorageSettings({
 
     <BackupSettings t={t} available={backupAvailable} storageUnavailable={storageUnavailable} activity={activity} onImported={reload} />
 
-    {cleanup && <SettingsDialog className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')} title={t(cleanup.policy ? 'clipboardHistoryPolicyHeading' : 'clipboardManualCleanup')}
+    {cleanup && <SettingsDialog role="alertdialog" className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')} title={t(cleanup.policy ? 'clipboardHistoryPolicyHeading' : 'clipboardManualCleanup')}
       description={cleanup.policy ? t(cleanup.count === 1 ? 'clipboardCleanupMessageOne' : 'clipboardCleanupMessage').replace('{count}', number.format(cleanup.count)) : undefined} onClose={close} onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape') {

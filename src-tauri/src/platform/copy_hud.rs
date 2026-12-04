@@ -262,7 +262,7 @@ unsafe fn apply_fallback_surface_appearance(
 
 unsafe fn ensure_hud_window(mtm: MainThreadMarker) -> Result<usize, String> {
     let lock = COPY_HUD_WINDOW.get_or_init(|| Mutex::new(None));
-    if let Some(existing) = lock.lock().unwrap().as_ref() {
+    if let Some(existing) = nami::lock_or_recover(lock).as_ref() {
         return Ok(existing.panel_ptr);
     }
 
@@ -351,7 +351,7 @@ unsafe fn ensure_hud_window(mtm: MainThreadMarker) -> Result<usize, String> {
     let icon_view_ptr = (&*icon_view as *const AnyObject) as usize;
     let label_view_ptr = (&*label_view as *const AnyObject) as usize;
 
-    let mut slot = lock.lock().unwrap();
+    let mut slot = nami::lock_or_recover(lock);
     *slot = Some(CopyHudWindowState {
         panel_ptr: panel_obj as usize,
         backdrop_ptr,
@@ -382,7 +382,7 @@ fn present_copy_hud_on_main(
             return false;
         };
         let (panel_ptr, backdrop_ptr, inner_ptr, icon_view_ptr, label_view_ptr, uses_glass) = {
-            let mut guard = lock.lock().unwrap();
+            let mut guard = nami::lock_or_recover(lock);
             let Some(state) = guard.as_mut() else {
                 return false;
             };
@@ -501,7 +501,7 @@ fn present_copy_hud_on_main(
             let _: () = msg_send![class!(NSAnimationContext), endGrouping];
         }
         let announced = post_copy_hud_announcement(label);
-        if let Some(state) = lock.lock().unwrap().as_mut() {
+        if let Some(state) = nami::lock_or_recover(lock).as_mut() {
             state.announced = announced;
         }
         reduced
@@ -521,7 +521,10 @@ fn present_copy_hud_on_main(
             let Some(lock) = COPY_HUD_WINDOW.get() else {
                 return;
             };
-            let Some(panel_ptr) = lock.lock().unwrap().as_ref().map(|state| state.panel_ptr) else {
+            let Some(panel_ptr) = nami::lock_or_recover(lock)
+                .as_ref()
+                .map(|state| state.panel_ptr)
+            else {
                 return;
             };
             let panel = panel_ptr as *mut AnyObject;
@@ -563,10 +566,9 @@ fn present_copy_hud_on_main(
                         if COPY_HUD_GENERATION.load(Ordering::SeqCst) != generation {
                             return;
                         }
-                        if let Some(panel_ptr) = COPY_HUD_WINDOW
-                            .get()
-                            .and_then(|lock| lock.lock().unwrap().as_ref().map(|s| s.panel_ptr))
-                        {
+                        if let Some(panel_ptr) = COPY_HUD_WINDOW.get().and_then(|lock| {
+                            nami::lock_or_recover(lock).as_ref().map(|s| s.panel_ptr)
+                        }) {
                             unsafe {
                                 let panel = panel_ptr as *mut AnyObject;
                                 let _: () =
@@ -602,7 +604,7 @@ pub fn test_copy_hud_snapshot() -> Option<serde_json::Value> {
     }
     let (panel_ptr, uses_glass, label, announced) = {
         let lock = COPY_HUD_WINDOW.get()?;
-        let guard = lock.lock().unwrap();
+        let guard = nami::lock_or_recover(lock);
         let state = guard.as_ref()?;
         (
             state.panel_ptr,
