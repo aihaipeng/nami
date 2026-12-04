@@ -24,7 +24,7 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
   const marks: Item[] = [
     { action: 'favorite', label: record.isFavorite ? t('clipboardMenuUnfavorite') : t('favorite'), icon: <HistoryIcon name="star" />, active: record.isFavorite },
     { action: 'pin', label: record.isPinned ? t('clipboardMenuUnpin') : t('clipboardMenuPin'), icon: <HistoryIcon name={record.isPinned ? 'pin.fill' : 'pin'} /> },
-    { action: 'note', label: t('recordNote'), icon: <HistoryIcon name="note" /> },
+    { action: 'note', label: t('recordNote'), icon: <HistoryIcon name="note" />, active: Boolean(record.title) },
   ];
   const remove: Item[] = [{ action: 'delete', label: t('clipboardMenuDelete'), destructive: true, icon: <HistoryIcon name="trash" />, disabled: deleteBusy }];
   const textOpenTarget: Item | null = record.kind === 'text' && openTargetKind ? {

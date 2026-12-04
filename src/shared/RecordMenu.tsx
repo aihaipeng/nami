@@ -71,7 +71,7 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
             }}
             onClick={() => { if (item.action !== 'note') onReturnFocus(item.action); onAction(item.action); }}
             aria-description={item.description} aria-keyshortcuts={item.shortcut?.aria}
-            className={item.destructive ? 'clipboard-menu-delete' : item.action === 'favorite' && item.active ? 'record-favorite' : undefined}>
+            className={item.destructive ? 'clipboard-menu-delete' : item.action === 'favorite' && item.active ? 'record-favorite' : item.action === 'note' && item.active ? 'record-noted' : undefined}>
             {item.icon}<span className="record-menu-label">{item.label}</span>
             {item.shortcut !== undefined && <RecordShortcutHint keys={item.shortcut?.keys ?? [item.keyHint ?? '—']} separator={mac ? '' : '+'} decorative />}
           </button>
