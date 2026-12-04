@@ -138,6 +138,7 @@ const ClipboardRow = memo(function ClipboardRow({
     onContextMenu={(event) => handlersRef.current.onContextMenuRow(event, record.id)}
     hidden={!visible}
     data-record-id={record.id}
+    data-bookmarked={record.isFavorite || undefined}
     data-quick-hint={quickHintPlacement}
     data-drag-detached={detachedTop !== undefined || undefined}
     style={detachedTop !== undefined ? { top: detachedTop } : undefined}
