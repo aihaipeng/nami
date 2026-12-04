@@ -22,7 +22,7 @@ import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
 import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS } from './ClipboardMedia';
-import { clearNotePreviewCache, ClipboardNotePreview, invalidateNotePreview } from './ClipboardNotePreview';
+import { ClipboardNotePreview, NOTE_REVEAL_DELAY_MS } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { recognizeClipboardText } from './contentRecognition';
 import { hasAtLeastUnicodeScalars } from './previewText';
@@ -36,9 +36,8 @@ const clipboardRecordKey = (record: ClipboardRecord) => record.id;
 
 type QuickHintPlacement = 'replace' | 'overlay';
 
-function resolveQuickHintPlacement(record: ClipboardRecord, revealed: boolean): QuickHintPlacement {
+function resolveQuickHintPlacement(record: ClipboardRecord): QuickHintPlacement {
   if (record.kind === 'image' && !record.title) return 'overlay';
-  if (record.title && revealed && record.kind !== 'files') return 'overlay';
   return 'replace';
 }
 
@@ -124,7 +123,7 @@ const ClipboardRow = memo(function ClipboardRow({
     record.isPinned ? t('rowPinnedDescription') : null,
     record.isFavorite ? t('rowFavoriteDescription') : null,
   ].filter(Boolean).join(', ') || undefined;
-  const quickHintPlacement = quickHint === undefined ? undefined : resolveQuickHintPlacement(record, revealed);
+  const quickHintPlacement = quickHint === undefined ? undefined : resolveQuickHintPlacement(record);
   const keyShortcutModifier = primaryModifier === 'control' ? 'Control' : 'Meta';
   return <article
     data-record-target={isTarget || undefined}
@@ -204,6 +203,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const hoverPreviewTimer = useRef<number | null>(null);
   const hoverPreviewTarget = useRef<string | null>(null);
   const hoverPreviewOpening = useRef(false);
+  const noteRevealTimer = useRef<number | null>(null);
+  const noteRevealTarget = useRef<string | null>(null);
   const hoveredRow = useRef<string | null>(null);
   const suppressedHoverRow = useRef<string | null>(null);
   const pendingDetailSelect = useRef<string | null>(null);
@@ -236,7 +237,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (disposed) return;
       resetFaviconSessionCache(true);
       clearMediaSessionCache();
-      clearNotePreviewCache();
     }).then((unlisten) => {
       if (disposed) unlisten();
       else removeCacheCleared = unlisten;
@@ -268,6 +268,17 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
     hoverPreviewTarget.current = null;
   }, []);
+  const cancelNoteReveal = useCallback(() => {
+    if (noteRevealTimer.current !== null) {
+      window.clearTimeout(noteRevealTimer.current);
+      noteRevealTimer.current = null;
+    }
+    noteRevealTarget.current = null;
+  }, []);
+  const clearNoteReveal = useCallback(() => {
+    cancelNoteReveal();
+    setRevealed(null);
+  }, [cancelNoteReveal]);
   const browser = useRecordBrowser(snapshot.window.recordsSession, active, list, () => clipboard.displayReady, () => clipboard.page.records, kindFilter, () => listHandle.current?.syncScroll());
   const { query, setQuery, favoritesOnly, setFavoritesOnly, remember, restoreScroll, clearPosition } = browser;
   const searchOptions = snapshot.clipboardControls.search;
@@ -365,7 +376,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
     hoverPreviewTimer.current = window.setTimeout(() => openHoveredDetail(recordId), ctx.delayMs);
   }
-  useEffect(() => () => { cancelHoverPreview(); cancelHoverSelect(); }, [cancelHoverPreview, cancelHoverSelect]);
+  useEffect(() => () => { cancelHoverPreview(); cancelHoverSelect(); cancelNoteReveal(); }, [cancelHoverPreview, cancelHoverSelect, cancelNoteReveal]);
   useEffect(() => {
     const visible = snapshot.window.clipboardDetailVisible;
     if (visible) {
@@ -382,16 +393,18 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (!visible) {
       cancelHoverPreview();
       cancelHoverSelect();
+      clearNoteReveal();
       hoveredRow.current = null;
       suppressedHoverRow.current = null;
       hoverPreviewOpening.current = false;
     }
-  }, [active, snapshot.window.clipboardVisible, cancelHoverPreview, cancelHoverSelect]);
+  }, [active, snapshot.window.clipboardVisible, cancelHoverPreview, cancelHoverSelect, clearNoteReveal]);
   useEffect(() => {
     if (!active) return;
     const clearHoverState = () => {
       cancelHoverPreview();
       cancelHoverSelect();
+      clearNoteReveal();
       hoveredRow.current = null;
       suppressedHoverRow.current = null;
     };
@@ -409,14 +422,15 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       window.removeEventListener('nami:window-moved', clearHoverState);
       window.removeEventListener('nami:window-resized', clearHoverState);
     };
-  }, [active, cancelHoverPreview, cancelHoverSelect]);
+  }, [active, cancelHoverPreview, cancelHoverSelect, clearNoteReveal]);
   useEffect(() => { cancelHoverPreview(); }, [hoverPreviewEnabled, hoverPreviewDelayMs, snapshot.window.recordsSession, cancelHoverPreview]);
   useEffect(() => {
     if (editorBlocked || menuOpen || pendingDelete) {
       cancelHoverPreview();
       cancelHoverSelect();
+      clearNoteReveal();
     }
-  }, [editorBlocked, menuOpen, pendingDelete, cancelHoverPreview, cancelHoverSelect]);
+  }, [editorBlocked, menuOpen, pendingDelete, cancelHoverPreview, cancelHoverSelect, clearNoteReveal]);
   useEffect(() => {
     if (editorBlocked || pendingDelete) setCommandHeld(false);
   }, [editorBlocked, pendingDelete]);
@@ -444,11 +458,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     setEditing(null);
     closeMenu();
     setPendingDelete(null);
-    setRevealed(null);
+    clearNoteReveal();
     setProcessing(null);
     setPastingOcr(false);
     setSession((value) => value + 1);
-  }, [closeMenu]);
+  }, [closeMenu, clearNoteReveal]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -465,7 +479,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     return () => { disposed = true; remove?.(); };
   }, [native, snapshot.window.recordsSession, resetTransientState]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; ++operation.current; }; }, []);
-  useEffect(() => { cancelHoverPreview(); cancelHoverSelect(); closeMenu(); setRevealed(null); }, [query, favoritesOnly, kindFilter, cancelHoverPreview, cancelHoverSelect, closeMenu]);
+  useEffect(() => { cancelHoverPreview(); cancelHoverSelect(); closeMenu(); clearNoteReveal(); }, [query, favoritesOnly, kindFilter, cancelHoverPreview, cancelHoverSelect, closeMenu, clearNoteReveal]);
   useEffect(() => {
     const dismiss = (event: Event) => {
       if (!(event.target instanceof Element && event.target.closest('.record-context-menu-keys'))) closeMenu();
@@ -475,10 +489,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, [closeMenu]);
   useEffect(() => {
     clearMediaSessionCache();
-    clearNotePreviewCache();
     resetTransientState();
     setFilterDismiss((value) => value + 1);
-    return () => { clearMediaSessionCache(); clearNotePreviewCache(); };
+    return () => { clearMediaSessionCache(); };
   }, [snapshot.window.recordsSession, resetTransientState]);
   useEffect(() => { if (!active) resetTransientState(); }, [active, resetTransientState]);
   useRecordsOpenFocus(search, active, snapshot.window.clipboardVisible, snapshot.window.recordsFocus, snapshot.clipboardControls.recordsOpenFocus === 'list',
@@ -977,6 +990,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     const next = event.relatedTarget;
     if (next instanceof Node && event.currentTarget.contains(next)) return;
     if (hoverPreviewTarget.current === recordId) cancelHoverPreview();
+    if (noteRevealTarget.current === recordId) cancelNoteReveal();
     if (hoveredRow.current === recordId) hoveredRow.current = null;
     if (next instanceof Element && next.closest('.clipboard-panel .history-row')) return;
     suppressedHoverRow.current = null;
@@ -1001,16 +1015,41 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     onExternalDrag: (id) => {
       cancelHoverPreview();
       cancelHoverSelect();
-      setRevealed(null);
+      clearNoteReveal();
       void dragRecord(id);
     },
     onDragActivate: () => {
       cancelHoverPreview();
       cancelHoverSelect();
-      setRevealed(null);
+      clearNoteReveal();
     },
     onNearEnd: loadNearEnd,
   });
+
+  function scheduleNoteReveal(event: ReactMouseEvent<HTMLElement>, record: ClipboardRecord) {
+    if (reorder.isReordering()) return;
+    if (!record.title) {
+      if (noteRevealTimer.current !== null || revealed !== null) clearNoteReveal();
+      return;
+    }
+    if (isWindowHoverSuppressed(event.nativeEvent) || event.buttons !== 0 || !active || editorBlocked || menuOpen || pendingDelete || !clipboard.displayReady || !visibleIds.has(record.id)) {
+      return;
+    }
+    if (revealed === record.id) {
+      cancelNoteReveal();
+      return;
+    }
+    if (revealed !== null) setRevealed(null);
+    if (noteRevealTarget.current === record.id && noteRevealTimer.current !== null) return;
+    cancelNoteReveal();
+    noteRevealTarget.current = record.id;
+    noteRevealTimer.current = window.setTimeout(() => {
+      noteRevealTimer.current = null;
+      const target = noteRevealTarget.current;
+      noteRevealTarget.current = null;
+      if (target === record.id) setRevealed(record.id);
+    }, NOTE_REVEAL_DELAY_MS);
+  }
 
   const rowHandlersRef = useRef<ClipboardRowHandlers>(null!);
   rowHandlersRef.current = {
@@ -1020,12 +1059,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       previewRecord(id);
     },
     onMouseEnterRow: (event, record) => {
-      if (reorder.isReordering()) return;
-      if (!isWindowHoverSuppressed(event.nativeEvent) && event.buttons === 0 && record.title && active && !editorBlocked && !menuOpen && !pendingDelete && clipboard.displayReady && visibleIds.has(record.id)) {
-        setRevealed(record.id);
-      }
+      scheduleNoteReveal(event, record);
     },
-    onMouseDownRow: (id) => { cancelHoverPreview(); cancelHoverSelect(); suppressedHoverRow.current = id; },
+    onMouseDownRow: (id) => { cancelHoverPreview(); cancelHoverSelect(); clearNoteReveal(); suppressedHoverRow.current = id; },
     onMouseMoveRow: (event, record) => {
       if (reorder.isReordering()) return;
       if (isWindowHoverSuppressed(event.nativeEvent) || !active || editorBlocked || menuOpen || !clipboard.displayReady || !visibleIds.has(record.id)) return;
@@ -1038,9 +1074,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         if (suppressedHoverRow.current && suppressedHoverRow.current !== record.id) suppressedHoverRow.current = null;
         scheduleHoverPreview(record.id);
       }
+      scheduleNoteReveal(event, record);
     },
     onPointerLeaveRow: pointerLeftRow,
-    onMouseLeaveRow: (id) => setRevealed((current) => current === id ? null : current),
+    onMouseLeaveRow: (id) => {
+      if (noteRevealTarget.current === id) cancelNoteReveal();
+      setRevealed((current) => current === id ? null : current);
+    },
     onContextMenuRow: (event, id) => {
       event.preventDefault();
       const record = records.find((item) => item.id === id);
@@ -1061,6 +1101,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (!native || !snapshot.capabilities.clipboardDrag || editorBlocked || menuOpen) return;
       cancelHoverPreview();
       cancelHoverSelect();
+      clearNoteReveal();
       event.preventDefault();
       void dragRecord(id);
     },
@@ -1180,7 +1221,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       active={active}
       scrollLabel={t('scrollRecordsAria')}
       pinnedLabel={t('pinnedRecordsAria')}
-      onScroll={() => { cancelHoverPreview(); cancelHoverSelect(); remember(); clipboard.refreshDeferred(); }}
+      onScroll={() => { cancelHoverPreview(); cancelHoverSelect(); cancelNoteReveal(); remember(); clipboard.refreshDeferred(); }}
       list={list}
       pinnedList={pinnedList}
       handleRef={listHandle}
@@ -1216,7 +1257,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       else if (action === 'note') setEditing({ id: menuRecord.id });
       else updateRecord(menuRecord, action, rowRefs.current.get(menuRecord.id));
     }} />}
-    {editing && <ClipboardEditor recordId={editing.id} t={t} saveRecord={(payload) => clipboard.saveEdit(editing.id, payload)} onClose={() => setEditing(null)} onSaved={(detail) => { invalidateNotePreview(editing.id); clipboard.applyEdit(editing.id, detail); }} onReturnFocus={() => { editorReturn.current = { kind: 'row', id: editing.id }; }} />}
+    {editing && <ClipboardEditor recordId={editing.id} t={t} saveRecord={(payload) => clipboard.saveEdit(editing.id, payload)} onClose={() => setEditing(null)} onSaved={(detail) => clipboard.applyEdit(editing.id, detail)} onReturnFocus={() => { editorReturn.current = { kind: 'row', id: editing.id }; }} />}
     {pendingDelete && <ClipboardDeleteConfirm t={t} native={native} description={markedDeleteDescription(t, pendingDelete.record)} onCancel={() => { const pending = pendingDelete; setPendingDelete(null); editorReturn.current = pending.returnToSearch ? { kind: 'search' } : { kind: 'row', id: pending.record.id }; }} onConfirm={() => { const pending = pendingDelete; setPendingDelete(null); if (pending.returnToSearch) editorReturn.current = { kind: 'search' }; commitDelete(pending.record, pending.source); }} />}
   </section>;
 }

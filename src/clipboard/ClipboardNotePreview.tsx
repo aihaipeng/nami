@@ -1,12 +1,8 @@
-// Adapted from EcoPaste NoteContentSwitcher; retains Nami's lazy content loading. See licenses/EcoPaste.txt.
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { ActivityBeam } from '../shared/ActivityBeam';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Translate } from '../shared/i18n';
-import { ClipboardMedia, FilesPreviewContent, FilesPreviewIconSlot, IMAGE_HIBERNATE_MS, useFilesPreview } from './ClipboardMedia';
+import { ClipboardMedia, FilesPreviewContent, FilesPreviewIconSlot, useFilesPreview } from './ClipboardMedia';
 import {
   ClipboardRowTypeIcon,
-  ClipboardTextPreview,
   renderMiddleTruncatedTitle,
   resolveListTextDisplay,
 } from './ClipboardTextPreview';
@@ -14,59 +10,33 @@ import { formatListTitle, hasAtLeastUnicodeScalars } from './previewText';
 import { TEXT_SUMMARY_MAX_CHARS } from './openTarget';
 import type { ClipboardRecord } from './useClipboard';
 
-const MAX_NOTE_PREVIEW_CACHE = 128;
-const MAX_NOTE_PREVIEW_CHARS = 4096;
-const notePreviewCache = new Map<string, string>();
-let notePreviewVersion = 0;
-const notePreviewListeners = new Set<() => void>();
+export const NOTE_REVEAL_DELAY_MS = 80;
+export const NOTE_COLLAPSE_MS = 160;
+const NOTE_EXPAND_MS = 190;
 
-function notifyNotePreviewCache() {
-  notePreviewVersion += 1;
-  for (const listener of notePreviewListeners) listener();
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-function subscribeNotePreviewCache(listener: () => void) {
-  notePreviewListeners.add(listener);
-  return () => { notePreviewListeners.delete(listener); };
-}
-
-function getNotePreviewVersion() {
-  return notePreviewVersion;
-}
-
-function putNotePreview(key: string, text: string) {
-  notePreviewCache.delete(key);
-  notePreviewCache.set(key, text);
-  if (notePreviewCache.size > MAX_NOTE_PREVIEW_CACHE) {
-    const oldest = notePreviewCache.keys().next().value;
-    if (oldest !== undefined) notePreviewCache.delete(oldest);
+function formatNoteTextPreview(text: string): string {
+  let count = 0;
+  let i = 0;
+  while (i < text.length && count < TEXT_SUMMARY_MAX_CHARS) {
+    const code = text.charCodeAt(i);
+    const step = code >= 0xd800 && code <= 0xdbff
+      && i + 1 < text.length
+      && text.charCodeAt(i + 1) >= 0xdc00
+      && text.charCodeAt(i + 1) <= 0xdfff
+      ? 2
+      : 1;
+    i += step;
+    count += 1;
   }
-}
-
-function truncateNotePreview(text: string): string {
-  if (text.length <= MAX_NOTE_PREVIEW_CHARS) return text;
-  let end = MAX_NOTE_PREVIEW_CHARS;
-  const lastCode = text.charCodeAt(end - 1);
-  if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
-  return `${text.slice(0, end)}…`;
-}
-
-export function invalidateNotePreview(recordId: string) {
-  const prefix = `${recordId}:`;
-  let removed = false;
-  for (const key of [...notePreviewCache.keys()]) {
-    if (key.startsWith(prefix)) {
-      notePreviewCache.delete(key);
-      removed = true;
-    }
-  }
-  if (removed) notifyNotePreviewCache();
-}
-
-export function clearNotePreviewCache() {
-  if (notePreviewCache.size === 0) return;
-  notePreviewCache.clear();
-  notifyNotePreviewCache();
+  if (count < TEXT_SUMMARY_MAX_CHARS) return text;
+  const slice = i < text.length ? text.slice(0, i) : text;
+  return slice.endsWith('…') ? slice : `${slice}…`;
 }
 
 export const ClipboardNotePreview = memo(function ClipboardNotePreview({
@@ -96,68 +66,65 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
       : null),
     [record.kind, record.text, record.textSubtype],
   );
-  const cacheVersion = useSyncExternalStore(subscribeNotePreviewCache, getNotePreviewVersion, getNotePreviewVersion);
-  const cacheKey = `${record.id}:${record.date}:${record.text}`;
-  const stateKey = `${cacheVersion}:${cacheKey}`;
-  const [cached, setCached] = useState<{ key: string; text: string } | null>(() => {
-    const hit = notePreviewCache.get(cacheKey);
-    return hit !== undefined ? { key: stateKey, text: hit } : null;
-  });
-  const [failedKey, setFailedKey] = useState<string | null>(null);
-  const [revealedImageRecordId, setRevealedImageRecordId] = useState<string | null>(() => (revealed ? record.id : null));
-  useEffect(() => {
-    if (revealed && record.kind === 'image') {
-      setRevealedImageRecordId(record.id);
-      return;
-    }
-    if (mediaActive || revealedImageRecordId !== record.id) return;
-    const timer = window.setTimeout(() => setRevealedImageRecordId(null), IMAGE_HIBERNATE_MS);
-    return () => window.clearTimeout(timer);
-  }, [revealed, mediaActive, record.id, record.kind, revealedImageRecordId]);
-  const resolvedText = !native && record.kind === 'text'
-    ? truncateNotePreview(record.text)
-    : (cached?.key === stateKey ? cached.text : notePreviewCache.get(cacheKey));
-  const ready = record.kind !== 'text' || resolvedText !== undefined || failedKey === stateKey;
-  const expanded = revealed && ready;
-  const title = useRef<HTMLSpanElement>(null);
-  const content = useRef<HTMLSpanElement>(null);
-  const [height, setHeight] = useState<number | 'auto'>('auto');
-  useLayoutEffect(() => {
-    const node = expanded ? content.current : title.current;
-    if (!node) return;
-    const measure = () => {
-      const next = node.getBoundingClientRect().height;
-      if (next > 0) setHeight(next);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [expanded]);
-  useEffect(() => {
-    if (!revealed) { setFailedKey(null); return; }
-    if (!native || record.kind !== 'text') return;
-    const hit = notePreviewCache.get(cacheKey);
-    if (hit !== undefined) {
-      setCached((prev) => (prev?.key === stateKey && prev.text === hit ? prev : { key: stateKey, text: hit }));
-      setFailedKey(null);
-      return;
-    }
-    let active = true;
-    setFailedKey(null);
-    void invoke<{ text: string }>('clipboard_record_detail', { recordId: record.id }).then((detail) => {
-      if (!active) return;
-      const previewText = truncateNotePreview(detail.text);
-      putNotePreview(cacheKey, previewText);
-      setCached({ key: stateKey, text: previewText });
-    }).catch(() => { if (active) setFailedKey(stateKey); });
-    return () => { active = false; };
-  }, [record.id, record.kind, cacheKey, stateKey, revealed, native]);
-  const text = resolvedText ?? '';
+  const effectiveKind = record.kind === 'text'
+    ? (record.textSubtype ?? (summaryDisplay?.match.kind !== 'plain' ? summaryDisplay?.match.kind : undefined))
+    : undefined;
   const useSharedFiles = record.kind === 'files' && !media;
   const filesPreview = useFilesPreview(record, native, mediaActive, useSharedFiles);
-  const shouldMountMedia = record.kind === 'files' || revealed || revealedImageRecordId === record.id;
-  const resolvedMedia = record.kind !== 'text'
+  const [prevRevealed, setPrevRevealed] = useState(revealed);
+  const [closing, setClosing] = useState(false);
+  const [trayOpen, setTrayOpen] = useState(revealed);
+  const [animating, setAnimating] = useState(false);
+
+  if (revealed !== prevRevealed) {
+    setPrevRevealed(revealed);
+    const reduced = prefersReducedMotion();
+    if (revealed) {
+      setClosing(false);
+      if (reduced) {
+        setTrayOpen(true);
+        setAnimating(false);
+      } else {
+        setTrayOpen(false);
+        setAnimating(true);
+      }
+    } else if (reduced || !trayOpen) {
+      setClosing(false);
+      setTrayOpen(false);
+      setAnimating(false);
+    } else {
+      setClosing(true);
+      setTrayOpen(false);
+      setAnimating(true);
+    }
+  }
+
+  useEffect(() => {
+    if (!revealed || trayOpen) return;
+    if (typeof requestAnimationFrame === 'function') {
+      const frame = requestAnimationFrame(() => setTrayOpen(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    setTrayOpen(true);
+  }, [revealed, trayOpen]);
+
+  useEffect(() => {
+    if (!revealed || !animating) return;
+    const timer = window.setTimeout(() => setAnimating(false), NOTE_EXPAND_MS);
+    return () => window.clearTimeout(timer);
+  }, [revealed, animating]);
+
+  useEffect(() => {
+    if (revealed || !closing) return;
+    const timer = window.setTimeout(() => {
+      setClosing(false);
+      setAnimating(false);
+    }, NOTE_COLLAPSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [revealed, closing]);
+
+  const showTray = revealed || closing;
+  const resolvedMedia = showTray && record.kind !== 'text'
     ? (media ?? (useSharedFiles
       ? <span className="clipboard-media">
         <FilesPreviewContent
@@ -169,14 +136,21 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
           visible={filesPreview.visible}
           thumbFailed={filesPreview.thumbFailed}
           onThumbError={filesPreview.markThumbFailed}
+          hideIcon
           t={t}
         />
       </span>
-      : shouldMountMedia ? <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} t={t} /> : null))
+      : <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} t={t} />))
     : null;
-  return <span ref={useSharedFiles ? filesPreview.element : undefined} className="clipboard-record-body" data-expanded={expanded} style={height === 'auto' ? undefined : { height }}>
-    <span ref={title} className="clipboard-record-title" aria-hidden={expanded}>
-      <span className="clipboard-row-entry">
+
+  return <span
+    ref={useSharedFiles ? filesPreview.element : undefined}
+    className="clipboard-record-body"
+    data-expanded={revealed}
+    data-note-animating={animating ? 'true' : undefined}
+  >
+    <span className="clipboard-record-title">
+      <span className="clipboard-row-entry clipboard-note-header">
         {useSharedFiles
           ? <FilesPreviewIconSlot
             recordId={record.id}
@@ -198,12 +172,31 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
             active={active}
             linkPreviewEnabled={linkPreviewEnabled}
           />}
-        <span className="clipboard-row-entry-text">{renderMiddleTruncatedTitle(formatListTitle(record.title ?? ''))}</span>
+        <span className="clipboard-row-entry-text clipboard-note-title-text">{renderMiddleTruncatedTitle(formatListTitle(record.title ?? ''))}</span>
       </span>
     </span>
-    <ActivityBeam label={t ? t('working') : 'Working'} active={revealed && !ready} />
-    <span ref={content} className="clipboard-record-content" aria-hidden={!expanded}><span className="clipboard-record-original">
-      {failedKey === stateKey ? <span role="alert">{t ? t('clipboardNoteLoadError') : 'Could not load content. Hover again to retry.'}</span> : record.kind !== 'text' ? resolvedMedia : <ClipboardTextPreview text={text} className="history-preview history-text-preview" />}
-    </span></span>
+    {showTray && <span
+      className="clipboard-record-tray"
+      data-open={trayOpen}
+      onTransitionEnd={(event) => {
+        if (event.target !== event.currentTarget || event.propertyName !== 'grid-template-rows') return;
+        if (revealed) {
+          setAnimating(false);
+        } else {
+          setClosing(false);
+          setAnimating(false);
+        }
+      }}
+    >
+      <span className="clipboard-record-content">
+        <span className="clipboard-record-content-inner">
+          {record.kind !== 'text'
+            ? resolvedMedia
+            : <span className="history-preview history-text-preview clipboard-note-text" data-content-kind={effectiveKind}>
+              {formatNoteTextPreview(record.text)}
+            </span>}
+        </span>
+      </span>
+    </span>}
   </span>;
 });

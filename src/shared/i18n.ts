@@ -72,7 +72,6 @@ export const messages = {
   clipboardSearchTimeout: ['搜索超时。请重试或缩小搜索范围。', 'Search timed out. Try again or narrow your search.'],
   clipboardLoadError: ['无法加载剪贴板记录，请重试。', 'Unable to load clipboard history. Try again.'],
   clipboardCaptureError: ['无法保存新的剪贴板记录，请重试。', 'Could not save the latest clipboard item. Try again.'],
-  clipboardNoteLoadError: ['无法加载内容，重新悬停以重试。', 'Could not load content. Hover again to retry.'],
   clipboardReadError: ['无法读取剪贴板文本。', 'Unable to read clipboard text.'],
   selectionReadError: ['无法读取选中文本。', 'Unable to read selected text.'],
   openNamiToTranslate: ['请打开 Nami 进行翻译。', 'Open Nami to translate.'],

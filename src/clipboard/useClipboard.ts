@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { clearNotePreviewCache } from './ClipboardNotePreview';
 import { hibernateMediaCaches } from './ClipboardMedia';
 import { classifyClipboardTextSubtype } from './textClassify';
 
@@ -325,7 +324,6 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
         () => listen<ClipboardChangedPayload>('clipboard_changed', ({ payload }) => {
           if (disposed) return;
           const immediate = isImmediateChange(payload);
-          if (immediate && !localWrites.current) clearNotePreviewCache();
           ++defaultRevision.current;
           setCaptureError(false);
           if (!panelActiveRef.current) {
@@ -384,7 +382,6 @@ export function useClipboard(native: boolean, query: string, favoritesOnly: bool
       const keepCurrent = !hiddenDirty.current && pages.current.has(key);
       pages.current.clear();
       invalidPages.current.clear();
-      clearNotePreviewCache();
       hibernateMediaCaches();
       if (keepCurrent) pages.current.set(key, retained);
       if (!keepCurrent || defaultPage.current?.page.records !== retained.records) defaultPage.current = null;
