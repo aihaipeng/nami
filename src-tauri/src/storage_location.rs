@@ -630,8 +630,8 @@ async fn perform_data_dir_migration(
     let source_for_worker = source_dir.clone();
     let default_for_worker = default_dir.clone();
     let target_for_worker = canonical_target.clone();
-    let trash_paths =
-        tauri::async_runtime::spawn_blocking(move || -> Result<Vec<PathBuf>, String> {
+    let (trash_paths, new_groups) = tauri::async_runtime::spawn_blocking(
+        move || -> Result<(Vec<PathBuf>, Vec<nami::clipboard::BookmarkGroup>), String> {
             let state = app_clone.state::<AppState>();
             let temp_db_path = target_for_worker.join(&temp_db);
             if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
@@ -706,14 +706,16 @@ async fn perform_data_dir_migration(
             }
 
             // Swap database handle first so the old SQLite connection closes cleanly.
+            let new_groups = new_db.bookmark_groups().unwrap_or_default();
             *db_guard = Some(new_db);
             drop(db_guard);
             *nami::lock_or_recover(&state.data_dir) = Some(target_for_worker);
             state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
-            Ok(stage_migrated_source_trash(&source_for_worker))
-        })
-        .await
-        .map_err(|_| "storage_worker")??;
+            Ok((stage_migrated_source_trash(&source_for_worker), new_groups))
+        },
+    )
+    .await
+    .map_err(|_| "storage_worker")??;
 
     // Release clipboard_writes and migration_guard BEFORE deleting *.migrated-trash-* files.
     drop(write_guard);
@@ -725,6 +727,7 @@ async fn perform_data_dir_migration(
                 .await;
     }
 
+    let _ = clipboard_runtime::sync_bookmark_groups(app, new_groups);
     let _ = clipboard_runtime::changed_immediate(app);
     crate::tray_menu::refresh_disk_usage(app, 0);
     build_location_info(app)

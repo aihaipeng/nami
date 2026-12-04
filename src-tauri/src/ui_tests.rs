@@ -3577,13 +3577,15 @@ fn verify_clipboard_action_feedback(
         image_path: None,
         fingerprint: "action-feedback".into(),
     };
-    app.state::<AppState>()
-        .database
-        .lock()
-        .unwrap()
-        .as_mut()
-        .ok_or("test database")?
-        .clipboard_insert(&record)?;
+    let action_feedback_bookmark_groups = {
+        let mut database = app.state::<AppState>().database.lock().unwrap();
+        let db = database.as_mut().ok_or("test database")?;
+        db.clipboard_insert(&record)?;
+        let _group = db.bookmark_group_create("Tag 1", "amber")?;
+        db.bookmark_groups()?
+    };
+    let feedback_bookmark_filter = format!("bookmark:{}", action_feedback_bookmark_groups[0].id);
+    crate::clipboard_runtime::sync_bookmark_groups(app, action_feedback_bookmark_groups)?;
     crate::clipboard_runtime::changed(app)?;
     records_mode(app, "clipboard")?;
     wait_records(
@@ -3656,16 +3658,22 @@ return {copyShortcutUnhandled:true};
             )?;
             wait_records(
                 app,
-                r#"return {ready:!!document.querySelector('.history-filter-popover [data-filter-option="favorites"]')};"#,
+                &format!(
+                    r#"return {{ready:!!document.querySelector('.history-filter-popover [data-filter-option="{feedback_bookmark_filter}"]')}};"#
+                ),
             )?;
             evaluate_view_dom(
                 app,
                 "clipboard",
-                r#"document.querySelector('.history-filter-popover [data-filter-option="favorites"]').click();return true;"#,
+                &format!(
+                    r#"document.querySelector('.history-filter-popover [data-filter-option="{feedback_bookmark_filter}"]').click();return true;"#
+                ),
             )?;
             let footer = wait_records(
                 app,
-                r#"const b=document.querySelector('.clipboard-panel .history-filter-trigger'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(255, 193, 0)':'rgb(200, 85, 27)';return {ready:b?.dataset.filter==='favorites'&&color===warning,symbol:i?.dataset.symbol,color};"#,
+                &format!(
+                    r#"const b=document.querySelector('.clipboard-panel .history-filter-trigger'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),amber=dark?'rgb(245, 184, 46)':'rgb(181, 106, 0)';return {{ready:b?.dataset.filter==={feedback_bookmark_filter:?}&&color===amber,symbol:i?.dataset.symbol,color}};"#
+                ),
             )?;
             if footer["symbol"] != "bookmark" {
                 return Err(format!("footer favorite: {footer}"));
@@ -3678,7 +3686,7 @@ return {copyShortcutUnhandled:true};
             evaluate_view_dom(app,"clipboard","document.querySelector('[data-record-id=action-feedback]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:40,clientY:100}));return true;")?;
             let menu = wait_records(
                 app,
-                r#"const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.querySelector('.record-menu-label')?.textContent==='Remove bookmark'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),warning=dark?'rgb(255, 193, 0)':'rgb(200, 85, 27)';return {ready:!!i&&color===warning,symbol:i?.dataset.symbol,color};"#,
+                r#"const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.querySelector('.record-menu-label')?.textContent==='Remove bookmark'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),amber=dark?'rgb(245, 184, 46)':'rgb(181, 106, 0)';return {ready:!!i&&color===amber,symbol:i?.dataset.symbol,color};"#,
             )?;
             if menu["symbol"] != "bookmark" {
                 return Err(format!("menu favorite: {menu}"));
@@ -5658,9 +5666,10 @@ fn run_clipboard_quick_paste(app: &AppHandle) -> DomCase {
             .map_err(|error| error.to_string())?
             .to_string_lossy()
             .into_owned();
-        {
+        let p1_bookmark_groups = {
             let mut database = state.database.lock().unwrap();
             let db = database.as_mut().ok_or("isolated test database")?;
+            let group = db.bookmark_group_create("Tag 1", "amber")?;
             for (id, pinned, favorite, bundle) in [
                 ("p1-favorite", false, true, "test.browser"),
                 ("p1-pinned", true, true, "test.browser"),
@@ -5685,8 +5694,14 @@ fn run_clipboard_quick_paste(app: &AppHandle) -> DomCase {
                     None,
                     (id == "p1-favorite").then_some(&formatting),
                 )?;
+                if favorite {
+                    db.clipboard_set_bookmark(id, Some(&group.id))?;
+                }
             }
-        }
+            db.bookmark_groups()?
+        };
+        let p1_bookmark_filter = format!("bookmark:{}", p1_bookmark_groups[0].id);
+        crate::clipboard_runtime::sync_bookmark_groups(app, p1_bookmark_groups)?;
         records_mode(app, "clipboard")?;
         evaluate_view_dom(
             app,
@@ -5695,17 +5710,21 @@ fn run_clipboard_quick_paste(app: &AppHandle) -> DomCase {
         )?;
         wait_records(
             app,
-            r#"return {ready:!!document.querySelector('.history-filter-popover [data-filter-option="favorites"]')};"#,
+            &format!(
+                r#"return {{ready:!!document.querySelector('.history-filter-popover [data-filter-option="{p1_bookmark_filter}"]')}};"#
+            ),
         )?;
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"
+            &format!(
+                r#"
 const panel=document.querySelector('.clipboard-panel');
-document.querySelector('.history-filter-popover [data-filter-option="favorites"]').click();
+document.querySelector('.history-filter-popover [data-filter-option="{p1_bookmark_filter}"]').click();
 panel.querySelector('input[type=search]').focus();
 return true;
-"#,
+"#
+            ),
         )?;
         samples.push(wait_records(app, r#"
 const panel=document.querySelector('.clipboard-panel'), rows=[...panel.querySelectorAll('.history-row:not([hidden])')];
@@ -7159,6 +7178,11 @@ fn run_records_pointer(app: &AppHandle) -> DomCase {
                 image_path: None,
             })?;
         }
+        let detail_bookmark_groups = {
+            database.bookmark_group_create("Tag 1", "amber")?;
+            database.bookmark_groups()?
+        };
+        crate::clipboard_runtime::sync_bookmark_groups(app, detail_bookmark_groups)?;
         original_database = Some(
             app.state::<AppState>()
                 .database
@@ -7333,6 +7357,11 @@ fn run_records_open(app: &AppHandle) -> DomCase {
                 image_path: None,
             })?;
         }
+        let detail_bookmark_groups = {
+            database.bookmark_group_create("Tag 1", "amber")?;
+            database.bookmark_groups()?
+        };
+        crate::clipboard_runtime::sync_bookmark_groups(app, detail_bookmark_groups)?;
         original_database = Some(
             app.state::<AppState>()
                 .database
@@ -8915,6 +8944,11 @@ fn run_clipboard_details(app: &AppHandle) -> DomCase {
                 image_path: None,
             })?;
         }
+        let detail_bookmark_groups = {
+            database.bookmark_group_create("Tag 1", "amber")?;
+            database.bookmark_groups()?
+        };
+        crate::clipboard_runtime::sync_bookmark_groups(app, detail_bookmark_groups)?;
         original_database = Some(
             app.state::<AppState>()
                 .database
@@ -9892,6 +9926,11 @@ fn run_clipboard_kind_text(app: &AppHandle) -> DomCase {
         let blank = database.clipboard_record("kind-image-blank")?;
         database.clipboard_index_image(&blank.id, &blank.fingerprint, "")?;
         let before_browsing = crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst);
+        let detail_bookmark_groups = {
+            database.bookmark_group_create("Tag 1", "amber")?;
+            database.bookmark_groups()?
+        };
+        crate::clipboard_runtime::sync_bookmark_groups(app, detail_bookmark_groups)?;
         original_database = Some(
             app.state::<AppState>()
                 .database
@@ -11958,6 +11997,11 @@ fn run_clipboard_translate(app: &AppHandle) -> DomCase {
                 fingerprint: nami::clipboard::fingerprint("text", text.as_bytes()),
             })?;
         }
+        let detail_bookmark_groups = {
+            database.bookmark_group_create("Tag 1", "amber")?;
+            database.bookmark_groups()?
+        };
+        crate::clipboard_runtime::sync_bookmark_groups(app, detail_bookmark_groups)?;
         original_database = Some(
             app.state::<AppState>()
                 .database
@@ -12633,6 +12677,11 @@ fn run_memory_reclaim(app: &AppHandle) -> DomCase {
                 image_path: None,
             })?;
         }
+        let detail_bookmark_groups = {
+            database.bookmark_group_create("Tag 1", "amber")?;
+            database.bookmark_groups()?
+        };
+        crate::clipboard_runtime::sync_bookmark_groups(app, detail_bookmark_groups)?;
         original_database = Some(
             app.state::<AppState>()
                 .database
