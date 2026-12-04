@@ -222,18 +222,19 @@ const SCRIPT: &str = r#"
         let release;
         window.fetch=(input,options)=>new URL(typeof input==='string'?input:input.url,location.href).pathname.endsWith('/clipboard_query')?new Promise((resolve,reject)=>{release=()=>internalFetch(input,options).then(resolve,reject);}):internalFetch(input,options);
         setSearch('Synthetic');
-        await waitFor(()=>typeof release==='function' && clipboardPanel().querySelector('.activity-beam[data-visible=true] > span'), 'clipboard query did not expose shared loading animation');
-        const track=clipboardPanel().querySelector('.activity-beam'),beam=track.firstElementChild,style=getComputedStyle(beam),parent=getComputedStyle(track);
-        loadingStyle = {height:style.height,trackHeight:parent.height,animation:style.animationName,timing:style.animationTimingFunction,opacityOnly:beam.getAnimations().every(animation=>animation.effect.getKeyframes().every(frame=>!('left' in frame)&&!('width' in frame)&&!('transform' in frame)&&'opacity' in frame))};
+        await waitFor(()=>typeof release==='function' && clipboardPanel().querySelector('.activity-beam[data-visible=true] > .activity-beam-sweep'), 'clipboard query did not expose shared loading animation');
+        const track=clipboardPanel().querySelector('.activity-beam'),sweep=track.querySelector('.activity-beam-sweep'),glows=[...track.querySelectorAll('.activity-beam-glow')],style=getComputedStyle(sweep),parent=getComputedStyle(track);
+        loadingStyle = {overflowX:parent.overflowX,overflowY:parent.overflowY,layerCount:glows.length,heights:glows.map(node=>getComputedStyle(node).height),filters:glows.map(node=>getComputedStyle(node).filter),animation:style.animationName,duration:style.animationDuration,timing:style.animationTimingFunction,transformOnly:sweep.getAnimations().every(animation=>animation.effect.getKeyframes().every(frame=>!('left' in frame)&&!('width' in frame)&&!('backgroundPosition' in frame)&&'transform' in frame))};
         window.fetch=internalFetch;
         release();
         await waitFor(()=>!clipboardPanel().querySelector('.activity-beam[aria-hidden=false]'), 'clipboard query loading animation did not finish');
         setSearch('');
         await waitFor(()=>!clipboardPanel().querySelector('.activity-beam[aria-hidden=false]') && clipboardPanel().querySelector('.history-search input').value==='', 'clipboard search did not clear');
       } finally { window.fetch=internalFetch; }
-      assert(loadingStyle.height==='1.5px' && loadingStyle.trackHeight==='8px', 'loading indicator is not the shared thin beam');
+      assert(loadingStyle.overflowX==='clip' && loadingStyle.overflowY==='clip' && loadingStyle.layerCount===6 && loadingStyle.heights.every(h=>h==='1px'), 'loading indicator is not the shared 6-layer top-edge glow');
+      assert(JSON.stringify(loadingStyle.filters)===JSON.stringify(['blur(10px)','blur(8px)','blur(6px)','blur(4px)','blur(2px)','none']), 'shared loading blur ladder changed');
       if(!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        assert(loadingStyle.animation==='beam-breathe' && loadingStyle.timing==='ease-in-out' && loadingStyle.opacityOnly, 'shared loading motion parameters changed');
+        assert(loadingStyle.animation==='activity-beam-sweep' && loadingStyle.duration==='1.5s' && loadingStyle.timing==='cubic-bezier(0.45, 0, 0.55, 1)' && loadingStyle.transformOnly, 'shared loading motion parameters changed');
       }
       pass(currentCase);
 

@@ -1262,7 +1262,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             if (event.defaultPrevented) event.stopPropagation();
           }
         }}>
-        <ActivityBeam label={t('working')} active={standaloneVisible && standalonePending > 0} />
+        <ActivityBeam label={t('working')} active={standaloneVisible && standalonePending > 0} delay={0} />
         <div className="drag-strip" data-tauri-drag-region />
         <header className="source-bar" data-detected-language={detectedSource ?? undefined} data-tauri-drag-region>
           <textarea
