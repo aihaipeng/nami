@@ -1173,7 +1173,8 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(styles).toMatch(/\.floating-panel\s*\{[^}]*border-radius:\s*10px;[^}]*backdrop-filter:\s*blur\(28px\)\s+saturate\(160%\)/);
     // Language/engine dropdown aligns with compact 29px / 12px menu density, 1.5 stroke icons, and symmetric spacing when unsearchable.
     expect(styles).toMatch(/\.language-search\s*\{[^}]*height:\s*30px/);
-    expect(styles).toMatch(/\.language-search::after\s*\{[^}]*linear-gradient\(to right,/);
+    expect(styles).toMatch(/\.language-search::after\s*\{[^}]*background:\s*var\(--divider-subtle-gradient-x\)/);
+    expect(styles).toMatch(/--divider-subtle-gradient-x:\s*linear-gradient\(to right,/);
     expect(styles).toMatch(/\.language-search svg\s*\{[^}]*stroke-width:\s*1\.5/);
     expect(styles).toMatch(/\.language-search \+ \.language-options\s*\{\s*margin-top:\s*4px;\s*\}/);
     expect(styles).not.toMatch(/^\s*\.language-options\s*\{[^}]*margin-top:\s*4px/m);

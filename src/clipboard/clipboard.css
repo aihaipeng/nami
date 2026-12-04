@@ -254,7 +254,7 @@
 .clipboard-detail .clipboard-files { margin: 0; gap: 10px; }
 .clipboard-detail .clipboard-file-name { white-space: normal; overflow-wrap: anywhere; }
 .clipboard-detail-metadata { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; gap: 5px; margin: 6px 0 10px; padding: 10px 14px 0; min-height: calc(10px + 16px * 4 + 5px * 3); font-size: 11px; line-height: 16px; }
-.clipboard-detail-metadata::before { content: ''; position: absolute; pointer-events: none; left: 3%; width: 94%; top: 0; height: var(--hairline); background: linear-gradient(to right, transparent, var(--divider-color) 18%, var(--divider-color) 82%, transparent); }
+.clipboard-detail-metadata::before { content: ''; position: absolute; pointer-events: none; left: 3%; width: 94%; top: 0; height: var(--divider-thickness); background: var(--divider-gradient-x); }
 .clipboard-detail-metadata > div { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .clipboard-detail-metadata > div > span:first-child { color: var(--history-secondary); flex: 0 0 72px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clipboard-detail-metadata > div > :last-child { flex: 1; min-width: 0; text-align: left; }
@@ -378,7 +378,8 @@
 .clipboard-smart-header { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .clipboard-smart-header .clipboard-detail-mode { margin-right: 0; }
 .clipboard-smart-heading { font-size: 11px; font-weight: 500; color: var(--history-secondary); white-space: nowrap; }
-.clipboard-smart-divider { padding-top: 8px; border-top: 1px solid hsl(var(--foreground) / .08); }
+.clipboard-smart-divider { position: relative; padding-top: 8px; }
+.clipboard-smart-divider::before { content: ''; position: absolute; pointer-events: none; left: 0; right: 0; top: 0; height: var(--divider-thickness); background: var(--divider-subtle-gradient-x); }
 .clipboard-smart-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-weight: 500; white-space: nowrap; }
 .clipboard-smart-badge-valid { color: var(--success-text); background: color-mix(in srgb, var(--record-success-color) 14%, transparent); }
 .clipboard-smart-badge-expired { color: var(--history-red, hsl(var(--destructive-text))); background: hsl(var(--destructive) / .14); }
