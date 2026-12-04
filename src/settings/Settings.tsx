@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Check, ClipboardList, HardDrive, Keyboard, Languages, Settings2, ShieldCheck } from 'lucide-react';
+import { Check, ClipboardList, Contrast, HardDrive, Keyboard, Languages, Moon, Settings2, ShieldCheck, Sun } from 'lucide-react';
 import type { ViewProps } from '../App';
 import {
   MAX_CLIPBOARD_IMAGE_HEIGHT,
@@ -277,9 +277,9 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
                   <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
                     onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
                     label={t('appearance')} items={[
-                      { code: 'system', name: t('followSystem') },
-                      { code: 'light', name: t('appearanceLight') },
-                      { code: 'dark', name: t('appearanceDark') },
+                      { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
+                      { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
+                      { code: 'dark', name: t('appearanceDark'), leading: <Moon aria-hidden="true" /> },
                     ]}
                     open={openDropdown === 'appearance'} onOpenChange={(open) => setOpenDropdown(open ? 'appearance' : null)} t={t} side="bottom" searchable={false} settings />
                 </div>}

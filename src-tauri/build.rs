@@ -374,7 +374,7 @@ fn generate_builtin_themes() {
         "src/themes must contain at least one theme JSON file"
     );
 
-    const DEFAULT_THEME_ID: &str = "nebula";
+    const DEFAULT_THEME_ID: &str = "lunar";
 
     struct ParsedTheme {
         id: String,

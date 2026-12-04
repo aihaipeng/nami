@@ -5,7 +5,7 @@ import { normalizeSearchText } from './runtimeLanguages';
 import type { Translate } from './i18n';
 
 export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', align = 'start', swallowOutside = false, open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, disabled = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName, selectFocusTarget, showTooltip = true }: {
-  value: string; onChange: (value: string) => void; label: string; items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean }[];
+  value: string; onChange: (value: string) => void; label: string; items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean; leading?: ReactNode }[];
   t: Translate; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; swallowOutside?: boolean; open: boolean; onOpenChange: (open: boolean) => void; searchable?: boolean; id?: string; capsule?: boolean; settings?: boolean; menuWidth?: number;
   hiddenTrigger?: boolean; disabled?: boolean; description?: string; valueLabel?: string; iconTrigger?: ReactNode; triggerTitle?: string; triggerClassName?: string; selectFocusTarget?: RefObject<HTMLElement | null>; showTooltip?: boolean;
 }) {
@@ -131,9 +131,11 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
             }
           }}
           onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option.code)}>
-          {option.icon
-            ? <span className="language-option-label"><ServiceMark icon={option.icon} monochrome={option.monochrome} className="language-option-icon" /><span>{option.name}</span></span>
-            : <span>{option.name}</span>}
+          {option.leading
+            ? <span className="language-option-label">{option.leading}<span>{option.name}</span></span>
+            : option.icon
+              ? <span className="language-option-label"><ServiceMark icon={option.icon} monochrome={option.monochrome} className="language-option-icon" /><span>{option.name}</span></span>
+              : <span>{option.name}</span>}
           {value === option.code && <Check aria-hidden="true" />}
         </button>)}
         {!visible.length && <div className="language-no-results">{t('noMatches')}</div>}
