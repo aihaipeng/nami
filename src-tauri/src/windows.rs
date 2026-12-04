@@ -96,7 +96,21 @@ objc2::define_class!(
         fn make_backing_layer(&self) -> *mut AnyObject {
             unsafe {
                 if let Some(cls) = objc2::runtime::AnyClass::get(c"CAGradientLayer") {
-                    objc2::msg_send![cls, layer]
+                    let layer: *mut AnyObject = objc2::msg_send![cls, layer];
+                    if !layer.is_null() {
+                        let null: *mut AnyObject = objc2::msg_send![objc2::class!(NSNull), null];
+                        let actions: Retained<AnyObject> =
+                            objc2::msg_send![objc2::class!(NSMutableDictionary), new];
+                        for key in [
+                            objc2_foundation::ns_string!("bounds"),
+                            objc2_foundation::ns_string!("position"),
+                            objc2_foundation::ns_string!("frame"),
+                        ] {
+                            let _: () = objc2::msg_send![&*actions, setObject: null, forKey: key];
+                        }
+                        let _: () = objc2::msg_send![layer, setActions: &*actions];
+                    }
+                    layer
                 } else {
                     objc2::msg_send![super(self), makeBackingLayer]
                 }
@@ -262,7 +276,11 @@ impl StageGeometry {
         match self.mode {
             StageMode::Explicit => {
                 if left_detail {
-                    let detail_extent = self.detail_extent.max(0.0);
+                    let detail_extent = if self.clipboard_visible && self.clipboard_extent > 0.0 {
+                        (width - self.clipboard_extent).max(0.0)
+                    } else {
+                        self.detail_extent.max(0.0)
+                    };
                     StageFrames {
                         history: StageFrame {
                             x: detail_extent,
@@ -533,6 +551,7 @@ struct StageState {
     applied_version: Cell<u64>,
     translation_view: Cell<usize>,
     clipboard_view: Cell<usize>,
+    divider_view: Cell<usize>,
     motion_link: RefCell<Option<Retained<AnyObject>>>,
 }
 
@@ -568,6 +587,25 @@ fn should_step_spring_tick(last_step_elapsed: Option<f64>, elapsed: f64, settled
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CAFrameRateRange {
+    minimum: f32,
+    maximum: f32,
+    preferred: f32,
+}
+
+unsafe impl objc2::Encode for CAFrameRateRange {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
+        "CAFrameRateRange",
+        &[
+            <f32 as objc2::Encode>::ENCODING,
+            <f32 as objc2::Encode>::ENCODING,
+            <f32 as objc2::Encode>::ENCODING,
+        ],
+    );
+}
+
 struct MotionDriverState {
     app: AppHandle,
     window: Window,
@@ -575,7 +613,8 @@ struct MotionDriverState {
     target: PanelFrame,
     velocity: PanelFrame,
     revision: u64,
-    ns_y: f64,
+    start_ns_y: f64,
+    target_ns_y: f64,
     height: f64,
     left_detail: bool,
     began: std::time::Instant,
@@ -612,7 +651,9 @@ objc2::define_class!(
                 raw_frame,
                 raw_speed,
                 driver.revision,
-                driver.ns_y,
+                driver.start_ns_y,
+                driver.target_ns_y,
+                elapsed,
                 driver.height,
                 driver.left_detail,
             ) {
@@ -659,7 +700,15 @@ objc2::define_class!(
                 let seam = state.geometry().seam(bounds.size.width);
                 if state.clipboard_visible.get() && state.right_visible.get()
                     && point.x >= seam - 6.0 && point.x < seam + 6.0 && point.y >= native_resize::EDGE && point.y < bounds.size.height-native_resize::EDGE {
-                    return objc2::msg_send![self, viewWithTag: 206isize];
+                    let cached = state.divider_view.get() as *mut AnyObject;
+                    if !cached.is_null() {
+                        return cached;
+                    }
+                    let divider: *mut AnyObject = objc2::msg_send![self, viewWithTag: 206isize];
+                    if !divider.is_null() {
+                        state.divider_view.set(divider as usize);
+                    }
+                    return divider;
                 }
                 objc2::msg_send![super(self), hitTest: point]
             }
@@ -736,6 +785,11 @@ impl TranslationStage {
         unsafe {
             let bounds: objc2_foundation::NSRect = objc2::msg_send![self, bounds];
             let frames = geometry.frames(bounds.size.width);
+            let tx_cls = objc2::runtime::AnyClass::get(c"CATransaction");
+            if let Some(tx) = tx_cls {
+                let _: () = objc2::msg_send![tx, begin];
+                let _: () = objc2::msg_send![tx, setDisableActions: true];
+            }
             for (pointer, frame) in [
                 (state.clipboard_view.get(), frames.history),
                 (state.translation_view.get(), frames.translation),
@@ -750,13 +804,23 @@ impl TranslationStage {
                 );
                 let current: objc2_foundation::NSRect = objc2::msg_send![view, frame];
                 if current != rect {
-                    let _: () = objc2::msg_send![view, setFrame: rect];
+                    if current.size == rect.size {
+                        let _: () = objc2::msg_send![view, setFrameOrigin: rect.origin];
+                    } else {
+                        let _: () = objc2::msg_send![view, setFrame: rect];
+                    }
                 }
             }
             let detail_shown = state.right_visible.get()
                 || (geometry.mode == StageMode::Explicit
                     && bounds.size.width > geometry.clipboard_extent + 0.5);
-            let divider: *mut AnyObject = objc2::msg_send![self, viewWithTag: 206isize];
+            let mut divider = state.divider_view.get() as *mut AnyObject;
+            if divider.is_null() {
+                divider = objc2::msg_send![self, viewWithTag: 206isize];
+                if !divider.is_null() {
+                    state.divider_view.set(divider as usize);
+                }
+            }
             if !divider.is_null() {
                 let seam = geometry.seam(bounds.size.width);
                 let divider_rect = NSRect::new(
@@ -765,13 +829,21 @@ impl TranslationStage {
                 );
                 let current: NSRect = objc2::msg_send![divider, frame];
                 if current != divider_rect {
-                    let _: () = objc2::msg_send![divider, setFrame: divider_rect];
+                    if current.size == divider_rect.size {
+                        let _: () = objc2::msg_send![divider, setFrameOrigin: divider_rect.origin];
+                    } else {
+                        let _: () = objc2::msg_send![divider, setFrame: divider_rect];
+                        let _: () = objc2::msg_send![divider, setNeedsDisplay: true];
+                    }
                 }
                 let hidden = !state.clipboard_visible.get() || !detail_shown;
                 let is_hidden: bool = objc2::msg_send![divider, isHidden];
                 if is_hidden != hidden {
                     let _: () = objc2::msg_send![divider, setHidden: hidden];
                 }
+            }
+            if let Some(tx) = tx_cls {
+                let _: () = objc2::msg_send![tx, commit];
             }
             if !state.animating.get() {
                 let window: *mut AnyObject = objc2::msg_send![self, window];
@@ -1246,6 +1318,7 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
         let surface: Retained<TranslationSurface> =
             objc2::msg_send![super(surface), initWithFrame: bounds];
         let _: () = objc2::msg_send![&*surface, setWantsLayer: true];
+        let _: () = objc2::msg_send![&*surface, setLayerContentsRedrawPolicy: 1isize];
         let _: () = objc2::msg_send![&*surface, setAutoresizingMask: 18usize];
         let workspace: *mut AnyObject =
             objc2::msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
@@ -1340,11 +1413,17 @@ fn install_translation_surface(window: &Window) -> Result<(), String> {
         });
         let divider: Retained<RecordsDivider> =
             objc2::msg_send![super(divider), initWithFrame: NSRect::ZERO];
+        let _: () = objc2::msg_send![&*divider, setWantsLayer: true];
+        let _: () = objc2::msg_send![&*divider, setLayerContentsRedrawPolicy: 1isize];
         let label =
             objc2_foundation::NSString::from_str(divider_accessibility_label(window.app_handle()));
         let _: () = objc2::msg_send![&*divider, setAccessibilityElement: true];
         let _: () = objc2::msg_send![&*divider, setAccessibilityRole: objc2_foundation::ns_string!("AXSplitter")];
         let _: () = objc2::msg_send![&*divider, setAccessibilityLabel: &*label];
+        stage
+            .ivars()
+            .divider_view
+            .set(Retained::as_ptr(&divider) as usize);
         let _: () = objc2::msg_send![&*stage, addSubview: &*divider];
     }
     native_resize::install(window.app_handle(), &stage)?;
@@ -1718,11 +1797,15 @@ fn create_on_main(
             }
         }
         WindowEvent::Resized(_) if owned_label == "translation" => {
-            // Native live resize is laid out by the stage's own layout pass.
-            // React/native state is synchronized once, when the drag ends.
-            let resizing =
-                nami::lock_or_recover(&handle.state::<AppState>().windows).native_resizing;
-            if !resizing {
+            // Native live resize is laid out by the stage's own layout pass, and
+            // animated transitions drive state directly from the motion driver.
+            // React/native state is synchronized once, when the drag or motion ends.
+            let skip = {
+                let state = handle.state::<AppState>();
+                let windows = nami::lock_or_recover(&state.windows);
+                windows.native_resizing || windows.motion_anchor.is_some() || !windows.any_visible()
+            };
+            if !skip {
                 if let Some(window) = handle.get_window("translation") {
                     let _ = track_translation_resize(&handle, &window);
                 }
@@ -2348,6 +2431,33 @@ fn ns_origin_y(window: &Window, top: f64, height: f64) -> Result<f64, String> {
     Ok(current.origin.y + current.size.height - height + current_top - top)
 }
 
+fn quantize_panel_frame(frame: PanelFrame, left_detail: bool) -> PanelFrame {
+    let clipboard = frame.clipboard.round().max(0.0);
+    let right = frame.right.round().max(0.0);
+    let left = if left_detail {
+        let anchor = (frame.left + frame.right + frame.clipboard).round();
+        anchor - right - clipboard
+    } else {
+        let anchor = (frame.left + frame.clipboard).round();
+        anchor - clipboard
+    };
+    PanelFrame {
+        left,
+        clipboard,
+        right,
+    }
+}
+
+fn smoothstep_y(start: f64, target: f64, elapsed: f64) -> f64 {
+    const DURATION: f64 = 0.28;
+    if (start - target).abs() < 0.5 || elapsed >= DURATION {
+        return target.round();
+    }
+    let progress = (elapsed / DURATION).clamp(0.0, 1.0);
+    let eased = progress * progress * (3.0 - 2.0 * progress);
+    (start + (target - start) * eased).round()
+}
+
 fn set_native_frame(
     window: &Window,
     frame: Option<(PanelFrame, f64)>,
@@ -2370,7 +2480,12 @@ fn set_native_frame(
                 objc2_foundation::NSPoint::new(frame.left, ns_y),
                 objc2_foundation::NSSize::new(frame.clipboard + frame.right, height),
             );
-            let _: () = objc2::msg_send![native, setFrame: rect, display: false];
+            let current: objc2_foundation::NSRect = objc2::msg_send![native, frame];
+            if current != rect {
+                let origin_changed = (current.origin.x - rect.origin.x).abs() >= 0.5
+                    || (current.origin.y - rect.origin.y).abs() >= 0.5;
+                let _: () = objc2::msg_send![native, setFrame: rect, display: origin_changed];
+            }
         }
     }
     // Lay out both WebViews in the same turn as the window frame change. The
@@ -2408,7 +2523,16 @@ fn apply_panel_frame_ns_y(
     finished: bool,
     sync_webviews: bool,
 ) -> Result<bool, String> {
-    set_native_frame(window, Some((frame, ns_y)), layout, height, finished)?;
+    let left_detail = !layout.standalone_translation_visible
+        && layout.clipboard_detail_side == ClipboardDetailSide::Left;
+    let frame = quantize_panel_frame(frame, left_detail);
+    set_native_frame(
+        window,
+        Some((frame, ns_y.round())),
+        layout,
+        height,
+        finished,
+    )?;
     if finished {
         update_size_limits(app, window)?;
         let visible_frame = window_visible_screen_rect(window);
@@ -2515,7 +2639,9 @@ fn advance_motion_sample(
     raw_frame: PanelFrame,
     raw_speed: PanelFrame,
     revision: u64,
-    ns_y: f64,
+    start_ns_y: f64,
+    target_ns_y: f64,
+    elapsed: f64,
     height: f64,
     left_detail: bool,
 ) -> Result<bool, String> {
@@ -2542,6 +2668,11 @@ fn advance_motion_sample(
             finished,
         )
     };
+    let ns_y = if finished {
+        target_ns_y
+    } else {
+        smoothstep_y(start_ns_y, target_ns_y, elapsed)
+    };
     apply_panel_frame_ns_y(app, window, layout, frame, ns_y, height, finished, true)
 }
 
@@ -2553,7 +2684,8 @@ fn advance_motion(
     target: PanelFrame,
     velocity: PanelFrame,
     revision: u64,
-    ns_y: f64,
+    start_ns_y: f64,
+    target_ns_y: f64,
     height: f64,
     left_detail: bool,
     elapsed: f64,
@@ -2567,7 +2699,9 @@ fn advance_motion(
         raw_frame,
         raw_speed,
         revision,
-        ns_y,
+        start_ns_y,
+        target_ns_y,
+        elapsed,
         height,
         left_detail,
     )
@@ -2755,6 +2889,8 @@ fn layout_translation_with_visibility(
             ns_y_override = Some(origin.y);
         }
     }
+    let current_ns = native_translation_frame(&window)?;
+    let start_ns_y = current_ns.origin.y.round();
     let ns_y = if let Some(ns_y) = ns_y_override {
         ns_y
     } else {
@@ -2776,13 +2912,20 @@ fn layout_translation_with_visibility(
                 (origin.y + available.height - height).max(origin.y),
             );
         }
-        let current_ns = native_translation_frame(&window)?;
         current_ns.origin.y + current_ns.size.height - height + position.y - top
     };
-    if let Some(vf) = screen_visible {
+    target.left = target.left.round();
+    let target_ns_y = ns_y.round();
+    {
         let state = app.state::<AppState>();
         let mut windows = nami::lock_or_recover(&state.windows);
-        windows.update_predicted_detail_side(target.left, vf);
+        if windows.motion_revision == revision {
+            windows.motion_anchor = Some(if left_detail {
+                target.left + target.right + target.clipboard
+            } else {
+                target.left + target.clipboard
+            });
+        }
     }
     window
         .set_min_size(Some(LogicalSize::new(1.0, min_height.min(height))))
@@ -2804,7 +2947,7 @@ fn layout_translation_with_visibility(
             &window,
             revision,
             (target, PanelFrame::default()),
-            ns_y,
+            target_ns_y,
             height,
             true,
             sync_webviews,
@@ -2841,7 +2984,8 @@ fn layout_translation_with_visibility(
             target,
             velocity,
             revision,
-            ns_y,
+            start_ns_y,
+            target_ns_y,
             height,
             left_detail,
             period.as_secs_f64(),
@@ -2869,7 +3013,8 @@ fn layout_translation_with_visibility(
                 target,
                 velocity,
                 revision,
-                ns_y,
+                start_ns_y,
+                target_ns_y,
                 height,
                 left_detail,
                 began,
@@ -2882,6 +3027,15 @@ fn layout_translation_with_visibility(
             };
             if let Some(link) = link {
                 unsafe {
+                    if objc2::msg_send![&*link, respondsToSelector: objc2::sel!(setPreferredFrameRateRange:)]
+                    {
+                        let range = CAFrameRateRange {
+                            minimum: 30.0,
+                            maximum: SPRING_MAX_FPS as f32,
+                            preferred: SPRING_MAX_FPS as f32,
+                        };
+                        let _: () = objc2::msg_send![&*link, setPreferredFrameRateRange: range];
+                    }
                     let run_loop: *mut AnyObject =
                         objc2::msg_send![objc2::class!(NSRunLoop), mainRunLoop];
                     let _: () = objc2::msg_send![
@@ -2921,7 +3075,8 @@ fn layout_translation_with_visibility(
                             target,
                             velocity,
                             revision,
-                            ns_y,
+                            start_ns_y,
+                            target_ns_y,
                             height,
                             left_detail,
                             began.elapsed().as_secs_f64(),
@@ -3803,5 +3958,65 @@ mod stage_layout_tests {
         assert_eq!(speed.clipboard, 0.0);
         assert_eq!(speed.right, 0.0);
         assert_eq!(speed.left, 60.0);
+    }
+
+    #[test]
+    fn quantize_panel_frame_keeps_anchor_exact_and_integral_on_both_sides() {
+        let left_detail = quantize_panel_frame(
+            PanelFrame {
+                left: 559.4,
+                clipboard: 360.0,
+                right: 480.3,
+            },
+            true,
+        );
+        assert_eq!(left_detail.clipboard, 360.0);
+        assert_eq!(left_detail.right, 480.0);
+        assert_eq!(left_detail.left, 560.0);
+        assert_eq!(
+            left_detail.left + left_detail.right + left_detail.clipboard,
+            1400.0
+        );
+
+        let right_detail = quantize_panel_frame(
+            PanelFrame {
+                left: 100.4,
+                clipboard: 359.7,
+                right: 240.4,
+            },
+            false,
+        );
+        assert_eq!(right_detail.clipboard, 360.0);
+        assert_eq!(right_detail.right, 240.0);
+        assert_eq!(right_detail.left, 100.0);
+        assert_eq!(right_detail.left + right_detail.clipboard, 460.0);
+    }
+
+    #[test]
+    fn explicit_left_detail_frames_weld_list_to_realized_bounds_width() {
+        let frames = geometry(
+            StageMode::Explicit,
+            360.0,
+            240.0,
+            360.0,
+            480.0,
+            true,
+            true,
+            ClipboardDetailSide::Left,
+            NativeResizePane::Detail,
+        )
+        .frames(601.0);
+        assert_eq!(frames.history.x, 241.0);
+        assert_eq!(frames.history.x + frames.history.width, 601.0);
+        assert_eq!(frames.translation.x + frames.translation.width, 241.0);
+    }
+
+    #[test]
+    fn smoothstep_y_interpolates_monotonically_and_snaps_when_settled() {
+        assert_eq!(smoothstep_y(100.0, 100.2, 0.14), 100.0);
+        assert_eq!(smoothstep_y(100.0, 160.0, 0.0), 100.0);
+        assert_eq!(smoothstep_y(100.0, 160.0, 0.14), 130.0);
+        assert_eq!(smoothstep_y(100.0, 160.0, 0.28), 160.0);
+        assert_eq!(smoothstep_y(100.0, 160.0, 0.50), 160.0);
     }
 }

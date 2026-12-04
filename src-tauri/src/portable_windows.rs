@@ -169,6 +169,10 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
         .outer_position()
         .ok()
         .map(|pos| pos.to_logical::<f64>(scale));
+    let size = window
+        .inner_size()
+        .map_err(|_| "window_geometry")?
+        .to_logical::<f64>(scale);
     let work_rect = window.current_monitor().ok().flatten().map(|monitor| {
         let work = monitor.work_area();
         let origin = work.position.to_logical::<f64>(scale);
@@ -186,16 +190,17 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
         if let Some(work) = work_rect {
             state.clamp_right_panes_to_available(work.width);
             if let Some(pos) = position {
-                if state.clipboard_visible && !state.standalone_translation_visible {
-                    let opening = state.clipboard_detail_visible && state.right_extent <= 0.5;
-                    if opening || !state.clipboard_detail_visible {
-                        state.clipboard_detail_side = compute_clipboard_detail_side(
-                            pos.x,
-                            state.clipboard_width,
-                            state.desired_clipboard_detail_width(),
-                            work,
-                        );
-                    }
+                if state.clipboard_visible
+                    && !state.standalone_translation_visible
+                    && state.clipboard_detail_visible
+                    && state.right_extent <= 0.5
+                {
+                    state.clipboard_detail_side = compute_clipboard_detail_side(
+                        pos.x,
+                        state.clipboard_width,
+                        state.desired_clipboard_detail_width(),
+                        work,
+                    );
                 }
             }
         }
@@ -209,16 +214,21 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
             0.0
         };
         state.right_extent = state.right_target_width();
+        if let (Some(pos), Some(work)) = (position, work_rect) {
+            let next_width = visible_width(&state);
+            let list_left = if anchor_right {
+                pos.x + size.width - next_width
+            } else {
+                pos.x
+            };
+            state.update_predicted_detail_side(list_left, work);
+        }
         (state.clone(), anchor_right)
     };
     if !state.any_visible() {
         window.hide().map_err(|_| "window_hide")?;
         return emit_state(app);
     }
-    let size = window
-        .inner_size()
-        .map_err(|_| "window_geometry")?
-        .to_logical::<f64>(scale);
     let width = visible_width(&state);
     let height = state.active_target_height();
     let min_height = state.active_min_height();

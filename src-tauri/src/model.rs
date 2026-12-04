@@ -439,6 +439,8 @@ impl WindowState {
         if !self.clipboard_visible
             || self.standalone_translation_visible
             || self.clipboard_detail_visible
+            || self.right_extent > 0.5
+            || self.motion_anchor.is_some()
         {
             return false;
         }
@@ -848,7 +850,7 @@ impl PanelFrame {
         elapsed: f64,
         left_detail: bool,
     ) -> (Self, Self) {
-        let sample = |start: f64, end: f64, speed: f64| {
+        let sample_spring = |start: f64, end: f64, speed: f64| {
             let delta = start - end;
             let decay = (-32.0 * elapsed).exp();
             let coefficient = speed + 32.0 * delta;
@@ -857,26 +859,38 @@ impl PanelFrame {
                 (speed - 32.0 * coefficient * elapsed) * decay,
             )
         };
-        let (clipboard, clipboard_speed) =
-            sample(self.clipboard, target.clipboard, velocity.clipboard);
         let duration = 0.28;
         let progress = (elapsed / duration).clamp(0.0, 1.0);
-        let (right, right_speed) = if progress >= 1.0 {
-            (target.right, 0.0)
-        } else {
-            let delta = target.right - self.right;
-            let eased = progress * progress * (3.0 - 2.0 * progress);
-            let carry = progress * (1.0 - progress).powi(2);
-            (
-                self.right + delta * eased + velocity.right * duration * carry,
-                delta * 6.0 * progress * (1.0 - progress) / duration
-                    + velocity.right * (1.0 - 4.0 * progress + 3.0 * progress * progress),
-            )
+        let sample_hermite = |start: f64, end: f64, speed: f64| {
+            if progress >= 1.0 {
+                (end, 0.0)
+            } else {
+                let delta = end - start;
+                let eased = progress * progress * (3.0 - 2.0 * progress);
+                let carry = progress * (1.0 - progress).powi(2);
+                (
+                    start + delta * eased + speed * duration * carry,
+                    delta * 6.0 * progress * (1.0 - progress) / duration
+                        + speed * (1.0 - 4.0 * progress + 3.0 * progress * progress),
+                )
+            }
+        };
+        let detail_only =
+            (self.clipboard - target.clipboard).abs() < 0.5 && velocity.clipboard.abs() < 0.5;
+        let (clipboard, clipboard_speed) =
+            sample_spring(self.clipboard, target.clipboard, velocity.clipboard);
+        let (right, right_speed) = sample_hermite(self.right, target.right, velocity.right);
+        let sample_anchor = |start: f64, end: f64, speed: f64| {
+            if detail_only {
+                sample_hermite(start, end, speed)
+            } else {
+                sample_spring(start, end, speed)
+            }
         };
         let (frame, speed) = if left_detail {
             // Anchor the list's right edge (left + right + clipboard) so the list never jitters
             // while the detail pane expands or collapses to the left.
-            let (anchor, anchor_speed) = sample(
+            let (anchor, anchor_speed) = sample_anchor(
                 self.left + self.right + self.clipboard,
                 target.left + target.right + target.clipboard,
                 velocity.left + velocity.right + velocity.clipboard,
@@ -894,7 +908,7 @@ impl PanelFrame {
                 },
             )
         } else {
-            let (anchor, anchor_speed) = sample(
+            let (anchor, anchor_speed) = sample_anchor(
                 self.left + self.clipboard,
                 target.left + target.clipboard,
                 velocity.left + velocity.clipboard,
@@ -1496,5 +1510,119 @@ mod tests {
         state.split_clipboard_width(720.0);
         assert_eq!(state.clipboard_width, 680.0);
         assert_eq!(state.clipboard_detail_width, 360.0);
+    }
+
+    #[test]
+    fn update_predicted_detail_side_ignores_active_detail_extent_or_motion() {
+        let screen = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 900.0,
+        };
+        let mut state = WindowState::default();
+        state.show_clipboard();
+        state.clipboard_detail_side = ClipboardDetailSide::Left;
+        state.right_extent = 240.0;
+        assert!(!state.update_predicted_detail_side(100.0, screen));
+        assert_eq!(state.clipboard_detail_side, ClipboardDetailSide::Left);
+
+        state.right_extent = 0.0;
+        state.motion_anchor = Some(1000.0);
+        assert!(!state.update_predicted_detail_side(100.0, screen));
+        assert_eq!(state.clipboard_detail_side, ClipboardDetailSide::Left);
+
+        state.motion_anchor = None;
+        assert!(state.update_predicted_detail_side(100.0, screen));
+        assert_eq!(state.clipboard_detail_side, ClipboardDetailSide::Right);
+    }
+
+    #[test]
+    fn clamped_offscreen_detail_collapse_is_monotonic_on_both_sides() {
+        // Left detail dragged past right screen edge: list is clamped back inside screen_right.
+        let left_start = PanelFrame {
+            left: 800.0,
+            clipboard: 360.0,
+            right: 480.0,
+        };
+        let left_target = PanelFrame {
+            left: 1080.0,
+            clipboard: 360.0,
+            right: 0.0,
+        };
+        let mut prev_left = left_start.left;
+        let mut prev_right = left_start.right;
+        let mut prev_end = left_start.left + left_start.clipboard + left_start.right;
+        for tick in 0..=28 {
+            let elapsed = tick as f64 / 100.0;
+            let sample = left_start
+                .spring_for_side(left_target, PanelFrame::default(), elapsed, true)
+                .0;
+            let end = sample.left + sample.clipboard + sample.right;
+            assert!(
+                sample.left + 1e-9 >= prev_left,
+                "left reversed leftward at tick {tick}: {} < {}",
+                sample.left,
+                prev_left
+            );
+            assert!(
+                sample.right <= prev_right + 1e-9,
+                "right grew at tick {tick}: {} > {}",
+                sample.right,
+                prev_right
+            );
+            assert!(
+                end <= prev_end + 1e-9,
+                "right edge reversed rightward at tick {tick}: {} > {}",
+                end,
+                prev_end
+            );
+            prev_left = sample.left;
+            prev_right = sample.right;
+            prev_end = end;
+        }
+
+        // Right detail dragged past left screen edge: window origin clamps back to 0.0.
+        let right_start = PanelFrame {
+            left: -180.0,
+            clipboard: 360.0,
+            right: 480.0,
+        };
+        let right_target = PanelFrame {
+            left: 0.0,
+            clipboard: 360.0,
+            right: 0.0,
+        };
+        let mut prev_left = right_start.left;
+        let mut prev_right = right_start.right;
+        let mut prev_end = right_start.left + right_start.clipboard + right_start.right;
+        for tick in 0..=28 {
+            let elapsed = tick as f64 / 100.0;
+            let sample = right_start
+                .spring_for_side(right_target, PanelFrame::default(), elapsed, false)
+                .0;
+            let end = sample.left + sample.clipboard + sample.right;
+            assert!(
+                sample.left + 1e-9 >= prev_left,
+                "right-detail left reversed at tick {tick}: {} < {}",
+                sample.left,
+                prev_left
+            );
+            assert!(
+                sample.right <= prev_right + 1e-9,
+                "right grew at tick {tick}: {} > {}",
+                sample.right,
+                prev_right
+            );
+            assert!(
+                end <= prev_end + 1e-9,
+                "right edge reversed at tick {tick}: {} > {}",
+                end,
+                prev_end
+            );
+            prev_left = sample.left;
+            prev_right = sample.right;
+            prev_end = end;
+        }
     }
 }
