@@ -18,10 +18,11 @@ import { useRecordBrowser } from '../../src/shared/useRecordBrowser';
 import type { ClipboardKind, ClipboardPage, ClipboardRecord } from '../../src/clipboard/useClipboard';
 
 let records: ClipboardRecord[];
-let queryHandler: ((args: { query: string; favoritesOnly: boolean; kind?: ClipboardKind; cursor: unknown }) => Promise<ClipboardPage>) | undefined;
+let queryHandler: ((args: { query: string; favoritesOnly: boolean; bookmarkId?: string; kind?: ClipboardKind; cursor: unknown }) => Promise<ClipboardPage>) | undefined;
 const cursor = { pinned: false, createdAt: 1794650400000, sequence: 100 };
-function page(query = '', favoritesOnly = false, kind?: ClipboardKind): ClipboardPage {
-  const matches = records.filter((record) => (!favoritesOnly || record.isFavorite) && (!kind || recordFilterKind(record) === kind) && record.text.toLowerCase().includes(query.toLowerCase()));
+function page(query = '', favoritesOnly = false, kind?: ClipboardKind, bookmarkId?: string): ClipboardPage {
+  const onlyBookmarked = Boolean(favoritesOnly || bookmarkId);
+  const matches = records.filter((record) => (!bookmarkId || record.bookmarkId === bookmarkId || record.isFavorite) && (!onlyBookmarked || record.isFavorite || Boolean(record.bookmarkId)) && (!kind || recordFilterKind(record) === kind) && record.text.toLowerCase().includes(query.toLowerCase()));
   const pinPasteKeys = records.flatMap((record) => record.isPinned && record.pinPasteKey ? [{ id: record.id, key: record.pinPasteKey }] : []);
   return { records: structuredClone(matches), cursor: null, hasMore: false, totalRecords: matches.length, ...(pinPasteKeys.length ? { pinPasteKeys } : {}) };
 }
@@ -46,16 +47,19 @@ function scrollNearEnd() {
 const listRows = () => document.querySelectorAll('.clipboard-panel .history-row:not([hidden])');
 
 beforeEach(() => {
+  bridge.snapshot.bookmarkGroups = [
+    { id: 'bm-1', name: 'Tag 1', color: 'amber', position: 0, createdAt: 1 },
+  ];
   records = [
-    { id: 'first', kind: 'text', text: 'Saved text', date: '2026-11-14T12:00:00Z', isFavorite: false, isPinned: false },
-    { id: 'pinned', kind: 'files', text: '/tmp/synthetic.txt', date: '2026-11-14T11:00:00Z', isFavorite: true, isPinned: true },
+    { id: 'first', kind: 'text', text: 'Saved text', date: '2026-11-14T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    { id: 'pinned', kind: 'files', text: '/tmp/synthetic.txt', date: '2026-11-14T11:00:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: true },
   ];
   queryHandler = undefined;
   const original = bridge.invoke.getMockImplementation()!;
   let revision = 0;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'clipboard_query') {
-      const request = args as { query: string; favoritesOnly: boolean; kind?: ClipboardKind; cursor: unknown };
+      const request = args as { query: string; favoritesOnly: boolean; bookmarkId?: string; kind?: ClipboardKind; cursor: unknown };
       const encode = (page: ClipboardPage) => {
         const sources: Record<string, NonNullable<ClipboardRecord['sourceApp']>> = {};
         const records = page.records.map(({ sourceApp, ...record }) => {
@@ -65,8 +69,8 @@ beforeEach(() => {
         });
         return { ...page, records, sources };
       };
-      const result = queryHandler ? await queryHandler(request) : page(request.query, request.favoritesOnly, request.kind);
-      return { page: encode(result), alternate: request.cursor ? null : encode(page(request.query, !request.favoritesOnly, request.kind)) };
+      const result = queryHandler ? await queryHandler(request) : page(request.query, request.favoritesOnly, request.kind, request.bookmarkId);
+      return { page: encode(result), alternate: request.cursor ? null : encode(page(request.query, !(request.favoritesOnly || request.bookmarkId), request.kind)) };
     }
     if (name === 'clipboard_files') return [{ path: '/tmp/synthetic.txt', name: 'synthetic.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }];
     if (name === 'clipboard_record_detail') {
@@ -74,7 +78,7 @@ beforeEach(() => {
       return { title: record.title ?? '', text: record.text, kind: record.kind };
     }
     if (name === 'clipboard_record_update') {
-      const { recordId, action, title, text } = args as { recordId: string; action: string; title?: string; text?: string };
+      const { recordId, action, title, text, bookmarkId: nextBookmarkId } = args as { recordId: string; action: string; title?: string; text?: string; bookmarkId?: string | null };
       const record = records.find(({ id }) => id === recordId)!;
       if (action === 'edit') {
         record.title = title;
@@ -84,7 +88,14 @@ beforeEach(() => {
         }
       }
       if (action === 'delete') records = records.filter(({ id }) => id !== recordId);
-      if (action === 'favorite') record.isFavorite = !record.isFavorite;
+      if (action === 'favorite') {
+        record.isFavorite = !record.isFavorite;
+        record.bookmarkId = record.isFavorite ? (bridge.snapshot.bookmarkGroups[0]?.id ?? null) : null;
+      }
+      if (action === 'bookmark') {
+        record.bookmarkId = nextBookmarkId ?? null;
+        record.isFavorite = record.bookmarkId !== null;
+      }
       if (action === 'pin') record.isPinned = !record.isPinned;
       bridge.listeners.get('clipboard_changed')?.forEach((callback) => callback({ payload: { revision: ++revision, immediate: true } }));
       return;
@@ -108,21 +119,21 @@ describe('clipboard type filters', () => {
   });
 
   it('keeps the original rows and current category when an external capture creates a record', async () => {
-    const original = { ...records[0], isFavorite: true };
+    const original = { ...records[0], isFavorite: true, bookmarkId: 'bm-1' };
     const newer = { ...original, id: 'newer', date: '2026-11-15T12:00:00Z' };
     records = [records[1], newer, original];
     await mount('clipboard');
     await waitFor(() => expect(row('first')).toBeTruthy());
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
     await waitFor(() => expect(ids()).toEqual(['pinned', 'newer', 'first']));
     const originalRow = row('first');
     const list = originalRow.closest('.history-list')!;
     list.scrollTop = 20;
     expect(ids()).toEqual(['pinned', 'newer', 'first']);
-    records = [records[0], { ...original, id: 'copy', isFavorite: false, date: '2099-01-01T00:00:00Z' }, newer, original];
+    records = [records[0], { ...original, id: 'copy', isFavorite: false, bookmarkId: null, date: '2099-01-01T00:00:00Z' }, newer, original];
     await emit('clipboard_changed', 1);
-    expect(filterTrigger().dataset.filter).toBe('favorites');
+    expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
     expect(row('first')).toBe(originalRow);
     expect(list.scrollTop).toBe(20);
     selectFooterFilter('all');
@@ -141,7 +152,7 @@ describe('clipboard type filters', () => {
   it('places a newly pinned old record ahead of existing pins while a scrolled page defers refresh', async () => {
     records[0].date = '2020-01-01T00:00:00Z';
     const originalDate = records[0].date;
-    const view = renderHook(() => useClipboard(true, '', false, () => true));
+    const view = renderHook(() => useClipboard(true, '', null, () => true));
     await waitFor(() => expect(view.result.current.page.records).toHaveLength(2));
     const queries = calls('clipboard_query').length;
     await act(async () => { await view.result.current.update('first', 'pin'); });
@@ -154,19 +165,19 @@ describe('clipboard type filters', () => {
 
   it('switches favorite and all six mutually exclusive type filters without combining them and retains the active filter across records sessions', async () => {
     records.push(
-      { ...records[0], id: 'picture', kind: 'image', isFavorite: true },
-      { ...records[0], id: 'link-1', kind: 'text', textSubtype: 'link', text: 'https://example.test/path', isFavorite: false },
-      { ...records[0], id: 'email-1', kind: 'text', textSubtype: 'email', text: 'hello@example.test', isFavorite: false },
-      { ...records[0], id: 'color-1', kind: 'text', textSubtype: 'color', text: '#ff6b00', isFavorite: false },
+      { ...records[0], id: 'picture', kind: 'image', isFavorite: true, bookmarkId: 'bm-1' },
+      { ...records[0], id: 'link-1', kind: 'text', textSubtype: 'link', text: 'https://example.test/path', isFavorite: false, bookmarkId: null },
+      { ...records[0], id: 'email-1', kind: 'text', textSubtype: 'email', text: 'hello@example.test', isFavorite: false, bookmarkId: null },
+      { ...records[0], id: 'color-1', kind: 'text', textSubtype: 'color', text: '#ff6b00', isFavorite: false, bookmarkId: null },
     );
     const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(6));
     selectFooterFilter('files');
     await waitFor(() => expect(ids()).toEqual(['pinned']));
     expect(filterTrigger().dataset.filter).toBe('files');
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(ids()).toEqual(['pinned', 'picture']));
-    expect(filterTrigger().dataset.filter).toBe('favorites');
+    expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
     selectFooterFilter('text');
     await waitFor(() => expect(ids()).toEqual(['first']));
     expect(filterTrigger().dataset.filter).toBe('text');
@@ -191,11 +202,11 @@ describe('clipboard type filters', () => {
     await waitFor(() => expect(ids()).toEqual(['link-1']));
     expect(filterTrigger().dataset.filter).toBe('link');
     expect(document.querySelector('.history-record-count')?.textContent).toBe('1 record');
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(ids()).toEqual(['pinned', 'picture']));
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     await waitFor(() => expect(ids()).toEqual(['pinned', 'picture']));
-    expect(filterTrigger().dataset.filter).toBe('favorites');
+    expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
     expect(document.querySelector('.history-record-count')?.textContent).toBe('2 records');
   });
 
@@ -212,18 +223,19 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('HotKey')).toBeTruthy();
     const entries = (name = 'HotKey') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Navigate Records': '↑ / ↓', 'Switch Type': '← / →', 'Paste one of first 5 items': '⌘ 1～5', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Hide Window': 'Esc' });
+    expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Navigate Records': '↑ / ↓', 'Open Group Menu': 'Tab', 'Switch Type': '← / →', 'Paste one of first 5 items': '⌘ 1～5', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'HotKey' });
     expect(dialog.querySelector('.history-shortcuts-header strong')?.textContent).toBe('HotKey');
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-header .history-shortcut-keycap'), (node) => node.textContent)).toEqual(['⌘', 'K']);
     expect(dialog.querySelectorAll('.history-shortcuts-group-title')).toHaveLength(0);
-    expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Browse & Paste', 'Record Actions', 'Window & Global']);
+    expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Browse & Paste', 'Record Actions', 'Bookmarks & Groups', 'Window & Global']);
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
-      ['Paste selection', 'Paste one of first 5 items', 'Navigate Records', 'Preview', 'Switch Type'],
+      ['Paste selection', 'Paste one of first 5 items', 'Navigate Records', 'Preview', 'Open Group Menu', 'Switch Type'],
       ['Paste as Plain Text', 'Translate', 'Open Link, Send Email or Locate File', 'Pin/Unpin', 'Bookmark/Remove bookmark', 'Add/Remove Note', 'Delete'],
+      ['Delete Bookmark in Menu', 'Edit Bookmark in Menu'],
       ['Open Clipboard History', 'Focus Input', 'Hide Window', 'Pin / Unpin Window', 'Open Settings'],
     ]);
     const quickPaste = within(dialog).getByText('Paste one of first 5 items').nextElementSibling!;
@@ -233,9 +245,9 @@ describe('clipboard type filters', () => {
     const navKeys = within(dialog).getByText('Navigate Records').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '切换类型': '← / →', '粘贴前5项': '⌘ 1～5', '打开链接、发送邮件或定位文件': '⌘ O', '隐藏窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '打开分组菜单': 'Tab', '切换类型': '← / →', '粘贴前5项': '⌘ 1～5', '打开链接、发送邮件或定位文件': '⌘ O', '隐藏窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
-    expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['浏览与粘贴', '记录操作', '窗口与全局']);
+    expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['浏览与粘贴', '记录操作', '书签与分组', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
     expect(entries()).not.toHaveProperty('Save Image');
     expect(entries()).not.toHaveProperty('Open Translation');
@@ -414,29 +426,29 @@ describe('clipboard type filters', () => {
     const options = within(listbox).getAllByRole('option');
     expect(options.map((opt) => [opt.dataset.filterOption, opt.textContent])).toEqual([
       ['all', 'All Types'],
-      ['favorites', 'Bookmarks'],
       ['text', 'Text'],
       ['image', 'Images'],
       ['files', 'Files'],
       ['link', 'Links'],
       ['email', 'Emails'],
       ['color', 'Colors'],
+      ['bookmark:bm-1', 'Tag 1'],
     ]);
-    expect(listbox.querySelector('[role=separator]')).toBeTruthy();
+    expect(listbox.querySelectorAll('[role=separator]')).toHaveLength(2);
     expect(options.find((opt) => opt.dataset.filterOption === 'text')?.getAttribute('aria-selected')).toBe('true');
     expect(options.find((opt) => opt.dataset.filterOption === 'email')?.querySelector('svg.lucide-mail')).toBeTruthy();
 
     fireEvent.click(options.find((opt) => opt.dataset.filterOption === 'link')!);
-    expect(onFilterChange).toHaveBeenLastCalledWith(false, 'link');
+    expect(onFilterChange).toHaveBeenLastCalledWith(null, 'link');
     expect(screen.queryByRole('listbox')).toBeNull();
 
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Colors' }));
-    expect(onFilterChange).toHaveBeenLastCalledWith(false, 'color');
+    expect(onFilterChange).toHaveBeenLastCalledWith(null, 'color');
 
     fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole('option', { name: 'Bookmarks' }));
-    expect(onFilterChange).toHaveBeenLastCalledWith(true, null);
+    fireEvent.click(screen.getByRole('option', { name: 'Tag 1' }));
+    expect(onFilterChange).toHaveBeenLastCalledWith('bm-1', null);
 
     // Selecting the already-active option closes without redundant callback and zh-CN labels omit "仅".
     const callCount = onFilterChange.mock.calls.length;
@@ -446,7 +458,7 @@ describe('clipboard type filters', () => {
     expect(trigger.querySelector<HTMLElement>('.history-symbol')?.dataset.symbol).toBe('list.bullet');
     fireEvent.click(trigger);
     expect(within(screen.getByRole('listbox', { name: '筛选记录' })).getAllByRole('option').map((opt) => opt.textContent)).toEqual([
-      '全部', '书签', '文本', '图片', '文件', '链接', '邮箱', '色值',
+      '全部', '文本', '图片', '文件', '链接', '邮箱', '色值', 'Tag 1',
     ]);
     fireEvent.click(screen.getByRole('option', { name: '全部' }));
     expect(onFilterChange).toHaveBeenCalledTimes(callCount);
@@ -462,11 +474,11 @@ describe('clipboard type filters', () => {
     expect(screen.getByRole('button', { name: 'Bookmarked history' })).toBeTruthy();
   });
 
-  it('queries authoritative type counts and isolates cached favorite pages by type without switch activity', async () => {
-    records.push({ ...records[0], id: 'picture', kind: 'image', isFavorite: true, text: 'Saved image' });
-    const hook = renderHook(({ kind, favorites }) => useClipboard(true, '', favorites, undefined, kind), { initialProps: { kind: null as ClipboardKind | null, favorites: false } });
+  it('queries authoritative type counts and isolates cached bookmark pages by group without switch activity', async () => {
+    records.push({ ...records[0], id: 'picture', kind: 'image', isFavorite: true, bookmarkId: 'bm-1', text: 'Saved image' });
+    const hook = renderHook(({ kind, bookmarkId }) => useClipboard(true, '', bookmarkId, undefined, kind), { initialProps: { kind: null as ClipboardKind | null, bookmarkId: null as string | null } });
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(3));
-    hook.rerender({ kind: 'image', favorites: false });
+    hook.rerender({ kind: 'image', bookmarkId: null });
     expect(hook.result.current.showActivity).toBe(false);
     await waitFor(() => expect(hook.result.current.page.records.map(({ id }) => id)).toEqual(['picture']));
     await waitFor(() => {
@@ -475,24 +487,26 @@ describe('clipboard type filters', () => {
     });
     expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: '', favoritesOnly: false, kind: 'image', cursor: null });
     const queries = calls('clipboard_query').length;
-    hook.rerender({ kind: 'image', favorites: true });
-    expect(hook.result.current.page.records.map(({ id }) => id)).toEqual(['picture']);
-    expect(calls('clipboard_query')).toHaveLength(queries);
-    hook.rerender({ kind: 'files', favorites: true });
-    expect(hook.result.current.showActivity).toBe(false);
+    hook.rerender({ kind: null, bookmarkId: 'bm-1' });
+    await waitFor(() => expect(hook.result.current.page.records.map(({ id }) => id)).toEqual(['pinned', 'picture']));
+    expect(hook.result.current.page.totalRecords).toBe(2);
+    hook.rerender({ kind: 'files', bookmarkId: null });
     await waitFor(() => expect(hook.result.current.page.records.map(({ id }) => id)).toEqual(['pinned']));
     expect(hook.result.current.page.totalRecords).toBe(1);
-    hook.rerender({ kind: 'image', favorites: false });
+    const afterUncached = calls('clipboard_query').length;
+    expect(afterUncached).toBe(queries + 2);
+    hook.rerender({ kind: null, bookmarkId: 'bm-1' });
+    expect(hook.result.current.page.records.map(({ id }) => id)).toEqual(['pinned', 'picture']);
+    hook.rerender({ kind: 'image', bookmarkId: null });
     expect(hook.result.current.page.records.map(({ id }) => id)).toEqual(['picture']);
-    expect(calls('clipboard_query')).toHaveLength(queries + 1);
-    hook.rerender({ kind: null, favorites: false });
+    hook.rerender({ kind: null, bookmarkId: null });
     expect(hook.result.current.page.records).toHaveLength(3);
-    expect(calls('clipboard_query')).toHaveLength(queries + 1);
+    expect(calls('clipboard_query')).toHaveLength(afterUncached);
   });
 
   it('patches cached type totals independently when a favorite changes during deferred scrolling', async () => {
-    records.push({ ...records[0], id: 'picture', kind: 'image', isFavorite: true, text: 'Saved image' });
-    const hook = renderHook(({ kind }) => useClipboard(true, '', false, () => true, kind), { initialProps: { kind: null as ClipboardKind | null } });
+    records.push({ ...records[0], id: 'picture', kind: 'image', isFavorite: true, bookmarkId: 'bm-1', text: 'Saved image' });
+    const hook = renderHook(({ kind }) => useClipboard(true, '', null, () => true, kind), { initialProps: { kind: null as ClipboardKind | null } });
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(3));
     hook.rerender({ kind: 'files' });
     await waitFor(() => expect(hook.result.current.page.records.map(({ id }) => id)).toEqual(['pinned']));
@@ -512,7 +526,7 @@ describe('clipboard type filters', () => {
     records.push({ ...records[0], id: 'picture', kind: 'image', text: 'Saved image' });
     let finish: (value: ClipboardPage) => void = () => {};
     queryHandler = async (request) => request.kind === 'image' ? new Promise((resolve) => { finish = resolve; }) : { ...page(request.query, request.favoritesOnly, request.kind), cursor, hasMore: !request.cursor };
-    const hook = renderHook(({ kind, query }) => useClipboard(true, query, false, undefined, kind), { initialProps: { kind: null as ClipboardKind | null, query: '' } });
+    const hook = renderHook(({ kind, query }) => useClipboard(true, query, null, undefined, kind), { initialProps: { kind: null as ClipboardKind | null, query: '' } });
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(3));
     hook.rerender({ kind: 'image', query: '' });
     await waitFor(() => expect(calls('clipboard_query').at(-1)?.[1]).toMatchObject({ kind: 'image' }));
@@ -525,7 +539,7 @@ describe('clipboard type filters', () => {
     expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: 'Saved', favoritesOnly: false, kind: 'text', cursor });
   });
 
-  it('preserves independent scroll positions for type and favorite combinations, retains favorites and resets query and scroll per session', () => {
+  it('preserves independent scroll positions for type and bookmark combinations, retains bookmark filter and resets query and scroll per session', () => {
     const element = document.createElement('div');
     Object.defineProperties(element, { clientHeight: { value: 100 }, scrollHeight: { value: 2000 } });
     element.scrollTo = vi.fn((options?: ScrollToOptions | number, y?: number) => { element.scrollTop = typeof options === 'number' ? y ?? 0 : options?.top ?? 0; });
@@ -535,13 +549,13 @@ describe('clipboard type filters', () => {
     hook.rerender({ kind: 'image', session: 1 });
     expect(element.scrollTop).toBe(0);
     element.scrollTop = 120;
-    act(() => hook.result.current.toggleFavorites());
+    act(() => hook.result.current.setBookmarkId('bm-1'));
     expect(element.scrollTop).toBe(0);
     element.scrollTop = 45;
     act(() => hook.result.current.remember());
     hook.rerender({ kind: null, session: 1 });
     expect(element.scrollTop).toBe(0);
-    act(() => hook.result.current.toggleFavorites());
+    act(() => hook.result.current.setBookmarkId(null));
     expect(element.scrollTop).toBe(320);
     hook.rerender({ kind: 'image', session: 1 });
     expect(element.scrollTop).toBe(120);
@@ -549,12 +563,12 @@ describe('clipboard type filters', () => {
     expect(element.scrollTop).toBe(0);
     hook.rerender({ kind: null, session: 2 });
     expect(element.scrollTop).toBe(0);
-    act(() => hook.result.current.toggleFavorites());
+    act(() => hook.result.current.setBookmarkId('bm-1'));
     act(() => hook.result.current.setQuery('needle'));
     element.scrollTop = 180;
     act(() => hook.result.current.remember());
     hook.rerender({ kind: null, session: 3 });
-    expect(hook.result.current.favoritesOnly).toBe(true);
+    expect(hook.result.current.bookmarkId).toBe('bm-1');
     expect(hook.result.current.query).toBe('');
     expect(element.scrollTop).toBe(0);
   });
@@ -693,7 +707,7 @@ describe('clipboard text processing', () => {
       expect(menuItems(id)).not.toContain('Extract Text');
     }
     expect(calls('clipboard_record_has_text')).toHaveLength(0);
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     selectFooterFilter('all');
     expect(menuItems('first')).toContain('Translate');
   });
@@ -1287,7 +1301,7 @@ describe('database clipboard history', () => {
     expect(fireEvent.keyDown(favorite, { key: 'ArrowDown', altKey: true })).toBe(true);
     expect(document.activeElement).toBe(favorite);
     await user.keyboard('{Enter}');
-    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'picture', action: 'favorite' }));
+    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'picture', action: 'bookmark', bookmarkId: 'bm-1' }));
     expect(calls('clipboard_record_use')).toHaveLength(0);
     open();
     await user.keyboard('{Enter}');
@@ -1306,7 +1320,7 @@ describe('database clipboard history', () => {
     fireEvent.contextMenu(row('picture'));
     expect(screen.getAllByRole('separator')).toHaveLength(2); // Paste, marks, and Delete remain grouped cleanly.
     const item = (name: string) => screen.getByRole('menuitem', { name });
-    expect(item('Remove bookmark').querySelector('kbd')?.textContent).toBe('—');
+    expect(item('Bookmark').querySelector('kbd')?.textContent).toBe('—');
     expect(item('Unpin').querySelector('kbd')?.textContent).toBe('⌘U');
     expect(item('Note').querySelector('kbd')?.textContent).toBe('—');
     fireEvent.keyDown(document.activeElement!, { key: 'd', code: 'KeyD', metaKey: true });
@@ -1695,21 +1709,21 @@ describe('database clipboard history', () => {
     fireEvent.contextMenu(row('first')); fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
     expect((await screen.findByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe('');
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     await windowState({ recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(filterTrigger().dataset.filter).toBe('favorites');
+    expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
     fireEvent.click(filterTrigger());
     expect(document.querySelector('.history-filter-popover')).toBeTruthy();
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     expect(document.querySelector('.history-filter-popover')).toBeNull();
-    expect(filterTrigger().dataset.filter).toBe('favorites');
+    expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
     fireEvent.contextMenu(row('pinned'));
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     expect(screen.queryByRole('menu')).toBeNull();
-    expect(filterTrigger().dataset.filter).toBe('favorites');
+    expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
   });
 
   it('does not restore the editor after hiding during an in-flight save and removes the visibility listener', async () => {
@@ -1824,8 +1838,14 @@ describe('database clipboard history', () => {
 
   it('retains appended pages and their scroll position across cached favorite switches', async () => {
     const sample = records[0];
-    records = Array.from({ length: 102 }, (_, index) => ({ ...sample, id: `deep-${index}`, text: `Deep text ${index}`, isFavorite: index === 101 }));
-    queryHandler = async ({ cursor: next }) => ({ records: next ? records.slice(100) : records.slice(0, 100), cursor: next ? null : cursor, hasMore: !next, totalRecords: records.length });
+    records = Array.from({ length: 102 }, (_, index) => ({ ...sample, id: `deep-${index}`, text: `Deep text ${index}`, isFavorite: index === 101, bookmarkId: index === 101 ? 'bm-1' : null }));
+    queryHandler = async ({ cursor: next, favoritesOnly, bookmarkId }) => {
+      if (favoritesOnly || bookmarkId) {
+        const only = records.filter((r) => r.bookmarkId === 'bm-1' || r.isFavorite);
+        return { records: only, cursor: null, hasMore: false, totalRecords: only.length };
+      }
+      return { records: next ? records.slice(100) : records.slice(0, 100), cursor: next ? null : cursor, hasMore: !next, totalRecords: records.length };
+    };
     await mount('clipboard');
     const list = document.querySelector<HTMLElement>('.history-list')!;
     const items = document.querySelector<HTMLElement>('.history-items')!;
@@ -1836,7 +1856,7 @@ describe('database clipboard history', () => {
     Object.defineProperties(list, { clientHeight: { configurable: true, value: 100 }, scrollHeight: { configurable: true, value: 102 * 72 } });
     list.scrollTop = 101 * 72; fireEvent.scroll(list);
     expect(row('deep-101')).toBeTruthy();
-    selectFooterFilter('favorites'); expect(listRows()).toHaveLength(1);
+    selectFooterFilter('bookmark:bm-1'); await waitFor(() => expect(listRows()).toHaveLength(1));
     selectFooterFilter('all'); expect(items.dataset.loadedCount).toBe('102');
     expect(list.scrollTop).toBe(101 * 72);
     expect(row('deep-101')).toBeTruthy();
@@ -1844,8 +1864,11 @@ describe('database clipboard history', () => {
 
   it('updates a saved note immediately without discarding deep pages or the current scroll position', async () => {
     const sample = records[0];
-    records = Array.from({ length: 102 }, (_, index) => ({ ...sample, id: `note-${index}`, text: `Deep note ${index}`, isFavorite: index === 101 }));
-    queryHandler = async ({ cursor: next, favoritesOnly }) => ({ records: favoritesOnly ? records.filter((record) => record.isFavorite) : next ? records.slice(100) : records.slice(0, 100), cursor: favoritesOnly || next ? null : cursor, hasMore: !favoritesOnly && !next, totalRecords: favoritesOnly ? 1 : records.length });
+    records = Array.from({ length: 102 }, (_, index) => ({ ...sample, id: `note-${index}`, text: `Deep note ${index}`, isFavorite: index === 101, bookmarkId: index === 101 ? 'bm-1' : null }));
+    queryHandler = async ({ cursor: next, favoritesOnly, bookmarkId }) => {
+      const onlyBm = Boolean(favoritesOnly || bookmarkId);
+      return { records: onlyBm ? records.filter((record) => record.bookmarkId === 'bm-1') : next ? records.slice(100) : records.slice(0, 100), cursor: onlyBm || next ? null : cursor, hasMore: !onlyBm && !next, totalRecords: onlyBm ? 1 : records.length };
+    };
     await mount('clipboard');
     const list = document.querySelector<HTMLElement>('.history-list')!;
     const items = document.querySelector<HTMLElement>('.history-items')!;
@@ -1868,19 +1891,20 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(within(row('note-101')).getByText('Updated full note content')).toBeTruthy());
     expect(calls('clipboard_query')).toHaveLength(queried);
     expect(list.scrollTop).toBe(101 * 72);
-    selectFooterFilter('favorites');
-    expect(within(row('note-101')).getByText('Updated deep title')).toBeTruthy();
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(within(row('note-101')).getByText('Updated deep title')).toBeTruthy());
     selectFooterFilter('all');
     expect(items.dataset.loadedCount).toBe('102');
     expect(list.scrollTop).toBe(101 * 72);
   });
 
   it('removes an edited record from cached search results and updates the matching count without replacing browsed pages', async () => {
-    queryHandler = async ({ query, favoritesOnly }) => {
-      const matching = records.filter((record) => (!favoritesOnly || record.isFavorite) && record.text.toLowerCase().includes(query.toLowerCase()));
+    queryHandler = async ({ query, favoritesOnly, bookmarkId }) => {
+      const onlyBm = Boolean(favoritesOnly || bookmarkId);
+      const matching = records.filter((record) => (!onlyBm || record.isFavorite) && record.text.toLowerCase().includes(query.toLowerCase()));
       return { records: matching, cursor: null, hasMore: false, totalRecords: matching.length };
     };
-    const { result } = renderHook(() => useClipboard(true, 'Saved', false, () => true));
+    const { result } = renderHook(() => useClipboard(true, 'Saved', null, () => true));
     await waitFor(() => expect(result.current.page.records).toHaveLength(1));
     const queried = calls('clipboard_query').length;
     act(() => result.current.applyEdit('first', { title: 'Different title', text: 'Different original content' }));
@@ -1891,24 +1915,27 @@ describe('database clipboard history', () => {
 
   it('keeps edited title matches in cached search results and removes them when the title is cleared', async () => {
     records[0].isFavorite = true;
-    queryHandler = async ({ favoritesOnly }) => {
-      const matching = records.filter((record) => (!favoritesOnly || record.isFavorite) && record.text.includes('Saved'));
+    records[0].bookmarkId = 'bm-1';
+    queryHandler = async ({ favoritesOnly, bookmarkId }) => {
+      const onlyBm = Boolean(favoritesOnly || bookmarkId);
+      const matching = records.filter((record) => (!onlyBm || record.bookmarkId === 'bm-1' || record.isFavorite) && record.text.includes('Saved'));
       return { records: matching, cursor: null, hasMore: false, totalRecords: matching.length };
     };
-    const { result, rerender } = renderHook(({ favorite }) => useClipboard(true, 'Saved', favorite, () => true), { initialProps: { favorite: false } });
+    const { result, rerender } = renderHook(({ bookmarkId }) => useClipboard(true, 'Saved', bookmarkId, () => true), { initialProps: { bookmarkId: null as string | null } });
     await waitFor(() => expect(result.current.page.records).toHaveLength(1));
     const queried = calls('clipboard_query').length;
     act(() => result.current.applyEdit('first', { title: 'SAVED 海浪', text: 'Different original content' }));
     expect(result.current.page.records).toHaveLength(1);
     expect(result.current.page.totalRecords).toBe(1);
-    rerender({ favorite: true });
+    rerender({ bookmarkId: 'bm-1' });
     await waitFor(() => expect(result.current.page.totalRecords).toBe(1));
+    const afterBmQuery = calls('clipboard_query').length;
     act(() => result.current.applyEdit('first', { title: '', text: 'Different original content' }));
     expect(result.current.page.records).toHaveLength(0);
     expect(result.current.page.totalRecords).toBe(0);
-    rerender({ favorite: false });
+    rerender({ bookmarkId: null });
     expect(result.current.page.totalRecords).toBe(0);
-    expect(calls('clipboard_query')).toHaveLength(queried);
+    expect(calls('clipboard_query')).toHaveLength(afterBmQuery);
   });
 
   it('keeps a deep page after a local favorite followed by an uncached filter response with a short alternate page', async () => {
@@ -1917,10 +1944,11 @@ describe('database clipboard history', () => {
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name !== 'clipboard_query') return original(name, args);
-      const request = args as { favoritesOnly: boolean; kind?: ClipboardKind; cursor: unknown };
-      const wire = (rows: ClipboardRecord[], more: boolean) => ({ records: rows.map((record) => ({ ...record, sourceAppId: null })), sources: {}, totalRecords: request.favoritesOnly ? records.filter((record) => record.isFavorite).length : records.length, hasMore: more, cursor: more ? cursor : null });
-      return request.favoritesOnly
-        ? { page: wire(records.filter((record) => record.isFavorite), false), alternate: { ...wire(records.slice(0, 100), true), totalRecords: records.length } }
+      const request = args as { favoritesOnly: boolean; bookmarkId?: string; kind?: ClipboardKind; cursor: unknown };
+      const onlyBm = Boolean(request.favoritesOnly || request.bookmarkId);
+      const wire = (rows: ClipboardRecord[], more: boolean) => ({ records: rows.map((record) => ({ ...record, sourceAppId: null })), sources: {}, totalRecords: onlyBm ? records.filter((record) => record.bookmarkId === 'bm-1' || record.isFavorite).length : records.length, hasMore: more, cursor: more ? cursor : null });
+      return onlyBm
+        ? { page: wire(records.filter((record) => record.bookmarkId === 'bm-1' || record.isFavorite), false), alternate: { ...wire(records.slice(0, 100), true), totalRecords: records.length } }
         : { page: wire(request.cursor ? records.slice(100) : records.slice(0, 100), !request.cursor), alternate: null };
     });
     await mount('clipboard');
@@ -1937,7 +1965,7 @@ describe('database clipboard history', () => {
     list.scrollTop = deepTop; fireEvent.scroll(list);
     clickRowMenu('deep-101', 'Bookmark');
     await waitFor(() => expect(row('deep-101').querySelector('.history-row-select')?.getAttribute('aria-description')).toBe('Bookmarked'));
-    selectFooterFilter('favorites'); await waitFor(() => expect(listRows()).toHaveLength(1));
+    selectFooterFilter('bookmark:bm-1'); await waitFor(() => expect(listRows()).toHaveLength(1));
     selectFooterFilter('all');
     expect(items.dataset.loadedCount).toBe('102');
     expect(row('deep-101')).toBeTruthy();
@@ -1947,6 +1975,10 @@ describe('database clipboard history', () => {
 
   it('serializes rapid local flag toggles so both cached filters retain the final backend value', async () => {
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+    selectFooterFilter('all');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
     const list = document.querySelector<HTMLElement>('.history-list')!;
     list.scrollTop = 60; fireEvent.scroll(list);
     const firstSelect = row('first').querySelector<HTMLButtonElement>('.history-row-select')!;
@@ -1956,7 +1988,7 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(calls('clipboard_record_update')).toHaveLength(2));
     await waitFor(() => expect(firstSelect.getAttribute('aria-description')).toBeNull());
     expect(records[0].isFavorite).toBe(false);
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     expect(listRows()).toHaveLength(1);
     expect(row('first')?.hidden).toBe(true);
   });
@@ -2017,7 +2049,7 @@ describe('database clipboard history', () => {
         totalRecords: ordered.length,
       };
     };
-    const hook = renderHook(() => useClipboard(true, '', false, () => true));
+    const hook = renderHook(() => useClipboard(true, '', null, () => true));
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(100));
     await act(async () => { await hook.result.current.loadMore(); });
     expect(hook.result.current.page.records).toHaveLength(130);
@@ -2032,7 +2064,7 @@ describe('database clipboard history', () => {
 
   it('pastes the first five unpinned results using fixed Command digits in each group', async () => {
     records.splice(0, 0, records.pop()!);
-    for (let index = 2; index <= 6; index++) records.push({ ...records[1], id: `item-${index}`, kind: index % 2 === 0 ? 'image' : 'text', isFavorite: index === 4 });
+    for (let index = 2; index <= 6; index++) records.push({ ...records[1], id: `item-${index}`, kind: index % 2 === 0 ? 'image' : 'text', isFavorite: index === 4, bookmarkId: index === 4 ? 'bm-1' : null });
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(7));
     const search = screen.getByRole('searchbox');
@@ -2047,7 +2079,7 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(listRows()).toHaveLength(3));
     await act(async () => { digit(2); digit(5); });
     expect(calls('clipboard_record_use').slice(5).map(([, args]) => args)).toEqual([{ recordId: 'item-4', action: 'paste' }]);
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     await act(async () => { digit(1); digit(2); });
     expect(calls('clipboard_record_use').slice(6).map(([, args]) => args)).toEqual([{ recordId: 'item-4', action: 'paste' }]);
@@ -2364,7 +2396,7 @@ describe('database clipboard history', () => {
     fireEvent.keyDown(search, { key: 'c', code: 'KeyC', metaKey: true });
     fireEvent.keyDown(search, { key: 'Enter', code: 'Enter', shiftKey: true });
     fireEvent.keyDown(search, { key: 'd', code: 'KeyD', metaKey: true });
-    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'favorite' }));
+    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'bookmark', bookmarkId: null }));
     fireEvent.keyDown(search, { key: 'p', code: 'KeyP', altKey: true, metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pin' }));
     expect(calls('records_details_toggle')).toHaveLength(0);
@@ -2454,9 +2486,9 @@ describe('database clipboard history', () => {
   });
 
   it.each([
-    ['pinned', { isPinned: true, isFavorite: false }, 'This record is pinned and cannot be recovered.'],
-    ['favorite', { isPinned: false, isFavorite: true }, 'This record is bookmarked and cannot be recovered.'],
-    ['both', { isPinned: true, isFavorite: true }, 'This record is pinned and bookmarked and cannot be recovered.'],
+    ['pinned', { isPinned: true, isFavorite: false, bookmarkId: null }, 'This record is pinned and cannot be recovered.'],
+    ['favorite', { isPinned: false, isFavorite: true, bookmarkId: 'bm-1' }, 'This record is bookmarked and cannot be recovered.'],
+    ['both', { isPinned: true, isFavorite: true, bookmarkId: 'bm-1' }, 'This record is pinned and bookmarked and cannot be recovered.'],
   ] as const)('asks before deleting a %s record and accepts Esc or Enter', async (id, marks, text) => {
     records = [{ ...records[0], id, ...marks }];
     await mount('clipboard');
@@ -2637,7 +2669,7 @@ describe('database clipboard history', () => {
     expect(recovered.style.getPropertyValue('--symbol-url')).toContain('reference-nami.png');
   });
 
-  it('queries search and favorites in the database and clears search', async () => {
+  it('queries search and bookmarks in the database and clears search', async () => {
     const user = userEvent.setup(); await mount('clipboard');
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'synthetic' } });
     await waitFor(() => expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: 'synthetic', favoritesOnly: false, cursor: null }));
@@ -2646,37 +2678,45 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(listRows()).toHaveLength(2));
     expect(document.activeElement).toBe(screen.getByRole('searchbox'));
     await user.click(filterTrigger());
-    await user.click(screen.getByRole('option', { name: 'Bookmarks' }));
+    await user.click(screen.getByRole('option', { name: 'Tag 1' }));
     await waitFor(() => expect(listRows()).toHaveLength(1));
-    expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: '', favoritesOnly: true, cursor: null });
+    expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: '', favoritesOnly: true, bookmarkId: 'bm-1', cursor: null });
   });
 
   it('switches cached filters immediately without an activity beam or another database round trip', async () => {
-    queryHandler = async (request) => ({ ...page(request.query, request.favoritesOnly), hasMore: !request.favoritesOnly, cursor: request.favoritesOnly ? null : cursor });
+    queryHandler = async (request) => {
+      const onlyBm = Boolean(request.favoritesOnly || request.bookmarkId);
+      return { ...page(request.query, onlyBm, request.kind, request.bookmarkId), hasMore: !onlyBm, cursor: onlyBm ? null : cursor };
+    };
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
     const firstNode = row('first');
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
     queryHandler = async () => { throw new Error('switch must not query'); };
-    selectFooterFilter('favorites');
+    selectFooterFilter('all');
     expect(row('first')).toBe(firstNode);
-    expect(firstNode.hidden).toBe(true);
-    expect(listRows()).toHaveLength(1);
+    expect(listRows()).toHaveLength(2);
     expect(screen.queryByRole('progressbar')).toBeNull();
     const queries = calls('clipboard_query').length;
-    selectFooterFilter('all');
-    expect(listRows()).toHaveLength(2);
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
+    expect(firstNode.hidden).toBe(true);
     expect(listRows()).toHaveLength(1);
     expect(calls('clipboard_query')).toHaveLength(queries);
     records[0].isFavorite = true;
+    records[0].bookmarkId = 'bm-1';
     queryHandler = undefined;
     await emit('clipboard_changed', 8);
     await waitFor(() => expect(listRows()).toHaveLength(2));
     selectFooterFilter('all');
-    await waitFor(() => expect(calls('clipboard_query')).toHaveLength(queries + 1));
+    await waitFor(() => expect(calls('clipboard_query')).toHaveLength(queries + 2));
   });
 
-  it('rejects a late refresh after switching to a prefetched page and resets both views on search', async () => {
+  it('rejects a late refresh after switching to a cached page and resets views on search', async () => {
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+    selectFooterFilter('all');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
     let finish: (value: ClipboardPage) => void = () => {};
     queryHandler = async () => new Promise((resolve) => { finish = resolve; });
     await emit('clipboard_changed', 9);
@@ -2684,25 +2724,27 @@ describe('database clipboard history', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Saved' } });
     queryHandler = undefined;
     await waitFor(() => expect(listRows()).toHaveLength(1));
-    await act(async () => finish(page('', true)));
+    await act(async () => finish(page('', false)));
     expect(listRows()).toHaveLength(1);
-    const queries = calls('clipboard_query').length;
-    selectFooterFilter('favorites');
-    expect(listRows()).toHaveLength(0);
-    expect(calls('clipboard_query')).toHaveLength(queries);
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(listRows()).toHaveLength(0));
     expect(row('pinned').hidden).toBe(true);
   });
 
-  it('prefetches favorites outside the first all page and keeps native image nodes mounted across switches', async () => {
+  it('keeps native image nodes mounted across bookmark filter switches without redundant queries', async () => {
     const pageSize = 2;
-    records = Array.from({ length: pageSize + 1 }, (_, index) => ({ ...records[0], id: `record-${index}`, isFavorite: index === pageSize, sourceApp: { name: 'Synthetic', iconDataUrl: 'data:image/png;base64,c3ludGhldGlj' } }));
-    queryHandler = async (request) => ({ ...page(request.query, request.favoritesOnly), records: records.slice(0, pageSize), hasMore: true, cursor });
+    records = Array.from({ length: pageSize + 1 }, (_, index) => ({ ...records[0], id: `record-${index}`, isFavorite: index === pageSize, bookmarkId: index === pageSize ? 'bm-1' : null, sourceApp: { name: 'Synthetic', iconDataUrl: 'data:image/png;base64,c3ludGhldGlj' } }));
+    queryHandler = async (request) => request.bookmarkId
+      ? page(request.query, true, request.kind, request.bookmarkId)
+      : { ...page(request.query, request.favoritesOnly), records: records.slice(0, pageSize), hasMore: true, cursor };
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(pageSize));
     const original = row('record-0'); const source = original.querySelector('img');
-    expect(row(`record-${pageSize}`).hidden).toBe(true);
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+    selectFooterFilter('all');
     const queries = calls('clipboard_query').length;
     for (let index = 0; index < 8; index++) {
-      selectFooterFilter('favorites');
+      selectFooterFilter('bookmark:bm-1');
       expect(listRows()).toHaveLength(1); expect(row(`record-${pageSize}`).hidden).toBe(false);
       selectFooterFilter('all');
       expect(listRows()).toHaveLength(pageSize); expect(row('record-0')).toBe(original);
@@ -2730,8 +2772,8 @@ describe('database clipboard history', () => {
 
   it('keeps a newly captured image ahead of an image reused earlier', async () => {
     records = [
-      { id: 'img-b', kind: 'image', text: '', date: '2020-01-02T00:00:00.000Z', isFavorite: true, isPinned: false },
-      { id: 'img-a', kind: 'image', text: '', date: '2020-01-01T00:00:00.000Z', isFavorite: true, isPinned: false },
+      { id: 'img-b', kind: 'image', text: '', date: '2020-01-02T00:00:00.000Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
+      { id: 'img-a', kind: 'image', text: '', date: '2020-01-01T00:00:00.000Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
     ];
     const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
     await mount('clipboard');
@@ -2739,60 +2781,65 @@ describe('database clipboard history', () => {
     await act(async () => fireEvent.click(row('img-a').querySelector('.history-row-select')!));
     expect(ids()).toEqual(['img-a', 'img-b']);
     records = [
-      { id: 'img-c', kind: 'image', text: '', date: '2099-01-01T00:00:00.000Z', isFavorite: false, isPinned: false },
-      { id: 'img-b', kind: 'image', text: '', date: '2020-01-02T00:00:00.000Z', isFavorite: true, isPinned: false },
-      { id: 'img-a', kind: 'image', text: '', date: '2020-01-01T00:00:00.000Z', isFavorite: true, isPinned: false },
+      { id: 'img-c', kind: 'image', text: '', date: '2099-01-01T00:00:00.000Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'img-b', kind: 'image', text: '', date: '2020-01-02T00:00:00.000Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
+      { id: 'img-a', kind: 'image', text: '', date: '2020-01-01T00:00:00.000Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
     ];
     await emit('clipboard_changed', 3);
     await waitFor(() => expect(ids()).toEqual(['img-c', 'img-b', 'img-a']));
-    selectFooterFilter('favorites');
-    expect(ids()).toEqual(['img-b', 'img-a']);
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(ids()).toEqual(['img-b', 'img-a']));
   });
 
-  it('requeries unknown pin order across kind caches while retaining the browsed favorite depth', async () => {
-    const sample:ClipboardRecord={id:'a',kind:'text',text:'A',date:'2020-01-01T00:00:00Z',isFavorite:false,isPinned:true};
-    records=[sample,...Array.from({length:102},(_,index)=>({...sample,id:`b-${index}`,kind:'files' as const,text:`/tmp/b-${index}`,isFavorite:true}))];
+  it('requeries unknown pin order across kind caches while retaining the browsed bookmark depth', async () => {
+    const sample:ClipboardRecord={id:'a',kind:'text',text:'A',date:'2020-01-01T00:00:00Z',isFavorite:false,bookmarkId:null,isPinned:true};
+    records=[sample,...Array.from({length:102},(_,index)=>({...sample,id:`b-${index}`,kind:'files' as const,text:`/tmp/b-${index}`,isFavorite:true,bookmarkId:'bm-1'}))];
     queryHandler=async(request)=>{
-      const matching=records.filter(record=>(!request.favoritesOnly||record.isFavorite)&&(!request.kind||record.kind===request.kind));
+      const onlyBm = Boolean(request.favoritesOnly || request.bookmarkId);
+      const matching=records.filter(record=>(!onlyBm||record.bookmarkId==='bm-1'||record.isFavorite)&&(!request.kind||record.kind===request.kind));
       return {records:matching.slice(request.cursor?100:0,request.cursor?200:100),totalRecords:matching.length,hasMore:!request.cursor&&matching.length>100,cursor:!request.cursor&&matching.length>100?cursor:null};
     };
-    const view=renderHook(({favorites,kind}:{favorites:boolean;kind:ClipboardKind|null})=>useClipboard(true,'',favorites,()=>true,kind),{initialProps:{favorites:true,kind:null as ClipboardKind|null}});
+    const view=renderHook(({bookmarkId,kind}:{bookmarkId:string|null;kind:ClipboardKind|null})=>useClipboard(true,'',bookmarkId,()=>true,kind),{initialProps:{bookmarkId:'bm-1' as string|null,kind:null as ClipboardKind|null}});
     await waitFor(()=>expect(view.result.current.page.records).toHaveLength(100));
     await act(async()=>{await view.result.current.loadMore();});
     expect(view.result.current.page.records).toHaveLength(102);
-    view.rerender({favorites:false,kind:'text'});
+    view.rerender({bookmarkId:null,kind:'text'});
     await waitFor(()=>expect(view.result.current.page.records.map(({id})=>id)).toEqual(['a']));
     const before=calls('clipboard_query').length;
-    await act(async()=>{await view.result.current.update('a','favorite');});
+    await act(async()=>{await view.result.current.setBookmark('a','bm-1');});
     expect(calls('clipboard_query')).toHaveLength(before);
-    view.rerender({favorites:true,kind:null});
+    view.rerender({bookmarkId:'bm-1',kind:null});
     await waitFor(()=>expect(view.result.current.page.records).toHaveLength(103));
     expect(view.result.current.page.records[0].id).toBe('a');
     expect(view.result.current.page.records[102].id).toBe('b-101');
     expect(calls('clipboard_query')).toHaveLength(before+2);
   });
 
-  it('inserts a newly favorited pin by the known All order without disturbing a scrolled page', async () => {
+  it('inserts a newly bookmarked pin by the known All order without disturbing a scrolled page', async () => {
     records = [
-      { id:'a',kind:'text',text:'A',date:'2020-01-01T00:00:00Z',isFavorite:false,isPinned:true },
-      { id:'b',kind:'text',text:'B',date:'2020-01-02T00:00:00Z',isFavorite:true,isPinned:true },
+      { id:'a',kind:'text',text:'A',date:'2020-01-01T00:00:00Z',isFavorite:false,bookmarkId:null,isPinned:true },
+      { id:'b',kind:'text',text:'B',date:'2020-01-02T00:00:00Z',isFavorite:true,bookmarkId:'bm-1',isPinned:true },
     ];
-    const view=renderHook(({favorites})=>useClipboard(true,'',favorites,()=>true),{initialProps:{favorites:false}});
+    const view=renderHook(({bookmarkId})=>useClipboard(true,'',bookmarkId,()=>true),{initialProps:{bookmarkId:null as string|null}});
     await waitFor(()=>expect(view.result.current.page.records).toHaveLength(2));
+    view.rerender({bookmarkId:'bm-1'});
+    await waitFor(()=>expect(view.result.current.page.records.map(({id})=>id)).toEqual(['b']));
+    view.rerender({bookmarkId:null});
+    await waitFor(()=>expect(view.result.current.page.records.map(({id})=>id)).toEqual(['a','b']));
     const queries=calls('clipboard_query').length;
-    await act(async()=>{await view.result.current.update('a','favorite');});
+    await act(async()=>{await view.result.current.setBookmark('a','bm-1');});
     expect(view.result.current.page.records.map(({id})=>id)).toEqual(['a','b']);
-    view.rerender({favorites:true});
+    view.rerender({bookmarkId:'bm-1'});
     await waitFor(()=>expect(view.result.current.page.records.map(({id})=>id)).toEqual(['a','b']));
     expect(calls('clipboard_query')).toHaveLength(queries);
   });
 
   it('accepts the acknowledged copy order when a later pin has an older display date', async () => {
     records = [
-      { id: 'a', kind: 'text', text: 'A', date: '2020-01-02T00:00:00Z', isFavorite: false, isPinned: true },
-      { id: 'b', kind: 'text', text: 'B', date: '2020-01-01T00:00:00Z', isFavorite: false, isPinned: true },
+      { id: 'a', kind: 'text', text: 'A', date: '2020-01-02T00:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true },
+      { id: 'b', kind: 'text', text: 'B', date: '2020-01-01T00:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true },
     ];
-    const view = renderHook(() => useClipboard(true, '', false));
+    const view = renderHook(() => useClipboard(true, '', null));
     await waitFor(() => expect(view.result.current.page.records).toHaveLength(2));
     act(() => view.result.current.noteCopied('b'));
     const copiedDate = new Date(Date.now() - 10).toISOString();
@@ -2822,17 +2869,17 @@ describe('database clipboard history', () => {
 
   it('keeps a stale click on this page and a newer favorite on the other page', async () => {
     records = [
-      { id: 'img-new', kind: 'image', text: '', date: '2099-01-01T00:00:00.000Z', isFavorite: true, isPinned: false },
-      { id: 'img-b', kind: 'image', text: '', date: '2020-01-02T00:00:00.000Z', isFavorite: true, isPinned: false },
-      { id: 'img-a', kind: 'image', text: '', date: '2020-01-01T00:00:00.000Z', isFavorite: true, isPinned: false },
+      { id: 'img-new', kind: 'image', text: '', date: '2099-01-01T00:00:00.000Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
+      { id: 'img-b', kind: 'image', text: '', date: '2020-01-02T00:00:00.000Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
+      { id: 'img-a', kind: 'image', text: '', date: '2020-01-01T00:00:00.000Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
     ];
     let refreshed = false;
-    queryHandler = async (request) => request.favoritesOnly
-      ? page(request.query, true)
+    queryHandler = async (request) => (request.favoritesOnly || request.bookmarkId)
+      ? page(request.query, true, request.kind, request.bookmarkId)
       : {
           records: [
-            { id: 'img-b', kind: 'image', text: refreshed ? 'refreshed' : '', date: '2020-01-02T00:00:00.000Z', isFavorite: true, isPinned: false },
-            { id: 'img-a', kind: 'image', text: '', date: '2020-01-01T00:00:00.000Z', isFavorite: true, isPinned: false },
+            { id: 'img-b', kind: 'image', text: refreshed ? 'refreshed' : '', date: '2020-01-02T00:00:00.000Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
+            { id: 'img-a', kind: 'image', text: '', date: '2020-01-01T00:00:00.000Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
           ],
           cursor: null,
           hasMore: false,
@@ -2846,8 +2893,8 @@ describe('database clipboard history', () => {
     await emit('clipboard_changed', 5);
     await waitFor(() => expect(within(row('img-b')).getByRole('button', { name: 'Clipboard: refreshed' })).toBeTruthy());
     expect(ids()).toEqual(['img-a', 'img-b']);
-    selectFooterFilter('favorites');
-    expect(ids()).toEqual(['img-new', 'img-b', 'img-a']);
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(ids()).toEqual(['img-new', 'img-b', 'img-a']));
   });
 
   it('still moves a clicked record to the top when closing the panel ends the session first', async () => {
@@ -2902,12 +2949,16 @@ describe('database clipboard history', () => {
 
   it('patches favorite updates in place across cached pages and refreshes only once on pin update', async () => {
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+    selectFooterFilter('all');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
     const initial = calls('clipboard_query').length;
     fireEvent.contextMenu(row('first'));
     await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Bookmark' })));
     await waitFor(() => expect(row('first').querySelector('.history-row-select')?.getAttribute('aria-description')).toBe('Bookmarked'));
     expect(calls('clipboard_query')).toHaveLength(initial);
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     expect(listRows()).toHaveLength(2);
     expect(calls('clipboard_query')).toHaveLength(initial);
     selectFooterFilter('all');
@@ -2924,7 +2975,7 @@ describe('database clipboard history', () => {
     expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'activate' });
     clickRowMenu('first', 'Bookmark');
     await waitFor(() => expect(row('first').querySelector('.history-row-select')?.getAttribute('aria-description')).toBe('Bookmarked'));
-    clickRowMenu('first', 'Remove bookmark');
+    clickRowMenu('first', 'Bookmark');
     await waitFor(() => expect(row('first').querySelector('.history-row-select')?.getAttribute('aria-description')).toBeNull());
     clickRowMenu('first', 'Pin');
     await waitFor(() => expect(row('first').parentElement?.className).toContain('history-pinned'));
@@ -2958,7 +3009,7 @@ describe('database clipboard history', () => {
     records = Array.from({ length: 202 }, (_, index) => ({ ...sample, id: `home-${index}`, text: `Home text ${index}` }));
     const secondCursor = { ...cursor, sequence: 200 };
     queryHandler = async (request) => request.query ? { ...page(request.query), records: [records[99]] } : request.cursor ? { records: records.slice(100, 200), totalRecords: records.length, hasMore: true, cursor: secondCursor } : { records: records.slice(0, 100), totalRecords: records.length, hasMore: true, cursor };
-    const hook = renderHook(({ query }) => useClipboard(true, query, false), { initialProps: { query: '' } });
+    const hook = renderHook(({ query }) => useClipboard(true, query, null), { initialProps: { query: '' } });
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(100));
     await act(async () => hook.result.current.loadMore());
     expect(hook.result.current.page.records).toHaveLength(200);
@@ -2976,7 +3027,7 @@ describe('database clipboard history', () => {
   });
 
   it('invalidates the default page on data events and does not restore a stale default after search', async () => {
-    const hook = renderHook(({ query }) => useClipboard(true, query, false), { initialProps: { query: '' } });
+    const hook = renderHook(({ query }) => useClipboard(true, query, null), { initialProps: { query: '' } });
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(2));
     hook.rerender({ query: 'Saved' });
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(1));
@@ -2995,7 +3046,7 @@ describe('database clipboard history', () => {
   });
 
   it('keeps current record fields ahead of retained defaults and removes explicitly deleted cached rows', async () => {
-    const hook = renderHook(({ query }) => useClipboard(true, query, false), { initialProps: { query: '' } });
+    const hook = renderHook(({ query }) => useClipboard(true, query, null), { initialProps: { query: '' } });
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(2));
     records[0] = { ...records[0], title: 'Current title', text: 'Saved current text' };
     hook.rerender({ query: 'Saved' });
@@ -3016,7 +3067,7 @@ describe('database clipboard history', () => {
   });
 
   it('invalidates the default page for local edits and keeps the edited row fields while hidden', async () => {
-    const hook = renderHook(({ query }) => useClipboard(true, query, false), { initialProps: { query: '' } });
+    const hook = renderHook(({ query }) => useClipboard(true, query, null), { initialProps: { query: '' } });
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(2));
     hook.rerender({ query: 'Saved' });
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(1));
@@ -3037,7 +3088,7 @@ describe('database clipboard history', () => {
   it('does not revalidate a default response that raced a deferred data-change event', async () => {
     let finish: (value: ClipboardPage) => void = () => {};
     queryHandler = async () => new Promise((resolve) => { finish = resolve; });
-    const hook = renderHook(({ query }) => useClipboard(true, query, false, () => true), { initialProps: { query: '' } });
+    const hook = renderHook(({ query }) => useClipboard(true, query, null, () => true), { initialProps: { query: '' } });
     await waitFor(() => expect(calls('clipboard_query')).toHaveLength(1));
     await emit('clipboard_changed', 1);
     await act(async () => finish(page()));
@@ -3052,7 +3103,7 @@ describe('database clipboard history', () => {
   });
 
   it('restores the default query immediately without a clear-search debounce or activity and rejects late search results', async () => {
-    const hook = renderHook(({ query }) => useClipboard(true, query, false), { initialProps: { query: 'Saved' } });
+    const hook = renderHook(({ query }) => useClipboard(true, query, null), { initialProps: { query: 'Saved' } });
     await waitFor(() => expect(hook.result.current.page.records.map(({ id }) => id)).toEqual(['first']));
     let finishSearch: (value: ClipboardPage) => void = () => {};
     let finishDefault: (value: ClipboardPage) => void = () => {};
@@ -3579,7 +3630,7 @@ describe('database clipboard history', () => {
       });
 
       // Switch to Favorites (2 matching records <= 24) while 40 records remain cached in retainedRecords.
-      selectFooterFilter('favorites');
+      selectFooterFilter('bookmark:bm-1');
       await waitFor(() => {
         const mountedRows = document.querySelectorAll('.clipboard-panel .history-row');
         expect(mountedRows).toHaveLength(2);
@@ -3592,7 +3643,7 @@ describe('database clipboard history', () => {
 
   describe('hidden page reclamation', () => {
     async function open() {
-      const hook = renderHook(({ active, kind }) => useClipboard(true, '', false, undefined, kind, '', active),
+      const hook = renderHook(({ active, kind }) => useClipboard(true, '', null, undefined, kind, '', active),
         { initialProps: { active: true, kind: null as ClipboardKind | null } });
       await act(async () => {});
       return hook;
@@ -3958,7 +4009,7 @@ describe('database clipboard history', () => {
   });
 
   it('keeps a failed write retryable when a silent search also fails', async () => {
-    const hook = renderHook(() => useClipboard(true, 'Saved', false));
+    const hook = renderHook(() => useClipboard(true, 'Saved', null));
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(1));
     bridge.invoke.mockRejectedValueOnce(new Error('storage_unavailable'));
     await act(async () => hook.result.current.update('first', 'favorite'));
@@ -3987,7 +4038,7 @@ describe('database clipboard history', () => {
     let finishOld: (value: ClipboardPage) => void = () => {};
     let requests = 0;
     queryHandler = async () => ++requests === 1 ? new Promise((resolve) => { finishOld = resolve; }) : { ...page(), records: [{ ...records[0], id: 'new-connection' }] };
-    const hook = renderHook(({ native }) => useClipboard(native, '', false), { initialProps: { native: true }, wrapper: StrictMode });
+    const hook = renderHook(({ native }) => useClipboard(native, '', null), { initialProps: { native: true }, wrapper: StrictMode });
     await waitFor(() => expect(requests).toBe(1));
     hook.rerender({ native: false });
     hook.rerender({ native: true });
@@ -4207,7 +4258,7 @@ describe('clipboard open target', () => {
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
       ['Paste', '↵'], ['Paste as Path', '⌘↵'], '/', ['Show in Finder', '⌘O'], '/',
-      ['Remove bookmark', '⌘D'], ['Unpin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Bookmark', '⌘D'], ['Unpin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Paste as Path' }));
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pastePaths' }));
@@ -4304,8 +4355,8 @@ describe('clipboard open target', () => {
     expect(screen.getByRole('button', { name: 'Filter records: All Types' })).toBeTruthy();
     const liveFilter = document.querySelector<HTMLElement>('.clipboard-panel .history-footer .sr-only[aria-live="polite"]')!;
     expect(liveFilter.textContent).toBe('');
-    selectFooterFilter('favorites');
-    await waitFor(() => expect(liveFilter.textContent).toBe('Bookmarks, 1 record'));
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(liveFilter.textContent).toBe('Tag 1, 1 record'));
     selectFooterFilter('all');
     await waitFor(() => expect(liveFilter.textContent).toBe('All records, 3 records'));
 
@@ -5129,7 +5180,7 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_files')).toHaveLength(1);
 
     // Filter away and return within the same session so FilesPreview unmounts and remounts.
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(listRows()).toHaveLength(0));
     selectFooterFilter('all');
     await waitFor(() => expect(within(row('files-1')).getByText('a.txt')).toBeTruthy());
@@ -5558,9 +5609,9 @@ describe('clipboard open target', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(calls('clipboard_record_use')).toHaveLength(0);
 
-    // Keyboard End + Enter jumps directly to Colors Only and filters cleanly.
+    // Keyboard End -> ArrowUp twice + Enter jumps to Colors and filters cleanly (skipping custom bookmark & + Add bookmark).
     await user.click(filterTrigger());
-    await user.keyboard('{End}{Enter}');
+    await user.keyboard('{End}{ArrowUp}{ArrowUp}{Enter}');
     await waitFor(() => expect([...listRows()].map((el) => (el as HTMLElement).dataset.recordId)).toEqual(['color-row']));
     expect(filterTrigger().dataset.filter).toBe('color');
 
@@ -5784,6 +5835,7 @@ describe('clipboard open target', () => {
         text: 'https://github.com/aihaipeng/nami/blob/main/docs/architecture/clipboard-design-guide',
         date: '2026-12-02T12:00:00Z',
         isFavorite: true,
+        bookmarkId: 'bm-1',
         isPinned: false,
       },
     ];
@@ -6061,7 +6113,7 @@ describe('clipboard open target', () => {
 
   it('traps Tab focus inside non-scoped delete confirm dialog and swallows trailing scrim click-through', async () => {
     records = [
-      { id: 'fav-1', kind: 'text', text: 'Protected row', date: '2026-12-02T12:01:00Z', isFavorite: true, isPinned: false },
+      { id: 'fav-1', kind: 'text', text: 'Protected row', date: '2026-12-02T12:01:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
       { id: 'plain-2', kind: 'text', text: 'Underlying row', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
     ];
     await mount('clipboard');
@@ -6142,7 +6194,7 @@ describe('clipboard open target', () => {
     expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#5EEAD4;/);
     expect(clipboardCss).toMatch(/\.clipboard-note-title-text\s*\{[^}]*color:\s*var\(--clipboard-note-title-color\);[^}]*font-family:\s*'New York'[^}]*font-weight:\s*700;[^}]*font-style:\s*italic;/);
     expect(clipboardCss).toMatch(/\.clipboard-record-content-inner\s*\{[^}]*padding:\s*5px 0 1px 0;/);
-    expect(clipboardCss).toMatch(/\.history-row\[data-bookmarked=true\]::before\s*\{[^}]*left:\s*2px;[^}]*background:\s*var\(--record-favorite-color\);/);
+    expect(clipboardCss).toMatch(/\.history-row\[data-bookmarked=true\]::before\s*\{[^}]*inset:\s*-1px;[^}]*border-radius:\s*10px;[^}]*background:\s*linear-gradient\(to right,\s*var\(--row-bookmark-color,\s*var\(--record-favorite-color\)\)\s*3\.5px,\s*transparent 3\.5px\);/);
     expect(clipboardCss).toMatch(/\.clipboard-file-count-badge\s*\{[^}]*width:\s*24px;\s*height:\s*24px;[^}]*color:\s*hsl\(var\(--selection\)\);[^}]*font-weight:\s*700;/);
     expect(clipboardCss).toMatch(/\.clipboard-file-count-badge::before\s*\{[^}]*background:\s*hsl\(var\(--selection\) \/ \.24\);[^}]*mask:\s*url\("data:image\/svg\+xml,[^"]*rect x='1' y='4\.8'/);
     expect(clipboardCss).not.toMatch(/\.clipboard-file-count-badge[^{]*\{[^}]*(?:box-shadow:|background:\s*hsl\(var\(--primary\)\))/);
@@ -6150,9 +6202,9 @@ describe('clipboard open target', () => {
 
   it('sets data-bookmarked="true" on bookmarked rows across All, pinned, and Bookmarks views', async () => {
     records = [
-      { id: 'pin-fav', kind: 'text', text: 'Pinned bookmark', date: '2026-12-06T09:00:00Z', isPinned: true, isFavorite: true },
-      { id: 'ord-fav', kind: 'text', text: 'Ordinary bookmark', date: '2026-12-06T08:00:00Z', isPinned: false, isFavorite: true },
-      { id: 'ord-plain', kind: 'text', text: 'Plain item', date: '2026-12-06T07:00:00Z', isPinned: false, isFavorite: false },
+      { id: 'pin-fav', kind: 'text', text: 'Pinned bookmark', date: '2026-12-06T09:00:00Z', isPinned: true, isFavorite: true, bookmarkId: 'bm-1' },
+      { id: 'ord-fav', kind: 'text', text: 'Ordinary bookmark', date: '2026-12-06T08:00:00Z', isPinned: false, isFavorite: true, bookmarkId: 'bm-1' },
+      { id: 'ord-plain', kind: 'text', text: 'Plain item', date: '2026-12-06T07:00:00Z', isPinned: false, isFavorite: false, bookmarkId: null },
     ];
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(3));
@@ -6160,7 +6212,7 @@ describe('clipboard open target', () => {
     expect(row('ord-fav').getAttribute('data-bookmarked')).toBe('true');
     expect(row('ord-plain').getAttribute('data-bookmarked')).toBeNull();
 
-    selectFooterFilter('favorites');
+    selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     expect(row('pin-fav').getAttribute('data-bookmarked')).toBe('true');
     expect(row('ord-fav').getAttribute('data-bookmarked')).toBe('true');
@@ -6347,7 +6399,7 @@ describe('clipboard open target', () => {
     toolbarRender.unmount();
 
     // RB-20 & UX-19: clipboard_search_timeout maps to distinct timeout message with Retry; load and capture errors show distinct messages.
-    const hook = renderHook(() => useClipboard(true, 'Saved', false));
+    const hook = renderHook(() => useClipboard(true, 'Saved', null));
     await waitFor(() => expect(hook.result.current.page.records).toHaveLength(1));
     queryHandler = async () => { throw new Error('clipboard_search_timeout'); };
     await act(async () => hook.result.current.refresh());
