@@ -1,11 +1,11 @@
 import appleIcon from '../assets/translation/apple-translate.svg?url';
-import edgeIcon from '../assets/translation/microsoft-edge-translate.svg?url';
+import edgeIcon from '../assets/translation/microsoft-translate.svg?url';
 import googleIcon from '../assets/translation/google-translate.svg?url';
 import type { Translate } from './i18n';
 import { supportsTranslation, type TranslationEngine } from './languages';
 
 export const translationServices = {
-  edge: { code: 'edge', name: 'Microsoft Edge Translate', icon: edgeIcon, retry: 'retryWithEdge' },
+  edge: { code: 'edge', name: 'Microsoft Translate', icon: edgeIcon, retry: 'retryWithEdge' },
   google: { code: 'google', name: 'Google Translate', icon: googleIcon, retry: 'retryWithGoogle' },
   apple: { code: 'apple', name: 'Apple Translate', icon: appleIcon, monochrome: true, retry: 'retryWithApple' },
 } as const;

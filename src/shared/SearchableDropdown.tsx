@@ -33,7 +33,8 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
     return indexed.filter((entry) => entry.name.includes(term) || entry.code.includes(term) || (entry.searchText !== '' && entry.searchText.includes(term))).map((entry) => entry.option);
   }, [open, query, options, indexed]);
   const current = open ? visible.findIndex((option) => option.code === active) : -1;
-  const selected = valueLabel ?? options.find((option) => option.code === value)?.name ?? value;
+  const selectedOption = options.find((option) => option.code === value);
+  const selected = valueLabel ?? selectedOption?.name ?? value;
 
   useEffect(() => {
     if (!open) {
@@ -77,7 +78,14 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
       aria-description={description} aria-haspopup="dialog" aria-expanded={open}
       onPointerDown={(event) => { pointer.current = { x: event.clientX, y: event.clientY }; }}
       onClick={() => { if (!disabled) onOpenChange(!open); }}>
-      {iconTrigger ?? <><span>{selected}</span><ChevronDown aria-hidden="true" /></>}
+      {iconTrigger ?? <>
+        {!valueLabel && selectedOption?.leading
+          ? <span className="language-option-label">{selectedOption.leading}<span className="language-picker-text">{selected}</span></span>
+          : !valueLabel && selectedOption?.icon
+            ? <span className="language-option-label"><ServiceMark icon={selectedOption.icon} monochrome={selectedOption.monochrome} className="language-option-icon" /><span className="language-picker-text">{selected}</span></span>
+            : <span>{selected}</span>}
+        <ChevronDown aria-hidden="true" />
+      </>}
     </button>
     {open && <FloatingPanel anchor={trigger} onClose={() => onOpenChange(false)} label={label} role="dialog" width={menuWidth} side={side} align={align} swallowOutside={swallowOutside} className={settings ? 'language-popover settings-popover' : 'language-popover'} dismissOnSettingsScroll={settings}>
       {searchable && <label className="language-search"><Search aria-hidden="true" /><input role="combobox" aria-label={t('searchLanguage')}
