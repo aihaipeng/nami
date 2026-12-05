@@ -36,6 +36,7 @@
 .clipboard-media-placeholder > svg { width: 16px; height: 16px; stroke-width: 1.55; }
 .clipboard-files { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .clipboard-file { display: flex; align-items: center; gap: 8px; min-width: 0; text-align: left; }
+.clipboard-panel .clipboard-file { gap: 7px; }
 .clipboard-file > img, .clipboard-file > svg { width: 20px; height: 20px; flex: 0 0 20px; object-fit: contain; pointer-events: none; stroke-width: 1.5; }
 .clipboard-file-icon-single { overflow: visible; }
 .clipboard-file-icon-img { width: 22px; height: 22px; display: block; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-select: none; }
@@ -60,12 +61,16 @@
 .clipboard-file[data-missing=true] > img,
 .clipboard-file[data-missing=true] > svg { opacity: .5; filter: grayscale(.45); }
 
-:root { --clipboard-note-title-color: #0D7A7E; }
-:root[data-appearance="dark"] { --clipboard-note-title-color: #5EEAD4; }
+:root { --clipboard-note-title-color: #0D7A7E; --swatch-rim-dark: none; --swatch-rim-light: inset 0 0 0 0.5px rgb(0 0 0 / .14); }
+:root[data-appearance="dark"] { --clipboard-note-title-color: #5EEAD4; --swatch-rim-dark: inset 0 0 0 0.5px rgb(255 255 255 / .18); --swatch-rim-light: none; }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-appearance="light"]) { --clipboard-note-title-color: #5EEAD4; }
+  :root:not([data-appearance="light"]) { --clipboard-note-title-color: #5EEAD4; --swatch-rim-dark: inset 0 0 0 0.5px rgb(255 255 255 / .18); --swatch-rim-light: none; }
 }
-.history-row[data-bookmarked=true]::before { content: ''; position: absolute; inset: -1px; border-radius: 10px; background: linear-gradient(to right, var(--row-bookmark-color, var(--record-favorite-color)) 4.5px, transparent 4.5px); pointer-events: none; }
+.clipboard-panel .history-row-select { display: flex; align-items: center; gap: 6px; }
+.clipboard-panel .history-row-select > :first-child { flex: 1 1 0; min-width: 0; width: auto; }
+.clipboard-panel .history-row[data-note-revealed] > .history-row-select { align-items: flex-start; }
+.clipboard-row-bookmark { display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 22px; flex: 0 0 13px; color: var(--row-bookmark-color, var(--record-favorite-color)); pointer-events: none; }
+.clipboard-row-bookmark > .history-symbol { width: 13px; height: 13px; }
 .clipboard-record-body { position: relative; display: block; min-width: 0; }
 .clipboard-record-title { display: block; white-space: nowrap; overflow: hidden; font-size: 13px; line-height: 22px; }
 .clipboard-note-title-text { color: var(--clipboard-note-title-color); font-family: 'New York', ui-serif, 'Songti SC', Georgia, serif; font-weight: 700; font-style: italic; letter-spacing: 0.01em; padding-right: 2px; }
@@ -97,7 +102,8 @@
 .clipboard-editor-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
 .clipboard-editor-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; background: hsl(var(--foreground) / .07); transition: background-color 120ms ease-out; }
 .clipboard-editor-actions button:not(:disabled) { cursor: pointer; }
-.clipboard-editor-actions kbd { min-width: 16px; height: 16px; padding-inline: 3px; font-size: 10px; color: hsl(var(--muted-foreground)); }
+.clipboard-editor-actions kbd { min-width: 17px; height: 17px; padding: 0 4.5px; border: 0; border-radius: 4.5px; background: var(--keycap-bg); color: var(--keycap-color); font-family: var(--keycap-font); font-size: 10px; font-weight: 500; line-height: 1; }
+.clipboard-editor-actions kbd[data-single=true] { width: 17px; padding: 0; }
 :where(:root:not([data-window-moving=true])) .clipboard-editor-actions button:hover:not(:disabled) { background: hsl(var(--foreground) / .14); }
 .clipboard-editor-actions button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
 .clipboard-editor-actions button:focus-visible { outline: none; background: hsl(var(--foreground) / .14); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .24); }
@@ -134,9 +140,11 @@
 :where(:root:not([data-window-moving=true])) .clipboard-delete-confirm-actions button:hover:not(:disabled) { background: hsl(var(--foreground) / .14); }
 .clipboard-delete-confirm-actions button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
 .clipboard-delete-confirm-actions button:focus-visible { outline: none; background: hsl(var(--foreground) / .14); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .24); }
-.clipboard-delete-confirm-actions .keycaps { gap: 2px; }
-.clipboard-delete-confirm-actions kbd { min-width: 16px; height: 16px; padding-inline: 3px; border-radius: 4px; font-size: 10px; color: hsl(var(--muted-foreground)); }
+.clipboard-delete-confirm-actions .keycaps { gap: 3px; }
+.clipboard-delete-confirm-actions kbd { min-width: 17px; height: 17px; padding: 0 4.5px; border: 0; border-radius: 4.5px; background: var(--keycap-bg); color: var(--keycap-color); font-family: var(--keycap-font); font-size: 10px; font-weight: 500; line-height: 1; }
+.clipboard-delete-confirm-actions kbd[data-single=true] { width: 17px; padding: 0; }
 .clipboard-delete-confirm .clipboard-delete-confirm-action { color: var(--history-red, hsl(var(--destructive-text))); }
+.clipboard-delete-confirm .clipboard-delete-confirm-action kbd { background: hsl(var(--destructive) / .11); color: hsl(var(--destructive-text) / .82); }
 :where(:root:not([data-window-moving=true])) .clipboard-delete-confirm .clipboard-delete-confirm-action:hover:not(:disabled) { background: hsl(var(--destructive) / .15); }
 .clipboard-delete-confirm .clipboard-delete-confirm-action:active:not(:disabled) { background: hsl(var(--destructive) / .23); }
 .clipboard-delete-confirm .clipboard-delete-confirm-action:focus-visible { outline: none; background: hsl(var(--destructive) / .15); box-shadow: inset 0 0 0 1px hsl(var(--destructive) / .38); }
@@ -165,7 +173,7 @@
 :where(:root:not([data-window-moving=true])) .bookmark-dialog .bookmark-dialog-primary:hover:not(:disabled) { background: hsl(var(--primary) / .24); }
 .bookmark-dialog .bookmark-dialog-primary:active:not(:disabled) { background: hsl(var(--primary) / .3); }
 .bookmark-dialog .bookmark-dialog-primary:focus-visible { outline: none; background: hsl(var(--primary) / .24); box-shadow: inset 0 0 0 1px hsl(var(--primary) / .42); }
-.bookmark-dialog .bookmark-dialog-primary kbd { color: hsl(var(--primary) / .82); }
+.bookmark-dialog .bookmark-dialog-primary kbd { background: hsl(var(--primary) / .14); color: hsl(var(--primary) / .82); }
 .bookmark-delete-dialog { width: min(304px, calc(100vw - 24px)); padding: 12px 14px; }
 .bookmark-delete-actions { flex-wrap: nowrap; justify-content: flex-end; gap: 6px; }
 .bookmark-delete-actions button { white-space: nowrap; flex-shrink: 0; }
@@ -269,9 +277,9 @@
 .clipboard-detail button.clipboard-file:focus-visible:not(:disabled) { outline: none; background: hsl(var(--foreground) / .11); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .22); }
 .clipboard-detail button.clipboard-file:active:not(:disabled) { background: hsl(var(--foreground) / .17); }
 
-.clipboard-quick-paste-hint { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); z-index: 2; display: inline-grid; place-items: center; width: 18px; height: 18px; background: hsl(var(--foreground)); color: hsl(var(--background)); border-radius: 5px; font-size: 11px; line-height: 1; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: none; }
-.history-row[data-quick-hint=overlay] .clipboard-quick-paste-hint { top: 9px; transform: none; box-shadow: 0 0 0 1px hsl(var(--background) / .24), 0 1px 4px rgb(0 0 0 / .28); }
-.history-row[data-quick-hint=replace][data-note-revealed=true] .clipboard-quick-paste-hint { top: 9px; transform: none; }
+.clipboard-quick-paste-hint { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); z-index: 2; display: inline-grid; place-items: center; width: 18px; height: 18px; background: hsl(var(--foreground)); color: hsl(var(--background)); border-radius: 5px; font-size: 11px; line-height: 1; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: none; }
+.history-row[data-quick-hint=overlay] .clipboard-quick-paste-hint { top: 6px; transform: none; box-shadow: 0 0 0 1px hsl(var(--background) / .24), 0 1px 4px rgb(0 0 0 / .28); }
+.history-row[data-quick-hint=replace][data-note-revealed=true] .clipboard-quick-paste-hint { top: 6px; transform: none; }
 .history-row[data-quick-hint] .clipboard-row-icon, .history-row[data-quick-hint] .clipboard-file-thumb, .history-row[data-quick-hint] .clipboard-media-placeholder > svg { opacity: 0; }
 
 .history-text-preview[data-content-kind=color] { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12.5px; tab-size: 2; }
@@ -280,7 +288,7 @@
 .clipboard-detail-text[data-file-preview=code] { --detail-line-height: 1.45; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.45; tab-size: 2; }
 .clipboard-link-muted, .clipboard-link-rest, .clipboard-link-host { color: var(--history-label); }
 
-.clipboard-row-entry { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
+.clipboard-row-entry { display: flex; align-items: center; gap: 7px; min-width: 0; width: 100%; }
 .clipboard-row-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex: 0 0 22px; border-radius: 6px; overflow: hidden; color: var(--history-secondary); pointer-events: none; }
 .clipboard-row-icon-brand { color: var(--history-label); border-radius: 0; overflow: visible; }
 .clipboard-row-icon-email { border-radius: 0; overflow: visible; }
@@ -289,9 +297,12 @@
 .clipboard-row-icon-svg { width: 18px; height: 18px; stroke-width: 1.7; }
 .clipboard-brand-svg { width: 22px; height: 22px; display: block; }
 .clipboard-favicon-img { width: 22px; height: 22px; display: block; object-fit: contain; border-radius: 6px; pointer-events: none; user-select: none; -webkit-user-select: none; }
-.clipboard-row-color-swatch { position: relative; display: block; width: 22px; height: 22px; border-radius: 6px; overflow: hidden; }
+.clipboard-row-color-swatch { position: relative; display: block; width: 18px; height: 18px; border-radius: 5px; overflow: hidden; }
 .clipboard-row-color-swatch[data-alpha=true] { background: repeating-conic-gradient(hsl(var(--foreground) / .18) 0% 25%, hsl(var(--background) / .75) 0% 50%) 50% / 8px 8px; }
-.clipboard-row-color-swatch::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--swatch-color); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .14); }
+.clipboard-row-color-swatch::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--swatch-color); }
+.clipboard-row-color-swatch[data-alpha=true]::after { box-shadow: inset 0 0 0 0.5px hsl(var(--foreground) / .12); }
+.clipboard-row-color-swatch[data-swatch-tone=dark]::after { box-shadow: var(--swatch-rim-dark); }
+.clipboard-row-color-swatch[data-swatch-tone=light]::after { box-shadow: var(--swatch-rim-light); }
 .clipboard-row-entry-text { flex: 1; min-width: 0; display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; line-height: 20px; tab-size: 4; }
 .clipboard-row-entry-text.history-preview { display: block; -webkit-line-clamp: unset; -webkit-box-orient: initial; white-space: nowrap; overflow-wrap: normal; }
 .clipboard-row-middle-truncate { display: inline-flex; align-items: baseline; max-width: 100%; min-width: 0; vertical-align: bottom; }
@@ -329,12 +340,13 @@
 .clipboard-palette-swatch.record-copied,
 .clipboard-palette-swatch.record-copied:is(:hover, :focus-visible):not(:disabled) { outline: none; background: transparent; color: var(--success-text); }
 .clipboard-palette-swatch.record-copied:focus-visible:not(:disabled) { box-shadow: inset 0 0 0 1px var(--success-text); }
-.clipboard-palette-chip { position: relative; display: flex; align-items: center; justify-content: center; height: 24px; border-radius: 6px; background: var(--swatch-color); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .16); transition: transform 120ms ease-out, box-shadow 120ms ease-out; }
+.clipboard-palette-chip { position: relative; display: flex; align-items: center; justify-content: center; height: 24px; border-radius: 6px; background: var(--swatch-color); transition: transform 120ms ease-out, box-shadow 120ms ease-out; }
+.clipboard-palette-chip[data-swatch-tone=dark] { box-shadow: var(--swatch-rim-dark); }
+.clipboard-palette-chip[data-swatch-tone=light] { box-shadow: var(--swatch-rim-light); }
 :where(:root:not([data-window-moving=true])) .clipboard-palette-swatch:hover:not(:disabled) .clipboard-palette-chip,
-.clipboard-palette-swatch:focus-visible:not(:disabled) .clipboard-palette-chip { transform: translateY(-1px); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .32), 0 2px 6px rgb(0 0 0 / .16); }
-.clipboard-palette-swatch.record-copied .clipboard-palette-chip { box-shadow: inset 0 0 0 1.5px var(--success-text); }
-.clipboard-palette-check { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 999px; background: hsl(var(--popover) / .94); color: var(--success-text); box-shadow: 0 1px 4px rgb(0 0 0 / .28), 0 0 0 1px hsl(var(--foreground) / .14); }
-.clipboard-palette-check > svg { width: 13px; height: 13px; stroke-width: 2.15; }
+.clipboard-palette-swatch:focus-visible:not(:disabled) .clipboard-palette-chip { transform: translateY(-1px); box-shadow: 0 2px 6px rgb(0 0 0 / .18); }
+.clipboard-palette-swatch.record-copied .clipboard-palette-chip { box-shadow: 0 0 0 1px var(--success-text); }
+.clipboard-palette-check { width: 14px; height: 14px; stroke-width: 2.5; color: var(--swatch-check, #fff); pointer-events: none; }
 .clipboard-palette-hex { display: block; text-align: center; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 10.5px; line-height: 14px; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .clipboard-palette-swatch, .clipboard-palette-chip { transition: none; transform: none !important; } }
 .clipboard-smart-files-list { display: flex; flex-direction: column; gap: 10px; }

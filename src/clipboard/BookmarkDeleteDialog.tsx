@@ -150,7 +150,7 @@ export function BookmarkDeleteDialog({
           onClick={onConfirm}
         >
           {t('clipboardDeleteConfirm')}
-          <span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span>
+          <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
         </button>
       </div>
     </dialog>,

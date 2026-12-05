@@ -1181,10 +1181,11 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(styles).toMatch(/\.language-options button\s*\{[^}]*min-height:\s*29px;[^}]*font-size:\s*12px;[^}]*border-radius:\s*6px/);
     expect(styles).toMatch(/\.language-options button svg\s*\{[^}]*stroke-width:\s*1\.5/);
     expect(styles).toMatch(/\.language-options button:not\(\[data-active=true\]\):hover:not\(:disabled\)\s*\{\s*background:\s*transparent;\s*\}/);
-    // Shortcuts popover declares its own --history-secondary token, drops misleading row hover background, and softens keycap borders.
+    // Shortcuts popover declares its own --history-secondary token, drops misleading row hover background, and uses borderless square monospace keycaps.
     expect(styles).toMatch(/\.history-shortcuts-panel\s*\{[^}]*--history-label:\s*hsl\(var\(--foreground\)\);[^}]*--history-secondary:\s*hsl\(var\(--muted-foreground\)\)/);
     expect(styles).not.toMatch(/\.history-shortcuts-row:hover/);
-    expect(styles).toMatch(/\.history-shortcut-keycap\s*\{[^}]*border:\s*1px solid hsl\(var\(--foreground\) \/ \.07\)/);
+    expect(styles).toMatch(/\.history-shortcut-keycap\s*\{[^}]*min-width:\s*20px;[^}]*height:\s*20px;[^}]*border:\s*0;[^}]*border-radius:\s*5px;[^}]*background:\s*var\(--keycap-bg\);[^}]*color:\s*var\(--keycap-color\);[^}]*font-family:\s*var\(--keycap-font\)/);
+    expect(styles).toMatch(/\.keycaps kbd\s*\{[^}]*min-width:\s*22px;[^}]*height:\s*22px;[^}]*border:\s*0;[^}]*border-radius:\s*5\.5px;[^}]*background:\s*var\(--keycap-bg\);[^}]*color:\s*var\(--keycap-color\);[^}]*font-family:\s*var\(--keycap-font\)/);
     expect(styles).not.toMatch(/\.history-shortcut-keycap\s*\{[^}]*box-shadow:/);
 
     const user = userEvent.setup();

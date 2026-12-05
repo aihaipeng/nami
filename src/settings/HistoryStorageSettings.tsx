@@ -895,7 +895,7 @@ export function HistoryStorageSettings({
             {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
           </button>
           <button type="submit" className="settings-action clipboard-confirm-action" aria-keyshortcuts={!cleanup.policy ? 'Enter' : undefined} disabled={!cleanup.policy && !mask && !clearCache} aria-disabled={busy || undefined}>
-            {t(cleanup.policy ? 'clipboardCleanupApply' : 'clipboardCleanupClear')}{!cleanup.policy && <span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span>}
+            {t(cleanup.policy ? 'clipboardCleanupApply' : 'clipboardCleanupClear')}{!cleanup.policy && <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>}
           </button>
         </div>
       </form>

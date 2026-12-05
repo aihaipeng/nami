@@ -93,7 +93,7 @@ describe('virtualList', () => {
   it('computes bounded average row height safely', () => {
     expect(averageRowHeight(new Map())).toBe(DEFAULT_ROW_HEIGHT);
     expect(averageRowHeight(new Map([['a', 0], ['b', -10], ['c', Number.NaN]]))).toBe(DEFAULT_ROW_HEIGHT);
-    expect(averageRowHeight(new Map([['a', 10]]))).toBe(36);
+    expect(averageRowHeight(new Map([['a', 10]]))).toBe(28);
     expect(averageRowHeight(new Map([['a', 500]]))).toBe(240);
     expect(averageRowHeight(new Map([['a', 60], ['b', 100]]))).toBe(80);
   });
@@ -213,15 +213,15 @@ describe('virtualList', () => {
         expect(itemsBox.style.paddingBottom).toBe(initialPaddingBottom);
       }
 
-      // Once animation settles and data-animating is cleared, the deferred rebuild applies the final height (120 + 4 = 124).
+      // Once animation settles and data-animating is cleared, the deferred rebuild applies the final height (120 + 2 = 122).
       row0.querySelector('.clipboard-record-body')!.removeAttribute('data-animating');
       act(() => {
         vi.advanceTimersByTime(50);
       });
       expect(itemsBox.style.paddingBottom).not.toBe(initialPaddingBottom);
       const settledPadding = parseFloat(itemsBox.style.paddingBottom);
-      // With only row-0 measured at 124px, averageRowHeight becomes 124 (vs default 72).
-      expect(settledPadding % 124).toBe(0);
+      // With only row-0 measured at 122px, averageRowHeight becomes 122 (vs default 34).
+      expect(settledPadding % 122).toBe(0);
 
       // Without data-animating, multiple synchronous ResizeObserver callbacks coalesce into the next frame.
       currentHeight = 160;
@@ -234,7 +234,7 @@ describe('virtualList', () => {
       act(() => {
         vi.advanceTimersByTime(20);
       });
-      expect(parseFloat(itemsBox.style.paddingBottom) % 164).toBe(0);
+      expect(parseFloat(itemsBox.style.paddingBottom) % 162).toBe(0);
       view.unmount();
     } finally {
       vi.stubGlobal('ResizeObserver', originalRO);

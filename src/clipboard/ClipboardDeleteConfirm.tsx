@@ -102,7 +102,7 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
     <p id={descriptionId}>{description}</p>
     <div className="clipboard-delete-confirm-actions">
       <button type="button" data-initial-focus aria-keyshortcuts="Escape" onClick={onCancel}>{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button>
-      <button type="button" className="clipboard-delete-confirm-action" aria-keyshortcuts="Enter" onClick={onConfirm}>{t('clipboardDeleteConfirm')}<span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span></button>
+      <button type="button" className="clipboard-delete-confirm-action" aria-keyshortcuts="Enter" onClick={onConfirm}>{t('clipboardDeleteConfirm')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span></button>
     </div>
   </>;
 

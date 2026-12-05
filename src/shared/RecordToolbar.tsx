@@ -259,7 +259,7 @@ export function RecordToolbar({
         });
       }}
     >
-      {activeBookmark ? <HistoryIcon name="bookmark" /> : <FilterCategoryIcon id={activeBookmark ? 'all' : (kind ?? 'all')} />}
+      {activeBookmark ? <HistoryIcon name="bookmark.fill" /> : <FilterCategoryIcon id={activeBookmark ? 'all' : (kind ?? 'all')} />}
     </button>}
     {onFilterChange && filterOpen && <FloatingPanel
       anchor={filterTrigger}
@@ -398,7 +398,7 @@ export function RecordToolbar({
             >
               <span className="language-option-label">
                 <span className="history-filter-option-icon history-filter-bookmark-icon" style={{ color: bookmarkColorVar(group.color) } as CSSProperties}>
-                  <HistoryIcon name="bookmark" />
+                  <HistoryIcon name="bookmark.fill" />
                 </span>
                 <span className="history-filter-bookmark-name">{group.name}</span>
               </span>

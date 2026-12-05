@@ -98,7 +98,7 @@ describe('clipboard recording settings', () => {
 
     fireEvent.click(restore('Record Actions'));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Preview shortcut' }).textContent).toBe('Space');
+      expect(screen.getByRole('button', { name: 'Preview shortcut' }).textContent).toBe('␣');
       expect(restore('Global').disabled).toBe(false);
     });
     expect(screen.getByRole('checkbox', { name: 'Add/Remove Note' })).toHaveProperty('checked', true);
@@ -166,7 +166,7 @@ describe('clipboard recording settings', () => {
     ];
     expect(recordGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual(recordOrder);
     expect(recordGroup.getAllByRole('checkbox').map((toggle) => toggle.closest('.settings-shortcut-row')?.querySelector('.keycaps')?.textContent)).toEqual([
-      'Space', '⌘↵', '⌘D', '⌥⌘P', '⌘N', '⌘T', '⌘O', '⌘⌫',
+      '␣', '⌘↵', '⌘D', '⌥⌘P', '⌘N', '⌘T', '⌘O', '⌘⌫',
     ]);
     for (const name of recordOrder) {
       expect(recordGroup.getByRole('button', { name: `${name} shortcut` })).toBeTruthy();
@@ -192,7 +192,7 @@ describe('clipboard recording settings', () => {
     const conflictDialog = await screen.findByRole('alertdialog');
     expect(conflictDialog.textContent).toContain('already assigned');
     fireEvent.click(within(conflictDialog).getByRole('button', { name: 'OK' }));
-    expect(preview.textContent).toBe('Space');
+    expect(preview.textContent).toBe('␣');
     expect(search.textContent).toBe('⌘F');
     fireEvent.click(search);
     fireEvent.keyDown(window, { key: ' ', code: 'Space' });
@@ -233,7 +233,7 @@ describe('clipboard recording settings', () => {
     }
   });
 
-  it.each([['Preview', 'preview', 'Space'], ['Add/Remove Note', 'note', '⌘N'], ['Translate', 'translate', '⌘T'], ['Bookmark/Remove bookmark', 'favorite', '⌘D'], ['Delete', 'delete', '⌘⌫'], ['Paste as Plain Text', 'pastePlain', '⌘↵']])(
+  it.each([['Preview', 'preview', '␣'], ['Add/Remove Note', 'note', '⌘N'], ['Translate', 'translate', '⌘T'], ['Bookmark/Remove bookmark', 'favorite', '⌘D'], ['Delete', 'delete', '⌘⌫'], ['Paste as Plain Text', 'pastePlain', '⌘↵']])(
     'edits %s while unchecked and scopes Record Actions restore to its own group', async (title, action, defaultKeys) => {
       const user = userEvent.setup(); await mount('settings');
       await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
@@ -251,7 +251,7 @@ describe('clipboard recording settings', () => {
       expect(toggle.checked).toBe(true);
     });
 
-  it.each([[' ', 'Space', false, 'Space'], ['F6', 'F6', false, 'F6'], ['J', 'KeyJ', true, '⇧J'], ['Tab', 'Tab', false, 'Tab'], ['Backspace', 'Backspace', false, '⌫']])('records %s in the preview recorder', async (key, code, shiftKey, label) => {
+  it.each([[' ', 'Space', false, '␣'], ['F6', 'F6', false, 'F6'], ['J', 'KeyJ', true, '⇧J'], ['Tab', 'Tab', false, 'Tab'], ['Backspace', 'Backspace', false, '⌫']])('records %s in the preview recorder', async (key, code, shiftKey, label) => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const recorder = screen.getByRole('button', { name: 'Preview shortcut' });
@@ -416,7 +416,7 @@ describe('clipboard recording settings', () => {
     const preview = group('Record Actions').getByRole('button', { name: 'Preview shortcut' });
     record(preview, { key: 'Enter', code: 'Enter', metaKey: true });
     expect(await screen.findByRole('alertdialog')).toBeTruthy();
-    expect(preview.textContent).toBe('Space');
+    expect(preview.textContent).toBe('␣');
   });
 
   it('keeps panel shortcut changes separate and rejects a collision with another panel action', async () => {
