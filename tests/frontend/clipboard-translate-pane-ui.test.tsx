@@ -358,7 +358,7 @@ describe('clipboard detail translate view', () => {
     const metadata = translateView().querySelector<HTMLElement>('.clipboard-detail-metadata')!;
     const metadataLabels = () => Array.from(metadata.children, (row) => row.firstElementChild?.textContent);
     expect(metadataLabels()).toEqual(['Target', 'Characters', 'Service']);
-    expect(within(metadata).getByText('Microsoft Edge Translate')).toBeTruthy();
+    expect(within(metadata).getByText('Microsoft Translate')).toBeTruthy();
     expect(metadata.querySelector<HTMLImageElement>('img.history-origin')?.getAttribute('src')).toBeTruthy();
     expect(within(metadata).getByText('23')).toBeTruthy();
     expect(within(metadata).getByText('English')).toBeTruthy();
@@ -627,13 +627,13 @@ describe('clipboard detail translate view', () => {
 
     await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Google Translate' }));
     const engineDialog = screen.getByRole('dialog', { name: 'Translation Service' });
-    expect(within(engineDialog).getByRole('option', { name: 'Microsoft Edge Translate' }).querySelector('img.language-option-icon')).toBeTruthy();
+    expect(within(engineDialog).getByRole('option', { name: 'Microsoft Translate' }).querySelector('img.language-option-icon')).toBeTruthy();
     expect(within(engineDialog).getByRole('option', { name: 'Google Translate' }).querySelector('img.language-option-icon')).toBeTruthy();
 
-    await user.click(within(engineDialog).getByRole('option', { name: 'Microsoft Edge Translate' }));
+    await user.click(within(engineDialog).getByRole('option', { name: 'Microsoft Translate' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
     expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
-    expect(within(metadata()).getByText('Microsoft Edge Translate')).toBeTruthy();
+    expect(within(metadata()).getByText('Microsoft Translate')).toBeTruthy();
     expect(calls('translation_run')[1][1]).toEqual({
       text: 'Hello world',
       source: 'auto',
@@ -644,19 +644,19 @@ describe('clipboard detail translate view', () => {
     expect(calls('translation_preferences_set')).toHaveLength(0);
 
     // Selecting already-active engine is a no-op
-    await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Microsoft Edge Translate' }));
-    await user.click(screen.getByRole('option', { name: 'Microsoft Edge Translate' }));
+    await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Microsoft Translate' }));
+    await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
     expect(calls('translation_run')).toHaveLength(2);
 
     // Selecting Google switches back
-    await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Microsoft Edge Translate' }));
+    await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Microsoft Translate' }));
     await user.click(screen.getByRole('option', { name: 'Google Translate' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
     expect(within(metadata()).getByText('Google Translate')).toBeTruthy();
 
     // Switch back to Edge temporarily, then translate another record -> resets to default Google Translate (with simulated backend Edge fallback)
     await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Google Translate' }));
-    await user.click(screen.getByRole('option', { name: 'Microsoft Edge Translate' }));
+    await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(4));
 
     const prevImpl = bridge.invoke.getMockImplementation()!;
@@ -676,7 +676,7 @@ describe('clipboard detail translate view', () => {
       scope: 'clipboard',
     });
     expect(within(translateView()).queryByRole('alert')).toBeNull();
-    expect(within(metadata()).getByText('Microsoft Edge Translate')).toBeTruthy();
+    expect(within(metadata()).getByText('Microsoft Translate')).toBeTruthy();
   });
 
   it('switches a clipboard session to Apple and leaves an unsupported target isolated', async () => {
@@ -724,7 +724,7 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
 
     await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Google Translate' }));
-    await user.click(screen.getByRole('option', { name: 'Microsoft Edge Translate' }));
+    await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
     expect(calls('translation_run')[1][1]).toEqual({
       text: 'Hello world',
@@ -961,9 +961,9 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(within(translateView()).getByText('Apple language pack missing')).toBeTruthy());
     expect(within(translateView()).getByRole('button', { name: 'Retry' })).toBeTruthy();
 
-    fireEvent.click(within(translateView()).getByRole('button', { name: 'Retry with Edge' }));
+    fireEvent.click(within(translateView()).getByRole('button', { name: 'Retry with Microsoft' }));
     await waitFor(() => expect(within(translateView()).getByText('Edge:en')).toBeTruthy());
-    expect(translateView().querySelector('.clipboard-detail-metadata')?.textContent).toContain('Microsoft Edge Translate');
+    expect(translateView().querySelector('.clipboard-detail-metadata')?.textContent).toContain('Microsoft Translate');
     fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
     expect(await within(translateView()).findByText('Edge:sv')).toBeTruthy();
   });
@@ -1248,7 +1248,7 @@ describe('clipboard detail translate view', () => {
 
     // Switch to Edge (both supported), trigger partial failure, then fail retry again.
     await user.click(within(translateView()).getByRole('button', { name: /translation service/i }));
-    await user.click(within(screen.getByRole('dialog', { name: 'Translation Service' })).getByRole('option', { name: 'Microsoft Edge Translate' }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Translation Service' })).getByRole('option', { name: 'Microsoft Translate' }));
     await waitFor(() => expect(within(translateView()).getByText('First secondary failure')).toBeTruthy());
     expect(translateView().querySelector('.result-error .translation-error-actions')).toBeTruthy();
 

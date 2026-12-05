@@ -554,9 +554,9 @@ describe('translation reliability', () => {
     expect(screen.getByRole('status').textContent).toBe('Some selected languages are not supported by this service. Choose supported languages to translate.');
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 
-    // Switching back to primary and clicking "Retry with Edge" (targetsChanged branch) restores focus to source input.
+    // Switching back to primary and clicking "Retry with Microsoft" (targetsChanged branch) restores focus to source input.
     fireEvent.click(resultRow('primary'));
-    const edgeRetryBtn = screen.getByRole('button', { name: 'Retry with Edge' });
+    const edgeRetryBtn = screen.getByRole('button', { name: 'Retry with Microsoft' });
     edgeRetryBtn.focus();
     expect(document.activeElement).toBe(edgeRetryBtn);
     fireEvent.click(edgeRetryBtn);

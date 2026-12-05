@@ -62,8 +62,8 @@ describe('live translation bridge', () => {
     expect(calls('translation_run')).toHaveLength(1);
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ retryEngine: 'apple' }));
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Retry with Edge' }) as HTMLButtonElement).disabled).toBe(false));
-    await user.click(screen.getByRole('button', { name: 'Retry with Edge' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Retry with Microsoft' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'Retry with Microsoft' }));
     await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ retryEngine: 'edge' }));
   });
 
@@ -221,7 +221,7 @@ describe('translation engine settings', () => {
     expect(screen.queryByRole('option', { name: 'None' })).toBeNull();
     await user.keyboard('{Escape}');
     await user.click(screen.getByRole('button', { name: 'Translation Service: Google Translate' }));
-    await user.click(screen.getByRole('option', { name: 'Microsoft Edge Translate' }));
+    await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
     expect(screen.getByRole('button', { name: 'Primary Language: Esperanto (unavailable)' })).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain('not supported');
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ engine: 'edge' });
@@ -236,22 +236,19 @@ describe('translation engine settings', () => {
     const user = userEvent.setup();
     await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
-    await user.click(screen.getByRole('button', { name: 'Translation Service: Microsoft Edge Translate' }));
+    const serviceBtn = screen.getByRole('button', { name: 'Translation Service: Microsoft Translate' });
+    expect(serviceBtn.querySelector('img.language-option-icon')).toBeTruthy();
+    await user.click(serviceBtn);
     const appleOptionIcon = screen.getByRole('option', { name: 'Apple Translate' }).querySelector('.language-option-icon');
     expect(appleOptionIcon?.classList.contains('history-symbol')).toBe(true);
     expect(appleOptionIcon?.getAttribute('style')).toContain('url(');
-    expect(screen.getByRole('option', { name: 'Microsoft Edge Translate' }).querySelector('img.language-option-icon')).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Microsoft Translate' }).querySelector('img.language-option-icon')).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Google Translate' }).querySelector('img.language-option-icon')).toBeTruthy();
     await user.click(screen.getByRole('option', { name: 'Apple Translate' }));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ engine: 'apple' });
-    expect(screen.queryByText(/does not use the HTTP proxy/)).toBeNull();
-    const serviceTip = await screen.findByRole('button', { name: 'Translation Service info' });
-    await user.hover(serviceTip);
-    const tipPanel = screen.getByRole('tooltip');
-    expect(tipPanel.textContent).toContain('Does not use the HTTP proxy');
-    expect(tipPanel.querySelectorAll('.clipboard-tip-lines > div')).toHaveLength(2);
-    await user.unhover(serviceTip);
-    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Translation Service: Apple Translate' }).querySelector('.language-option-icon.history-symbol')).toBeTruthy();
+    expect(await screen.findByText(/does not use the network or proxy/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Translation Service info' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Open Translation Languages Settings' }));
     expect(calls('translation_language_settings_open')).toHaveLength(1);
   });
@@ -259,15 +256,15 @@ describe('translation engine settings', () => {
   it('offers only Edge and Google and sends the chosen engine to the backend', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
-    await user.click(screen.getByRole('button', { name: 'Translation Service: Microsoft Edge Translate' }));
-    expect(screen.getAllByRole('option').map((item) => item.textContent)).toEqual(['Microsoft Edge Translate', 'Google Translate']);
+    await user.click(screen.getByRole('button', { name: 'Translation Service: Microsoft Translate' }));
+    expect(screen.getAllByRole('option').map((item) => item.textContent)).toEqual(['Microsoft Translate', 'Google Translate']);
     await user.click(screen.getByRole('option', { name: 'Google Translate' }));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ engine: 'google' });
   });
 
   it('shows independent open and autofill shortcuts with the same default', async () => {
     const user = userEvent.setup(); await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'HotKey' }));
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const group = within(screen.getByRole('group', { name: 'Global' }));
     const open = group.getByRole<HTMLInputElement>('checkbox', { name: 'Open Translation' });
     const autofill = group.getByRole<HTMLInputElement>('checkbox', { name: 'Autofill Input' });
@@ -287,7 +284,7 @@ describe('translation engine settings', () => {
 
   it('records a window shortcut without turning it on', async () => {
     const user = userEvent.setup(); await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'HotKey' }));
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const windowGroup = within(screen.getByRole('group', { name: 'Window' }));
     const toggle = windowGroup.getByRole<HTMLInputElement>('checkbox', { name: 'Pin / Unpin Window' });
     const recorder = windowGroup.getByRole<HTMLButtonElement>('button', { name: 'Pin / Unpin Window shortcut' });
@@ -308,7 +305,7 @@ describe('translation engine settings', () => {
   it('records Tab and ends recording when the settings window loses focus', async () => {
     bridge.snapshot.translationPreferences.disabledShortcuts = ['focusSearch'];
     const user = userEvent.setup(); await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'HotKey' }));
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     await user.click(within(screen.getByRole('group', { name: 'Window' })).getByRole('button', { name: 'Pin / Unpin Window shortcut' }));
     await user.tab();
     await waitFor(() => expect(bridge.snapshot.translationPreferences.shortcuts.pin).toEqual({ code: 'Tab', modifiers: [] }));
@@ -323,46 +320,113 @@ describe('translation engine settings', () => {
     expect(calls('translation_shortcut_set')).toHaveLength(0);
   });
 
-  it('validates the proxy on enable or save and keeps rejected drafts out of the active preferences', async () => {
+  it('expands proxy controls on demand, validates cleanly, supports HTTP/HTTPS/SOCKS5 and direct scope toggles without races', async () => {
     const user = userEvent.setup(); await mount('settings');
-    await user.click(screen.getByRole('button', { name: /^Translation$/ }));
-    const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'HTTP Proxy URL' });
-    const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use HTTP Proxy' });
-    expect(input.closest('.settings-field')).toBe(toggle.closest('.settings-field'));
-    await user.click(input);
-    expect(input).toBe(document.activeElement);
+    await user.click(screen.getByRole('button', { name: /^Network$/ }));
+    const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use Custom Proxy' });
+    expect(toggle.checked).toBe(false);
+    // Collapsed when custom proxy is off (progressive disclosure).
+    expect(screen.queryByRole('textbox', { name: 'Proxy Host' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Proxy Scope' })).toBeNull();
+
+    // Toggling on with no saved URL expands controls, focuses host, and shows a calm status hint instead of bouncing back.
+    await user.click(toggle);
+    expect(toggle.checked).toBe(true);
     expect(calls('translation_preferences_set')).toHaveLength(0);
-    fireEvent.change(input, { target: { value: 'http://user:pass@127.0.0.1:7890' } });
+    const hostInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Host' });
+    const portInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Port' });
+    expect(hostInput.closest('.settings-group')).toBe(toggle.closest('.settings-group'));
+    expect(hostInput.closest('.settings-field')).not.toBe(toggle.closest('.settings-field'));
+    await waitFor(() => expect(hostInput).toBe(document.activeElement));
+    expect(screen.getByRole('status').textContent).toContain('using the system proxy for now');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Credentials are flagged immediately and never persisted.
+    fireEvent.change(hostInput, { target: { value: 'user:pass@127.0.0.1:7890' } });
     expect((await screen.findByRole('alert')).textContent).toContain('Proxy URLs cannot include a username or password.');
-    await user.click(toggle);
+    expect(hostInput.getAttribute('aria-invalid')).toBe('true');
+    expect(portInput.getAttribute('aria-invalid')).toBe('false');
     expect(calls('translation_preferences_set')).toHaveLength(0);
-    expect(toggle.checked).toBe(false);
 
-    fireEvent.change(input, { target: { value: 'socks5://127.0.0.1:7890' } });
+    // Turning off while still pending discards invalid draft cleanly with no IPC call.
+    await user.click(toggle);
+    expect(toggle.checked).toBe(false);
+    expect(screen.queryByRole('textbox', { name: 'Proxy Host' })).toBeNull();
     expect(calls('translation_preferences_set')).toHaveLength(0);
+
+    // Re-open, enter host & port, verify error handling on rejected save, then succeed on Enter.
+    await user.click(toggle);
+    const reopenedHost = screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Host' });
+    const reopenedPort = screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Port' });
+    fireEvent.change(reopenedHost, { target: { value: '127.0.0.1' } });
+    fireEvent.change(reopenedPort, { target: { value: '1082' } });
+    expect(calls('translation_preferences_set')).toHaveLength(0);
+    // Pasting host:port replaces existing port too.
+    fireEvent.change(reopenedHost, { target: { value: '127.0.0.1:7890' } });
+    expect(reopenedHost.value).toBe('127.0.0.1');
+    expect(reopenedPort.value).toBe('7890');
+
     bridge.invoke.mockRejectedValueOnce('proxy_url');
-    await user.click(toggle);
-    expect((await screen.findByRole('alert')).textContent).toBe('Enter a valid HTTP or HTTPS proxy URL.');
-    expect(toggle.checked).toBe(false);
-    expect(input.value).toBe('socks5://127.0.0.1:7890');
+    reopenedHost.focus();
+    await user.keyboard('{Enter}');
+    expect((await screen.findByRole('alert')).textContent).toBe('Enter a valid proxy host and port.');
+    expect(bridge.snapshot.translationPreferences.proxyEnabled).toBe(false);
+    expect(reopenedHost.value).toBe('127.0.0.1');
+    expect(reopenedPort.value).toBe('7890');
 
-    fireEvent.change(input, { target: { value: 'http://127.0.0.1:7890' } });
-    expect(calls('translation_preferences_set')).toHaveLength(1);
-    await user.click(toggle);
-    await waitFor(() => expect(toggle.checked).toBe(true));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(bridge.snapshot.translationPreferences.proxyEnabled).toBe(true));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyUrl: 'http://127.0.0.1:7890', proxyEnabled: true });
-    fireEvent.change(input, { target: { value: 'https://example.test:8443' } });
+
+    // Switch protocol to SOCKS5 via shared SearchableDropdown (with keyboard navigation & saved update).
+    await user.click(screen.getByRole('button', { name: 'Proxy Protocol: HTTP' }));
+    await user.keyboard('{ArrowDown}{ArrowDown}{Enter}');
+    await waitFor(() => expect(bridge.snapshot.translationPreferences.proxyUrl).toBe('socks5://127.0.0.1:7890'));
+    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyUrl: 'socks5://127.0.0.1:7890' });
+
+    // Proxy Scope switches are directly accessible in their own section and serialize rapid consecutive clicks.
+    const scopeRegion = screen.getByRole('region', { name: 'Proxy Scope' });
+    const translationScope = within(scopeRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Cloud Translation' });
+    const linkPreviewScope = within(scopeRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' });
+    expect(translationScope.checked).toBe(true);
+    expect(linkPreviewScope.checked).toBe(true);
+    await user.click(linkPreviewScope);
+    await user.click(translationScope);
+    await waitFor(() => expect(bridge.snapshot.translationPreferences.proxyScopes).toEqual({
+      translation: false,
+      linkPreview: false,
+    }));
+    expect(within(scopeRegion).getByRole('status').textContent).toContain('all traffic follows the system proxy');
+
+    // Full URL paste updates protocol, host, and port together.
+    fireEvent.change(reopenedHost, { target: { value: 'https://example.test:8443' } });
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
-    input.focus();
+    reopenedHost.focus();
     await user.keyboard('{Enter}');
     await waitFor(() => expect(bridge.snapshot.translationPreferences.proxyUrl).toBe('https://example.test:8443'));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyUrl: 'https://example.test:8443' });
-    expect(document.activeElement).toBe(input);
+    expect(document.activeElement).toBe(reopenedHost);
 
     vi.useFakeTimers();
     try {
+      // Clearing while enabled does not fire an invalid empty-URL auto-save; blurring surfaces host validation.
+      const beforeClear = calls('translation_preferences_set').length;
+      fireEvent.change(reopenedHost, { target: { value: '' } });
+      fireEvent.change(reopenedPort, { target: { value: '' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(calls('translation_preferences_set')).toHaveLength(beforeClear);
+      expect(screen.queryByRole('alert')).toBeNull();
+      fireEvent.blur(reopenedHost);
+      expect(screen.getByRole('alert').textContent).toBe('Enter a valid proxy host and port.');
+      expect(reopenedHost.getAttribute('aria-invalid')).toBe('true');
+      expect(reopenedPort.getAttribute('aria-invalid')).toBe('false');
+      fireEvent.keyDown(reopenedHost, { key: 'Escape' });
+      expect(reopenedHost.value).toBe('example.test');
+      expect(reopenedPort.value).toBe('8443');
+      expect(screen.queryByRole('alert')).toBeNull();
+
       const beforeAutoSave = calls('translation_preferences_set').length;
-      fireEvent.change(input, { target: { value: 'https://auto.example.test:8443' } });
+      fireEvent.change(reopenedHost, { target: { value: 'auto.example.test' } });
       expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(1999); });
       expect(calls('translation_preferences_set')).toHaveLength(beforeAutoSave);
@@ -371,7 +435,7 @@ describe('translation engine settings', () => {
       expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyUrl: 'https://auto.example.test:8443' });
 
       bridge.invoke.mockRejectedValueOnce('storage_io');
-      fireEvent.change(input, { target: { value: 'https://other.example.test:8443' } });
+      fireEvent.change(reopenedHost, { target: { value: 'other.example.test' } });
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(screen.getByRole('alert').textContent).toContain('Could not save proxy settings.');
       const countAfterFailure = calls('translation_preferences_set').length;
@@ -379,31 +443,65 @@ describe('translation engine settings', () => {
       expect(calls('translation_preferences_set')).toHaveLength(countAfterFailure);
       expect(toggle.checked).toBe(true);
       expect(bridge.snapshot.translationPreferences.proxyUrl).toBe('https://auto.example.test:8443');
-      expect(input.value).toBe('https://other.example.test:8443');
-      fireEvent.keyDown(input, { key: 'Escape' });
-      expect(input.value).toBe('https://auto.example.test:8443');
+      expect(reopenedHost.value).toBe('other.example.test');
+      fireEvent.keyDown(reopenedHost, { key: 'Escape' });
+      expect(reopenedHost.value).toBe('auto.example.test');
       expect(screen.queryByRole('alert')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
 
-    await user.click(screen.getByText('Use HTTP Proxy', { exact: true }));
+    // Disabling collapses the proxy fields; re-enabling immediately restores and persists the saved URL.
+    await user.click(screen.getByText('Use Custom Proxy', { exact: true }));
     expect(toggle.checked).toBe(true);
     await user.click(toggle);
     await waitFor(() => expect(toggle.checked).toBe(false));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyEnabled: false });
-    expect(input.value).toBe('https://auto.example.test:8443');
-    expect(input.readOnly).toBe(false);
+    expect(screen.queryByRole('textbox', { name: 'Proxy Host' })).toBeNull();
+
+    await user.click(toggle);
+    await waitFor(() => expect(bridge.snapshot.translationPreferences.proxyEnabled).toBe(true));
+    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyEnabled: true, proxyUrl: 'https://auto.example.test:8443' });
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Host' }).value).toBe('auto.example.test');
+  });
+
+  it('toggles selection translation from Translation settings in sync with Shortcuts and shows Accessibility prompt when ungranted', async () => {
+    bridge.snapshot.accessibility = false;
+    const user = userEvent.setup();
+    await mount('settings');
+    await user.click(screen.getByRole('button', { name: /^Translation$/ }));
+    const selectionRegion = screen.getByRole('region', { name: 'Selection Translation' });
+    const toggle = within(selectionRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Enable Selection Translation' });
+    expect(toggle.checked).toBe(true);
+    const requestBtn = within(selectionRegion).getByRole('button', { name: 'Request permission' });
+    await user.click(requestBtn);
+    expect(calls('permission_request')).toHaveLength(1);
+
+    await user.click(toggle);
+    await waitFor(() => expect(toggle.checked).toBe(false));
+    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ selectionEnabled: false });
+    expect(within(selectionRegion).queryByRole('button', { name: 'Request permission' })).toBeNull();
+
+    // Syncs bidirectionally with Shortcuts -> Global -> Autofill Input.
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    const autofillToggle = within(screen.getByRole('group', { name: 'Global' })).getByRole<HTMLInputElement>('checkbox', { name: 'Autofill Input' });
+    expect(autofillToggle.checked).toBe(false);
+    await user.click(autofillToggle);
+    await waitFor(() => expect(autofillToggle.checked).toBe(true));
+
+    await user.click(screen.getByRole('button', { name: /^Translation$/ }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Enable Selection Translation' }).checked).toBe(true);
   });
 
   it('rebinds a window shortcut without taking the clipboard shortcut and hides retired groups', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
     expect(screen.getByRole('heading', { name: 'Translation' })).toBeTruthy();
-    for (const name of ['Languages', 'Connection']) expect(screen.getByRole('region', { name })).toBeTruthy();
+    for (const name of ['Service & Languages', 'Selection Translation']) expect(screen.getByRole('region', { name })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Connection' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'History & Storage' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Actions shortcut' })).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'HotKey' }));
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     expect(screen.queryByRole('button', { name: 'Open Translation History shortcut' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Switch Record View shortcut' })).toBeNull();
     expect(screen.queryByRole('group', { name: 'Translation' })).toBeNull();
