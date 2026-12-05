@@ -9,17 +9,27 @@ import {
   VIRTUALIZE_THRESHOLD,
 } from './virtualList';
 
+export interface VirtualMetrics {
+  virtualized: boolean;
+  offsets: Float64Array | null;
+  heights: ReadonlyMap<string, number>;
+  fallbackHeight: number;
+  itemsOffsetTop: number;
+  ids: readonly string[];
+}
+
 export interface HistoryListHandle {
   scrollToId: (id: string, behavior?: ScrollBehavior) => boolean;
   syncScroll: () => void;
   visibleStartId: () => string | null;
+  getVirtualMetrics: () => VirtualMetrics;
 }
 
 export interface VirtualItemsConfig<T> {
   items: readonly T[];
   allItems?: readonly T[];
   itemKey: (item: T) => string;
-  renderItem: (item: T, tabbable: boolean) => ReactNode;
+  renderItem: (item: T, tabbable: boolean, detachedTop?: number) => ReactNode;
   tabStopId?: string;
   resetKey?: unknown;
   threshold?: number;
@@ -37,6 +47,8 @@ export function HistoryList<T = never>({
   onNearEnd,
   onScroll,
   onScrollOwnerChange,
+  activeDragId = null,
+  onVirtualWindowSync,
   active = true,
   scrollOnly = false,
   contentKey,
@@ -53,6 +65,8 @@ export function HistoryList<T = never>({
   onNearEnd: (element: HTMLDivElement) => void;
   onScroll?: () => void;
   onScrollOwnerChange?: () => void;
+  activeDragId?: string | null;
+  onVirtualWindowSync?: () => void;
   active?: boolean;
   scrollOnly?: boolean;
   contentKey?: string | number | boolean;
@@ -359,6 +373,19 @@ export function HistoryList<T = never>({
       }
       return rows[0]?.dataset.recordId ?? null;
     },
+    getVirtualMetrics() {
+      const offsets = virtualItems && virtual.virtualized
+        ? (memoizedOffsets ?? buildOffsets(ids, heightsRef.current, fallbackHeight))
+        : null;
+      return {
+        virtualized: virtual.virtualized,
+        offsets,
+        heights: heightsRef.current,
+        fallbackHeight,
+        itemsOffsetTop,
+        ids,
+      };
+    },
   }), [virtualItems, virtual.virtualized, virtual.start, virtual.end, idToIndex, ids, memoizedOffsets, fallbackHeight, virtualThreshold, itemsOffsetTop, list, pinnedList]);
 
   const rowMeasureRafRef = useRef<number | null>(null);
@@ -366,7 +393,11 @@ export function HistoryList<T = never>({
   const layoutResizeRafRef = useRef<number | null>(null);
 
   function hasAnimatingRow() {
-    return Boolean(itemsRef.current?.querySelector('[data-animating="true"], [data-note-animating="true"]'));
+    return Boolean(
+      itemsRef.current?.hasAttribute('data-reordering')
+      || pinnedList.current?.hasAttribute('data-reordering')
+      || itemsRef.current?.querySelector('[data-animating="true"], [data-note-animating="true"]'),
+    );
   }
 
   function cancelPendingRowMeasure() {
@@ -486,7 +517,7 @@ export function HistoryList<T = never>({
     }
     const observer = rowObserverRef.current;
     const observed = observedRowsRef.current;
-    const currentRows = new Set(itemsRef.current.querySelectorAll<HTMLElement>(':scope > .history-row:not([hidden])'));
+    const currentRows = new Set(itemsRef.current.querySelectorAll<HTMLElement>(':scope > .history-row:not([hidden]):not([data-drag-detached])'));
     for (const oldRow of observed) {
       if (!currentRows.has(oldRow)) {
         observer.unobserve(oldRow);
@@ -500,6 +531,10 @@ export function HistoryList<T = never>({
       }
     }
   }, [virtualItems !== undefined, virtual.virtualized, virtual.start, virtual.end, visibleList]);
+
+  useLayoutEffect(() => {
+    if (activeDragId) onVirtualWindowSync?.();
+  }, [activeDragId, virtual.start, virtual.end, virtual.virtualized, ids, onVirtualWindowSync]);
 
   const metrics = scrollRef.current;
   const maximum = Math.max(0, metrics.content - metrics.height);
@@ -524,8 +559,21 @@ export function HistoryList<T = never>({
     && !visibleItems.some((item) => virtualItems.itemKey(item) === tabStopId)) {
     tabStopId = ids[virtual.visibleStart];
   }
-  const renderedItems = virtualItems && (virtual.virtualized || !retainAllItems ? visibleItems : virtualItems.allItems)
+  let renderedItems = virtualItems && (virtual.virtualized || !retainAllItems ? visibleItems : virtualItems.allItems)
     ?.map((item) => virtualItems.renderItem(item, virtualItems.itemKey(item) === tabStopId));
+  if (virtualItems && virtual.virtualized && activeDragId && renderedItems) {
+    const dragIndex = idToIndex.get(activeDragId);
+    if (dragIndex !== undefined && (dragIndex < virtual.start || dragIndex >= virtual.end)) {
+      const offsets = memoizedOffsets ?? buildOffsets(ids, heightsRef.current, fallbackHeight);
+      const dragItem = virtualItems.items[dragIndex];
+      if (dragItem !== undefined) {
+        const detachedNode = virtualItems.renderItem(dragItem, activeDragId === tabStopId, offsets[dragIndex]);
+        renderedItems = dragIndex < virtual.start
+          ? [detachedNode, ...renderedItems]
+          : [...renderedItems, detachedNode];
+      }
+    }
+  }
 
   return <div ref={viewport} className="history-viewport" onWheel={(event) => {
     showScrollbar();

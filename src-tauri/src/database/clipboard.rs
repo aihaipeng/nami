@@ -2,8 +2,8 @@ use super::retention::{check_cleanup, clipboard_cleanup_sequences, persist_limit
 use super::{storage_error, HistoryDatabase};
 use crate::clipboard::{
     valid_image_name, ClipboardCursor, ClipboardFileRepresentation, ClipboardPage, ClipboardRecord,
-    ClipboardSearchMode, ClipboardSearchOptions, ClipboardTextFormatting, HistoryPolicy,
-    MAX_FILE_COUNT, MAX_RICH_TEXT_BYTES, MAX_TEXT_BYTES,
+    ClipboardReorderScope, ClipboardSearchMode, ClipboardSearchOptions, ClipboardTextFormatting,
+    HistoryPolicy, MAX_FILE_COUNT, MAX_RICH_TEXT_BYTES, MAX_TEXT_BYTES,
 };
 use rusqlite::{
     functions::FunctionFlags, params, Connection, OptionalExtension, Row, TransactionBehavior,
@@ -20,6 +20,7 @@ use std::{
 
 const TEXT_SUMMARY_MAX_CHARS: usize = 256;
 const MAX_SUMMARY_SCAN_BYTES: usize = 16 * 1024;
+const ORDER_GAP: i64 = 1024;
 
 #[derive(Clone, Copy)]
 enum LineIndent {
@@ -560,6 +561,27 @@ pub(super) fn migrate_v16(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
+pub(super) fn migrate_v17(connection: &mut Connection) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    if !has_column(&tx, "clipboard_records", "favorite_order")? {
+        tx.execute(
+            "ALTER TABLE clipboard_records ADD COLUMN favorite_order INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(storage_error)?;
+    }
+    tx.execute(
+        "UPDATE clipboard_records SET favorite_order=created_at WHERE is_favorite=1 AND favorite_order=0",
+        [],
+    )
+    .map_err(storage_error)?;
+    tx.pragma_update(None, "user_version", 17)
+        .map_err(storage_error)?;
+    tx.commit().map_err(storage_error)
+}
+
 fn save_ocr(
     connection: &Connection,
     id: &str,
@@ -767,6 +789,19 @@ pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result
     if has_column(connection, "clipboard_records", "text_subtype")? {
         connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_order ON clipboard_records(kind,text_subtype,is_pinned DESC,created_at DESC,sequence DESC);
             CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_favorites ON clipboard_records(kind,text_subtype,is_favorite,is_pinned DESC,created_at DESC,sequence DESC);").map_err(storage_error)?;
+    }
+    if has_column(connection, "clipboard_records", "favorite_order")? {
+        connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS clipboard_favorites_order ON clipboard_records(favorite_order DESC,sequence DESC) WHERE is_favorite=1 AND is_pinned=0;
+             CREATE INDEX IF NOT EXISTS clipboard_kind_favorites_order ON clipboard_records(kind,favorite_order DESC,sequence DESC) WHERE is_favorite=1 AND is_pinned=0;",
+        )
+        .map_err(storage_error)?;
+        if has_column(connection, "clipboard_records", "text_subtype")? {
+            connection.execute_batch(
+                "CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_favorites_order ON clipboard_records(kind,text_subtype,favorite_order DESC,sequence DESC) WHERE is_favorite=1 AND is_pinned=0;",
+            )
+            .map_err(storage_error)?;
+        }
     }
     Ok(())
 }
@@ -1256,73 +1291,175 @@ impl HistoryDatabase {
                 pin_paste_keys: self.clipboard_pin_paste_keys()?,
             });
         }
-        let sql = format!("SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},r.pin_paste_key,{text_subtype_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE (is_pinned,created_at,sequence)<(:pinned,:created,:sequence){favorite}{kind_filter}{pin}{filter} ORDER BY is_pinned DESC,created_at DESC,sequence DESC LIMIT :limit) ORDER BY r.is_pinned DESC,r.created_at DESC,r.sequence DESC");
-        let mut statement = self
-            .connection
-            .prepare_cached(&sql)
-            .map_err(storage_error)?;
-        let pinned = cursor.map_or(2i64, |cursor| i64::from(cursor.pinned));
-        let created = cursor.map_or(i64::MAX, |cursor| cursor.created_at);
-        let sequence = cursor.map_or(i64::MAX, |cursor| cursor.sequence);
-        let take = limit as i64 + 1;
-        let mut bindings: Vec<(&str, &dyn rusqlite::ToSql)> = vec![
-            (":pinned", &pinned),
-            (":created", &created),
-            (":sequence", &sequence),
-            (":limit", &take),
-        ];
-        bindings.extend(filters);
-        let mut rows = statement
-            .query(bindings.as_slice())
-            .map_err(storage_error)?;
+        let fav_order_col = if schema.has_favorite_order {
+            "r.favorite_order"
+        } else {
+            "0"
+        };
         let mut records = Vec::with_capacity(limit);
-        let mut cursor = None;
+        let mut out_cursor = None;
         let mut has_more = false;
-        while let Some(row) = rows.next().map_err(storage_error)? {
-            if records.len() == limit {
-                has_more = true;
-                break;
+        let run_section = |hint: &str,
+                           keyset_where: &str,
+                           extra_where: &str,
+                           order_inner: &str,
+                           order_outer: &str,
+                           use_favorite_cursor: bool,
+                           start_pinned: Option<i64>,
+                           start_primary: i64,
+                           start_sequence: i64,
+                           section_limit: usize,
+                           records: &mut Vec<crate::clipboard::ClipboardSummary>,
+                           out_cursor: &mut Option<ClipboardCursor>,
+                           has_more: &mut bool|
+         -> Result<(), String> {
+            let sql = format!(
+                "SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},r.pin_paste_key,{text_subtype_col},{fav_order_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE {keyset_where}{favorite}{kind_filter}{extra_where}{filter} ORDER BY {order_inner} LIMIT :limit) ORDER BY {order_outer}"
+            );
+            let mut statement = self
+                .connection
+                .prepare_cached(&sql)
+                .map_err(storage_error)?;
+            let take = section_limit as i64 + 1;
+            let mut bindings: Vec<(&str, &dyn rusqlite::ToSql)> =
+                Vec::with_capacity(4 + filters.len());
+            if let Some(ref pinned_val) = start_pinned {
+                bindings.push((":pinned", pinned_val));
             }
-            let kind: String = row.get(2).map_err(storage_error)?;
-            let text_subtype = if kind == "text" {
-                row.get::<_, Option<String>>(15)
-                    .map_err(storage_error)?
-                    .filter(|value| !value.is_empty())
-            } else {
-                None
-            };
-            let record = crate::clipboard::ClipboardSummary {
-                title: row.get(9).map_err(storage_error)?,
-                id: row.get(1).map_err(storage_error)?,
-                kind,
-                text_subtype,
-                text: row.get(3).map_err(storage_error)?,
-                date: row.get(4).map_err(storage_error)?,
-                is_favorite: row.get(5).map_err(storage_error)?,
-                is_pinned: row.get(6).map_err(storage_error)?,
-                source_app_id: row.get(7).map_err(storage_error)?,
-                image_text_match: row.get(10).map_err(storage_error)?,
-                has_file_paths: row.get(11).map_err(storage_error)?,
-                has_rich_text: row.get(12).map_err(storage_error)?,
-                image_text_empty: row.get(13).map_err(storage_error)?,
-                pin_paste_key: (|| {
-                    let pinned = row.get::<_, bool>(6).map_err(storage_error)?;
-                    row.get::<_, Option<String>>(14)
-                        .map_err(storage_error)
-                        .map(|key| {
-                            key.filter(|_| pinned).filter(|value| {
-                                crate::shortcuts::normalize_pin_paste_letter(value).is_some()
+            bindings.push((":created", &start_primary));
+            bindings.push((":sequence", &start_sequence));
+            bindings.push((":limit", &take));
+            bindings.extend_from_slice(&filters);
+            let mut rows = statement
+                .query(bindings.as_slice())
+                .map_err(storage_error)?;
+            let mut taken = 0usize;
+            while let Some(row) = rows.next().map_err(storage_error)? {
+                if taken == section_limit {
+                    *has_more = true;
+                    break;
+                }
+                taken += 1;
+                let kind: String = row.get(2).map_err(storage_error)?;
+                let text_subtype = if kind == "text" {
+                    row.get::<_, Option<String>>(15)
+                        .map_err(storage_error)?
+                        .filter(|value| !value.is_empty())
+                } else {
+                    None
+                };
+                let record = crate::clipboard::ClipboardSummary {
+                    title: row.get(9).map_err(storage_error)?,
+                    id: row.get(1).map_err(storage_error)?,
+                    kind,
+                    text_subtype,
+                    text: row.get(3).map_err(storage_error)?,
+                    date: row.get(4).map_err(storage_error)?,
+                    is_favorite: row.get(5).map_err(storage_error)?,
+                    is_pinned: row.get(6).map_err(storage_error)?,
+                    source_app_id: row.get(7).map_err(storage_error)?,
+                    image_text_match: row.get(10).map_err(storage_error)?,
+                    has_file_paths: row.get(11).map_err(storage_error)?,
+                    has_rich_text: row.get(12).map_err(storage_error)?,
+                    image_text_empty: row.get(13).map_err(storage_error)?,
+                    pin_paste_key: (|| {
+                        let pinned = row.get::<_, bool>(6).map_err(storage_error)?;
+                        row.get::<_, Option<String>>(14)
+                            .map_err(storage_error)
+                            .map(|key| {
+                                key.filter(|_| pinned).filter(|value| {
+                                    crate::shortcuts::normalize_pin_paste_letter(value).is_some()
+                                })
                             })
-                        })
-                })()?,
+                    })()?,
+                };
+                *out_cursor = Some(ClipboardCursor {
+                    pinned: record.is_pinned,
+                    created_at: row.get(8).map_err(storage_error)?,
+                    sequence: row.get(0).map_err(storage_error)?,
+                    favorite_order: use_favorite_cursor
+                        .then(|| row.get(16).map_err(storage_error))
+                        .transpose()?,
+                });
+                records.push(record);
+            }
+            Ok(())
+        };
+        if favorites_only && schema.has_favorite_order {
+            let fav_order_hint = if indexed && !broad {
+                ""
+            } else if is_pure_text_filter || (is_text_subtype_filter && schema.has_text_subtype) {
+                " INDEXED BY clipboard_kind_subtype_favorites_order"
+            } else if kind.is_some() {
+                " INDEXED BY clipboard_kind_favorites_order"
+            } else {
+                " INDEXED BY clipboard_favorites_order"
             };
-            cursor = Some(ClipboardCursor {
-                pinned: record.is_pinned,
-                created_at: row.get(8).map_err(storage_error)?,
-                sequence: row.get(0).map_err(storage_error)?,
-            });
-            records.push(record);
+            let run_pinned = pinned.is_none_or(|value| value) && cursor.is_none_or(|c| c.pinned);
+            if run_pinned {
+                let start_created = cursor.map_or(i64::MAX, |c| c.created_at);
+                let start_seq = cursor.map_or(i64::MAX, |c| c.sequence);
+                run_section(
+                    hint,
+                    "(created_at,sequence)<(:created,:sequence)",
+                    " AND is_pinned=1",
+                    "created_at DESC,sequence DESC",
+                    "r.created_at DESC,r.sequence DESC",
+                    false,
+                    None,
+                    start_created,
+                    start_seq,
+                    limit,
+                    &mut records,
+                    &mut out_cursor,
+                    &mut has_more,
+                )?;
+            }
+            let run_unpinned = pinned != Some(true) && !has_more;
+            if run_unpinned {
+                let remaining = limit - records.len();
+                let (start_fav, start_seq) = if let Some(c) = cursor.filter(|c| !c.pinned) {
+                    (c.favorite_order.unwrap_or(c.created_at), c.sequence)
+                } else {
+                    (i64::MAX, i64::MAX)
+                };
+                run_section(
+                    fav_order_hint,
+                    "(favorite_order,sequence)<(:created,:sequence)",
+                    " AND is_pinned=0",
+                    "favorite_order DESC,sequence DESC",
+                    "r.favorite_order DESC,r.sequence DESC",
+                    true,
+                    None,
+                    start_fav,
+                    start_seq,
+                    remaining,
+                    &mut records,
+                    &mut out_cursor,
+                    &mut has_more,
+                )?;
+            }
+        } else {
+            let start_pinned = cursor.map_or(2i64, |c| i64::from(c.pinned));
+            let start_created = cursor.map_or(i64::MAX, |c| c.created_at);
+            let start_seq = cursor.map_or(i64::MAX, |c| c.sequence);
+            run_section(
+                hint,
+                "(is_pinned,created_at,sequence)<(:pinned,:created,:sequence)",
+                pin,
+                "is_pinned DESC,created_at DESC,sequence DESC",
+                "r.is_pinned DESC,r.created_at DESC,r.sequence DESC",
+                false,
+                Some(start_pinned),
+                start_created,
+                start_seq,
+                limit,
+                &mut records,
+                &mut out_cursor,
+                &mut has_more,
+            )?;
         }
+        let cursor = out_cursor;
         let mut sources = std::collections::BTreeMap::new();
         let mut source_ids: Vec<i64> = records
             .iter()
@@ -1749,9 +1886,9 @@ impl HistoryDatabase {
         let inserted = duplicate.is_none();
         let id = if let Some(id) = duplicate {
             let update_sql = if preserve_duplicate_source {
-                "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(source_app_id,?2),created_at=CASE WHEN is_pinned THEN MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=1 AND id<>?3),0)+1) ELSE MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=0 AND id<>?3),0)+1) END WHERE id=?3"
+                "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(source_app_id,?2),created_at=CASE WHEN is_pinned THEN created_at ELSE MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=0 AND id<>?3),0)+1) END WHERE id=?3"
             } else {
-                "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(?2,source_app_id),created_at=CASE WHEN is_pinned THEN MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=1 AND id<>?3),0)+1) ELSE MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=0 AND id<>?3),0)+1) END WHERE id=?3"
+                "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(?2,source_app_id),created_at=CASE WHEN is_pinned THEN created_at ELSE MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=0 AND id<>?3),0)+1) END WHERE id=?3"
             };
             transaction
                 .execute(update_sql, params![record.date, source_id, id, created])
@@ -1777,7 +1914,14 @@ impl HistoryDatabase {
             } else {
                 record.text.chars().take(TEXT_SUMMARY_MAX_CHARS).collect()
             };
-            if has_text_subtype {
+            let fav_order = if record.is_favorite { created } else { 0 };
+            if schema.has_favorite_order {
+                if has_text_subtype {
+                    transaction.execute("INSERT INTO clipboard_records(id,kind,text_subtype,summary,date,created_at,favorite_order,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![record.id,record.kind,text_subtype,summary,record.date,created,fav_order,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+                } else {
+                    transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,favorite_order,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![record.id,record.kind,summary,record.date,created,fav_order,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+                }
+            } else if has_text_subtype {
                 transaction.execute("INSERT INTO clipboard_records(id,kind,text_subtype,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![record.id,record.kind,text_subtype,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
             } else {
                 transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record.id,record.kind,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
@@ -2088,21 +2232,67 @@ impl HistoryDatabase {
     }
 
     pub fn clipboard_update(&mut self, id: &str, action: &str) -> Result<(), String> {
+        let has_favorite_order = self.schema_flags()?.has_favorite_order;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        let pinned: bool = transaction
-            .query_row(
-                "SELECT is_pinned FROM clipboard_records WHERE id=?1",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(storage_error)?
-            .ok_or("not_found")?;
-        let sql = match action {
-            "favorite" => "UPDATE clipboard_records SET is_favorite=NOT is_favorite WHERE id=?1",
+        let (pinned, favorite, favorite_order): (bool, bool, i64) = if has_favorite_order {
+            transaction
+                .query_row(
+                    "SELECT is_pinned,is_favorite,favorite_order FROM clipboard_records WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(storage_error)?
+                .ok_or("not_found")?
+        } else {
+            transaction
+                .query_row(
+                    "SELECT is_pinned,is_favorite FROM clipboard_records WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?, 0)),
+                )
+                .optional()
+                .map_err(storage_error)?
+                .ok_or("not_found")?
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match action {
+            "favorite" => {
+                if !has_favorite_order {
+                    transaction
+                        .execute(
+                            "UPDATE clipboard_records SET is_favorite=NOT is_favorite WHERE id=?1",
+                            [id],
+                        )
+                        .map_err(storage_error)?;
+                } else if favorite {
+                    transaction
+                        .execute(
+                            "UPDATE clipboard_records SET is_favorite=0,favorite_order=0 WHERE id=?1",
+                            [id],
+                        )
+                        .map_err(storage_error)?;
+                } else {
+                    let order: i64 = transaction
+                        .query_row(
+                            "SELECT MAX(?1,COALESCE(MAX(favorite_order),0)+?2) FROM clipboard_records WHERE is_favorite=1 AND is_pinned=0",
+                            params![now_ms, ORDER_GAP],
+                            |row| row.get(0),
+                        )
+                        .map_err(storage_error)?;
+                    transaction
+                        .execute(
+                            "UPDATE clipboard_records SET is_favorite=1,favorite_order=?2 WHERE id=?1",
+                            params![id, order],
+                        )
+                        .map_err(storage_error)?;
+                }
+                transaction.commit().map_err(storage_error)?;
+                Ok(())
+            }
             "pin" => {
                 let order = if pinned {
                     let date: String = transaction
@@ -2116,12 +2306,39 @@ impl HistoryDatabase {
                         .map_err(|_| "storage_record")?
                         .timestamp_millis()
                 } else {
-                    transaction.query_row("SELECT MAX(?1,COALESCE(MAX(created_at),0)+1) FROM clipboard_records WHERE is_pinned=1", [chrono::Utc::now().timestamp_millis()], |row| row.get::<_, i64>(0)).map_err(storage_error)?
+                    transaction
+                        .query_row(
+                            "SELECT MAX(?1,COALESCE(MAX(created_at),0)+?2) FROM clipboard_records WHERE is_pinned=1",
+                            params![now_ms, ORDER_GAP],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .map_err(storage_error)?
                 };
-                transaction.execute("UPDATE clipboard_records SET is_pinned=NOT is_pinned,created_at=?2 WHERE id=?1", params![id,order]).map_err(storage_error)?;
+                if pinned && favorite && has_favorite_order && favorite_order == 0 {
+                    let fav_order: i64 = transaction
+                        .query_row(
+                            "SELECT MAX(?1,COALESCE(MAX(favorite_order),0)+?2) FROM clipboard_records WHERE is_favorite=1 AND is_pinned=0",
+                            params![now_ms, ORDER_GAP],
+                            |row| row.get(0),
+                        )
+                        .map_err(storage_error)?;
+                    transaction
+                        .execute(
+                            "UPDATE clipboard_records SET is_pinned=0,created_at=?2,favorite_order=?3 WHERE id=?1",
+                            params![id, order, fav_order],
+                        )
+                        .map_err(storage_error)?;
+                } else {
+                    transaction
+                        .execute(
+                            "UPDATE clipboard_records SET is_pinned=NOT is_pinned,created_at=?2 WHERE id=?1",
+                            params![id, order],
+                        )
+                        .map_err(storage_error)?;
+                }
                 sync_pin_paste_keys(&transaction)?;
                 transaction.commit().map_err(storage_error)?;
-                return Ok(());
+                Ok(())
             }
             "delete" => {
                 transaction.execute(
@@ -2139,13 +2356,173 @@ impl HistoryDatabase {
                 }
                 transaction.commit().map_err(storage_error)?;
                 self.clipboard_total_records = self.clipboard_total_records.saturating_sub(1);
-                return Ok(());
+                Ok(())
             }
-            _ => return Err("invalid_argument".into()),
+            _ => Err("invalid_argument".into()),
+        }
+    }
+
+    pub fn clipboard_reorder(
+        &mut self,
+        scope: ClipboardReorderScope,
+        record_id: &str,
+        before_id: Option<&str>,
+        after_id: Option<&str>,
+    ) -> Result<(), String> {
+        if (before_id.is_none() && after_id.is_none())
+            || before_id == Some(record_id)
+            || after_id == Some(record_id)
+            || (before_id.is_some() && before_id == after_id)
+        {
+            return Err("invalid_argument".into());
+        }
+        let has_favorite_order = self.schema_flags()?.has_favorite_order;
+        if scope == ClipboardReorderScope::Favorites && !has_favorite_order {
+            return Err("storage_version".into());
+        }
+        let (where_clause, rank_col) = match scope {
+            ClipboardReorderScope::Pinned => ("is_pinned=1", "created_at"),
+            ClipboardReorderScope::Favorites => ("is_favorite=1 AND is_pinned=0", "favorite_order"),
         };
-        transaction.execute(sql, [id]).map_err(storage_error)?;
-        transaction.commit().map_err(storage_error)?;
-        Ok(())
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+
+        let fetch_scoped = |target_id: &str| -> Result<(bool, i64, i64), String> {
+            let row: Option<(bool, bool, i64, i64)> = tx
+                .query_row(
+                    &format!("SELECT is_pinned,is_favorite,{rank_col},sequence FROM clipboard_records WHERE id=?1"),
+                    [target_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(storage_error)?;
+            let Some((is_pinned, is_favorite, rank, seq)) = row else {
+                return Err("not_found".into());
+            };
+            let in_scope = match scope {
+                ClipboardReorderScope::Pinned => is_pinned,
+                ClipboardReorderScope::Favorites => is_favorite && !is_pinned,
+            };
+            Ok((in_scope, rank, seq))
+        };
+
+        let (record_in_scope, _, _) = fetch_scoped(record_id)?;
+        if !record_in_scope {
+            return Err("invalid_argument".into());
+        }
+        let before_meta = before_id
+            .map(|anchor| {
+                let (ok, rank, seq) = fetch_scoped(anchor)?;
+                if !ok {
+                    return Err("invalid_argument".to_owned());
+                }
+                Ok((rank, seq))
+            })
+            .transpose()?;
+        let after_meta = after_id
+            .map(|anchor| {
+                let (ok, rank, seq) = fetch_scoped(anchor)?;
+                if !ok {
+                    return Err("invalid_argument".to_owned());
+                }
+                Ok((rank, seq))
+            })
+            .transpose()?;
+        if let (Some(b), Some(a)) = (before_meta, after_meta) {
+            if b <= a {
+                return Err("invalid_argument".into());
+            }
+        }
+
+        let (upper, lower) = match (before_meta, after_meta) {
+            (Some((b_rank, _)), Some((a_rank, _))) => (Some(b_rank), Some(a_rank)),
+            (None, Some((a_rank, a_seq))) => {
+                let prev_rank: Option<i64> = tx
+                    .query_row(
+                        &format!(
+                            "SELECT {rank_col} FROM clipboard_records WHERE {where_clause} AND id<>?1 AND ({rank_col},sequence)>(?2,?3) ORDER BY {rank_col} ASC,sequence ASC LIMIT 1"
+                        ),
+                        params![record_id, a_rank, a_seq],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(storage_error)?;
+                (prev_rank, Some(a_rank))
+            }
+            (Some((b_rank, b_seq)), None) => {
+                let next_rank: Option<i64> = tx
+                    .query_row(
+                        &format!(
+                            "SELECT {rank_col} FROM clipboard_records WHERE {where_clause} AND id<>?1 AND ({rank_col},sequence)<(?2,?3) ORDER BY {rank_col} DESC,sequence DESC LIMIT 1"
+                        ),
+                        params![record_id, b_rank, b_seq],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(storage_error)?;
+                (Some(b_rank), next_rank)
+            }
+            (None, None) => unreachable!(),
+        };
+
+        let midpoint = match (upper, lower) {
+            (Some(hi), Some(lo)) if hi > lo && hi.saturating_sub(lo) >= 2 => {
+                Some(lo + (hi - lo) / 2)
+            }
+            (None, Some(lo)) => lo.checked_add(ORDER_GAP),
+            (Some(hi), None) => hi.checked_sub(ORDER_GAP),
+            _ => None,
+        };
+
+        if let Some(rank) = midpoint {
+            tx.execute(
+                &format!("UPDATE clipboard_records SET {rank_col}=?1 WHERE id=?2"),
+                params![rank, record_id],
+            )
+            .map_err(storage_error)?;
+        } else {
+            let mut stmt = tx
+                .prepare(&format!(
+                    "SELECT id FROM clipboard_records WHERE {where_clause} ORDER BY {rank_col} DESC,sequence DESC"
+                ))
+                .map_err(storage_error)?;
+            let mut ids = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(storage_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(storage_error)?;
+            drop(stmt);
+            ids.retain(|existing| existing != record_id);
+            let insert_at = if let Some(b_id) = before_id {
+                ids.iter()
+                    .position(|existing| existing == b_id)
+                    .map(|idx| idx + 1)
+                    .ok_or("invalid_argument")?
+            } else if let Some(a_id) = after_id {
+                ids.iter()
+                    .position(|existing| existing == a_id)
+                    .ok_or("invalid_argument")?
+            } else {
+                0
+            };
+            ids.insert(insert_at, record_id.to_owned());
+            let floor = (ids.len() as i64 + 2).saturating_mul(ORDER_GAP);
+            let base = chrono::Utc::now().timestamp_millis().max(floor);
+            let mut update = tx
+                .prepare(&format!(
+                    "UPDATE clipboard_records SET {rank_col}=?1 WHERE id=?2"
+                ))
+                .map_err(storage_error)?;
+            for (idx, item_id) in ids.iter().enumerate() {
+                let rank = base.saturating_sub((idx as i64).saturating_mul(ORDER_GAP));
+                update
+                    .execute(params![rank, item_id])
+                    .map_err(storage_error)?;
+            }
+        }
+        tx.commit().map_err(storage_error)
     }
 
     pub fn clipboard_promote(&mut self, id: &str) -> Result<(), String> {
@@ -2155,7 +2532,7 @@ impl HistoryDatabase {
         let updated = self
             .connection
             .execute(
-                "UPDATE clipboard_records SET date=?1,created_at=CASE WHEN is_pinned THEN MAX(?2,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=1),0)+1) ELSE ?2 END WHERE id=?3",
+                "UPDATE clipboard_records SET date=?1,created_at=CASE WHEN is_pinned THEN created_at ELSE ?2 END WHERE id=?3",
                 params![date, created, id],
             )
             .map_err(storage_error)?;
@@ -4936,24 +5313,36 @@ mod tests {
     }
 
     #[test]
-    fn copying_pinned_records_beats_future_pin_order_for_buttons_and_capture() {
+    fn copying_pinned_records_updates_date_without_reordering_pinned_group() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         let mut future = record("future", "future");
         future.date = "2099-01-01T00:00:00Z".into();
         future.is_pinned = true;
         let mut older = record("older", "older");
+        older.date = "2020-01-01T00:00:00Z".into();
         older.is_pinned = true;
         db.clipboard_insert(&future).unwrap();
         db.clipboard_insert(&older).unwrap();
         db.clipboard_promote("older").unwrap();
         assert_eq!(
-            db.clipboard_page("", false, None, 10).unwrap().records[0].id,
-            "older"
+            db.clipboard_page("", false, None, 10)
+                .unwrap()
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["future", "older"]
         );
+        assert!(db.clipboard_record("older").unwrap().date.as_str() > "2020-01-01T00:00:00Z");
         db.clipboard_insert(&future).unwrap();
         assert_eq!(
-            db.clipboard_page("", false, None, 10).unwrap().records[0].id,
-            "future"
+            db.clipboard_page("", false, None, 10)
+                .unwrap()
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["future", "older"]
         );
         assert_eq!(db.clipboard_record("future").unwrap().date, future.date);
     }
@@ -5010,7 +5399,7 @@ mod tests {
     }
 
     #[test]
-    fn copying_moves_a_record_to_the_front_of_its_pin_group() {
+    fn copying_preserves_pinned_order_while_promoting_unpinned_records() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         for (id, date, pinned) in [
             ("pin-new", "2026-11-15T03:00:00.000Z", true),
@@ -5045,7 +5434,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(created > before);
+        assert_eq!(created, before);
         assert_eq!(
             db.clipboard_page("", false, None, 10)
                 .unwrap()
@@ -5053,7 +5442,7 @@ mod tests {
                 .iter()
                 .map(|record| record.id.as_str())
                 .collect::<Vec<_>>(),
-            ["pin-old", "pin-new", "plain-new", "plain-old"]
+            ["pin-new", "pin-old", "plain-new", "plain-old"]
         );
         db.clipboard_promote("plain-old").unwrap();
         assert!(!db.clipboard_record("plain-old").unwrap().is_pinned);
@@ -5064,7 +5453,7 @@ mod tests {
                 .iter()
                 .map(|record| record.id.as_str())
                 .collect::<Vec<_>>(),
-            ["pin-old", "pin-new", "plain-old", "plain-new"]
+            ["pin-new", "pin-old", "plain-old", "plain-new"]
         );
         assert_eq!(db.clipboard_promote("missing").unwrap_err(), "not_found");
     }
@@ -6618,6 +7007,279 @@ mod tests {
                 .total_records,
             13
         );
+    }
+
+    #[test]
+    fn favorite_order_indexes_cover_pinned_and_unpinned_sections_without_temp_btree() {
+        let database = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        ensure_filter_indexes(&database.connection).unwrap();
+        let queries = vec![
+            (
+                "clipboard_favorites",
+                "EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records WHERE (created_at,sequence)<(9223372036854775807,9223372036854775807) AND is_favorite=1 AND is_pinned=1 ORDER BY created_at DESC,sequence DESC LIMIT 101",
+            ),
+            (
+                "clipboard_favorites_order",
+                "EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records INDEXED BY clipboard_favorites_order WHERE (favorite_order,sequence)<(9223372036854775807,9223372036854775807) AND is_favorite=1 AND is_pinned=0 ORDER BY favorite_order DESC,sequence DESC LIMIT 101",
+            ),
+            (
+                "clipboard_kind_favorites",
+                "EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records WHERE (created_at,sequence)<(9223372036854775807,9223372036854775807) AND is_favorite=1 AND kind='image' AND is_pinned=1 ORDER BY created_at DESC,sequence DESC LIMIT 101",
+            ),
+            (
+                "clipboard_kind_favorites_order",
+                "EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records INDEXED BY clipboard_kind_favorites_order WHERE (favorite_order,sequence)<(9223372036854775807,9223372036854775807) AND is_favorite=1 AND kind='image' AND is_pinned=0 ORDER BY favorite_order DESC,sequence DESC LIMIT 101",
+            ),
+            (
+                "clipboard_kind_subtype_favorites",
+                "EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records WHERE (created_at,sequence)<(9223372036854775807,9223372036854775807) AND is_favorite=1 AND kind='text' AND text_subtype='link' AND is_pinned=1 ORDER BY created_at DESC,sequence DESC LIMIT 101",
+            ),
+            (
+                "clipboard_kind_subtype_favorites_order",
+                "EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records INDEXED BY clipboard_kind_subtype_favorites_order WHERE (favorite_order,sequence)<(9223372036854775807,9223372036854775807) AND is_favorite=1 AND kind='text' AND text_subtype='link' AND is_pinned=0 ORDER BY favorite_order DESC,sequence DESC LIMIT 101",
+            ),
+        ];
+        for (expected_index, sql) in queries {
+            let mut statement = database.connection.prepare(sql).unwrap();
+            let plan = statement
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                plan.contains(expected_index),
+                "expected {expected_index} in plan:\n{plan}"
+            );
+            assert!(!plan.contains("TEMP B-TREE"), "{sql}:\n{plan}");
+        }
+    }
+
+    #[test]
+    fn migration_v16_to_v17_backfills_favorite_order_and_preserves_custom_sort() {
+        let root = std::env::temp_dir().join(format!("nami-v17-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("history.sqlite3");
+        {
+            let mut db = HistoryDatabase::open(&path).unwrap();
+            for (id, date, fav) in [
+                ("fav-old", "2026-11-10T01:00:00Z", true),
+                ("fav-new", "2026-11-10T03:00:00Z", true),
+                ("plain", "2026-11-10T02:00:00Z", false),
+            ] {
+                let mut item = record(id, id);
+                item.date = date.into();
+                item.is_favorite = fav;
+                db.clipboard_insert(&item).unwrap();
+            }
+            db.connection
+                .execute_batch(
+                    "DROP INDEX IF EXISTS clipboard_favorites_order;
+                     DROP INDEX IF EXISTS clipboard_kind_favorites_order;
+                     DROP INDEX IF EXISTS clipboard_kind_subtype_favorites_order;
+                     ALTER TABLE clipboard_records DROP COLUMN favorite_order;
+                     PRAGMA user_version=16;",
+                )
+                .unwrap();
+        }
+        let db = HistoryDatabase::open(&path).unwrap();
+        let fav_ids: Vec<_> = db
+            .clipboard_page("", true, None, 10)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(fav_ids, vec!["fav-new", "fav-old"]);
+        let plain_fav_order: i64 = db
+            .connection
+            .query_row(
+                "SELECT favorite_order FROM clipboard_records WHERE id='plain'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(plain_fav_order, 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn clipboard_reorder_handles_pinned_favorites_filtered_views_and_gap_exhaustion() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let mut img1 = image_record("p1");
+        img1.date = "2026-11-15T04:00:00Z".into();
+        img1.is_pinned = true;
+        img1.is_favorite = true;
+        let mut txt2 = record("p2", "pinned text");
+        txt2.date = "2026-11-15T03:00:00Z".into();
+        txt2.is_pinned = true;
+        let mut img3 = image_record("p3");
+        img3.date = "2026-11-15T02:00:00Z".into();
+        img3.is_pinned = true;
+        img3.fingerprint = fingerprint("image", b"pinned-image-3");
+        img3.image_path = Some(format!("origin/cc/{}.png", "cc".repeat(32)));
+        let mut fav1 = record("f1", "favorite one");
+        fav1.date = "2026-11-15T05:00:00Z".into();
+        fav1.is_favorite = true;
+        let mut fav2 = record("f2", "favorite two");
+        fav2.date = "2026-11-15T04:00:00Z".into();
+        fav2.is_favorite = true;
+        let mut fav3 = record("f3", "favorite three");
+        fav3.date = "2026-11-15T03:00:00Z".into();
+        fav3.is_favorite = true;
+        for item in [&img1, &txt2, &img3, &fav1, &fav2, &fav3] {
+            db.clipboard_insert(item).unwrap();
+        }
+        db.reconcile_pin_paste_keys().unwrap();
+        let keys_before = db.clipboard_pin_paste_keys().unwrap();
+
+        // Validation rejections
+        assert_eq!(
+            db.clipboard_reorder(ClipboardReorderScope::Pinned, "p1", None, None)
+                .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.clipboard_reorder(ClipboardReorderScope::Pinned, "p1", Some("p1"), None)
+                .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.clipboard_reorder(ClipboardReorderScope::Pinned, "p1", Some("f1"), None)
+                .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.clipboard_reorder(ClipboardReorderScope::Favorites, "p1", Some("f1"), None)
+                .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.clipboard_reorder(ClipboardReorderScope::Pinned, "missing", Some("p1"), None)
+                .unwrap_err(),
+            "not_found"
+        );
+
+        // Filtered image-only reorder: move p1 after p3 (leaves p2 ordered before p3 and p1).
+        db.clipboard_reorder(ClipboardReorderScope::Pinned, "p1", Some("p3"), None)
+            .unwrap();
+        let all_pinned: Vec<_> = db
+            .clipboard_page("", false, None, 10)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|r| r.is_pinned)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(all_pinned, vec!["p2", "p3", "p1"]);
+        // Pin paste keys stay bound to original records after reorder.
+        assert_eq!(db.clipboard_pin_paste_keys().unwrap(), keys_before);
+
+        // Move p1 to very top of pinned.
+        db.clipboard_reorder(ClipboardReorderScope::Pinned, "p1", None, Some("p2"))
+            .unwrap();
+        let all_pinned: Vec<_> = db
+            .clipboard_page("", false, None, 10)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|r| r.is_pinned)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(all_pinned, vec!["p1", "p2", "p3"]);
+
+        // Reorder unpinned favorites independently from All view chronological order.
+        db.clipboard_reorder(ClipboardReorderScope::Favorites, "f3", None, Some("f1"))
+            .unwrap();
+        db.clipboard_reorder(
+            ClipboardReorderScope::Favorites,
+            "f2",
+            Some("f3"),
+            Some("f1"),
+        )
+        .unwrap();
+        // Repeated midpoint insertions beyond log2(1024) trigger transparent rebalance and keep order.
+        for step in 0..20 {
+            if step % 2 == 0 {
+                db.clipboard_reorder(ClipboardReorderScope::Favorites, "f2", Some("f1"), None)
+                    .unwrap();
+            } else {
+                db.clipboard_reorder(
+                    ClipboardReorderScope::Favorites,
+                    "f2",
+                    Some("f3"),
+                    Some("f1"),
+                )
+                .unwrap();
+            }
+        }
+        // In Favorites view: pinned fav p1 first, then f3, f2, f1.
+        let fav_ids: Vec<_> = db
+            .clipboard_page("", true, None, 10)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(fav_ids, vec!["p1", "f3", "f2", "f1"]);
+
+        // Paginating across pinned -> unpinned favorites boundary works seamlessly with cursor.
+        let mut paginated = Vec::new();
+        let mut cursor = None;
+        for _ in 0..4 {
+            let page = db.clipboard_page("", true, cursor.as_ref(), 1).unwrap();
+            paginated.extend(page.records.into_iter().map(|r| r.id));
+            if !page.has_more {
+                break;
+            }
+            cursor = page.cursor;
+        }
+        assert_eq!(paginated, vec!["p1", "f3", "f2", "f1"]);
+
+        // Promoting an unpinned favorite updates All order without breaking Favorites view order.
+        db.clipboard_promote("f1").unwrap();
+        let all_unpinned: Vec<_> = db
+            .clipboard_page("", false, None, 10)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|r| !r.is_pinned)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(all_unpinned[0], "f1");
+        let fav_ids_after_promote: Vec<_> = db
+            .clipboard_page("", true, None, 10)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(fav_ids_after_promote, vec!["p1", "f3", "f2", "f1"]);
+
+        // Unpinning a pinned+favorited record keeps it in Favorites with a valid rank.
+        db.clipboard_update("p1", "pin").unwrap();
+        let fav_after_unpin: Vec<_> = db
+            .clipboard_page("", true, None, 10)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(fav_after_unpin.len(), 4);
+        assert!(fav_after_unpin.contains(&"p1".into()));
+
+        // Newly favorited pinned record gains a top favorite_order and lands first once unpinned.
+        db.clipboard_update("p2", "favorite").unwrap();
+        db.clipboard_update("p2", "pin").unwrap();
+        let unpinned_p2_first: Vec<_> = db
+            .clipboard_page("", true, None, 10)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|r| !r.is_pinned)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(unpinned_p2_first[0], "p2");
     }
 
     use std::path::Path;

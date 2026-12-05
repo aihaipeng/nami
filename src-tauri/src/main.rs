@@ -618,6 +618,7 @@ fn main() {
             commands::clipboard_record_process,
             commands::clipboard_translation_take,
             commands::clipboard_record_update,
+            commands::clipboard_record_reorder,
             commands::clipboard_link_favicons_prefetch,
             commands::clipboard_link_preview_get,
             commands::clipboard_link_preview_cancel,

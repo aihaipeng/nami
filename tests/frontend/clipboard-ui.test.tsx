@@ -2669,7 +2669,7 @@ describe('database clipboard history', () => {
     expect(document.querySelectorAll('.clipboard-panel .history-row')).toHaveLength(pageSize + 1);
   });
 
-  it('moves a pasted record to the top of its pin group', async () => {
+  it('keeps pinned order when pasting a pinned record while moving unpinned pasted records to top', async () => {
     records = [
       { id: 'plain-new', kind: 'text', text: 'Newer text', date: '2020-01-02T00:00:00Z', isFavorite: false, isPinned: false },
       { id: 'plain-old', kind: 'text', text: 'Older text', date: '2020-01-01T00:00:00Z', isFavorite: false, isPinned: false },
@@ -2680,8 +2680,6 @@ describe('database clipboard history', () => {
     await mount('clipboard');
     await waitFor(() => expect(ids()).toEqual(['pin-new', 'pin-old', 'plain-new', 'plain-old']));
     await act(async () => fireEvent.click(row('pin-old').querySelector('.history-row-select')!));
-    expect(ids()).toEqual(['pin-old', 'pin-new', 'plain-new', 'plain-old']);
-    await act(async () => fireEvent.click(within(row('pin-new')).getByRole('button', { name: 'Clipboard: /tmp/newer.txt' })));
     expect(ids()).toEqual(['pin-new', 'pin-old', 'plain-new', 'plain-old']);
     await act(async () => fireEvent.click(within(row('plain-old')).getByRole('button', { name: 'Clipboard: Older text' })));
     expect(ids()).toEqual(['pin-new', 'pin-old', 'plain-old', 'plain-new']);
