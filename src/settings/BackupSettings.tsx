@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { ActivityTracker } from '../shared/ActivityBeam';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SettingsDialog } from './SettingsDialog';
+import { SettingsField } from './SettingsField';
 import { useStorageTaskSnapshot, useStorageTaskStore } from './storageTaskState';
 
 interface BackupSummary {
@@ -222,22 +223,26 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
     : null;
 
   return <section aria-labelledby="settings-backup">
-    <h2 id="settings-backup">{t('backupAndMigration')}</h2>
+    <div className="settings-section-heading">
+      <h2 id="settings-backup">{t('backupAndMigration')}</h2>
+    </div>
     {available ? <div className="settings-group">
-      <div className="settings-field settings-backup-actions">
-        <button type="button" className="settings-action" aria-disabled={busy !== null || undefined} onClick={() => {
-          if (busy !== null) return;
-          setExportPassword('');
-          setExportConfirm('');
-          setExportError(null);
-          setExportOpen(true);
-        }}>
-          {busy === 'export' ? t('backupExporting') : t('backupExport')}
-        </button>
-        <button ref={importButton} type="button" className="settings-action" aria-disabled={busy !== null || undefined} onClick={() => void handleImportPick()}>
-          {importing ? t('backupImporting') : t('backupImport')}
-        </button>
-      </div>
+      <SettingsField label={t('backupLocalLabel')} subtitle={t('backupLocalDescription')} t={t}>
+        <div className="settings-field-actions">
+          <button type="button" className="settings-action" aria-disabled={busy !== null || undefined} onClick={() => {
+            if (busy !== null) return;
+            setExportPassword('');
+            setExportConfirm('');
+            setExportError(null);
+            setExportOpen(true);
+          }}>
+            {busy === 'export' ? t('backupExporting') : t('backupExport')}
+          </button>
+          <button ref={importButton} type="button" className="settings-action" aria-disabled={busy !== null || undefined} onClick={() => void handleImportPick()}>
+            {importing ? t('backupImporting') : t('backupImport')}
+          </button>
+        </div>
+      </SettingsField>
       {statusText && <p className="settings-field-note settings-backup-status" role="status">{statusText}</p>}
       {error && <p className="settings-field-note" role="alert">{t(error)}</p>}
     </div> : <p className="settings-callout">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</p>}

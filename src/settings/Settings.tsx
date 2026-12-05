@@ -1,92 +1,58 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Check, ClipboardList, Contrast, HardDrive, Keyboard, Languages, Moon, Settings2, ShieldCheck, Sun } from 'lucide-react';
+import { ClipboardList, Contrast, Globe, HardDrive, Keyboard, Languages, Moon, Settings2, ShieldCheck, Sun } from 'lucide-react';
 import type { ViewProps } from '../App';
-import {
-  MAX_CLIPBOARD_IMAGE_HEIGHT,
-  MIN_CLIPBOARD_IMAGE_HEIGHT,
-  normalizeClipboardImageHeight,
-  type RecordsOpenFocus,
-} from '../shared/clipboardShortcuts';
 import type { AppearanceMode, Locale, ThemeId, WindowPositionMode } from '../shared/contracts';
-import { resolveLanguage, type Translate } from '../shared/i18n';
+import { resolveLanguage, type MessageKey } from '../shared/i18n';
 import { normalizeThemeId, THEME_PRESETS, themeDisplayName } from '../themes';
 import './settings.css';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
-import { HotKeySettings } from './HotKeySettings';
 import { ClipboardSettings } from './ClipboardSettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
-import { SettingHintTip } from './SettingHintTip';
+import { HotKeySettings } from './HotKeySettings';
+import { NetworkSettings } from './NetworkSettings';
+import { PrivacySettings } from './PrivacySettings';
 import { SettingsModalBeamContext } from './SettingsDialog';
+import { SettingsField } from './SettingsField';
 import { TranslationSettings } from './TranslationSettings';
 import {
   flushSettingsBeforeClose,
-  formatNumberRangeNote,
   registerSettingsFlush,
-  useAutoSaveNumberSetting,
 } from './autoSave';
 import { StorageTaskContext, StorageTaskStore } from './storageTaskState';
 
 const pages = [
   { value: 'general', icon: Settings2 },
-  { value: 'translationPage', icon: Languages },
   { value: 'clipboard', icon: ClipboardList },
-  { value: 'storage', icon: HardDrive },
-  { value: 'hotKey', icon: Keyboard },
+  { value: 'translation', icon: Languages },
+  { value: 'shortcuts', icon: Keyboard },
   { value: 'privacy', icon: ShieldCheck },
+  { value: 'network', icon: Globe },
+  { value: 'storage', icon: HardDrive },
 ] as const;
 
 type SettingsPage = typeof pages[number]['value'];
 
 function resolveSettingsPage(candidate?: string): SettingsPage {
+  if (candidate === 'translationPage') return 'translation';
+  if (candidate === 'hotkey' || candidate === 'hotKey') return 'shortcuts';
   return pages.some(({ value }) => value === candidate) ? (candidate as SettingsPage) : 'general';
 }
 
-function ImageHeightField({ t, savedHeight, available, locale }: {
-  t: Translate;
-  savedHeight: number;
-  available: boolean;
-  locale: Locale;
-}) {
-  const [localSaved, setLocalSaved] = useState(savedHeight);
-  const [saveFailed, setSaveFailed] = useState(false);
-  useEffect(() => { setLocalSaved(savedHeight); }, [savedHeight]);
-  useEffect(() => { setSaveFailed(false); }, [locale]);
-
-  const { invalid, restored, inputProps } = useAutoSaveNumberSetting({
-    saved: localSaved,
-    min: MIN_CLIPBOARD_IMAGE_HEIGHT,
-    max: MAX_CLIPBOARD_IMAGE_HEIGHT,
-    enabled: available,
-    onSave: async (value) => {
-      await invoke('records_image_height_set', { height: value });
-      setLocalSaved(value);
-    },
-    onError: setSaveFailed,
-  });
-
-  const noteId = 'clipboard-image-height-note';
-
-  return <>
-    <div className="settings-field">
-      <div className="settings-shortcut-name">
-        <label className="settings-field-content" htmlFor="clipboard-image-height">{t('clipboardImageHeight')}</label>
-        <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('clipboardImageHeight'))} text={t('clipboardImageHeightHelp')} />
-      </div>
-      {available ? <div className="settings-history-limit">
-        <input id="clipboard-image-height" type="text" inputMode="numeric" pattern="[0-9]+" maxLength={4} className="settings-text-input"
-          aria-describedby={invalid || restored ? noteId : undefined}
-          aria-description={t('clipboardImageHeightHelp')}
-          {...inputProps} />
-        <span className="settings-input-unit">px</span>
-      </div> : <span className="settings-badge">—</span>}
-    </div>
-    {(invalid || restored) && <p id={noteId} className="settings-field-note" role={invalid ? 'alert' : 'status'}>
-      {formatNumberRangeNote(t, invalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', MIN_CLIPBOARD_IMAGE_HEIGHT, MAX_CLIPBOARD_IMAGE_HEIGHT)}
-    </p>}
-    {saveFailed && <p className="settings-field-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
-  </>;
+function pageTitleKey(page: SettingsPage): MessageKey {
+  switch (page) {
+    case 'translation':
+      return 'translationPage';
+    case 'shortcuts':
+      return 'shortcutsPage';
+    case 'network':
+      return 'networkPage';
+    case 'storage':
+      return 'storagePage';
+    default:
+      return page;
+  }
 }
 
 function nextThemeSwatchIndex(key: string, index: number, count: number): number | null {
@@ -145,7 +111,7 @@ function ThemeSwatches({ activeTheme, locale, label, onSelect }: {
 
 export function Settings({ t, snapshot, command, native, activity, suppressActivityBeam }: ViewProps) {
   const [page, setPage] = useState<SettingsPage>(() => resolveSettingsPage(snapshot.initialSettingsPage));
-  const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | 'windowPosition' | 'recordsFocus' | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | 'windowPosition' | null>(null);
   const [savingLaunch, setSavingLaunch] = useState(false);
   const [launchError, setLaunchError] = useState(false);
   const switchingPage = useRef(false);
@@ -158,16 +124,19 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
   pageRef.current = page;
   const canManageRecords = native && !snapshot.storageError;
   const activeTheme = normalizeThemeId(snapshot.theme);
+
   function selectTheme(next: ThemeId) {
     if (next === activeTheme) return;
     void command('theme_set', { theme: next });
   }
+
   useEffect(() => registerSettingsFlush((reason) => {
     if (reason === 'close' && storageTasks.hasBlockingCloseTask(pageRef.current === 'storage')) {
       return 'blocked';
     }
     return 'ok';
   }), [storageTasks]);
+
   function switchPage(next: SettingsPage, focusHeading = false) {
     if (next === pageRef.current || switchingPage.current) return;
     pendingHeadingFocus.current = focusHeading;
@@ -182,14 +151,18 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
       switchingPage.current = false;
     });
   }
+
   const switchPageRef = useRef(switchPage);
   switchPageRef.current = switchPage;
+
   useLayoutEffect(() => {
     if (!pendingHeadingFocus.current) return;
     pendingHeadingFocus.current = false;
     headingRef.current?.focus({ preventScroll: true });
   }, [page]);
+
   useEffect(() => { setOpenDropdown(null); setLaunchError(false); }, [page, snapshot.locale]);
+
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -221,98 +194,86 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
       <div className="settings-brand" data-tauri-drag-region>{t('settings')}</div>
       <nav aria-label={t('settings')}>
         {pages.map(({ value, icon: Icon }) => {
-          const label = t(value === 'storage' ? 'storagePage' : value);
-          return <button type="button" key={value} aria-label={label} aria-current={page === value ? 'page' : undefined} onClick={() => void switchPage(value, true)}><Icon aria-hidden="true" /><span>{label}</span></button>;
+          const label = t(pageTitleKey(value));
+          return <button type="button" key={value} aria-label={label} aria-current={page === value ? 'page' : undefined} onClick={() => void switchPage(value, true)}>
+            <Icon aria-hidden="true" />
+            <span>{label}</span>
+          </button>;
         })}
       </nav>
+      <footer className="settings-sidebar-footer">Nami 0.1.0</footer>
     </aside>
     <section key={page} className="settings-content" aria-labelledby="settings-page-title">
       <div className="settings-page">
-        <header className="settings-page-heading"><h1 id="settings-page-title" ref={headingRef} tabIndex={-1}>{t(page === 'storage' ? 'storagePage' : page)}</h1></header>
-        {page === 'general' && <section aria-labelledby="settings-personalization">
-          <h2 id="settings-personalization">{t('personalization')}</h2>
-          <div className="settings-group">
-            <div className="settings-field">
-              <label className="settings-field-content" htmlFor="interface-language">{t('interfaceLanguage')}</label>
-              {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                <SearchableDropdown id="interface-language" value={snapshot.locale} onChange={(locale) => void command('locale_set', { locale: locale as Locale })}
-                  label={t('interfaceLanguage')} items={[{ code: 'system', name: t('followSystem') }, { code: 'zh-CN', name: '简体中文' }, { code: 'en', name: 'English' }]}
-                  open={openDropdown === 'language'} onOpenChange={(open) => setOpenDropdown(open ? 'language' : null)} t={t} side="bottom" searchable={false} settings />}
+        <header className="settings-page-heading">
+          <h1 id="settings-page-title" ref={headingRef} tabIndex={-1}>{t(pageTitleKey(page))}</h1>
+        </header>
+
+        {page === 'general' && <div className="settings-sections">
+          <section aria-labelledby="settings-app-heading">
+            <div className="settings-section-heading">
+              <h2 id="settings-app-heading">{t('settingsAppHeading')}</h2>
             </div>
-            <div className="settings-field">
-              <span id="launch-at-login-label" className="settings-field-content">{t('launchAtLogin')}</span>
-              {native && snapshot.capabilities.launchAtLogin
-                ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" aria-labelledby="launch-at-login-label" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
-                : <span className="settings-badge">{t('platformUnavailable')}</span>}
-            </div>
-            {launchError && <p className="settings-field-note" role="alert">{t('launchAtLoginFailed')}</p>}
-            <div className="settings-field">
-              <label className="settings-field-content" htmlFor="window-position-mode">{t('windowPosition')}</label>
-              {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                <SearchableDropdown id="window-position-mode" value={snapshot.windowPositionMode ?? 'lastPosition'}
-                  onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
-                  label={t('windowPosition')} items={[
-                    { code: 'lastPosition', name: t('windowPositionLast') },
-                    { code: 'center', name: t('windowPositionCenter') },
-                    { code: 'mouse', name: t('windowPositionMouse') },
-                    { code: 'cursor', name: t('windowPositionCursor') },
-                  ]}
-                  open={openDropdown === 'windowPosition'} onOpenChange={(open) => setOpenDropdown(open ? 'windowPosition' : null)} t={t} side="bottom" searchable={false} settings />}
-            </div>
-            <div className="settings-field">
-              <label className="settings-field-content" htmlFor="records-open-focus">{t('recordsOpenFocus')}</label>
-              {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                <SearchableDropdown id="records-open-focus" value={snapshot.clipboardControls.recordsOpenFocus ?? 'list'}
-                  onChange={(focus) => void command('records_open_focus_set', { focus: focus as RecordsOpenFocus })}
-                  label={t('recordsOpenFocus')} items={[{ code: 'search', name: t('recordsFocusSearch') }, { code: 'list', name: t('recordsFocusList') }]}
-                  open={openDropdown === 'recordsFocus'} onOpenChange={(open) => setOpenDropdown(open ? 'recordsFocus' : null)} t={t} side="bottom" searchable={false} settings />}
-            </div>
-            <ImageHeightField t={t} savedHeight={normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight)} available={canManageRecords} locale={snapshot.locale} />
-            <div className="settings-field">
-              <label className="settings-field-content" htmlFor="interface-appearance">{t('theme')}</label>
-              {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                <div className="settings-theme-controls">
-                  <ThemeSwatches activeTheme={activeTheme} locale={snapshot.locale} label={t('themePalette')} onSelect={selectTheme} />
-                  <span className="settings-theme-divider" aria-hidden="true" />
-                  <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
-                    onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
-                    label={t('appearance')} items={[
-                      { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
-                      { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
-                      { code: 'dark', name: t('appearanceDark'), leading: <Moon aria-hidden="true" /> },
-                    ]}
-                    open={openDropdown === 'appearance'} onOpenChange={(open) => setOpenDropdown(open ? 'appearance' : null)} t={t} side="bottom" searchable={false} settings />
-                </div>}
-            </div>
-          </div>
-        </section>}
-        {page === 'translationPage' && <TranslationSettings t={t} snapshot={snapshot} command={command} native={native} />}
-        {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} native={native} activity={activity} />}
-        {page === 'storage' && <HistoryStorageSettings t={t} available={canManageRecords} storageUnavailable={Boolean(snapshot.storageError)} locationsAvailable={native && snapshot.capabilities.storageLocations} locationsWritable={native && !snapshot.storageError && snapshot.capabilities.storageLocations} backupAvailable={native && !snapshot.storageError && snapshot.capabilities.localBackup} locale={resolveLanguage(snapshot.locale)} activity={activity} />}
-        {page === 'hotKey' && <HotKeySettings t={t} snapshot={snapshot} native={native} />}
-        {page === 'privacy' && <div className="settings-sections">
-          <section aria-labelledby="settings-permission">
-            <h2 id="settings-permission">{t('systemPermission')}</h2>
-            {snapshot.capabilities.accessibilityPermission ? <div className="settings-group">
-              <div className="settings-field">
-                <div className="settings-shortcut-name">
-                  <span className="settings-field-content">{t('accessibility')}</span>
-                  <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('accessibility'))} text={t('required')} />
-                </div>
-                <span className="settings-badge">{snapshot.accessibility ? <><Check aria-hidden="true" />{t('granted')}</> : t('notGranted')}</span>
-              </div>
-              <div className="settings-field settings-permission-actions"><button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request')}>{t('requestPermission')}</button><button type="button" className="settings-action" disabled={!native} onClick={() => void command('app_snapshot')}>{t('refreshPermission')}</button></div>
-            </div> : <p className="settings-callout">{t('settingsPermissionUnavailable')}</p>}
-          </section>
-          <section aria-labelledby="settings-data">
-            <h2 id="settings-data">{t('settingsDataHandling')}</h2>
             <div className="settings-group">
-              {(['settingsDataTranslation', 'settingsDataSelection', 'settingsDataHistory'] as const).map((key) => <div className="settings-field" key={key}><div className="settings-field-content"><span>{t(key)}</span><p>{t(`${key}Detail`)}</p></div></div>)}
+              <SettingsField htmlFor="interface-language" label={t('interfaceLanguage')} t={t}>
+                {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+                  <SearchableDropdown id="interface-language" value={snapshot.locale} onChange={(locale) => void command('locale_set', { locale: locale as Locale })}
+                    label={t('interfaceLanguage')} items={[{ code: 'system', name: t('followSystem') }, { code: 'zh-CN', name: '简体中文' }, { code: 'en', name: 'English' }]}
+                    open={openDropdown === 'language'} onOpenChange={(open) => setOpenDropdown(open ? 'language' : null)} t={t} side="bottom" searchable={false} settings />}
+              </SettingsField>
+              <SettingsField label={t('launchAtLogin')} labelId="launch-at-login-label" t={t}>
+                {native && snapshot.capabilities.launchAtLogin
+                  ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" aria-labelledby="launch-at-login-label" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
+                  : <span className="settings-badge">{t('platformUnavailable')}</span>}
+              </SettingsField>
+              {launchError && <p className="settings-field-note" role="alert">{t('launchAtLoginFailed')}</p>}
+              <SettingsField htmlFor="window-position-mode" label={t('windowPosition')} t={t}>
+                {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+                  <SearchableDropdown id="window-position-mode" value={snapshot.windowPositionMode ?? 'lastPosition'}
+                    onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
+                    label={t('windowPosition')} items={[
+                      { code: 'lastPosition', name: t('windowPositionLast') },
+                      { code: 'center', name: t('windowPositionCenter') },
+                      { code: 'mouse', name: t('windowPositionMouse') },
+                      { code: 'cursor', name: t('windowPositionCursor') },
+                    ]}
+                    open={openDropdown === 'windowPosition'} onOpenChange={(open) => setOpenDropdown(open ? 'windowPosition' : null)} t={t} side="bottom" searchable={false} settings />}
+              </SettingsField>
             </div>
           </section>
-          <div className="version-row"><span>{t('version')}</span><span>0.1.0</span></div>
+
+          <section aria-labelledby="settings-appearance-heading">
+            <div className="settings-section-heading">
+              <h2 id="settings-appearance-heading">{t('appearance')}</h2>
+            </div>
+            <div className="settings-group">
+              <SettingsField htmlFor="interface-appearance" label={t('theme')} t={t}>
+                {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+                  <div className="settings-theme-controls">
+                    <ThemeSwatches activeTheme={activeTheme} locale={snapshot.locale} label={t('themePalette')} onSelect={selectTheme} />
+                    <span className="settings-theme-divider" aria-hidden="true" />
+                    <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
+                      onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
+                      label={t('appearance')} items={[
+                        { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
+                        { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
+                        { code: 'dark', name: t('appearanceDark'), leading: <Moon aria-hidden="true" /> },
+                      ]}
+                      open={openDropdown === 'appearance'} onOpenChange={(open) => setOpenDropdown(open ? 'appearance' : null)} t={t} side="bottom" searchable={false} settings />
+                  </div>}
+              </SettingsField>
+            </div>
+          </section>
         </div>}
-        {page === 'hotKey' && snapshot.shortcutErrors.length > 0 && <p className="settings-callout settings-error" role="alert">{t('shortcutFailed')}</p>}
+
+        {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} command={command} native={native} activity={activity} />}
+        {page === 'translation' && <TranslationSettings t={t} snapshot={snapshot} command={command} native={native} />}
+        {page === 'shortcuts' && <HotKeySettings t={t} snapshot={snapshot} native={native} />}
+        {page === 'privacy' && <PrivacySettings t={t} snapshot={snapshot} command={command} native={native} activity={activity} />}
+        {page === 'network' && <NetworkSettings t={t} preferences={snapshot.translationPreferences} native={native} command={command} storageUnavailable={native && Boolean(snapshot.storageError)} />}
+        {page === 'storage' && <HistoryStorageSettings t={t} available={canManageRecords} storageUnavailable={Boolean(snapshot.storageError)} locationsAvailable={native && snapshot.capabilities.storageLocations} locationsWritable={native && !snapshot.storageError && snapshot.capabilities.storageLocations} backupAvailable={native && !snapshot.storageError && snapshot.capabilities.localBackup} locale={resolveLanguage(snapshot.locale)} activity={activity} />}
+
+        {page === 'shortcuts' && snapshot.shortcutErrors.length > 0 && <p className="settings-callout settings-error" role="alert">{t('shortcutFailed')}</p>}
       </div>
     </section>
   </div></StorageTaskContext.Provider></SettingsModalBeamContext.Provider>;

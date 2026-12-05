@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import { CircleAlert } from 'lucide-react';
+import { CircleAlert, Info } from 'lucide-react';
 import { FloatingPanel } from '../shared/FloatingPanel';
 import { isWindowHoverSuppressed } from '../shared/windowMoveGuard';
 
@@ -36,7 +36,7 @@ export function SettingHintTip({ label, text, conflict, className = '', width = 
       onBlur={close}
       onKeyDown={(event) => {
         if (open && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
-      }}><CircleAlert aria-hidden="true" /></button>
+      }}>{conflict ? <CircleAlert aria-hidden="true" /> : <Info aria-hidden="true" />}</button>
     {open && <FloatingPanel anchor={trigger} onClose={close} id={id} role="tooltip" width={width} side="bottom" className="settings-popover clipboard-tip-panel" dismissOnSettingsScroll>
       {text.includes('\n')
         ? <div className="clipboard-tip-lines">{text.split('\n').map((line, index) => <div key={index}>{line}</div>)}</div>
