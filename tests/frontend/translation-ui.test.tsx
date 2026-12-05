@@ -51,6 +51,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(shortcutsButton()).toBeTruthy();
       expect(footerBar().querySelector('[data-action="language"]')).toBeNull();
       expect(footerBar().querySelector('[data-action="copy"]')).toBeNull();
+      expect(footerBar().querySelector('[data-action="paste"]')).toBeNull();
 
       // Typing before debounce finishes shows icon + Translating… without flashing blank split columns.
       fireEvent.change(source(), { target: { value: 'Hello' } });
@@ -76,6 +77,8 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(detailLangButton()).toBeTruthy();
       expect(engineButton()).toBeTruthy();
       expect(footerBar().querySelector('.translation-footer-actions [data-action="engine"]')).toBeNull();
+      expect(footerBar().querySelector('[data-action="copy"]')).toBeNull();
+      expect(footerBar().querySelector('[data-action="paste"]')).toBeNull();
       expect(shortcutsButton().querySelector('[data-symbol="keyboard"]')).toBeTruthy();
 
       // Viewing Original keeps the footer showing the fixed translation engine without character count.
@@ -166,12 +169,29 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
       expect(calls('window_hide')).toHaveLength(1);
 
-      // Clicking the bottom-bar Copy button copies and keeps the window open.
+      // Bottom-bar Copy and Paste buttons are removed; double-clicking a result row copies and auto-hides when unpinned.
+      expect(footerBar().querySelector('[data-action="copy"]')).toBeNull();
+      expect(footerBar().querySelector('[data-action="paste"]')).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      const copyBtn = footerBar().querySelector<HTMLButtonElement>('[data-action="copy"] button')!;
-      await act(async () => { fireEvent.click(copyBtn); });
+      await act(async () => {
+        fireEvent.click(resultRow('secondary'));
+        fireEvent.doubleClick(resultRow('secondary'));
+      });
       expect(calls('translation_copy')).toHaveLength(3);
-      expect(calls('window_hide')).toHaveLength(1);
+      expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
+      expect(calls('window_hide')).toHaveLength(2);
+      expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
+
+      // Double-clicking a result row while pinned copies and keeps the window open.
+      await windowState({ translationPinned: true });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      await act(async () => {
+        fireEvent.click(resultRow('secondary'));
+        fireEvent.doubleClick(resultRow('secondary'));
+      });
+      expect(calls('translation_copy')).toHaveLength(4);
+      expect(calls('window_hide')).toHaveLength(2);
+      await windowState({ translationPinned: false });
 
       // Failed copy on unpinned Enter does not hide the window.
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
@@ -181,7 +201,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       await act(async () => {
         fireEvent.keyDown(source(), { key: 'Enter' });
       });
-      expect(calls('window_hide')).toHaveLength(1);
+      expect(calls('window_hide')).toHaveLength(2);
       bridge.invoke.mockImplementation(baseInvoke);
 
       // Cmd+C WITH an active selection in the input yields to standard partial copy.
@@ -207,7 +227,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
         fireEvent.keyDown(source(), { key: 'Enter' });
       });
       expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'source', sourceText: 'Hello world' });
-      expect(calls('window_hide')).toHaveLength(1);
+      expect(calls('window_hide')).toHaveLength(2);
       await act(async () => {
         fireEvent.keyDown(source(), { key: 'Enter', metaKey: true });
       });
@@ -219,7 +239,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       await act(async () => {
         fireEvent.keyDown(source(), { key: 'Enter' });
       });
-      expect(calls('window_hide')).toHaveLength(2);
+      expect(calls('window_hide')).toHaveLength(3);
       expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
 
       // Plain Enter on a focused toolbar button (e.g., Pin) is not hijacked by standalone copy.
@@ -233,6 +253,50 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       // ArrowUp moves back to secondary.
       fireEvent.keyDown(source(), { key: 'ArrowUp' });
       expect(resultRow('secondary').dataset.selected).toBe('true');
+
+      // Double-clicking an unselected row (primary while secondary is selected) in a single act copies primary, not stale secondary.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      const copiesBeforeUnselected = calls('translation_copy').length;
+      const hidesBeforeUnselected = calls('window_hide').length;
+      await act(async () => {
+        fireEvent.click(resultRow('primary'));
+        fireEvent.doubleClick(resultRow('primary'));
+      });
+      expect(calls('translation_copy')).toHaveLength(copiesBeforeUnselected + 1);
+      expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
+      expect(calls('window_hide')).toHaveLength(hidesBeforeUnselected + 1);
+      expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
+
+      // Double-clicking a result row right after closing a dropdown or shortcuts popover (< 600ms) is suppressed; >= 600ms succeeds.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      await act(async () => { fireEvent.click(detailLangButton()); });
+      const langDialog = screen.getByRole('dialog', { name: 'Primary language' });
+      await act(async () => { fireEvent.keyDown(langDialog, { key: 'Escape' }); });
+      expect(screen.queryByRole('dialog', { name: 'Primary language' })).toBeNull();
+      const copiesAfterDropdown = calls('translation_copy').length;
+      const hidesAfterDropdown = calls('window_hide').length;
+      await act(async () => { fireEvent.doubleClick(resultRow('primary')); });
+      expect(calls('translation_copy')).toHaveLength(copiesAfterDropdown);
+      expect(calls('window_hide')).toHaveLength(hidesAfterDropdown);
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      await act(async () => { fireEvent.doubleClick(resultRow('primary')); });
+      expect(calls('translation_copy')).toHaveLength(copiesAfterDropdown + 1);
+      expect(calls('window_hide')).toHaveLength(hidesAfterDropdown + 1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      await act(async () => { fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true }); });
+      const hotkeyDialog = screen.getByRole('dialog', { name: 'HotKey' });
+      await act(async () => { fireEvent.keyDown(hotkeyDialog, { key: 'Escape' }); });
+      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+      const copiesAfterShortcuts = calls('translation_copy').length;
+      const hidesAfterShortcuts = calls('window_hide').length;
+      await act(async () => { fireEvent.doubleClick(resultRow('primary')); });
+      expect(calls('translation_copy')).toHaveLength(copiesAfterShortcuts);
+      expect(calls('window_hide')).toHaveLength(hidesAfterShortcuts);
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      await act(async () => { fireEvent.doubleClick(resultRow('primary')); });
+      expect(calls('translation_copy')).toHaveLength(copiesAfterShortcuts + 1);
+      expect(calls('window_hide')).toHaveLength(hidesAfterShortcuts + 1);
     } finally {
       vi.useRealTimers();
     }
@@ -749,13 +813,12 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(calls('window_pin')).toHaveLength(pinsBefore);
     expect(document.activeElement).toBe(source());
 
-    // Reopening via keyboard icon button and clicking outside over Copy button does not trigger copy.
+    // Reopening via keyboard icon button and clicking outside over language picker does not open language dropdown.
     await user.click(shortcutsButton());
     expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
-    const copyBtn = footerBar().querySelector<HTMLButtonElement>('[data-action="copy"] button')!;
-    await user.click(copyBtn);
+    await user.click(detailLangButton());
     expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
-    expect(calls('translation_copy')).toHaveLength(copiesBefore);
+    expect(screen.queryByRole('dialog', { name: 'Primary language' })).toBeNull();
   });
 
   it('keeps footer engine switcher and Cmd+K shortcuts available in blank state so users can pick Apple Translate before typing (H3)', async () => {
@@ -954,10 +1017,11 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(region.querySelector('.translation-detail-skeleton')).toBeNull();
     expect(region.textContent).toBe('Texte français');
 
-    // L1: Chinese localization consistency (Pin window, Copy = 复制, empty state).
+    // L1: Chinese localization consistency (Pin window, footer actions, empty state).
     await emit('locale_changed', 'zh-CN');
     expect(screen.getByRole('button', { name: '固定翻译窗口' })).toBeTruthy();
-    expect(footerBar().querySelector<HTMLButtonElement>('[data-action="copy"] button')?.getAttribute('aria-label')).toBe('复制次选译文');
+    expect(footerBar().querySelector('[data-action="copy"]')).toBeNull();
+    expect(footerBar().querySelector('[data-action="paste"]')).toBeNull();
     await user.click(screen.getByRole('button', { name: '清除原文' }));
     const zhSource = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '原文' });
     expect(zhSource.value).toBe('');
@@ -1222,19 +1286,23 @@ describe('language dropdown keyboard behavior and target swap', () => {
       expect(resultRow('primary').dataset.selected).toBe('true');
       expect(previewCalls).toHaveLength(0);
 
-      // Copy marks action-done (.record-copied), and editing the large draft resets doneKey via draftRevision without previewSingleLine calls.
-      const copyBtn = footerBar().querySelector<HTMLButtonElement>('[data-action="copy"] button')!;
-      await act(async () => { fireEvent.click(copyBtn); });
-      expect(copyBtn.classList.contains('record-copied')).toBe(true);
+      // Copy locks via useActionDone, and editing the large draft resets the lock via draftRevision without previewSingleLine calls.
+      source().setSelectionRange(0, 0);
+      await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
+      expect(calls('translation_copy')).toHaveLength(1);
       expect(previewCalls).toHaveLength(0);
+      await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
+      expect(calls('translation_copy')).toHaveLength(1);
 
       fireEvent.change(source(), { target: { value: `${largeDraft}?` } });
       expect(document.querySelector('.translation-body')).toBeNull();
       expect(previewCalls).toHaveLength(0);
 
-      // Complete again, trigger action-done, switch back and confirm reset worked cleanly, then hide window and re-render.
+      // Complete again and confirm draftRevision reset the action-done lock cleanly, then hide window and re-render.
       await act(async () => { await vi.advanceTimersByTimeAsync(460); });
-      expect(footerBar().querySelector<HTMLButtonElement>('[data-action="copy"] button')?.classList.contains('record-copied')).toBe(false);
+      source().setSelectionRange(0, 0);
+      await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
+      expect(calls('translation_copy')).toHaveLength(2);
 
       previewCalls.length = 0;
       await windowState({ standaloneTranslationVisible: false });
