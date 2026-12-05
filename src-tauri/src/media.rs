@@ -1695,9 +1695,7 @@ mod tests {
         let file_thumb = load_preview_with_renderer(
             &root,
             Some(&cache),
-            PreviewSource::LocalFile {
-                path: local.clone(),
-            },
+            PreviewSource::LocalFile { path: local },
             256,
             Some(128),
             |_, _| Ok(rendered.clone()),
@@ -2005,9 +2003,7 @@ mod tests {
             &base,
             None,
             None,
-            PreviewSource::LocalFile {
-                path: svg_path.clone(),
-            },
+            PreviewSource::LocalFile { path: svg_path },
             512,
             None,
             ImagePreviewFit::Contain,
@@ -2063,14 +2059,14 @@ mod tests {
         assert!(jpg_payload.bytes.starts_with(JPEG_SIGNATURE));
 
         // Square 44x44 cover icon mode uses isolated sq44_trim disk cache key and emits compact square JPEG on macOS.
+        #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+        let jpg_path_for_cache_test = jpg_path.clone();
         let cache = base.join("thumbs");
         let sq_payload = load_preview_payload_with_cache(
             &base,
             Some(&cache),
             None,
-            PreviewSource::LocalFile {
-                path: jpg_path.clone(),
-            },
+            PreviewSource::LocalFile { path: jpg_path },
             44,
             Some(44),
             ImagePreviewFit::Cover {
@@ -2090,7 +2086,9 @@ mod tests {
                 &base,
                 Some(&cache),
                 None,
-                PreviewSource::LocalFile { path: jpg_path },
+                PreviewSource::LocalFile {
+                    path: jpg_path_for_cache_test,
+                },
                 44,
                 Some(44),
                 ImagePreviewFit::Cover {

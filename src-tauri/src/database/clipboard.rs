@@ -5782,7 +5782,7 @@ mod tests {
         let mut pinned_shared = record("pinned-shared", "");
         pinned_shared.kind = "image".into();
         pinned_shared.date = "2026-11-03T00:00:00.000Z".into();
-        pinned_shared.image_path = Some(shared_path.clone());
+        pinned_shared.image_path = Some(shared_path);
         pinned_shared.is_pinned = true;
         pinned_shared.fingerprint = "fp-pinned-shared".into();
         db.clipboard_insert(&pinned_shared).unwrap();
@@ -6034,7 +6034,7 @@ mod tests {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         let folder = "/synthetic/projects".to_owned();
         let file = "/synthetic/readme.md".to_owned();
-        let text = serde_json::to_string(&vec![folder.clone(), file.clone()]).unwrap();
+        let text = serde_json::to_string(&[&folder, &file]).unwrap();
         let mut rec = record("dir-rec", &text);
         rec.kind = "files".into();
         rec.fingerprint = fingerprint("files", text.as_bytes());
