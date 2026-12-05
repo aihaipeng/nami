@@ -5,15 +5,18 @@ import { describe, expect, it } from 'vitest';
 import { bridge, calls, emit, mount } from './harness';
 
 describe('Settings', () => {
-  it('uses the same leading title and group structure across all four pages', async () => {
+  it('uses the same leading title and group structure across all seven pages and renders sidebar version footer', async () => {
     await mount('settings');
-    for (const page of ['General', 'Translation', 'Clipboard', 'Privacy & data']) {
+    expect(document.querySelector('.settings-sidebar-footer')?.textContent).toBe('Nami 0.1.0');
+    for (const page of ['General', 'Clipboard', 'Translation', 'Shortcuts', 'Privacy', 'Network', 'Storage']) {
       fireEvent.click(screen.getByRole('button', { name: page }));
       const region = screen.getByRole('region', { name: page });
       expect(within(region).getByRole('heading', { level: 1 })).toBe(region.querySelector('.settings-page-heading h1'));
       expect(region.querySelector('.settings-group')).not.toBeNull();
       expect(region.querySelector('.settings-page-heading p')).toBeNull();
     }
+    fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
+    expect(screen.queryByRole('region', { name: 'Network & Data' })).toBeNull();
   });
 
   it.each([
@@ -22,7 +25,7 @@ describe('Settings', () => {
     ['Open Clipboard History', 'clipboard_shortcut_set'],
   ])('explains why Command-W cannot replace the %s shortcut (%s)', async (label, command) => {
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const recorder = screen.getByRole('button', { name: `${label} shortcut` });
     const previous = recorder.textContent;
     const invoke = bridge.invoke.getMockImplementation()!;
@@ -263,9 +266,10 @@ describe('Settings', () => {
     expect((await within(backupSection).findByRole('status')).textContent).toContain('Import complete');
   });
 
-  it('validates, steps with arrow keys, saves, and flushes clipboard image height in General settings', async () => {
+  it('validates, steps with arrow keys, saves, and flushes clipboard image height in Clipboard settings', async () => {
     const view = await mount('settings');
-    const input = screen.getByLabelText('Image Height') as HTMLInputElement;
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const input = await screen.findByLabelText('Image Height') as HTMLInputElement;
     expect(input.value).toBe('64');
 
     // Out-of-range and non-numeric drafts mark invalid, do not save, and revert on blur.
@@ -316,12 +320,14 @@ describe('Settings', () => {
     // Unavailable storage hides the input.
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     expect(screen.queryByLabelText('Image Height')).toBeNull();
   });
 
   it('shows accessible range error and blur restore explanation for Image Height in English and zh-CN (UX-06)', async () => {
     await mount('settings');
-    const input = screen.getByLabelText('Image Height') as HTMLInputElement;
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const input = await screen.findByLabelText('Image Height') as HTMLInputElement;
 
     // Invalid input links role="alert" via aria-describedby with allowed range.
     fireEvent.change(input, { target: { value: '31' } });
@@ -356,25 +362,34 @@ describe('Settings', () => {
     expect(screen.getByRole('status').textContent).toBe('已恢复为原值（允许范围：32–200）。');
   });
 
-  it('keeps a persistent visible label bound to the translation proxy URL input (UX-08)', async () => {
+  it('keeps persistent labels and supports unified proxy server controls in Network settings (UX-08)', async () => {
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
-    const input = screen.getByLabelText<HTMLInputElement>('HTTP Proxy URL');
-    const label = document.querySelector<HTMLLabelElement>('label[for="translation-proxy-url"]');
+    fireEvent.click(screen.getByRole('button', { name: 'Network' }));
+    const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use Custom Proxy' });
+    expect(screen.queryByLabelText('Proxy Host')).toBeNull();
+    fireEvent.click(toggle);
+    const hostInput = screen.getByLabelText<HTMLInputElement>('Proxy Host');
+    const portInput = screen.getByLabelText<HTMLInputElement>('Proxy Port');
+    const label = document.querySelector<HTMLLabelElement>('label[for="network-proxy-host"]');
     expect(label).not.toBeNull();
-    expect(label?.textContent).toBe('HTTP Proxy URL');
-    expect(input.id).toBe('translation-proxy-url');
-    expect(input.closest('.settings-field')).toBe(screen.getByRole('checkbox', { name: 'Use HTTP Proxy' }).closest('.settings-field'));
+    expect(label?.textContent).toBe('Server');
+    expect(hostInput.id).toBe('network-proxy-host');
+    expect(portInput.id).toBe('network-proxy-port');
+    expect(hostInput.closest('.settings-group')).toBe(toggle.closest('.settings-group'));
+    expect(hostInput.closest('.settings-field')).not.toBe(toggle.closest('.settings-field'));
 
-    // Label remains visibly rendered after typing removes the placeholder.
-    fireEvent.change(input, { target: { value: 'http://127.0.0.1:7890' } });
-    expect(screen.getByLabelText('HTTP Proxy URL')).toBe(input);
+    // Pasting a full URL populates protocol, host, and port while keeping the Server label visible.
+    fireEvent.change(hostInput, { target: { value: 'socks5://127.0.0.1:1082' } });
+    expect(screen.getByRole('button', { name: 'Proxy Protocol: SOCKS5' })).toBeTruthy();
+    expect(hostInput.value).toBe('127.0.0.1');
+    expect(portInput.value).toBe('1082');
     expect(label?.isConnected).toBe(true);
-    expect(label?.textContent).toBe('HTTP Proxy URL');
+    expect(label?.textContent).toBe('Server');
 
     await emit('locale_changed', 'zh-CN');
-    expect(screen.getByLabelText('HTTP 代理 URL')).toBe(input);
-    expect(label?.textContent).toBe('HTTP 代理 URL');
+    expect(screen.getByLabelText('代理主机')).toBe(hostInput);
+    expect(screen.getByLabelText('代理端口')).toBe(portInput);
+    expect(label?.textContent).toBe('服务器');
   });
 
   it('moves focus to the new page h1 heading on user-initiated sidebar navigation (UX-22)', async () => {

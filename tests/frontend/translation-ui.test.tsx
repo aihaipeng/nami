@@ -72,7 +72,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(rows[0].dataset.selected).toBe('true');
       expect(rows.map((row) => row.querySelector('.translation-result-lang')?.textContent)).toEqual(['English', 'Chinese (Simplified)', 'Original']);
 
-      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Edge Translate');
+      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Translate');
       expect(engineButton().querySelector('.translation-footer-engine-chevron')).toBeTruthy();
       expect(detailLangButton()).toBeTruthy();
       expect(engineButton()).toBeTruthy();
@@ -83,7 +83,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
 
       // Viewing Original keeps the footer showing the fixed translation engine without character count.
       fireEvent.click(resultRow('source'));
-      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Edge Translate');
+      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Translate');
       fireEvent.click(resultRow('primary'));
 
       // Editing non-empty text returns cleanly to icon + Translating… (never empty Characters: 0 skeleton).
@@ -517,7 +517,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       fireEvent.mouseOver(detectedBtn);
       expect(screen.queryByRole('tooltip')).toBeNull();
       fireEvent.mouseOut(detectedBtn);
-      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Edge Translate');
+      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Translate');
       fireEvent.change(source(), { target: { value: 'Bonjour le monde' } });
       const autoBtn = headerSourceBtn().getByRole('button', { name: 'Source language: Auto-Detect' });
       expect(autoBtn.getAttribute('title')).toBeNull();
@@ -905,7 +905,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     const user = userEvent.setup();
     await mount();
 
-    // M4: empty-state selection permission error provides direct Open Settings button -> Privacy & data.
+    // M4: empty-state selection permission error provides direct Open Settings button -> Privacy.
     const prevInvoke = bridge.invoke.getMockImplementation()!;
     let servedPermissionError = false;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
@@ -917,7 +917,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     });
     await emit('selection_ready', null);
     bridge.invoke.mockImplementation(prevInvoke);
-    expect(screen.getByRole('alert').textContent).toContain('Privacy & data');
+    expect(screen.getByRole('alert').textContent).toContain('Settings → Privacy');
     const openSettingsBtn = screen.getByRole('button', { name: 'Open Settings' });
     await user.click(openSettingsBtn);
     expect(calls('window_show').at(-1)?.[1]).toEqual({ target: 'settings', page: 'privacy' });
@@ -1233,7 +1233,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     const engineList = within(engineDialog).getByRole('listbox');
     expect(engineDialog.querySelector('.language-search')).toBeNull();
     expect(engineList.dataset.scrollable).toBeUndefined();
-    const edgeOption = within(engineDialog).getByRole('option', { name: 'Microsoft Edge Translate' });
+    const edgeOption = within(engineDialog).getByRole('option', { name: 'Microsoft Translate' });
     const googleOption = within(engineDialog).getByRole('option', { name: 'Google Translate' });
     expect(edgeOption.dataset.active).toBe('true');
     expect(document.activeElement).toBe(edgeOption);

@@ -82,7 +82,7 @@ beforeEach(() => {
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
   bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, accessibilityPermission: true, primaryModifier: 'meta' };
   bridge.snapshot.translationEngine = 'edge';
-  bridge.snapshot.translationPreferences = { engine: 'edge', sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, selectionEnabled: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
+  bridge.snapshot.translationPreferences = { engine: 'edge', sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { translation: true, linkPreview: true }, selectionEnabled: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
   bridge.detailModes.clear();
   bridge.snapshot.window.standaloneTranslationVisible = true;
@@ -365,6 +365,15 @@ beforeEach(() => {
       return bridge.snapshot.clipboardBinding;
     }
     if (name === 'translation_shortcut_capture') return;
+    if (name === 'clipboard_ignored_types_reset') {
+      return [
+        'Pasteboard generator type',
+        'com.agilebits.onepassword',
+        'com.typeit4me.clipping',
+        'de.petermaurer.TransientPasteboardType',
+        'net.antelle.keeweb',
+      ];
+    }
     if (name === 'app_snapshot') return structuredClone(bridge.snapshot);
     return undefined;
   });
