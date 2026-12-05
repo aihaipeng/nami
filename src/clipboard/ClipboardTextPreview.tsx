@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { Braces, Clock, Code2, Database, Folder, Image, KeyRound, Link2, Terminal, Type } from 'lucide-react';
 import { BuiltinBrandIcon, resolveBuiltinSite } from './BrandIcons';
+import { swatchTone } from './colorSwatch';
 import {
   classifyPlainTextKind,
   recognizeClipboardText,
@@ -357,6 +358,7 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
         <span
           className="clipboard-row-color-swatch"
           data-alpha={match.hasAlpha || undefined}
+          data-swatch-tone={swatchTone(match.cssColor, match.hasAlpha)}
           style={{ '--swatch-color': match.cssColor } as CSSProperties}
         />
       </span>

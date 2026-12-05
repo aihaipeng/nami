@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { CircleCheck, ExternalLink, FolderOpen, ScanQrCode } from 'lucide-react';
+import { Check, CircleCheck, ExternalLink, FolderOpen, ScanQrCode } from 'lucide-react';
+import { swatchCheckColor, swatchTone } from './colorSwatch';
 import type { Translate } from '../shared/i18n';
 import { useActionDone } from '../shared/useActionDone';
 import { HistoryIcon } from '../translation/HistoryIcon';
@@ -493,8 +494,13 @@ export function ClipboardImagePalette({ colors, canCopy, onCopy, reserveSlot = f
           aria-label={`${t('copy')} ${hex}`}
           onClick={() => { void copyValue(hex, hex, onCopy); }}
         >
-          <span className="clipboard-palette-chip" style={{ '--swatch-color': hex } as CSSProperties} aria-hidden="true">
-            {active && <span className="clipboard-palette-check"><CircleCheck className="copy-success" /></span>}
+          <span
+            className="clipboard-palette-chip"
+            data-swatch-tone={swatchTone(hex)}
+            style={{ '--swatch-color': hex, '--swatch-check': swatchCheckColor(hex) } as CSSProperties}
+            aria-hidden="true"
+          >
+            {active && <Check className="clipboard-palette-check copy-success" aria-hidden="true" />}
           </span>
           <code className="clipboard-palette-hex">{hex}</code>
         </button>;
