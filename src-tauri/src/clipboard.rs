@@ -359,8 +359,16 @@ pub struct ClipboardFileRepresentation {
 pub const MAX_BOOKMARK_GROUPS: usize = 7;
 pub const MAX_BOOKMARK_NAME_CHARS: usize = 24;
 pub const BOOKMARK_COLOR_IDS: [&str; 10] = [
-    "crimson", "coral", "amber", "olive", "emerald", "teal", "azure", "indigo", "violet", "magenta",
+    "crimson", "coral", "amber", "emerald", "teal", "azure", "violet", "magenta", "brown", "slate",
 ];
+
+pub fn normalize_legacy_bookmark_color(color: &str) -> &str {
+    match color {
+        "olive" => "emerald",
+        "indigo" => "azure",
+        other => other,
+    }
+}
 
 pub fn valid_bookmark_color(color: &str) -> bool {
     BOOKMARK_COLOR_IDS.contains(&color)

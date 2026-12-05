@@ -1103,12 +1103,13 @@ impl HistoryDatabase {
             let mut seen_names = HashSet::new();
             let mut count = 0usize;
             for row in rows {
-                let (gid, gname, gcolor, gpos, gcreated) = row.map_err(backup_error)?;
+                let (gid, gname, raw_gcolor, gpos, gcreated) = row.map_err(backup_error)?;
+                let gcolor = clipboard::normalize_legacy_bookmark_color(&raw_gcolor);
                 if gid.is_empty()
                     || gid.len() > 160
                     || gid.contains('\0')
                     || !seen_ids.insert(gid.clone())
-                    || !clipboard::valid_bookmark_color(&gcolor)
+                    || !clipboard::valid_bookmark_color(gcolor)
                 {
                     return Err("backup_invalid".into());
                 }
@@ -1125,7 +1126,7 @@ impl HistoryDatabase {
                 if mode == BackupImportMode::Replace {
                     tx.execute(
                         "INSERT INTO bookmark_groups(id, name, color, position, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
-                        params![&gid, &normalized_name, &gcolor, gpos, gcreated],
+                        params![&gid, &normalized_name, gcolor, gpos, gcreated],
                     )
                     .map_err(storage_error)?;
                     bookmark_id_map.insert(gid.clone(), gid);
@@ -1139,7 +1140,7 @@ impl HistoryDatabase {
                     };
                     tx.execute(
                         "INSERT INTO bookmark_groups(id, name, color, position, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
-                        params![&target_id, &normalized_name, &gcolor, next_group_position, gcreated],
+                        params![&target_id, &normalized_name, gcolor, next_group_position, gcreated],
                     )
                     .map_err(storage_error)?;
                     existing_ids.insert(target_id.clone());
@@ -2308,7 +2309,7 @@ mod tests {
         let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
 
         let g_work = src.bookmark_group_create("Work", "emerald").unwrap();
-        let g_read = src.bookmark_group_create("Read", "indigo").unwrap();
+        let g_read = src.bookmark_group_create("Read", "slate").unwrap();
         for (id, grp) in [
             ("r-work", Some(g_work.id.as_str())),
             ("r-read", Some(g_read.id.as_str())),
@@ -2379,6 +2380,47 @@ mod tests {
         drop(src);
         drop(dst_replace);
         drop(dst_merge);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_import_normalizes_legacy_olive_and_indigo_bookmark_colors() {
+        let root = std::env::temp_dir().join(format!("nami_bm_legacy_bak_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src_img = root.join("src_img");
+        let dst_img = root.join("dst_img");
+        std::fs::create_dir_all(&src_img).unwrap();
+        std::fs::create_dir_all(&dst_img).unwrap();
+        let backup_file = root.join("legacy_bm.namibak");
+
+        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        src.bookmark_group_create("LimeOld", "emerald").unwrap();
+        src.bookmark_group_create("IndigoOld", "azure").unwrap();
+        src.export_backup(&src_img, &backup_file).unwrap();
+
+        // Simulate a backup exported by an older app version containing olive/indigo colors.
+        {
+            let bak = rusqlite::Connection::open(&backup_file).unwrap();
+            bak.execute_batch(
+                "UPDATE bookmark_groups SET color='olive' WHERE name='LimeOld';
+                 UPDATE bookmark_groups SET color='indigo' WHERE name='IndigoOld';",
+            )
+            .unwrap();
+        }
+
+        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+        dst.import_backup(&backup_file, &dst_img, BackupImportMode::Replace)
+            .unwrap();
+        let imported = dst.bookmark_groups().unwrap();
+        assert_eq!(imported.len(), 2);
+        assert_eq!(imported[0].name, "LimeOld");
+        assert_eq!(imported[0].color, "emerald");
+        assert_eq!(imported[1].name, "IndigoOld");
+        assert_eq!(imported[1].color, "azure");
+
+        drop(src);
+        drop(dst);
         let _ = std::fs::remove_dir_all(root);
     }
 }

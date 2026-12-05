@@ -159,11 +159,7 @@
 .bookmark-swatch-button:active:not(:disabled) { transform: scale(.96); background: var(--swatch-color); }
 .bookmark-swatch-button[aria-checked=true] { box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px var(--swatch-color); }
 .bookmark-swatch-button:focus-visible { outline: none; box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--foreground) / .65); }
-.bookmark-swatch-check { width: 13px; height: 13px; stroke-width: 2.5; color: #fff; pointer-events: none; }
-:root[data-appearance="dark"] .bookmark-swatch-check { color: #141518; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-appearance="light"]) .bookmark-swatch-check { color: #141518; }
-}
+.bookmark-swatch-check { width: 13px; height: 13px; stroke-width: 2.5; color: var(--swatch-check, #fff); pointer-events: none; }
 .bookmark-dialog-actions { grid-column: 2; display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; }
 .bookmark-dialog .bookmark-dialog-primary { background: hsl(var(--primary) / .16); color: hsl(var(--primary)); font-weight: 500; }
 :where(:root:not([data-window-moving=true])) .bookmark-dialog .bookmark-dialog-primary:hover:not(:disabled) { background: hsl(var(--primary) / .24); }
