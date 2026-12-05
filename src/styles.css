@@ -248,6 +248,8 @@
   .language-picker { display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; max-width: 200px; height: 32px; padding: 0 12px; font-size: 13px; font-weight: 400; border-radius: 16px; white-space: nowrap; }
   .language-picker:focus-visible { outline: none; background: hsl(var(--foreground) / .08); }
   .language-picker > span { overflow: hidden; text-overflow: ellipsis; }
+  .language-picker-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .language-picker .language-option-label > svg { width: 14px; height: 14px; flex: none; color: hsl(var(--muted-foreground)); }
   .language-picker > svg { width: 10px; height: 10px; flex-shrink: 0; color: hsl(var(--muted-foreground)); }
   .translation-body { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; animation: translation-body-in 140ms ease-out; }
   .translation-empty { flex: 1; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 16px 24px 20px; }

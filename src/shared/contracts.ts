@@ -78,6 +78,16 @@ export interface PlatformCapabilities {
   primaryModifier: 'meta' | 'control';
 }
 
+export interface ProxyScopes {
+  translation: boolean;
+  linkPreview: boolean;
+}
+
+export const defaultProxyScopes: ProxyScopes = {
+  translation: true,
+  linkPreview: true,
+};
+
 export interface TranslationPreferences {
   engine: TranslationEngine;
   sourceLanguage: string;
@@ -85,6 +95,7 @@ export interface TranslationPreferences {
   secondaryLanguage: string;
   proxyUrl: string;
   proxyEnabled: boolean;
+  proxyScopes?: ProxyScopes;
   selectionEnabled: boolean;
   disabledShortcuts: ShortcutAction[];
   shortcuts: TranslationShortcuts;
@@ -138,6 +149,7 @@ export const initialSnapshot: AppSnapshot = {
     secondaryLanguage: 'zh-CN',
     proxyUrl: '',
     proxyEnabled: false,
+    proxyScopes: { translation: true, linkPreview: true },
     selectionEnabled: true,
     disabledShortcuts: [],
     shortcuts: defaultTranslationShortcuts('control'),
