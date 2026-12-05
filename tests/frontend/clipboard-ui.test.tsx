@@ -6194,7 +6194,7 @@ describe('clipboard open target', () => {
     expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#5EEAD4;/);
     expect(clipboardCss).toMatch(/\.clipboard-note-title-text\s*\{[^}]*color:\s*var\(--clipboard-note-title-color\);[^}]*font-family:\s*'New York'[^}]*font-weight:\s*700;[^}]*font-style:\s*italic;/);
     expect(clipboardCss).toMatch(/\.clipboard-record-content-inner\s*\{[^}]*padding:\s*5px 0 1px 0;/);
-    expect(clipboardCss).toMatch(/\.history-row\[data-bookmarked=true\]::before\s*\{[^}]*inset:\s*-1px;[^}]*border-radius:\s*10px;[^}]*background:\s*linear-gradient\(to right,\s*var\(--row-bookmark-color,\s*var\(--record-favorite-color\)\)\s*3\.5px,\s*transparent 3\.5px\);/);
+    expect(clipboardCss).toMatch(/\.history-row\[data-bookmarked=true\]::before\s*\{[^}]*inset:\s*-1px;[^}]*border-radius:\s*10px;[^}]*background:\s*linear-gradient\(to right,\s*var\(--row-bookmark-color,\s*var\(--record-favorite-color\)\)\s*4\.5px,\s*transparent 4\.5px\);/);
     expect(clipboardCss).toMatch(/\.clipboard-file-count-badge\s*\{[^}]*width:\s*24px;\s*height:\s*24px;[^}]*color:\s*hsl\(var\(--selection\)\);[^}]*font-weight:\s*700;/);
     expect(clipboardCss).toMatch(/\.clipboard-file-count-badge::before\s*\{[^}]*background:\s*hsl\(var\(--selection\) \/ \.24\);[^}]*mask:\s*url\("data:image\/svg\+xml,[^"]*rect x='1' y='4\.8'/);
     expect(clipboardCss).not.toMatch(/\.clipboard-file-count-badge[^{]*\{[^}]*(?:box-shadow:|background:\s*hsl\(var\(--primary\)\))/);
