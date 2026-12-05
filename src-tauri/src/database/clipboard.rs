@@ -612,6 +612,25 @@ pub(super) fn migrate_v18(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
+pub(super) fn migrate_legacy_bookmark_colors(connection: &Connection) -> Result<(), String> {
+    if !has_table(connection, "bookmark_groups")? {
+        return Ok(());
+    }
+    connection
+        .execute(
+            "UPDATE bookmark_groups
+             SET color = CASE color
+                 WHEN 'olive' THEN 'emerald'
+                 WHEN 'indigo' THEN 'azure'
+                 ELSE color
+             END
+             WHERE color IN ('olive', 'indigo')",
+            [],
+        )
+        .map_err(storage_error)?;
+    Ok(())
+}
+
 fn save_ocr(
     connection: &Connection,
     id: &str,
@@ -7804,10 +7823,10 @@ mod tests {
             "bookmark_name_duplicate"
         );
         let updated_g2 = db
-            .bookmark_group_update(&g2.id, "Reading", "indigo")
+            .bookmark_group_update(&g2.id, "Reading", "brown")
             .unwrap();
         assert_eq!(updated_g2.name, "Reading");
-        assert_eq!(updated_g2.color, "indigo");
+        assert_eq!(updated_g2.color, "brown");
 
         // 1:1 ownership switching and isolated per-group ordering.
         let mut r1 = record("r1", "one");
@@ -7930,6 +7949,66 @@ mod tests {
         assert!(upgraded_empty.bookmark_groups().unwrap().is_empty());
         drop(upgraded_empty);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migrates_legacy_olive_and_indigo_bookmark_colors_on_open() {
+        let root = std::env::temp_dir().join(format!("nami_bm_color_mig_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("legacy_colors.sqlite3");
+
+        {
+            let db = HistoryDatabase::open(&path).unwrap();
+            db.connection
+                .execute_batch(
+                    "INSERT INTO bookmark_groups(id, name, color, position, created_at) VALUES
+                     ('g-olive', 'GreenTag', 'olive', 0, 1),
+                     ('g-indigo', 'BlueTag', 'indigo', 1, 2),
+                     ('g-brown', 'BrownTag', 'brown', 2, 3),
+                     ('g-slate', 'GrayTag', 'slate', 3, 4);",
+                )
+                .unwrap();
+        }
+
+        let mut reopened = HistoryDatabase::open(&path).unwrap();
+        let groups = reopened.bookmark_groups().unwrap();
+        assert_eq!(groups.len(), 4);
+        assert_eq!(groups[0].color, "emerald");
+        assert_eq!(groups[1].color, "azure");
+        assert_eq!(groups[2].color, "brown");
+        assert_eq!(groups[3].color, "slate");
+
+        // Legacy colors cannot be used for new bookmark groups; new brown/slate are valid.
+        assert_eq!(
+            reopened
+                .bookmark_group_create("OldOlive", "olive")
+                .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            reopened
+                .bookmark_group_create("OldIndigo", "indigo")
+                .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            reopened
+                .bookmark_group_create("NewBrown", "brown")
+                .unwrap()
+                .color,
+            "brown"
+        );
+        assert_eq!(
+            reopened
+                .bookmark_group_create("NewSlate", "slate")
+                .unwrap()
+                .color,
+            "slate"
+        );
+
+        drop(reopened);
         let _ = std::fs::remove_dir_all(&root);
     }
 

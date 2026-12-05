@@ -3672,7 +3672,7 @@ return {copyShortcutUnhandled:true};
             let footer = wait_records(
                 app,
                 &format!(
-                    r#"const b=document.querySelector('.clipboard-panel .history-filter-trigger'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),amber=dark?'rgb(245, 184, 46)':'rgb(181, 106, 0)';return {{ready:b?.dataset.filter==={feedback_bookmark_filter:?}&&color===amber,symbol:i?.dataset.symbol,color}};"#
+                    r#"const b=document.querySelector('.clipboard-panel .history-filter-trigger'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),amber=dark?'rgb(242, 194, 0)':'rgb(178, 133, 0)';return {{ready:b?.dataset.filter==={feedback_bookmark_filter:?}&&color===amber,symbol:i?.dataset.symbol,color}};"#
                 ),
             )?;
             if footer["symbol"] != "bookmark" {
@@ -3686,7 +3686,7 @@ return {copyShortcutUnhandled:true};
             evaluate_view_dom(app,"clipboard","document.querySelector('[data-record-id=action-feedback]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:40,clientY:100}));return true;")?;
             let menu = wait_records(
                 app,
-                r#"const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.querySelector('.record-menu-label')?.textContent==='Remove bookmark'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),amber=dark?'rgb(245, 184, 46)':'rgb(181, 106, 0)';return {ready:!!i&&color===amber,symbol:i?.dataset.symbol,color};"#,
+                r#"const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.querySelector('.record-menu-label')?.textContent==='Remove bookmark'),i=b?.querySelector('.history-symbol'),color=i&&getComputedStyle(i).color,dark=document.documentElement.dataset.appearance==='dark'||(document.documentElement.dataset.appearance!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),amber=dark?'rgb(242, 194, 0)':'rgb(178, 133, 0)';return {ready:!!i&&color===amber,symbol:i?.dataset.symbol,color};"#,
             )?;
             if menu["symbol"] != "bookmark" {
                 return Err(format!("menu favorite: {menu}"));

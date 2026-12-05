@@ -56,16 +56,26 @@
     --row-target-bg: hsl(var(--selection) / .1);
     --search-bg: hsl(var(--foreground) / .06);
     --search-bg-focus: hsl(var(--foreground) / .1);
-    --bookmark-color-crimson: #E11D48;
-    --bookmark-color-coral: #EA580C;
-    --bookmark-color-amber: #C67A00;
-    --bookmark-color-olive: #65A30D;
-    --bookmark-color-emerald: #109868;
-    --bookmark-color-teal: #0891B2;
-    --bookmark-color-azure: #2563EB;
-    --bookmark-color-indigo: #5B4EE6;
-    --bookmark-color-violet: #9333EA;
-    --bookmark-color-magenta: #DB2777;
+    --bookmark-color-crimson: #D92626;
+    --bookmark-color-coral: #E86000;
+    --bookmark-color-amber: #B28500;
+    --bookmark-color-emerald: #159947;
+    --bookmark-color-teal: #008B9E;
+    --bookmark-color-azure: #1D63ED;
+    --bookmark-color-violet: #7C3AED;
+    --bookmark-color-magenta: #D61F7A;
+    --bookmark-color-brown: #8A4F24;
+    --bookmark-color-slate: #686D76;
+    --bookmark-check-crimson: #FFFFFF;
+    --bookmark-check-coral: #141518;
+    --bookmark-check-amber: #141518;
+    --bookmark-check-emerald: #141518;
+    --bookmark-check-teal: #141518;
+    --bookmark-check-azure: #FFFFFF;
+    --bookmark-check-violet: #FFFFFF;
+    --bookmark-check-magenta: #FFFFFF;
+    --bookmark-check-brown: #FFFFFF;
+    --bookmark-check-slate: #FFFFFF;
   }
   :root[data-appearance="dark"] {
     color-scheme: dark;
@@ -104,16 +114,26 @@
     --secondary-foreground: var(--foreground) / .86;
     --muted-foreground: var(--foreground) / .72;
     --placeholder-foreground: hsl(var(--foreground) / .66);
-    --bookmark-color-crimson: #FF6B7B;
-    --bookmark-color-coral: #FF8A5B;
-    --bookmark-color-amber: #F5B82E;
-    --bookmark-color-olive: #A3DC4C;
-    --bookmark-color-emerald: #42D99B;
-    --bookmark-color-teal: #3FD4E0;
-    --bookmark-color-azure: #63A6FF;
-    --bookmark-color-indigo: #8E8BFF;
-    --bookmark-color-violet: #C58AFF;
-    --bookmark-color-magenta: #FF74B8;
+    --bookmark-color-crimson: #F03830;
+    --bookmark-color-coral: #F57C00;
+    --bookmark-color-amber: #F2C200;
+    --bookmark-color-emerald: #22B84C;
+    --bookmark-color-teal: #00B0C8;
+    --bookmark-color-azure: #2680FF;
+    --bookmark-color-violet: #9B51F5;
+    --bookmark-color-magenta: #E83E9C;
+    --bookmark-color-brown: #B07442;
+    --bookmark-color-slate: #90959E;
+    --bookmark-check-crimson: #141518;
+    --bookmark-check-coral: #141518;
+    --bookmark-check-amber: #141518;
+    --bookmark-check-emerald: #141518;
+    --bookmark-check-teal: #141518;
+    --bookmark-check-azure: #141518;
+    --bookmark-check-violet: #FFFFFF;
+    --bookmark-check-magenta: #141518;
+    --bookmark-check-brown: #141518;
+    --bookmark-check-slate: #141518;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-appearance="light"]) {
@@ -153,16 +173,26 @@
       --secondary-foreground: var(--foreground) / .86;
       --muted-foreground: var(--foreground) / .72;
       --placeholder-foreground: hsl(var(--foreground) / .66);
-      --bookmark-color-crimson: #FF6B7B;
-      --bookmark-color-coral: #FF8A5B;
-      --bookmark-color-amber: #F5B82E;
-      --bookmark-color-olive: #A3DC4C;
-      --bookmark-color-emerald: #42D99B;
-      --bookmark-color-teal: #3FD4E0;
-      --bookmark-color-azure: #63A6FF;
-      --bookmark-color-indigo: #8E8BFF;
-      --bookmark-color-violet: #C58AFF;
-      --bookmark-color-magenta: #FF74B8;
+      --bookmark-color-crimson: #F03830;
+      --bookmark-color-coral: #F57C00;
+      --bookmark-color-amber: #F2C200;
+      --bookmark-color-emerald: #22B84C;
+      --bookmark-color-teal: #00B0C8;
+      --bookmark-color-azure: #2680FF;
+      --bookmark-color-violet: #9B51F5;
+      --bookmark-color-magenta: #E83E9C;
+      --bookmark-color-brown: #B07442;
+      --bookmark-color-slate: #90959E;
+      --bookmark-check-crimson: #141518;
+      --bookmark-check-coral: #141518;
+      --bookmark-check-amber: #141518;
+      --bookmark-check-emerald: #141518;
+      --bookmark-check-teal: #141518;
+      --bookmark-check-azure: #141518;
+      --bookmark-check-violet: #FFFFFF;
+      --bookmark-check-magenta: #141518;
+      --bookmark-check-brown: #141518;
+      --bookmark-check-slate: #141518;
     }
   }
   @media (min-resolution: 2dppx), (-webkit-min-device-pixel-ratio: 2) {
