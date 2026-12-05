@@ -302,7 +302,7 @@ impl HistoryDatabase {
             .pragma_update(None, "temp_store", "MEMORY")
             .map_err(storage_error)?;
         connection
-            .pragma_update(None, "cache_size", -16_000)
+            .pragma_update(None, "cache_size", -4_000)
             .map_err(storage_error)?;
         let _ = connection.pragma_update(None, "mmap_size", 268_435_456i64);
         Ok(Self {
@@ -310,6 +310,10 @@ impl HistoryDatabase {
             clipboard_total_records,
             schema_flags: Cell::new(None),
         })
+    }
+
+    pub fn shrink_memory(&self) {
+        let _ = self.connection.execute_batch("PRAGMA shrink_memory;");
     }
 
     pub(crate) fn schema_flags(&self) -> Result<SchemaFlags, String> {

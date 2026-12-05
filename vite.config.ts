@@ -27,7 +27,6 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             { name: 'react-vendor', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 20 },
-            { name: 'motion', test: /node_modules[\\/](motion|framer-motion)[\\/]/, priority: 15 },
             { name: 'brand-icons', test: /src[\\/]clipboard[\\/]BrandIcons\.tsx$/, priority: 10 },
           ],
         },

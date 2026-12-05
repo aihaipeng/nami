@@ -28,7 +28,7 @@ export type FilesIconKind = 'file' | 'folder' | 'files' | 'folders' | 'mixed';
 type FilesPreviewResponse = FilesPreviewPayload | FileEntry[];
 export const IMAGE_HIBERNATE_MS = 20_000;
 
-const MAX_SESSION_MEDIA_CACHE = 128;
+const MAX_SESSION_MEDIA_CACHE = 64;
 const filesPreviewCache = new Map<string, FilesPreviewPayload>();
 const warmImageUrls = new Map<string, string>();
 
@@ -80,6 +80,12 @@ function putBounded<V>(map: Map<string, V>, key: string, value: V) {
 }
 
 export function clearMediaSessionCache() {
+  filesPreviewCache.clear();
+  warmImageUrls.clear();
+  releaseImagePaletteCanvas();
+}
+
+export function hibernateMediaCaches() {
   filesPreviewCache.clear();
   warmImageUrls.clear();
   releaseImagePaletteCanvas();

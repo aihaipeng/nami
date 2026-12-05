@@ -1,16 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { ChevronsUpDown, CircleCheck, ClipboardPaste, Globe, X } from 'lucide-react';
-import { AnimatePresence, useIsPresent, useReducedMotion } from 'motion/react';
 import type { ViewProps } from '../App';
+import { RecordsWorkspace as LazyRecordsWorkspace } from '../shared/lazyView';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { createOutsideInteractionSwallower, ShortcutsPopover, type ShortcutEntry, type ShortcutGroup } from '../shared/HistoryFooter';
 import { HistoryList } from '../shared/HistoryList';
 import { AnimatedDetailAction } from '../shared/RecordActions';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
+import { useReducedMotion } from '../shared/useReducedMotion';
 import { autoDetectOption, languageName, providerLanguages, supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
 import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, translationRetryServices, translationServices } from '../shared/translationServices';
 import { inputWithinLimits } from '../shared/input';
@@ -19,12 +20,12 @@ import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modi
 import { translationShortcutEnabled, type ClipboardResult, type TranslationOutput, type TranslationPreferences } from '../shared/contracts';
 import { useActionDone } from '../shared/useActionDone';
 import { cn } from '../lib/utils';
-import { ClipboardDetail } from '../clipboard/ClipboardDetail';
-import { RecordsWorkspace } from '../shared/RecordsWorkspace';
 import { useClipboardRightKeyBridge } from '../shared/clipboardRightKeys';
 import { useRecordsPreviewShortcut } from '../shared/recordPreviewShortcut';
 import { HistoryDivider } from './HistoryDivider';
 import { HistoryIcon } from './HistoryIcon';
+
+const LazyClipboardDetail = lazy(() => import('../clipboard/ClipboardDetail').then((module) => ({ default: module.ClipboardDetail })));
 
 type Popup = 'source' | 'detailLanguage' | 'engine';
 type ResultItem = 'primary' | 'secondary' | 'source';
@@ -188,6 +189,22 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const translationPinnedRef = useRef(state.translationPinned);
   translationPinnedRef.current = state.translationPinned;
   const clipboardRightVisible = state.clipboardVisible && state.clipboardDetailVisible;
+  const [detailEverOpened, setDetailEverOpened] = useState(() => clipboardRightVisible);
+  const [cacheClearEpoch, setCacheClearEpoch] = useState(0);
+  if (clipboardRightVisible && !detailEverOpened) {
+    setDetailEverOpened(true);
+  }
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    const subscription = listen('clipboard_cache_cleared', () => {
+      if (!disposed) setCacheClearEpoch((value) => value + 1);
+    });
+    return () => {
+      disposed = true;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [native]);
   const rightVisible = standaloneVisible || clipboardRightVisible;
   const reduceMotion = useReducedMotion();
   const capabilities = snapshot.capabilities;
@@ -1305,12 +1322,16 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   return <div className={cn('translation-shell', state.clipboardVisible && 'with-history', !rightVisible && 'history-only')} data-detail-side={state.clipboardDetailSide ?? 'right'} style={shellStyle}>
     {!capabilities.nativeHistory && <div className="history-clip" style={clipboardWidthChanged ? { transition: 'none' } : undefined} hidden={!state.clipboardVisible && state.clipboardExtent === 0} aria-hidden={!state.clipboardVisible} inert={!state.clipboardVisible}>
-      <RecordsWorkspace t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
+      <Suspense fallback={null}>
+        <LazyRecordsWorkspace t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
+      </Suspense>
     </div>}
     <div className="translation-clip" hidden={!capabilities.nativeHistory && !rightVisible && state.rightExtent === 0} aria-hidden={!rightVisible} inert={!rightVisible}>
       <div hidden={!clipboardRightVisible} className="clipboard-right-panes">
         <div hidden={!state.clipboardDetailVisible} className="clipboard-detail-slot">
-          <ClipboardDetail t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
+          {detailEverOpened && <Suspense fallback={null}>
+            <LazyClipboardDetail t={t} snapshot={snapshot} command={command} native={native} activity={activity} cacheClearEpoch={cacheClearEpoch} />
+          </Suspense>}
         </div>
       </div>
       <section hidden={!standaloneVisible} className="translation-panel" data-pinned={state.translationPinned || undefined} data-tauri-drag-region="deep" aria-label={t('translation')} tabIndex={-1}
@@ -1529,26 +1550,24 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             />
           </div>
           <div className="translation-footer-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
-            <AnimatePresence initial={false}>
-              {showCopy && <AnimatedDetailAction key="copy" actionId="copy" reduceMotion={reduceMotion}>
-                <StandaloneActionButton
-                  className={doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
-                  label={activeCopyTooltip}
-                  onClick={() => { void runAction('copy', copyCurrentItem, { lockWhileDone: true }); }}
-                >
-                  {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
-                </StandaloneActionButton>
-              </AnimatedDetailAction>}
-              {showPaste && <AnimatedDetailAction key="paste" actionId="paste" reduceMotion={reduceMotion}>
-                <StandaloneActionButton
-                  className={doneKey === 'paste' ? 'icon-button record-copied' : 'icon-button'}
-                  label={activePasteTooltip}
-                  onClick={() => { void runAction('paste', pasteCurrentItem, { lockWhileDone: true }); }}
-                >
-                  {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
-                </StandaloneActionButton>
-              </AnimatedDetailAction>}
-            </AnimatePresence>
+            {showCopy && <AnimatedDetailAction key="copy" actionId="copy" reduceMotion={reduceMotion}>
+              <StandaloneActionButton
+                className={doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
+                label={activeCopyTooltip}
+                onClick={() => { void runAction('copy', copyCurrentItem, { lockWhileDone: true }); }}
+              >
+                {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
+              </StandaloneActionButton>
+            </AnimatedDetailAction>}
+            {showPaste && <AnimatedDetailAction key="paste" actionId="paste" reduceMotion={reduceMotion}>
+              <StandaloneActionButton
+                className={doneKey === 'paste' ? 'icon-button record-copied' : 'icon-button'}
+                label={activePasteTooltip}
+                onClick={() => { void runAction('paste', pasteCurrentItem, { lockWhileDone: true }); }}
+              >
+                {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
+              </StandaloneActionButton>
+            </AnimatedDetailAction>}
             {showResultsBody && (
               <span className="history-action" data-action="language">
                 <SearchableDropdown
@@ -1613,19 +1632,14 @@ function StandaloneActionButton({
   onClick: () => void;
   children: ReactNode;
 }) {
-  const present = useIsPresent();
   return <button
     type="button"
     className={className}
     data-tooltip={label}
     data-tooltip-side="top"
     aria-label={label}
-    disabled={!present}
-    aria-hidden={!present}
-    inert={!present}
-    tabIndex={present ? undefined : -1}
     onMouseDown={(event) => event.preventDefault()}
-    onClick={present ? onClick : undefined}>
+    onClick={onClick}>
     {children}
   </button>;
 }

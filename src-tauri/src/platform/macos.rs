@@ -302,7 +302,7 @@ pub fn test_verify_tray_disk_usage_kvo() -> Result<(), String> {
 const MAX_CLIPBOARD_FOCUS_SOURCES: usize = 32;
 const APP_ICON_SIZE: usize = 40;
 const FILE_ICON_SIZE: usize = 44;
-const APP_ICON_CACHE_MAX_ENTRIES: usize = 128;
+const APP_ICON_CACHE_MAX_ENTRIES: usize = 64;
 const APP_ICON_POSITIVE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const APP_ICON_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 const NAMI_BUNDLE_ID: &str = "dev.local.nami";
@@ -1815,7 +1815,7 @@ pub fn enlarged_qr_visible() -> bool {
 
 fn take_enlarged_qr_dismiss_plan(
     invoke_callback: bool,
-) -> Option<(usize, Option<EnlargedQrDismissCallback>)> {
+) -> Option<(usize, usize, Option<EnlargedQrDismissCallback>)> {
     let lock = ENLARGED_QR_WINDOW.get()?;
     let mut slot = lock.lock().ok()?;
     let state = slot.as_mut()?;
@@ -1831,7 +1831,7 @@ fn take_enlarged_qr_dismiss_plan(
         state.on_dismiss = None;
         None
     };
-    Some((state.window_ptr, callback))
+    Some((state.window_ptr, state.image_view_ptr, callback))
 }
 
 fn finish_enlarged_qr_close() {
@@ -1847,14 +1847,19 @@ fn finish_enlarged_qr_close() {
 fn dismiss_enlarged_qr(clicked_outside: bool) {
     // Release ENLARGED_QR_WINDOW before calling AppKit orderOut:, because orderOut:
     // synchronously re-enters resignKeyWindow -> dismiss_enlarged_qr on the main thread.
-    let Some((window_ptr, callback)) = take_enlarged_qr_dismiss_plan(true) else {
+    let Some((window_ptr, image_view_ptr, callback)) = take_enlarged_qr_dismiss_plan(true) else {
         return;
     };
     let window = window_ptr as *mut AnyObject;
+    let image_view = image_view_ptr as *mut AnyObject;
     unsafe {
+        if !image_view.is_null() {
+            let _: () = msg_send![image_view, setImage: std::ptr::null_mut::<AnyObject>()];
+        }
         let _: () = msg_send![window, orderOut: std::ptr::null_mut::<AnyObject>()];
     }
     finish_enlarged_qr_close();
+    super::release_allocator_memory();
     if let Some(callback) = callback {
         callback(clicked_outside);
     }
@@ -1864,14 +1869,19 @@ pub fn hide_enlarged_qr() {
     if !is_main_thread() {
         return;
     }
-    let Some((window_ptr, _)) = take_enlarged_qr_dismiss_plan(false) else {
+    let Some((window_ptr, image_view_ptr, _)) = take_enlarged_qr_dismiss_plan(false) else {
         return;
     };
     let window = window_ptr as *mut AnyObject;
+    let image_view = image_view_ptr as *mut AnyObject;
     unsafe {
+        if !image_view.is_null() {
+            let _: () = msg_send![image_view, setImage: std::ptr::null_mut::<AnyObject>()];
+        }
         let _: () = msg_send![window, orderOut: std::ptr::null_mut::<AnyObject>()];
     }
     finish_enlarged_qr_close();
+    super::release_allocator_memory();
 }
 
 #[cfg(feature = "ui-tests")]
@@ -3262,8 +3272,8 @@ pub fn test_move_pointer(x: f64, y: f64) -> Result<(), String> {
     })
 }
 
-const MAX_FILE_ICON_CACHE_ENTRIES: usize = 128;
-const MAX_FILE_ICON_EXT_CACHE_ENTRIES: usize = 64;
+const MAX_FILE_ICON_CACHE_ENTRIES: usize = 64;
+const MAX_FILE_ICON_EXT_CACHE_ENTRIES: usize = 32;
 
 /// Common text/code/config extensions whose macOS `NSWorkspace` icons are pure UTType icons
 /// without per-file thumbnails; routing them through `by_ext` avoids redundant `stat()`,
@@ -3354,6 +3364,73 @@ pub(crate) fn clear_icon_caches() {
         file_icons.by_ext.clear();
         file_icons.by_ext.shrink_to_fit();
     }
+}
+
+pub(crate) fn trim_icon_caches_idle() {
+    if let Ok(mut app_icons) = app_icon_cache().lock() {
+        app_icons.entries.retain(|_, entry| {
+            let ttl = if entry.icon_png.is_some() {
+                APP_ICON_POSITIVE_TTL
+            } else {
+                APP_ICON_NEGATIVE_TTL
+            };
+            entry.cached_at.elapsed() < ttl
+        });
+        app_icons.entries.shrink_to_fit();
+    }
+    if let Ok(mut file_icons) = file_icon_cache().lock() {
+        file_icons.entries.clear();
+        file_icons.entries.shrink_to_fit();
+        file_icons.order.clear();
+        file_icons.order.shrink_to_fit();
+    }
+}
+
+pub(crate) fn clear_url_cache() {
+    unsafe {
+        let cache: *mut AnyObject = msg_send![class!(NSURLCache), sharedURLCache];
+        if !cache.is_null() {
+            let _: () = msg_send![cache, removeAllCachedResponses];
+        }
+    }
+}
+
+pub(crate) unsafe fn clear_webview_back_forward_cache(wkwebview: *mut AnyObject) {
+    if wkwebview.is_null() {
+        return;
+    }
+    if msg_send![wkwebview, respondsToSelector: objc2::sel!(_clearBackForwardCache)] {
+        let _: () = msg_send![wkwebview, _clearBackForwardCache];
+    }
+}
+
+pub(crate) unsafe fn purge_webview_memory_cache(wkwebview: *mut AnyObject) {
+    if wkwebview.is_null() {
+        return;
+    }
+    clear_webview_back_forward_cache(wkwebview);
+    let config: *mut AnyObject = msg_send![wkwebview, configuration];
+    if config.is_null() {
+        return;
+    }
+    let pool: *mut AnyObject = msg_send![config, processPool];
+    if !pool.is_null() && msg_send![pool, respondsToSelector: objc2::sel!(_clearWebProcessCache)] {
+        let _: () = msg_send![pool, _clearWebProcessCache];
+    }
+    let data_store: *mut AnyObject = msg_send![config, websiteDataStore];
+    if data_store.is_null() {
+        return;
+    }
+    let memory_cache_type = ns_string!("WKWebsiteDataTypeMemoryCache");
+    let types: Retained<AnyObject> = msg_send![class!(NSSet), setWithObject: memory_cache_type];
+    let distant_past: Retained<AnyObject> = msg_send![class!(NSDate), distantPast];
+    let noop = RcBlock::new(|| {});
+    let _: () = msg_send![
+        data_store,
+        removeDataOfTypes: &*types,
+        modifiedSince: &*distant_past,
+        completionHandler: &*noop
+    ];
 }
 
 fn file_icon_cache_key(path: &str, exists: bool, is_dir: bool) -> FileIconCacheKey {
@@ -4524,7 +4601,7 @@ mod tests {
         assert!(super::take_enlarged_qr_dismiss_plan(true).is_none());
 
         super::finish_enlarged_qr_close();
-        if let Some((_, Some(cb))) = plan {
+        if let Some((_, _, Some(cb))) = plan {
             cb(false);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
