@@ -65,7 +65,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-appearance="light"]) { --clipboard-note-title-color: #5EEAD4; }
 }
-.history-row[data-bookmarked=true]::before { content: ''; position: absolute; inset: -1px; border-radius: 10px; background: linear-gradient(to right, var(--row-bookmark-color, var(--record-favorite-color)) 3.5px, transparent 3.5px); pointer-events: none; }
+.history-row[data-bookmarked=true]::before { content: ''; position: absolute; inset: -1px; border-radius: 10px; background: linear-gradient(to right, var(--row-bookmark-color, var(--record-favorite-color)) 4.5px, transparent 4.5px); pointer-events: none; }
 .clipboard-record-body { position: relative; display: block; min-width: 0; }
 .clipboard-record-title { display: block; white-space: nowrap; overflow: hidden; font-size: 13px; line-height: 22px; }
 .clipboard-note-title-text { color: var(--clipboard-note-title-color); font-family: 'New York', ui-serif, 'Songti SC', Georgia, serif; font-weight: 700; font-style: italic; letter-spacing: 0.01em; padding-right: 2px; }
