@@ -22,12 +22,13 @@ describe('English presentation and nonverbal activity', () => {
     }
   });
 
-  it('names activity for assistive technology without visible loading text', () => {
+  it('names activity for assistive technology without visible loading text and unmounts when idle', () => {
     const markup = renderToStaticMarkup(<ActivityBeam label="Working" />);
     expect(markup).toContain('role="progressbar"');
     expect(markup).toContain('aria-label="Working"');
     expect(markup).not.toContain('>Working<');
     expect(markup).not.toContain('aria-valuenow');
+    expect(renderToStaticMarkup(<ActivityBeam label="Working" active={false} />)).toBe('');
   });
 });
 
