@@ -156,15 +156,15 @@ describe('native view connection and feedback', () => {
   it('updates document appearance and theme immediately on native events', async () => {
     await mount();
     expect(document.documentElement.dataset.appearance).toBe('system');
-    expect(document.documentElement.dataset.theme).toBe('nebula');
+    expect(document.documentElement.dataset.theme).toBe('lunar');
     await emit('appearance_changed', 'dark');
     expect(document.documentElement.dataset.appearance).toBe('dark');
     await emit('appearance_changed', 'light');
     expect(document.documentElement.dataset.appearance).toBe('light');
-    await emit('theme_changed', 'lunar');
-    expect(document.documentElement.dataset.theme).toBe('lunar');
-    await emit('theme_changed', 'unknown-id');
+    await emit('theme_changed', 'nebula');
     expect(document.documentElement.dataset.theme).toBe('nebula');
+    await emit('theme_changed', 'unknown-id');
+    expect(document.documentElement.dataset.theme).toBe('lunar');
   });
 
   it('unsubscribes all native listeners when a view is removed', async () => {
