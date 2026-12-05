@@ -3,13 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   Check,
-  CircleAlert,
-  FileText,
-  Folder,
   FolderOpen,
   FolderSync,
-  Image,
-  Layers,
   RotateCcw,
 } from 'lucide-react';
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
@@ -23,6 +18,7 @@ import {
 } from './autoSave';
 import { BackupSettings } from './BackupSettings';
 import { SettingsDialog } from './SettingsDialog';
+import { SettingsField } from './SettingsField';
 import { SettingHintTip } from './SettingHintTip';
 import { errorCode } from './ShortcutCapture';
 import {
@@ -65,7 +61,7 @@ function mergeStorageUpdate(base: Storage, update: StorageUpdate): Storage {
   };
 }
 
-function formatManualCleanupToast(
+function formatManualCleanupMessage(
   result: CleanupApplyResult,
   locale: string,
   number: Intl.NumberFormat,
@@ -88,11 +84,12 @@ function formatManualCleanupToast(
 
 const categories = ['clipboardCleanupOrdinary', 'clipboardCleanupFavorites', 'clipboardCleanupPinned'] as const;
 const breakdownKinds = [
-  { key: 'text', label: 'text', icon: FileText },
-  { key: 'image', label: 'clipboardImages', icon: Image },
-  { key: 'files', label: 'clipboardFiles', icon: Folder },
+  { key: 'text', label: 'text' },
+  { key: 'image', label: 'clipboardImages' },
+  { key: 'files', label: 'clipboardFiles' },
 ] as const;
-const TOAST_DURATION_MS = 3000;
+const CLEANUP_NOTICE_MS = 5000;
+const CLEANUP_DONE_MS = 1800;
 const MAX_STORAGE_MB = 100_000;
 type PolicyField = 'age' | 'limit' | 'storageLimit' | 'interval';
 
@@ -147,9 +144,11 @@ function PolicyNumberField({
 }) {
   return <>
     <form noValidate className="settings-field" onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>
-      <div className="settings-shortcut-name">
-        <label className="settings-field-content" htmlFor={inputId}>{label}</label>
-        <SettingHintTip label={t('shortcutHintLabel').replace('{title}', label)} text={help} />
+      <div className="settings-field-main">
+        <div className="settings-field-label-row settings-shortcut-name">
+          <label className="settings-field-content" htmlFor={inputId}>{label}</label>
+          <SettingHintTip label={t('shortcutHintLabel').replace('{title}', label)} text={help} />
+        </div>
       </div>
       {available ? <div className="settings-history-limit">
         <input id={inputId} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={maxLength} className="settings-text-input"
@@ -223,7 +222,8 @@ export function HistoryStorageSettings({
   const [storageError, setStorageError] = useState(false);
   const [location, setLocation] = useState<StorageLocationInfo>();
   const [locationError, setLocationError] = useState(false);
-  const [toast, setToast] = useState<{ id: number; text: string; error?: boolean }>();
+  const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
+  const [cleanupDone, setCleanupDone] = useState(false);
   const [storageVersion, setStorageVersion] = useState(0);
   const [locationVersion, setLocationVersion] = useState(0);
   const [limitDraft, setLimitDraft] = useState<string | null>(null);
@@ -237,7 +237,6 @@ export function HistoryStorageSettings({
   const [clearCache, setClearCache] = useState(false);
   const pending = useRef(false);
   const mounted = useRef(false);
-  const toastSequence = useRef(0);
   const storageRequestSeq = useRef(0);
   const locationRequestSeq = useRef(0);
   const latestStorageEventSeq = useRef(0);
@@ -309,18 +308,19 @@ export function HistoryStorageSettings({
   }, []);
 
   useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => { setToast(undefined); }, TOAST_DURATION_MS);
+    if (!cleanupNotice) return;
+    const timer = window.setTimeout(() => { setCleanupNotice(null); }, CLEANUP_NOTICE_MS);
     return () => window.clearTimeout(timer);
-  }, [toast]);
+  }, [cleanupNotice]);
+
+  useEffect(() => {
+    if (!cleanupDone) return;
+    const timer = window.setTimeout(() => { setCleanupDone(false); }, CLEANUP_DONE_MS);
+    return () => window.clearTimeout(timer);
+  }, [cleanupDone]);
 
   const reload = () => setStorageVersion((value) => value + 1);
   const reloadLocation = () => setLocationVersion((value) => value + 1);
-
-  function showToast(text: string, error = false) {
-    toastSequence.current += 1;
-    setToast({ id: toastSequence.current, text, error });
-  }
 
   useEffect(() => {
     if (!available) return;
@@ -435,8 +435,11 @@ export function HistoryStorageSettings({
       setIntervalDraft(null);
       clearRestoredField();
     } else {
-      const toastText = formatManualCleanupToast(result, locale, number, t);
-      if (toastText) showToast(toastText);
+      const noticeText = formatManualCleanupMessage(result, locale, number, t);
+      if (noticeText) {
+        setCleanupNotice(noticeText);
+        setCleanupDone(true);
+      }
     }
     reload();
   }
@@ -456,6 +459,10 @@ export function HistoryStorageSettings({
     if (!available || cleanup) return Promise.resolve('ok');
     if (pending.current || storageTasks.getSnapshot().cleanupBusy !== null) return inFlightPolicy.current ?? Promise.resolve('ok');
     let outcome: 'ok' | 'blocked' = 'ok';
+    if (!policy) {
+      setCleanupNotice(null);
+      setCleanupDone(false);
+    }
     const task = perform(policy ? 'preview-policy' : 'preview-manual', async () => {
       const result = await invoke<Preview>('records_cleanup_preview', { policy });
       const candidate = { ...result, policy };
@@ -695,15 +702,19 @@ export function HistoryStorageSettings({
   }
 
   return <div className="settings-sections">
-    {toast && <div className="storage-toast" role={toast.error ? 'alert' : 'status'} aria-live={toast.error ? 'assertive' : 'polite'}>
-      <span className="storage-toast-icon" data-kind={toast.error ? 'error' : 'success'} aria-hidden="true">
-        {toast.error ? <CircleAlert strokeWidth={2.4} /> : <Check strokeWidth={3} />}
-      </span>
-      <span>{toast.text}</span>
-    </div>}
-
     <section aria-labelledby="clipboard-storage-usage-heading">
-      <h2 id="clipboard-storage-usage-heading">{t('storageUsageHeading')}</h2>
+      <div className="settings-section-heading clipboard-section-heading">
+        <h2 id="clipboard-storage-usage-heading">{t('storageUsageHeading')}</h2>
+        <button ref={manualCleanupButton} type="button" className="settings-action clipboard-clear-records" aria-haspopup="dialog" disabled={!available} aria-disabled={busy || undefined}
+          onMouseDown={() => {
+            clickingManualCleanup.current = true;
+            requestAnimationFrame(() => { clickingManualCleanup.current = false; });
+          }}
+          onClick={(event) => { clickingManualCleanup.current = false; event.currentTarget.focus({ preventScroll: true }); preview(null); }}>
+          {cleanupDone && <Check className="settings-action-done-icon" aria-hidden="true" />}
+          <span>{t('clipboardManualCleanup')}</span>
+        </button>
+      </div>
       <div className="settings-group">
         <div className="storage-usage-overview">
           <div className="storage-usage-header">
@@ -722,11 +733,10 @@ export function HistoryStorageSettings({
             {breakdownTotal > 0 && cacheBytes > 0 && <span key="cache" className="storage-usage-segment" data-kind="cache" style={{ width: `${(cacheBytes / breakdownTotal) * 100}%` }} />}
           </div>
         </div>
-        {breakdownKinds.map(({ key, label, icon: Icon }) => {
+        {breakdownKinds.map(({ key, label }) => {
           const usage = breakdown?.[key];
           return <div className="settings-field storage-usage-row" key={key} data-storage-kind={key}>
             <span className="storage-usage-dot" data-kind={key} aria-hidden="true" />
-            <Icon className="clipboard-setting-icon" aria-hidden="true" />
             <span className="settings-field-content">{t(label)}</span>
             <div className="storage-usage-meta">
               <span className="storage-usage-count">{usage ? formatCount(usage.count) : '—'}</span>
@@ -736,7 +746,6 @@ export function HistoryStorageSettings({
         })}
         <div className="settings-field storage-usage-row" data-storage-kind="cache">
           <span className="storage-usage-dot" data-kind="cache" aria-hidden="true" />
-          <Layers className="clipboard-setting-icon" aria-hidden="true" />
           <span className="settings-field-content">{t('storageCache')}</span>
           <div className="storage-usage-meta">
             <span className="storage-usage-size">{storage ? storageSize(cacheBytes, locale) : '—'}</span>
@@ -746,64 +755,13 @@ export function HistoryStorageSettings({
           <span className="settings-field-content settings-error">{t('nativeError')}</span>
           <button type="button" className="settings-action" onClick={reload}>{t('retry')}</button>
         </div>}
-      </div>
-    </section>
-
-    <section aria-labelledby="storage-location-heading">
-      <h2 id="storage-location-heading">{t('storageLocationHeading')}</h2>
-      <div className="settings-group">
-        <div className="settings-field storage-location-item">
-          <div className="settings-shortcut-name">
-            <span className="settings-field-content">{t('storageDataDir')}</span>
-            <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('storageDataDir'))} text={t('storageDataDirHelp')} />
-          </div>
-          <div className="storage-location-detail">
-            <p className="storage-location-path" title={location?.dataDir ?? undefined}>{location?.dataDir ?? '—'}</p>
-            <div className="storage-location-actions">
-              <button type="button" className="settings-action clipboard-icon-button" title={t('storageOpenFolder')}
-                aria-label={t('storageOpenFolder')} disabled={!locationsAvailable || locationBusy !== null}
-                onClick={() => void handleOpenDataDir()}><FolderOpen aria-hidden="true" /></button>
-              <button type="button" className="settings-action clipboard-icon-button" title={t('storageChangeFolder')}
-                aria-label={t('storageChangeFolder')} disabled={!locationsWritable || locationBusy !== null}
-                onClick={() => void handleChangeDataDir()}><FolderSync aria-hidden="true" /></button>
-              <button type="button" className="settings-action clipboard-icon-button" title={t('storageResetFolder')}
-                aria-label={t('storageResetFolder')} disabled={!locationsWritable || !location?.isCustomDataDir || locationBusy !== null}
-                onClick={() => void handleResetDataDir()}><RotateCcw aria-hidden="true" /></button>
-            </div>
-          </div>
-        </div>
-        <div className="settings-field storage-location-item">
-          <div className="settings-shortcut-name">
-            <span className="settings-field-content">{t('storageLogDir')}</span>
-            <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('storageLogDir'))} text={t('storageLogDirDescription')} />
-          </div>
-          <div className="storage-location-detail">
-            <p className="storage-location-path" title={location?.logDir ?? undefined}>{location?.logDir ?? '—'}</p>
-            <div className="storage-location-actions">
-              <button type="button" className="settings-action clipboard-icon-button" title={t('storageOpenLogFolder')}
-                aria-label={t('storageOpenLogFolder')} disabled={!locationsAvailable || locationBusy !== null}
-                onClick={() => void handleOpenLogDir()}><FolderOpen aria-hidden="true" /></button>
-            </div>
-          </div>
-        </div>
-        {locationError && <div className="settings-field" role="alert">
-          <span className="settings-field-content settings-error">{t('nativeError')}</span>
-          <button type="button" className="settings-action" onClick={reloadLocation}>{t('retry')}</button>
-        </div>}
-        {locationFeedback && <p className={`settings-field-note${locationFeedback.error ? '' : ' storage-location-status'}`}
-          role={locationFeedback.error ? 'alert' : 'status'}>{t(locationFeedback.key)}</p>}
+        {cleanupNotice && <p className="settings-field-note storage-cleanup-status" role="status">{cleanupNotice}</p>}
       </div>
     </section>
 
     <section aria-labelledby="clipboard-storage-heading">
-      <div className="settings-section-heading clipboard-section-heading">
+      <div className="settings-section-heading">
         <h2 id="clipboard-storage-heading">{t('clipboardHistoryStorage')}</h2>
-        <button ref={manualCleanupButton} type="button" className="settings-action clipboard-clear-records" aria-haspopup="dialog" disabled={!available} aria-disabled={busy || undefined}
-          onMouseDown={() => {
-            clickingManualCleanup.current = true;
-            requestAnimationFrame(() => { clickingManualCleanup.current = false; });
-          }}
-          onClick={(event) => { clickingManualCleanup.current = false; event.currentTarget.focus({ preventScroll: true }); preview(null); }}>{t('clipboardManualCleanup')}</button>
       </div>
       <div className="settings-group" onBlur={(event) => {
         if (!available || !storage || cleanup || busy) return;
@@ -854,6 +812,59 @@ export function HistoryStorageSettings({
 
     <BackupSettings t={t} available={backupAvailable} storageUnavailable={storageUnavailable} activity={activity} onImported={reload} />
 
+    <section aria-labelledby="storage-location-heading">
+      <div className="settings-section-heading">
+        <h2 id="storage-location-heading">{t('storageLocationHeading')}</h2>
+      </div>
+      <div className="settings-group">
+        <div className="settings-field storage-location-item">
+          <div className="settings-field-main">
+            <div className="settings-field-label-row settings-shortcut-name">
+              <span className="settings-field-content">{t('storageDataDir')}</span>
+              <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('storageDataDir'))} text={t('storageDataDirHelp')} />
+            </div>
+            <p className="settings-field-subtitle">{t('storageDataDirSubtitle')}</p>
+          </div>
+          <div className="storage-location-detail">
+            <p className="storage-location-path" title={location?.dataDir ?? undefined}>{location?.dataDir ?? '—'}</p>
+            <div className="storage-location-actions">
+              <button type="button" className="settings-action clipboard-icon-button" title={t('storageOpenFolder')}
+                aria-label={t('storageOpenFolder')} disabled={!locationsAvailable || locationBusy !== null}
+                onClick={() => void handleOpenDataDir()}><FolderOpen aria-hidden="true" /></button>
+              <button type="button" className="settings-action clipboard-icon-button" title={t('storageChangeFolder')}
+                aria-label={t('storageChangeFolder')} disabled={!locationsWritable || locationBusy !== null}
+                onClick={() => void handleChangeDataDir()}><FolderSync aria-hidden="true" /></button>
+              <button type="button" className="settings-action clipboard-icon-button" title={t('storageResetFolder')}
+                aria-label={t('storageResetFolder')} disabled={!locationsWritable || !location?.isCustomDataDir || locationBusy !== null}
+                onClick={() => void handleResetDataDir()}><RotateCcw aria-hidden="true" /></button>
+            </div>
+          </div>
+        </div>
+        <div className="settings-field storage-location-item">
+          <div className="settings-field-main">
+            <div className="settings-field-label-row">
+              <span className="settings-field-content">{t('storageLogDir')}</span>
+            </div>
+            <p className="settings-field-subtitle">{t('storageLogDirDescription')}</p>
+          </div>
+          <div className="storage-location-detail">
+            <p className="storage-location-path" title={location?.logDir ?? undefined}>{location?.logDir ?? '—'}</p>
+            <div className="storage-location-actions">
+              <button type="button" className="settings-action clipboard-icon-button" title={t('storageOpenLogFolder')}
+                aria-label={t('storageOpenLogFolder')} disabled={!locationsAvailable || locationBusy !== null}
+                onClick={() => void handleOpenLogDir()}><FolderOpen aria-hidden="true" /></button>
+            </div>
+          </div>
+        </div>
+        {locationError && <div className="settings-field" role="alert">
+          <span className="settings-field-content settings-error">{t('nativeError')}</span>
+          <button type="button" className="settings-action" onClick={reloadLocation}>{t('retry')}</button>
+        </div>}
+        {locationFeedback && <p className={`settings-field-note${locationFeedback.error ? '' : ' storage-location-status'}`}
+          role={locationFeedback.error ? 'alert' : 'status'}>{t(locationFeedback.key)}</p>}
+      </div>
+    </section>
+
     {cleanup && <SettingsDialog role="alertdialog" className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')} title={t(cleanup.policy ? 'clipboardHistoryPolicyHeading' : 'clipboardManualCleanup')}
       description={cleanup.policy ? t(cleanup.count === 1 ? 'clipboardCleanupMessageOne' : 'clipboardCleanupMessage').replace('{count}', number.format(cleanup.count)) : undefined} onClose={close} onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -869,12 +880,12 @@ export function HistoryStorageSettings({
       <form onSubmit={(event) => { event.preventDefault(); confirm(); }}>
         {cleanup.categories && <fieldset className="clipboard-cleanup-categories" aria-label={t('clipboardCleanupCategories')} disabled={busy}>
           {cleanup.categories.map((count, index) => <label className="clipboard-cleanup-category" key={categories[index]}>
-            <input type="checkbox" className="settings-checkbox" checked={Boolean(mask & (1 << index))} disabled={!count}
+            <input type="checkbox" className="settings-check" checked={Boolean(mask & (1 << index))} disabled={!count}
               onChange={(event) => { event.currentTarget.focus({ preventScroll: true }); setMask((current) => current ^ (1 << index)); }} />
             <span>{t(categories[index])}</span><span className="clipboard-cleanup-count">{number.format(count)}</span>
           </label>)}
           <label className="clipboard-cleanup-category" key="cache">
-            <input type="checkbox" className="settings-checkbox" checked={clearCache} disabled={!cleanup.cacheBytes}
+            <input type="checkbox" className="settings-check" checked={clearCache} disabled={!cleanup.cacheBytes}
               onChange={(event) => { event.currentTarget.focus({ preventScroll: true }); setClearCache(event.target.checked); }} />
             <span>{t('storageCache')}</span><span className="clipboard-cleanup-count">{storageSize(cleanup.cacheBytes ?? 0, locale)}</span>
           </label>

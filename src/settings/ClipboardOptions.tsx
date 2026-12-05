@@ -1,30 +1,37 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { AppWindow, FileText, Image, Plus, X } from 'lucide-react';
+import { AppWindow, Plus, RotateCcw, X } from 'lucide-react';
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
+import type { ViewProps } from '../App';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
+import type { ClipboardSearchOptions } from '../shared/clipboardSearch';
 import {
   DEFAULT_HOVER_PREVIEW_DELAY_MS,
   DEFAULT_MAX_IMAGE_CAPTURE_MB,
   DEFAULT_MAX_TEXT_CAPTURE_MB,
+  MAX_CLIPBOARD_IMAGE_HEIGHT,
   MAX_HOVER_PREVIEW_DELAY_MS,
   MAX_IMAGE_CAPTURE_MB,
   MAX_TEXT_CAPTURE_MB,
+  MIN_CLIPBOARD_IMAGE_HEIGHT,
   MIN_IMAGE_CAPTURE_MB,
   MIN_TEXT_CAPTURE_MB,
+  type RecordsOpenFocus,
 } from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
+import { ClipboardSearchRuleRow } from './ClipboardSearchSettings';
+import { SettingHintTip } from './SettingHintTip';
+import { SettingsField } from './SettingsField';
+import { errorCode } from './ShortcutCapture';
 import {
   SETTINGS_AUTO_SAVE_DELAY_MS,
   formatNumberRangeNote,
   registerSettingsFlush,
   useAutoSaveNumberSetting,
 } from './autoSave';
-import { SettingHintTip } from './SettingHintTip';
-import { errorCode } from './ShortcutCapture';
 
 type ExcludedApp = { bundleId: string; name: string; iconDataUrl?: string };
-type Options = {
+export type ClipboardOptionsData = {
   excludedApps: ExcludedApp[];
   ignoredPasteboardTypes?: string[];
   ignoredRegexps?: string[];
@@ -37,19 +44,16 @@ type Options = {
   maxImageSizeMb?: number;
 };
 const UNIVERSAL_CLIPBOARD_TYPE = 'com.apple.is-remote-clipboard';
-
-function Setting({ label, hint, t, children }: { label: string; hint?: string; t?: Translate; children: ReactNode }) {
-  return <div className="settings-field clipboard-option-row">
-    {hint && t ? <div className="settings-shortcut-name">
-      <span className="settings-field-content">{label}</span>
-      <SettingHintTip label={t('shortcutHintLabel').replace('{title}', label)} text={hint} />
-    </div> : <div className="settings-field-content">{label}</div>}
-    {children}
-  </div>;
-}
+export const DEFAULT_IGNORED_PASTEBOARD_TYPES = [
+  'Pasteboard generator type',
+  'com.agilebits.onepassword',
+  'com.typeit4me.clipping',
+  'de.petermaurer.TransientPasteboardType',
+  'net.antelle.keeweb',
+] as const;
 
 export function useClipboardOptions(available: boolean, activity?: ActivityTracker) {
-  const [options, setOptions] = useState<Options>();
+  const [options, setOptions] = useState<ClipboardOptionsData>();
   const [loadError, setLoadError] = useState(false);
   const [revision, reload] = useState(0);
   const activityRef = useRef(activity);
@@ -58,7 +62,7 @@ export function useClipboardOptions(available: boolean, activity?: ActivityTrack
     if (!available) return;
     let current = true;
     const endActivity = beginActivity(activityRef.current);
-    void invoke<Options>('clipboard_options_get')
+    void invoke<ClipboardOptionsData>('clipboard_options_get')
       .then((value) => { if (current) setOptions(value); }, () => { if (current) setLoadError(true); })
       .finally(endActivity);
     return () => { current = false; endActivity(); };
@@ -66,17 +70,22 @@ export function useClipboardOptions(available: boolean, activity?: ActivityTrack
   return { options, setOptions, loadError, retry: () => { setLoadError(false); reload((value) => value + 1); } };
 }
 
-type OptionsState = ReturnType<typeof useClipboardOptions>;
+export type OptionsState = ReturnType<typeof useClipboardOptions>;
 
-function ruleErrorMessage(error: unknown, kind: 'type' | 'regex'): MessageKey {
+function ruleErrorMessage(error: unknown): MessageKey {
   const code = errorCode(error);
   if (code === 'clipboard_exclusions_full') return 'clipboardExclusionsFull';
   if (code === 'clipboard_invalid_pasteboard_type') return 'clipboardInvalidType';
   if (code === 'clipboard_invalid_regex') return 'clipboardInvalidRegex';
-  return kind === 'type' ? 'clipboardSettingsSaveFailed' : 'clipboardSettingsSaveFailed';
+  return 'clipboardSettingsSaveFailed';
 }
 
-export function ClipboardIgnoreRules({ t, state, available, storageUnavailable = false }: { t: Translate; state: OptionsState; available: boolean; storageUnavailable?: boolean }) {
+export function ClipboardIgnoreRules({ t, state, available, storageUnavailable = false }: {
+  t: Translate;
+  state: OptionsState;
+  available: boolean;
+  storageUnavailable?: boolean;
+}) {
   const [busy, setBusy] = useState(false);
   const [savingPreset, setSavingPreset] = useState<'universal' | 'secrets' | null>(null);
   const pending = useRef(false);
@@ -86,6 +95,9 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
   const ignoredTypes = state.options?.ignoredPasteboardTypes ?? [];
   const ignoredRegexps = state.options?.ignoredRegexps ?? [];
   const ignoreUniversal = ignoredTypes.includes(UNIVERSAL_CLIPBOARD_TYPE);
+  const customIgnoredTypes = ignoredTypes.filter((value) => value !== UNIVERSAL_CLIPBOARD_TYPE);
+  const isDefaultIgnoredTypes = customIgnoredTypes.length === DEFAULT_IGNORED_PASTEBOARD_TYPES.length
+    && DEFAULT_IGNORED_PASTEBOARD_TYPES.every((item) => customIgnoredTypes.includes(item));
   const ignoreSecrets = Boolean(state.options?.ignoreSecrets);
   const [typeOpen, setTypeOpen] = useState(false);
   const [typeDraft, setTypeDraft] = useState('');
@@ -127,7 +139,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       state.setOptions((previous) => previous && { ...previous, ignoredPasteboardTypes: next });
       setTypeDraft('');
       return true;
-    } catch (err) { setTypeError(ruleErrorMessage(err, 'type')); return false; }
+    } catch (err) { setTypeError(ruleErrorMessage(err)); return false; }
     finally { pending.current = false; setBusy(false); }
   }
 
@@ -144,6 +156,20 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
     finally { pending.current = false; setBusy(false); }
   }
 
+  async function resetTypes() {
+    if (pending.current || !state.options) return;
+    pending.current = true;
+    setBusy(true);
+    setTypeError(null);
+    try {
+      const next = await invoke<string[]>('clipboard_ignored_types_reset');
+      state.setOptions((previous) => previous && { ...previous, ignoredPasteboardTypes: next });
+      setTypeOpen(false);
+      setTypeDraft('');
+    } catch { setTypeError('clipboardSettingsSaveFailed'); }
+    finally { pending.current = false; setBusy(false); }
+  }
+
   async function updateType(oldPasteboardType: string, nextValue: string) {
     if (pending.current || !state.options) return false;
     const value = nextValue.trim();
@@ -156,7 +182,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       state.setOptions((previous) => previous && { ...previous, ignoredPasteboardTypes: next });
       return true;
     } catch (err) {
-      setTypeError(ruleErrorMessage(err, 'type'));
+      setTypeError(ruleErrorMessage(err));
       return false;
     } finally { pending.current = false; setBusy(false); }
   }
@@ -170,7 +196,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
     try {
       const next = await invoke<string[]>(enabled ? 'clipboard_ignored_type_add' : 'clipboard_ignored_type_remove', { pasteboardType: UNIVERSAL_CLIPBOARD_TYPE });
       state.setOptions((previous) => previous && { ...previous, ignoredPasteboardTypes: next });
-    } catch (err) { setPresetError(ruleErrorMessage(err, 'type')); }
+    } catch (err) { setPresetError(ruleErrorMessage(err)); }
     finally { pending.current = false; setSavingPreset(null); }
   }
 
@@ -197,7 +223,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       state.setOptions((previous) => previous && { ...previous, ignoredRegexps: next });
       setRegexDraft('');
       return true;
-    } catch (err) { setRegexError(ruleErrorMessage(err, 'regex')); return false; }
+    } catch (err) { setRegexError(ruleErrorMessage(err)); return false; }
     finally { pending.current = false; setBusy(false); }
   }
 
@@ -221,15 +247,67 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
     </div>
     {available && <div className="settings-group clipboard-ignore-group">
       <div className="clipboard-ignore-block">
-        <div className="settings-field clipboard-ignore-row">
-          <div className="settings-shortcut-name">
-            <span id="clipboard-excluded-heading" className="settings-field-content">{t('clipboardExcludedAppsHeading')}</span>
-            <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('clipboardExcludedAppsHeading'))} text={t('clipboardExcludedAppsDescription')} />
-          </div>
-          <button type="button" ref={add} className="settings-action clipboard-icon-button clipboard-ignore-add" disabled={!apps} aria-disabled={busy || undefined}
-            title={t('clipboardAddApp')} aria-label={t('clipboardAddApp')} aria-description={t('clipboardExcludedAppsDescription')}
-            onClick={() => void change()}><Plus aria-hidden="true" /></button>
-        </div>
+        <SettingsField
+          label={t('clipboardIgnoreSecrets')}
+          subtitle={t('clipboardIgnoreSecretsNote')}
+          labelId="clipboard-ignore-secrets-label"
+          t={t}
+        >
+          <input
+            className="settings-checkbox"
+            id="clipboard-ignore-secrets"
+            type="checkbox"
+            aria-labelledby="clipboard-ignore-secrets-label"
+            aria-description={t('clipboardIgnoreSecretsNote')}
+            checked={ignoreSecrets}
+            disabled={!state.options}
+            aria-disabled={savingPreset === 'secrets' || undefined}
+            onChange={(event) => { if (!pending.current) void toggleIgnoreSecrets(event.target.checked); }}
+          />
+        </SettingsField>
+        <SettingsField
+          label={t('clipboardIgnoreUniversal')}
+          subtitle={t('clipboardIgnoreUniversalNote')}
+          labelId="clipboard-ignore-universal-label"
+          t={t}
+        >
+          <input
+            className="settings-checkbox"
+            id="clipboard-ignore-universal"
+            type="checkbox"
+            aria-labelledby="clipboard-ignore-universal-label"
+            aria-description={t('clipboardIgnoreUniversalNote')}
+            checked={ignoreUniversal}
+            disabled={!state.options}
+            aria-disabled={savingPreset === 'universal' || undefined}
+            onChange={(event) => { if (!pending.current) void toggleUniversalClipboard(event.target.checked); }}
+          />
+        </SettingsField>
+        {presetError && <p className="clipboard-setting-note" role="alert">{t(presetError)}</p>}
+      </div>
+
+      <div className="clipboard-ignore-block">
+        <SettingsField
+          label={t('clipboardExcludedAppsHeading')}
+          subtitle={t('clipboardExcludedAppsDescription')}
+          labelId="clipboard-excluded-heading"
+          className="clipboard-ignore-row"
+          t={t}
+        >
+          <button
+            type="button"
+            ref={add}
+            className="settings-action clipboard-icon-button clipboard-ignore-add"
+            disabled={!apps}
+            aria-disabled={busy || undefined}
+            title={t('clipboardAddApp')}
+            aria-label={t('clipboardAddApp')}
+            aria-description={t('clipboardExcludedAppsDescription')}
+            onClick={() => void change()}
+          >
+            <Plus aria-hidden="true" />
+          </button>
+        </SettingsField>
         {!!apps?.length && <ul className="clipboard-ignore-chips clipboard-excluded-list" role="list" aria-labelledby="clipboard-excluded-heading">
           {apps.map(({ bundleId, name, iconDataUrl }) => {
             const duplicate = apps.some((app) => app.bundleId !== bundleId && app.name === name);
@@ -239,8 +317,16 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
               <ExcludedAppIcon url={iconDataUrl} />
               <span className="clipboard-excluded-label" title={bundleId}>{name}</span>
               {duplicate && <ClipboardSettingTip label={t('clipboardAboutExcludedApp').replace('{app}', identity)} text={bundleId} />}
-              <button type="button" aria-disabled={busy || undefined} className="settings-action clipboard-icon-button clipboard-chip-remove" title={remove}
-                aria-label={remove} onClick={(event) => void change(bundleId, event.currentTarget)}><X aria-hidden="true" /></button>
+              <button
+                type="button"
+                aria-disabled={busy || undefined}
+                className="settings-action clipboard-icon-button clipboard-chip-remove"
+                title={remove}
+                aria-label={remove}
+                onClick={(event) => void change(bundleId, event.currentTarget)}
+              >
+                <X aria-hidden="true" />
+              </button>
             </li>;
           })}
         </ul>}
@@ -253,6 +339,8 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
         note={t('clipboardIgnoredTypesNote')}
         tipLabel={t('shortcutHintLabel').replace('{title}', t('clipboardIgnoredTypesHeading'))}
         addLabel={t('clipboardAddType')}
+        resetLabel={t('clipboardResetTypes')}
+        resetDisabled={isDefaultIgnoredTypes}
         submitLabel={t('clipboardAddRule')}
         placeholder={t('clipboardIgnoredTypesPlaceholder')}
         items={ignoredTypes}
@@ -269,6 +357,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
         onSubmit={submitType}
         onEdit={updateType}
         onRemove={removeType}
+        onReset={resetTypes}
       />
 
       <IgnoreRuleBlock
@@ -291,42 +380,18 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
         onSubmit={submitRegex}
         onRemove={removeRegex}
       />
-
-      <div className="clipboard-ignore-block">
-        <div className="settings-field">
-          <div className="settings-shortcut-name">
-            <span id="clipboard-ignore-universal-label" className="settings-field-content">{t('clipboardIgnoreUniversal')}</span>
-            <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('clipboardIgnoreUniversal'))} text={t('clipboardIgnoreUniversalNote')} />
-          </div>
-          <input className="settings-checkbox" id="clipboard-ignore-universal" type="checkbox"
-            aria-labelledby="clipboard-ignore-universal-label" aria-description={t('clipboardIgnoreUniversalNote')}
-            checked={ignoreUniversal} disabled={!state.options} aria-disabled={savingPreset === 'universal' || undefined}
-            onChange={(event) => { if (!pending.current) void toggleUniversalClipboard(event.target.checked); }} />
-        </div>
-        <div className="settings-field">
-          <div className="settings-shortcut-name">
-            <span id="clipboard-ignore-secrets-label" className="settings-field-content">{t('clipboardIgnoreSecrets')}</span>
-            <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('clipboardIgnoreSecrets'))} text={t('clipboardIgnoreSecretsNote')} />
-          </div>
-          <input className="settings-checkbox" id="clipboard-ignore-secrets" type="checkbox"
-            aria-labelledby="clipboard-ignore-secrets-label" aria-description={t('clipboardIgnoreSecretsNote')}
-            checked={ignoreSecrets} disabled={!state.options} aria-disabled={savingPreset === 'secrets' || undefined}
-            onChange={(event) => { if (!pending.current) void toggleIgnoreSecrets(event.target.checked); }} />
-        </div>
-        {presetError && <p className="clipboard-setting-note" role="alert">{t(presetError)}</p>}
-      </div>
     </div>}
   </section>;
 }
 
 function IgnoreRuleBlock({
-  headingId, heading, note, tipLabel, addLabel, submitLabel, placeholder, items, removeLabel, editLabel,
-  open, onOpenChange, draft, onDraftChange, error, onClearError, ready, busy, onSubmit, onEdit, onRemove,
+  headingId, heading, note, tipLabel, addLabel, resetLabel, resetDisabled, submitLabel, placeholder, items, removeLabel, editLabel,
+  open, onOpenChange, draft, onDraftChange, error, onClearError, ready, busy, onSubmit, onEdit, onRemove, onReset,
 }: {
-  headingId: string; heading: string; note: string; tipLabel: string; addLabel: string; submitLabel: string; placeholder: string;
+  headingId: string; heading: string; note: string; tipLabel: string; addLabel: string; resetLabel?: string; resetDisabled?: boolean; submitLabel: string; placeholder: string;
   items: string[]; removeLabel: (value: string) => string; editLabel?: (value: string) => string; open: boolean; onOpenChange: (open: boolean) => void;
   draft: string; onDraftChange: (value: string) => void; error: string | null; onClearError?: () => void; ready: boolean; busy: boolean;
-  onSubmit: () => Promise<boolean>; onEdit?: (oldValue: string, nextValue: string) => Promise<boolean>; onRemove: (value: string, trigger?: HTMLButtonElement, fallback?: HTMLButtonElement | null) => Promise<void>;
+  onSubmit: () => Promise<boolean>; onEdit?: (oldValue: string, nextValue: string) => Promise<boolean>; onRemove: (value: string, trigger?: HTMLButtonElement, fallback?: HTMLButtonElement | null) => Promise<void>; onReset?: () => Promise<void>;
 }) {
   const addButton = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -427,11 +492,34 @@ function IgnoreRuleBlock({
 
   return <div className="clipboard-ignore-block">
     <div className="settings-field clipboard-ignore-row">
-      <div className="settings-shortcut-name">
-        <span id={headingId} className="settings-field-content">{heading}</span>
-        <SettingHintTip label={tipLabel} text={note} />
+      <div className="settings-field-main">
+        <div className="settings-field-label-row settings-shortcut-name">
+          <span id={headingId} className="settings-field-content">{heading}</span>
+          <SettingHintTip label={tipLabel} text={note} />
+        </div>
       </div>
-      <button type="button" ref={addButton} className="settings-action clipboard-icon-button clipboard-ignore-add"
+      {onReset ? <div className="settings-field-actions">
+        <button type="button" className="settings-action clipboard-icon-button clipboard-ignore-reset"
+          title={resetLabel} aria-label={resetLabel}
+          disabled={!ready || resetDisabled} aria-disabled={busy || undefined}
+          onMouseDown={(event) => { event.preventDefault(); }}
+          onClick={() => { if (!busy) void onReset(); }}><RotateCcw aria-hidden="true" /></button>
+        <button type="button" ref={addButton} className="settings-action clipboard-icon-button clipboard-ignore-add"
+          title={addLabel} aria-label={addLabel} aria-description={note} aria-expanded={open}
+          disabled={!ready} aria-disabled={busy || undefined}
+          onMouseDown={(event) => { event.preventDefault(); }}
+          onClick={() => {
+            if (busy) return;
+            clearEditAutoSave();
+            if (editing !== null && editDraft.trim() && editDraft.trim() !== editing) {
+              void saveEdit(false).then((saved) => { if (saved) onOpenChange(!open); });
+              return;
+            }
+            setEditing(null);
+            setEditDraft('');
+            onOpenChange(!open);
+          }}><Plus aria-hidden="true" /></button>
+      </div> : <button type="button" ref={addButton} className="settings-action clipboard-icon-button clipboard-ignore-add"
         title={addLabel} aria-label={addLabel} aria-description={note} aria-expanded={open}
         disabled={!ready} aria-disabled={busy || undefined}
         onMouseDown={(event) => { event.preventDefault(); }}
@@ -445,7 +533,7 @@ function IgnoreRuleBlock({
           setEditing(null);
           setEditDraft('');
           onOpenChange(!open);
-        }}><Plus aria-hidden="true" /></button>
+        }}><Plus aria-hidden="true" /></button>}
     </div>
     {!!items.length && <ul ref={chipListRef} className="clipboard-ignore-chips clipboard-rule-list" role="list" aria-labelledby={headingId}>
       {items.map((value) => {
@@ -560,7 +648,6 @@ export function ClipboardSettingTip({ label, text }: { label: string; text: stri
 
 function CaptureSizeLimitRow({
   id,
-  icon: Icon,
   label,
   help,
   unit,
@@ -574,7 +661,6 @@ function CaptureSizeLimitRow({
   onError,
 }: {
   id: string;
-  icon: typeof FileText;
   label: string;
   help: string;
   unit: string;
@@ -599,12 +685,7 @@ function CaptureSizeLimitRow({
   const noteId = `${id}-note`;
 
   return <>
-    <div className="settings-field">
-      <Icon className="clipboard-setting-icon" aria-hidden="true" />
-      <div className="settings-shortcut-name">
-        <label className="settings-field-content" htmlFor={id}>{label}</label>
-        <SettingHintTip label={t('shortcutHintLabel').replace('{title}', label)} text={help} />
-      </div>
+    <SettingsField htmlFor={id} label={label} hint={help} t={t}>
       {available && ready ? <div className="settings-history-limit">
         <input id={id} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={3} className="settings-text-input"
           aria-describedby={invalid || restored ? noteId : undefined}
@@ -612,7 +693,7 @@ function CaptureSizeLimitRow({
           {...inputProps} />
         <span className="settings-input-unit">{unit}</span>
       </div> : <span className="settings-badge">—</span>}
-    </div>
+    </SettingsField>
     {(invalid || restored) && <p id={noteId} className="clipboard-setting-note" role={invalid ? 'alert' : 'status'}>
       {formatNumberRangeNote(t, invalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', min, max)}
     </p>}
@@ -641,10 +722,9 @@ export function ClipboardCaptureSizeLimits({ t, state, available, locale }: {
     state.setOptions((previous) => previous && { ...previous, maxImageSizeMb: value });
   }
 
-  return <div className="clipboard-capture-limits" data-disabled={!available || undefined}>
+  return <>
     <CaptureSizeLimitRow
       id="clipboard-max-text-size"
-      icon={FileText}
       label={t('clipboardMaxTextSize')}
       help={t('clipboardMaxTextSizeHelp')}
       unit={t('storageUnitMb')}
@@ -659,7 +739,6 @@ export function ClipboardCaptureSizeLimits({ t, state, available, locale }: {
     />
     <CaptureSizeLimitRow
       id="clipboard-max-image-size"
-      icon={Image}
       label={t('clipboardMaxImageSize')}
       help={t('clipboardMaxImageSizeHelp')}
       unit={t('storageUnitMb')}
@@ -673,24 +752,86 @@ export function ClipboardCaptureSizeLimits({ t, state, available, locale }: {
       onError={setSaveError}
     />
     {saveError && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
-  </div>;
+  </>;
 }
 
-export function ClipboardReuseSettings({ t, state, available, platformAvailable, storageUnavailable = false, locale }: {
-  t: Translate; state: OptionsState; available?: boolean; platformAvailable: boolean; storageUnavailable?: boolean; locale: string;
+function ImageHeightField({ t, savedHeight, available, locale }: {
+  t: Translate;
+  savedHeight: number;
+  available: boolean;
+  locale: string;
 }) {
+  const [localSaved, setLocalSaved] = useState(savedHeight);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => { setLocalSaved(savedHeight); }, [savedHeight]);
+  useEffect(() => { setSaveFailed(false); }, [locale]);
+
+  const { invalid, restored, inputProps } = useAutoSaveNumberSetting({
+    saved: localSaved,
+    min: MIN_CLIPBOARD_IMAGE_HEIGHT,
+    max: MAX_CLIPBOARD_IMAGE_HEIGHT,
+    enabled: available,
+    onSave: async (value) => {
+      await invoke('records_image_height_set', { height: value });
+      setLocalSaved(value);
+    },
+    onError: setSaveFailed,
+  });
+
+  const noteId = 'clipboard-image-height-note';
+
+  return <>
+    <SettingsField htmlFor="clipboard-image-height" label={t('clipboardImageHeight')} hint={t('clipboardImageHeightHelp')} t={t}>
+      {available ? <div className="settings-history-limit">
+        <input id="clipboard-image-height" type="text" inputMode="numeric" pattern="[0-9]+" maxLength={4} className="settings-text-input"
+          aria-describedby={invalid || restored ? noteId : undefined}
+          aria-description={t('clipboardImageHeightHelp')}
+          {...inputProps} />
+        <span className="settings-input-unit">px</span>
+      </div> : <span className="settings-badge">—</span>}
+    </SettingsField>
+    {(invalid || restored) && <p id={noteId} className="settings-field-note" role={invalid ? 'alert' : 'status'}>
+      {formatNumberRangeNote(t, invalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', MIN_CLIPBOARD_IMAGE_HEIGHT, MAX_CLIPBOARD_IMAGE_HEIGHT)}
+    </p>}
+    {saveFailed && <p className="settings-field-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
+  </>;
+}
+
+export function ClipboardReuseSettings({
+  t,
+  state,
+  available,
+  platformAvailable,
+  storageUnavailable = false,
+  locale,
+  recordsOpenFocus,
+  imageHeight,
+  search,
+  command,
+}: {
+  t: Translate;
+  state: OptionsState;
+  available?: boolean;
+  platformAvailable: boolean;
+  storageUnavailable?: boolean;
+  locale: string;
+  recordsOpenFocus: RecordsOpenFocus;
+  imageHeight: number;
+  search: ClipboardSearchOptions;
+  command: ViewProps['command'];
+}) {
+  const [focusOpen, setFocusOpen] = useState(false);
   const [pasteFormatOpen, setPasteFormatOpen] = useState(false);
-  const [savingField, setSavingField] = useState<'pasteFormat' | 'autoPreview' | 'linkPreview' | null>(null);
+  const [savingField, setSavingField] = useState<'pasteFormat' | 'autoPreview' | null>(null);
   const [behaviorError, setBehaviorError] = useState(false);
   const behaviorPending = useRef(false);
   const id = useId();
   const options = state.options;
   const canConfigurePreview = available ?? platformAvailable;
   const hoverPreviewEnabled = Boolean(options?.hoverPreviewEnabled);
-  const linkPreviewEnabled = options?.linkPreviewEnabled !== false;
   const savedDelay = options?.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
 
-  useEffect(() => { setPasteFormatOpen(false); }, [locale]);
+  useEffect(() => { setFocusOpen(false); setPasteFormatOpen(false); }, [locale]);
 
   const {
     invalid: delayInvalid,
@@ -701,6 +842,7 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
     saved: savedDelay,
     min: 0,
     max: MAX_HOVER_PREVIEW_DELAY_MS,
+    enabled: canConfigurePreview && Boolean(options) && hoverPreviewEnabled,
     onSave: async (value) => {
       await invoke('clipboard_behavior_set', { hoverPreviewDelayMs: value });
       state.setOptions((previous) => previous && { ...previous, hoverPreviewDelayMs: value });
@@ -728,70 +870,151 @@ export function ClipboardReuseSettings({ t, state, available, platformAvailable,
     finally { behaviorPending.current = false; setSavingField(null); }
   }
 
-  async function changeLinkPreview(enabled: boolean) {
-    if (!options || behaviorPending.current) return;
-    if (enabled === (options.linkPreviewEnabled !== false)) return;
-    behaviorPending.current = true;
-    setSavingField('linkPreview');
-    setBehaviorError(false);
-    try {
-      await invoke('clipboard_link_preview_set', { enabled });
-      state.setOptions((previous) => previous && { ...previous, linkPreviewEnabled: enabled });
-    } catch { setBehaviorError(true); }
-    finally { behaviorPending.current = false; setSavingField(null); }
-  }
-
   const pasteFormats = [{ code: 'original', name: t('clipboardPasteOriginal') }, { code: 'plain', name: t('clipboardPastePlain') }];
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
   const unavailable = <span className="settings-badge">{platformAvailable ? '—' : unavailableLabel}</span>;
 
   return <section aria-labelledby="clipboard-behavior-heading">
-      <h2 id="clipboard-behavior-heading">{t('clipboardBehavior')}</h2>
-      <div className="settings-group">
-        <Setting label={t('clipboardPasteFormat')} hint={t('clipboardPasteFormatHelp')} t={t}>
-          {platformAvailable && options ? <div className="clipboard-picker" data-pending={savingField === 'pasteFormat' || undefined}>
-            <SearchableDropdown value={options.pasteAsPlainText ? 'plain' : 'original'} label={t('clipboardPasteFormat')} items={pasteFormats} t={t} settings searchable={false} description={t('clipboardPasteFormatHelp')} side="top" menuWidth={218}
-              open={pasteFormatOpen} onOpenChange={(next) => { if (!next || !behaviorPending.current) setPasteFormatOpen(next); }}
-              onChange={(value) => void changeBehavior('pasteFormat', { pasteAsPlainText: value === 'plain' })} />
-          </div> : unavailable}
-        </Setting>
-        <div className="settings-field">
-          <div className="settings-shortcut-name">
-            <span id={`${id}-link-preview-label`} className="settings-field-content">{t('clipboardLinkPreviews')}</span>
-            <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('clipboardLinkPreviews'))} text={t('clipboardLinkPreviewsHelp')} />
-          </div>
-          {canConfigurePreview && options
-            ? <input id={`${id}-link-preview`} type="checkbox" className="settings-checkbox clipboard-behavior-checkbox" aria-labelledby={`${id}-link-preview-label`}
-              aria-description={t('clipboardLinkPreviewsHelp')} checked={linkPreviewEnabled} aria-disabled={savingField === 'linkPreview' || undefined}
-              onChange={(event) => { if (!behaviorPending.current) void changeLinkPreview(event.target.checked); }} />
-            : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
-        </div>
-        <div className="settings-field">
-          <span id={`${id}-auto-preview-label`} className="settings-field-content">{t('clipboardAutoPreview')}</span>
-          {canConfigurePreview && options
-            ? <input id={`${id}-auto-preview`} type="checkbox" className="settings-checkbox clipboard-behavior-checkbox" aria-labelledby={`${id}-auto-preview-label`}
-              aria-description={t('clipboardAutoPreviewHelp')} checked={hoverPreviewEnabled} aria-disabled={savingField === 'autoPreview' || undefined}
-              onChange={(event) => { if (!behaviorPending.current) void changeBehavior('autoPreview', { hoverPreviewEnabled: event.target.checked }); }} />
-            : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
-        </div>
-        <div className="settings-field settings-preview-delay" data-disabled={canConfigurePreview && options && !hoverPreviewEnabled || undefined}>
-          <div className="settings-shortcut-name">
-            <label className="settings-field-content" htmlFor={`${id}-preview-delay`}>{t('clipboardPreviewDelay')}</label>
-            <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('clipboardPreviewDelay'))} text={t('clipboardPreviewDelayHelp')} />
-          </div>
-          {canConfigurePreview && options ? <div className="settings-history-limit">
-            <input id={`${id}-preview-delay`} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={5} className="settings-text-input"
-              disabled={!hoverPreviewEnabled}
-              aria-describedby={delayInvalid || delayRestored ? `${id}-preview-delay-note` : undefined}
-              aria-description={t('clipboardPreviewDelayHelp')}
-              {...delayInputProps} />
-            <span className="settings-input-unit">ms</span>
-          </div> : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
-        </div>
-        {(delayInvalid || delayRestored) && <p id={`${id}-preview-delay-note`} className="clipboard-setting-note" role={delayInvalid ? 'alert' : 'status'}>
-          {formatNumberRangeNote(t, delayInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, MAX_HOVER_PREVIEW_DELAY_MS)}
-        </p>}
-        {behaviorError && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
-      </div>
-    </section>;
+    <h2 id="clipboard-behavior-heading">{t('clipboardDisplayBehavior')}</h2>
+    <div className="settings-group">
+      <SettingsField htmlFor="records-open-focus" label={t('recordsOpenFocus')} t={t}>
+        {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+          <SearchableDropdown
+            id="records-open-focus"
+            value={recordsOpenFocus}
+            onChange={(focus) => void command('records_open_focus_set', { focus: focus as RecordsOpenFocus })}
+            label={t('recordsOpenFocus')}
+            items={[{ code: 'search', name: t('recordsFocusSearch') }, { code: 'list', name: t('recordsFocusList') }]}
+            open={focusOpen}
+            onOpenChange={setFocusOpen}
+            t={t}
+            side="bottom"
+            searchable={false}
+            settings
+          />}
+      </SettingsField>
+
+      <ImageHeightField t={t} savedHeight={imageHeight} available={canConfigurePreview} locale={locale} />
+
+      <ClipboardSearchRuleRow t={t} search={search} available={canConfigurePreview} storageUnavailable={storageUnavailable} locale={locale} />
+
+      <SettingsField label={t('clipboardPasteFormat')} t={t} className="clipboard-option-row">
+        {platformAvailable && options ? <div className="clipboard-picker" data-pending={savingField === 'pasteFormat' || undefined}>
+          <SearchableDropdown
+            value={options.pasteAsPlainText ? 'plain' : 'original'}
+            label={t('clipboardPasteFormat')}
+            items={pasteFormats}
+            t={t}
+            settings
+            searchable={false}
+            side="top"
+            menuWidth={218}
+            open={pasteFormatOpen}
+            onOpenChange={(next) => { if (!next || !behaviorPending.current) setPasteFormatOpen(next); }}
+            onChange={(value) => void changeBehavior('pasteFormat', { pasteAsPlainText: value === 'plain' })}
+          />
+        </div> : unavailable}
+      </SettingsField>
+
+      <SettingsField
+        label={t('clipboardAutoPreview')}
+        labelId={`${id}-auto-preview-label`}
+        t={t}
+      >
+        {canConfigurePreview && options
+          ? <input
+              id={`${id}-auto-preview`}
+              type="checkbox"
+              className="settings-checkbox clipboard-behavior-checkbox"
+              aria-labelledby={`${id}-auto-preview-label`}
+              checked={hoverPreviewEnabled}
+              aria-disabled={savingField === 'autoPreview' || undefined}
+              onChange={(event) => { if (!behaviorPending.current) void changeBehavior('autoPreview', { hoverPreviewEnabled: event.target.checked }); }}
+            />
+          : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
+      </SettingsField>
+
+      <SettingsField
+        htmlFor={`${id}-preview-delay`}
+        label={t('clipboardPreviewDelay')}
+        hint={t('clipboardPreviewDelayHelp')}
+        dimmed={canConfigurePreview && Boolean(options) && !hoverPreviewEnabled}
+        className="settings-preview-delay"
+        t={t}
+      >
+        {canConfigurePreview && options ? <div className="settings-history-limit">
+          <input
+            id={`${id}-preview-delay`}
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]+"
+            maxLength={5}
+            className="settings-text-input"
+            disabled={!hoverPreviewEnabled}
+            aria-describedby={delayInvalid || delayRestored ? `${id}-preview-delay-note` : undefined}
+            aria-description={t('clipboardPreviewDelayHelp')}
+            {...delayInputProps}
+          />
+          <span className="settings-input-unit">ms</span>
+        </div> : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
+      </SettingsField>
+      {(delayInvalid || delayRestored) && <p id={`${id}-preview-delay-note`} className="clipboard-setting-note" role={delayInvalid ? 'alert' : 'status'}>
+        {formatNumberRangeNote(t, delayInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, MAX_HOVER_PREVIEW_DELAY_MS)}
+      </p>}
+      <ClipboardLinkPreviewRow t={t} state={state} available={canConfigurePreview} storageUnavailable={storageUnavailable} />
+      {behaviorError && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
+    </div>
+  </section>;
+}
+
+export function ClipboardLinkPreviewRow({ t, state, available, storageUnavailable = false }: {
+  t: Translate;
+  state: OptionsState;
+  available: boolean;
+  storageUnavailable?: boolean;
+}) {
+  const id = useId();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+  const pending = useRef(false);
+  const options = state.options;
+  const linkPreviewEnabled = options?.linkPreviewEnabled !== false;
+  const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
+
+  async function changeLinkPreview(enabled: boolean) {
+    if (!options || pending.current) return;
+    if (enabled === (options.linkPreviewEnabled !== false)) return;
+    pending.current = true;
+    setSaving(true);
+    setError(false);
+    try {
+      await invoke('clipboard_link_preview_set', { enabled });
+      state.setOptions((previous) => previous && { ...previous, linkPreviewEnabled: enabled });
+    } catch { setError(true); }
+    finally { pending.current = false; setSaving(false); }
+  }
+
+  return <>
+    <SettingsField
+      label={t('clipboardLinkPreviews')}
+      subtitle={t('clipboardLinkPreviewsSubtitle')}
+      hint={t('clipboardLinkPreviewsHelp')}
+      labelId={`${id}-link-preview-label`}
+      t={t}
+    >
+      {available && options
+        ? <input
+            id={`${id}-link-preview`}
+            type="checkbox"
+            className="settings-checkbox clipboard-behavior-checkbox"
+            aria-labelledby={`${id}-link-preview-label`}
+            aria-description={t('clipboardLinkPreviewsHelp')}
+            checked={linkPreviewEnabled}
+            aria-disabled={saving || undefined}
+            onChange={(event) => { if (!pending.current) void changeLinkPreview(event.target.checked); }}
+          />
+        : <span className="settings-badge">{available ? '—' : unavailableLabel}</span>}
+    </SettingsField>
+    {error && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
+  </>;
 }

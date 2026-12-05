@@ -1,16 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { ViewProps } from '../App';
 import { autoDetectOption, languageName, providerLanguages, supportsLanguage, supportsTranslation } from '../shared/languages';
 import { availableTranslationServices, translationServices } from '../shared/translationServices';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { type Translate } from '../shared/i18n';
-import { SettingHintTip } from './SettingHintTip';
-import { TranslationProxySettings } from './TranslationProxySettings';
+import { SettingsField } from './SettingsField';
 
 export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewProps, 'activity'>) {
+  const id = useId();
   const preferences = snapshot.translationPreferences;
   const appleSelected = preferences.engine === 'apple';
   const appleAvailable = snapshot.capabilities.appleTranslation;
+  const selectionAvailable = snapshot.capabilities.selection;
   const storageUnavailable = native && Boolean(snapshot.storageError);
   const unavailableLabel = storageUnavailable ? t('storageUnavailable') : undefined;
   const [open, setOpen] = useState<'engine' | 'source' | 'primary' | 'secondary' | null>(null);
@@ -18,42 +19,136 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
   const targetItems = providerLanguages(preferences.engine, 'target', t);
   const languagesAvailable = supportsTranslation(preferences.engine, preferences.sourceLanguage, [preferences.primaryLanguage, preferences.secondaryLanguage]);
   const selectedLabel = (value: string, side: 'source' | 'target') => supportsLanguage(preferences.engine, side, value) ? undefined : `${languageName(value, t)} (${t('languageUnavailable')})`;
+  const needsAccessibilityPermission = preferences.selectionEnabled
+    && selectionAvailable
+    && snapshot.capabilities.accessibilityPermission
+    && !snapshot.accessibility;
   useEffect(() => { setOpen(null); }, [snapshot.locale]);
 
   return <div className="settings-sections">
     <section aria-labelledby="translation-languages-heading">
       <div className="settings-section-heading">
-        <h2 id="translation-languages-heading">{t('settingsLanguages')}</h2>
+        <h2 id="translation-languages-heading">{t('settingsServiceAndLanguages')}</h2>
       </div>
       <div className="settings-group">
-        <SettingsChoice label={t('settingsService')} hint={appleSelected && appleAvailable ? t('appleTranslateOnDevice') : undefined} value={preferences.engine} open={open === 'engine'} onOpenChange={(value) => setOpen(value ? 'engine' : null)} searchable={false} menuWidth={240}
-          items={availableTranslationServices(appleAvailable)} valueLabel={appleSelected && !appleAvailable ? translationServices.apple.name : undefined}
+        <SettingsChoice
+          label={t('settingsService')}
+          subtitle={appleSelected && appleAvailable ? t('appleTranslateOnDevice') : undefined}
+          value={preferences.engine}
+          open={open === 'engine'}
+          onOpenChange={(value) => setOpen(value ? 'engine' : null)}
+          searchable={false}
+          menuWidth={240}
+          items={availableTranslationServices(appleAvailable)}
+          valueLabel={appleSelected && !appleAvailable ? translationServices.apple.name : undefined}
           unavailableLabel={unavailableLabel}
-          onChange={(engine) => void command('translation_preferences_set', { engine })} t={t} />
-        <SettingsChoice label={t('settingsSource')} value={preferences.sourceLanguage} open={open === 'source'} onOpenChange={(value) => setOpen(value ? 'source' : null)}
-          items={[autoDetectOption(t), ...sourceItems]} valueLabel={selectedLabel(preferences.sourceLanguage, 'source')} unavailableLabel={unavailableLabel} onChange={(sourceLanguage) => void command('translation_preferences_set', { sourceLanguage })} t={t} />
-        <SettingsChoice label={t('settingsPrimary')} value={preferences.primaryLanguage} open={open === 'primary'} onOpenChange={(value) => setOpen(value ? 'primary' : null)}
-          items={targetItems} valueLabel={selectedLabel(preferences.primaryLanguage, 'target')} unavailableLabel={unavailableLabel} onChange={(primaryLanguage) => void command('translation_preferences_set', { primaryLanguage })} t={t} />
-        <SettingsChoice label={t('settingsSecondary')} value={preferences.secondaryLanguage} open={open === 'secondary'} onOpenChange={(value) => setOpen(value ? 'secondary' : null)}
-          items={targetItems} valueLabel={selectedLabel(preferences.secondaryLanguage, 'target')} unavailableLabel={unavailableLabel} onChange={(secondaryLanguage) => void command('translation_preferences_set', { secondaryLanguage })} t={t} />
+          onChange={(engine) => void command('translation_preferences_set', { engine })}
+          t={t}
+        />
+        <SettingsChoice
+          label={t('settingsSource')}
+          value={preferences.sourceLanguage}
+          open={open === 'source'}
+          onOpenChange={(value) => setOpen(value ? 'source' : null)}
+          items={[autoDetectOption(t), ...sourceItems]}
+          valueLabel={selectedLabel(preferences.sourceLanguage, 'source')}
+          unavailableLabel={unavailableLabel}
+          onChange={(sourceLanguage) => void command('translation_preferences_set', { sourceLanguage })}
+          t={t}
+        />
+        <SettingsChoice
+          label={t('settingsPrimary')}
+          value={preferences.primaryLanguage}
+          open={open === 'primary'}
+          onOpenChange={(value) => setOpen(value ? 'primary' : null)}
+          items={targetItems}
+          valueLabel={selectedLabel(preferences.primaryLanguage, 'target')}
+          unavailableLabel={unavailableLabel}
+          onChange={(primaryLanguage) => void command('translation_preferences_set', { primaryLanguage })}
+          t={t}
+        />
+        <SettingsChoice
+          label={t('settingsSecondary')}
+          value={preferences.secondaryLanguage}
+          open={open === 'secondary'}
+          onOpenChange={(value) => setOpen(value ? 'secondary' : null)}
+          items={targetItems}
+          valueLabel={selectedLabel(preferences.secondaryLanguage, 'target')}
+          unavailableLabel={unavailableLabel}
+          onChange={(secondaryLanguage) => void command('translation_preferences_set', { secondaryLanguage })}
+          t={t}
+        />
+        {appleSelected && appleAvailable && <SettingsField
+          label={t('appleTranslateLanguages')}
+          subtitle={t('appleTranslateLanguagesSubtitle')}
+          t={t}
+        >
+          <div className="settings-field-actions">
+            <button type="button" className="settings-action" onClick={() => void command('translation_language_settings_open')}>
+              {t('openTranslationLanguages')}
+            </button>
+          </div>
+        </SettingsField>}
         {appleSelected && !appleAvailable && <p className="settings-field-note" role="status">{t('appleTranslateUnavailable')}</p>}
-        {appleSelected && appleAvailable && <div className="settings-field"><button type="button" className="settings-action" onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button></div>}
         {!languagesAvailable && <p className="settings-field-note" role="status">{t('languageNotSupported')}</p>}
       </div>
     </section>
-    <TranslationProxySettings t={t} preferences={preferences} native={native} command={command} storageUnavailable={storageUnavailable} />
+    <section aria-labelledby="translation-selection-heading">
+      <div className="settings-section-heading">
+        <h2 id="translation-selection-heading">{t('selectionTranslationHeading')}</h2>
+      </div>
+      <div className="settings-group">
+        <SettingsField
+          label={t('enableSelectionTranslation')}
+          subtitle={t('enableSelectionTranslationSubtitle')}
+          labelId={`${id}-selection-enabled-label`}
+          t={t}
+        >
+          {storageUnavailable || !selectionAvailable ? (
+            <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
+          ) : (
+            <input
+              id="translation-selection-enabled"
+              type="checkbox"
+              className="settings-checkbox"
+              aria-labelledby={`${id}-selection-enabled-label`}
+              checked={preferences.selectionEnabled}
+              onChange={(event) => void command('translation_preferences_set', { selectionEnabled: event.target.checked })}
+            />
+          )}
+        </SettingsField>
+        {needsAccessibilityPermission && <SettingsField
+          label={t('accessibility')}
+          subtitle={t('selectionTranslationPermissionNote')}
+          t={t}
+        >
+          <div className="settings-field-actions">
+            <button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request')}>
+              {t('requestPermission')}
+            </button>
+          </div>
+        </SettingsField>}
+      </div>
+    </section>
   </div>;
 }
 
-function SettingsChoice({ label, hint, value, items, open, onOpenChange, onChange, t, searchable = true, menuWidth = 200, valueLabel, unavailableLabel }: {
-  label: string; hint?: string; value: string; items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean }[]; open: boolean; onOpenChange: (open: boolean) => void; onChange: (value: string) => void; t: Translate; searchable?: boolean; menuWidth?: number; valueLabel?: string; unavailableLabel?: string;
+function SettingsChoice({ label, subtitle, value, items, open, onOpenChange, onChange, t, searchable = true, menuWidth = 200, valueLabel, unavailableLabel }: {
+  label: string;
+  subtitle?: string;
+  value: string;
+  items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean }[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onChange: (value: string) => void;
+  t: Translate;
+  searchable?: boolean;
+  menuWidth?: number;
+  valueLabel?: string;
+  unavailableLabel?: string;
 }) {
-  return <div className="settings-field">
-    {hint ? <div className="settings-shortcut-name">
-      <span className="settings-field-content">{label}</span>
-      <SettingHintTip label={t('shortcutHintLabel').replace('{title}', label)} text={hint} />
-    </div> : <span className="settings-field-content">{label}</span>}
+  return <SettingsField label={label} subtitle={subtitle} t={t}>
     {unavailableLabel ? <span className="settings-badge">{unavailableLabel}</span> :
       <SearchableDropdown label={label} value={value} items={items} open={open} onOpenChange={onOpenChange} onChange={onChange} t={t} side="bottom" searchable={searchable} settings menuWidth={menuWidth} valueLabel={valueLabel} />}
-  </div>;
+  </SettingsField>;
 }

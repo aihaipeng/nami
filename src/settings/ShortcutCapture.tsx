@@ -35,9 +35,11 @@ export function ShortcutRow({ title, hint, hintConflict, unavailable, label, bin
 }) {
   const labelId = useId();
   return <div className="settings-field settings-shortcut-row">
-    <div className="settings-shortcut-name">
-      <span id={labelId} className="settings-field-content">{title}</span>
-      {hint && <SettingHintTip label={t('shortcutHintLabel').replace('{title}', title)} text={hint} conflict={hintConflict} />}
+    <div className="settings-field-main">
+      <div className="settings-field-label-row settings-shortcut-name">
+        <span id={labelId} className="settings-field-content">{title}</span>
+        {hint && <SettingHintTip label={t('shortcutHintLabel').replace('{title}', title)} text={hint} conflict={hintConflict} />}
+      </div>
     </div>
     {unavailable ? <span className="settings-badge">{unavailable}</span> : <>
       <ShortcutRecorder label={label} binding={binding} macos={macos} recording={recording}
