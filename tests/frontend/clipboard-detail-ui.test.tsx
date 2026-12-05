@@ -2612,6 +2612,25 @@ it('displays full local Copied timestamp row at the bottom of detail metadata ac
   await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Count', 'Copied']));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="count"] > span:last-child')?.textContent).toBe('2');
 
+  // Single folder without size still renders 4 rows with Count: 1.
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: '[]',
+    date: filesDate,
+    width: null,
+    height: null,
+    size: null,
+    characterCount: null,
+    files: [
+      { path: '/tmp/opencode', name: 'opencode', exists: true, isDir: true, isImage: false, iconDataUrl: null },
+    ],
+  };
+  await emit('clipboard_changed', 51);
+  await waitFor(() => expect(metadataLabels(pane())).toEqual(['Application', 'Type', 'Count', 'Copied']));
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="count"] > span:last-child')?.textContent).toBe('1');
+
   // Invalid date omits the Copied row cleanly instead of rendering NaN.
   records[1] = { ...first(), id: 'first', kind: 'text', text: 'Invalid timestamp record', size: null, files: [], characterCount: 24, date: 'not-a-date' };
   await emit('clipboard_changed', 6);
@@ -2664,19 +2683,19 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   const typeValue = (root: HTMLElement) => root.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
 
   await waitFor(() => expect(typeValue(pane())).toBe('Link'));
-  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('25');
   expect(pane().querySelector('.clipboard-detail-text svg')).toBeNull();
 
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'email', text: 'team@example.test', characterCount: 17, date: sampleDate };
   await emit('clipboard_changed', 2);
   await waitFor(() => expect(typeValue(pane())).toBe('Email'));
-  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('17');
   expect(pane().querySelector('.clipboard-detail-text svg')).toBeNull();
 
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'color', text: '#ff6b00', characterCount: 7, date: sampleDate };
   await emit('clipboard_changed', 3);
   await waitFor(() => expect(typeValue(pane())).toBe('Color'));
-  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('7');
 
   // Text records with stored rich formatting use unified Text type label and keep Characters.
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: undefined, text: 'Formatted note', hasRichText: true, characterCount: 14, date: sampleDate };
@@ -2910,12 +2929,12 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
   const detail = await screen.findByRole('region', { name: 'Clipboard details' });
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('ftp://ftp.example.com/pub/release.tar.gz'));
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Link');
-  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('40');
   expect(within(detail).queryByRole('button', { name: 'Translate' })).toBeNull();
   await new Promise((resolve) => window.setTimeout(resolve, 260));
   expect(calls('clipboard_link_preview_get')).toHaveLength(0);
 
-  // 2. mailto: is classified as Email (no translate, no characters, no link preview).
+  // 2. mailto: is classified as Email (no translate, keeps character count, no link preview).
   records[1] = {
     ...first(),
     id: 'first',
@@ -2928,7 +2947,7 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
   await emit('clipboard_changed', 2);
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('mailto:team@example.com'));
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Email');
-  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('23');
   expect(within(detail).queryByRole('button', { name: 'Translate' })).toBeNull();
   await new Promise((resolve) => window.setTimeout(resolve, 260));
   expect(calls('clipboard_link_preview_get')).toHaveLength(0);
@@ -4318,17 +4337,14 @@ it('renders record title in detail metadata with decorative app icon, dims inert
   await waitFor(() => expect(row('first')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
 
-  // UX-10: record's own non-empty title renders in metadata footer with wrapping style.
+  // Footer omits record title and keeps 4 uniform metadata rows while highlighting the Note action.
   const detail = await screen.findByRole('region', { name: 'Clipboard details' });
-  const titleRow = await waitFor(() => {
-    const el = detail.querySelector<HTMLElement>('.clipboard-detail-metadata [data-meta="title"]');
-    expect(el).toBeTruthy();
-    return el!;
+  await waitFor(() => {
+    const labels = [...detail.querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent);
+    expect(labels).toEqual(['Application', 'Type', 'Characters', 'Copied']);
   });
-  expect(titleRow.querySelector('span:first-child')?.textContent).toBe('Title');
-  const titleValue = titleRow.querySelector<HTMLElement>('span:last-child')!;
-  expect(titleValue.textContent).toBe('A very long user note title that wraps cleanly inside metadata');
-  expect(titleValue.style.whiteSpace).toBe('normal');
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="title"]')).toBeNull();
+  expect(within(detail).getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(true);
 
   // UX-21: RecordHeading inside ClipboardDetail renders the app icon as decorative (no duplicate "Finder, Finder" image role).
   const metaHeading = detail.querySelector('.clipboard-detail-metadata .history-row-heading')!;

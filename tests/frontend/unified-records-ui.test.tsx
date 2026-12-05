@@ -8,6 +8,7 @@ import { HistoryList, type HistoryListHandle } from '../../src/shared/HistoryLis
 import { FloatingPanel } from '../../src/shared/FloatingPanel';
 import { ActivityBeam } from '../../src/shared/ActivityBeam';
 import { RecordActions } from '../../src/shared/RecordActions';
+import { ClipboardMenu } from '../../src/clipboard/ClipboardMenu';
 import { translator } from '../../src/shared/i18n';
 
 const clipboardRecords = [
@@ -143,17 +144,20 @@ describe('unified records workspace', () => {
   });
 
   it('keeps one outline favorite icon and changes only its color state', () => {
-    const props = { t: translator('en'), native: true, pinned: false, deleteLabel: 'Delete', onUpdate: vi.fn() };
-    const view = render(<RecordActions {...props} favorite={false} />);
+    const props = { t: translator('en'), native: true, pinned: false, deleteLabel: 'Delete', onUpdate: vi.fn(), onNote: vi.fn() };
+    const view = render(<RecordActions {...props} favorite={false} noted={false} />);
     const icon = screen.getByRole('button', { name: 'Favorite' }).firstElementChild;
-    view.rerender(<RecordActions {...props} favorite />);
+    expect(screen.getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
+    view.rerender(<RecordActions {...props} favorite noted />);
     const favorite = screen.getByRole('button', { name: 'Remove favorite' });
     expect(favorite.firstElementChild).toBe(icon);
     expect(favorite.classList.contains('record-favorite')).toBe(true);
     expect(icon?.getAttribute('data-symbol')).toBe('star');
-    view.rerender(<RecordActions {...props} favorite={false} />);
+    expect(screen.getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(true);
+    view.rerender(<RecordActions {...props} favorite={false} noted={false} />);
     expect(screen.getByRole('button', { name: 'Favorite' }).firstElementChild).toBe(icon);
     expect(screen.getByRole('button', { name: 'Favorite' }).classList.contains('record-favorite')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
   });
 
   function filterTrigger(root: HTMLElement = panel()) {
@@ -181,10 +185,31 @@ describe('unified records workspace', () => {
     const favorite = screen.getByRole('menuitem', { name: 'Unfavorite' });
     expect(favorite.querySelector('[data-symbol="star"]')).toBeTruthy();
     expect(favorite.classList.contains('record-favorite')).toBe(true);
+    expect(screen.getByRole('menuitem', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     selectFilter('all', pane);
     expect(trigger.dataset.filter).toBe('all');
     expect(trigger.classList.contains('record-favorite')).toBe(false);
+
+    const menuView = render(
+      <ClipboardMenu
+        record={{ ...clipboardRecords[0], kind: 'text', title: 'Has note' }}
+        snapshot={bridge.snapshot}
+        x={0}
+        y={0}
+        canPaste
+        canTranslate={false}
+        canOpenTarget={false}
+        t={translator('en')}
+        onClose={vi.fn()}
+        onReturnFocus={vi.fn()}
+        onAction={vi.fn()}
+      />,
+    );
+    const noteItem = screen.getByRole('menuitem', { name: 'Note' });
+    expect(noteItem.querySelector('[data-symbol="note"]')).toBeTruthy();
+    expect(noteItem.classList.contains('record-noted')).toBe(true);
+    menuView.unmount();
   });
 
   it.each([{ favorite: true, pinned: false }, { favorite: false, pinned: true }])('keeps a protected detail delete in place but disabled: %j', (marks) => {
