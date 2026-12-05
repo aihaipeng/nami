@@ -1,8 +1,8 @@
 export const VIRTUALIZE_THRESHOLD = 24;
-export const DEFAULT_ROW_HEIGHT = 72;
+export const DEFAULT_ROW_HEIGHT = 34;
 export const VIRTUAL_OVERSCAN_PX = 480;
 export const VIRTUAL_OVERSCAN_ROWS = 6;
-export const ROW_GAP_PX = 4;
+export const ROW_GAP_PX = 2;
 
 export interface VirtualWindowParams {
   ids: readonly string[];
@@ -37,7 +37,7 @@ export function averageRowHeight(heights: ReadonlyMap<string, number>, fallback 
     }
   }
   if (count === 0) return fallback;
-  return Math.min(240, Math.max(36, Math.round(sum / count)));
+  return Math.min(240, Math.max(28, Math.round(sum / count)));
 }
 
 export function buildOffsets(

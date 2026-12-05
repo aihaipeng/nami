@@ -64,7 +64,7 @@ function ShortcutRecorder({ label, binding, macos, recording, saving, onToggle, 
       aria-pressed={recording} aria-disabled={saving || undefined}
       onClick={() => { if (!saving) onToggle(); }}>
       {recording ? <span className="settings-recorder-prompt">{t('pressShortcut')}</span>
-        : binding ? <span className="keycaps" aria-hidden="true">{keys.map((key) => <kbd key={key}>{key}</kbd>)}</span>
+        : binding ? <span className="keycaps" aria-hidden="true">{keys.map((key) => <kbd key={key} data-single={[...key].length === 1 ? 'true' : undefined}>{key}</kbd>)}</span>
           : <span className="settings-recorder-empty">{t('addHotkey')}</span>}
     </button>
     {binding && <button type="button" className="settings-clear" aria-label={t('clearShortcut')}

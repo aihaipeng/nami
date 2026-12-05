@@ -281,7 +281,7 @@ export function BookmarkGroupDialog({
               className="bookmark-dialog-primary"
             >
               {t(mode === 'edit' ? 'bookmarkSaveConfirm' : 'bookmarkCreateConfirm')}
-              <span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span>
+              <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
             </button>
           </div>
         </div>

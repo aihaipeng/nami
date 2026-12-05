@@ -222,7 +222,7 @@ export function BookmarkPickerDialog({
         >
           <span className="bookmark-picker-option-label">
             <span className="bookmark-picker-option-icon" style={{ color: bookmarkColorVar(group.color) } as CSSProperties}>
-              <HistoryIcon name="bookmark" />
+              <HistoryIcon name="bookmark.fill" />
             </span>
             <span className="bookmark-picker-option-name">{group.name}</span>
           </span>
@@ -274,7 +274,7 @@ export function BookmarkPickerDialog({
         onClick={handleConfirm}
       >
         {t('bookmarkPickerSelect')}
-        <span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span>
+        <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
       </button>
     </div>
   </>;

@@ -56,6 +56,9 @@
     --row-target-bg: hsl(var(--selection) / .1);
     --search-bg: hsl(var(--foreground) / .06);
     --search-bg-focus: hsl(var(--foreground) / .1);
+    --keycap-font: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    --keycap-bg: hsl(var(--foreground) / .075);
+    --keycap-color: hsl(var(--foreground) / .72);
     --bookmark-color-crimson: #D92626;
     --bookmark-color-coral: #E86000;
     --bookmark-color-amber: #B28500;
@@ -386,7 +389,7 @@
   .history-panel { --history-edge-mask: linear-gradient(to bottom, transparent, black 8px, black calc(100% - 8px), transparent); --history-label: hsl(var(--foreground)); --history-secondary: hsl(var(--muted-foreground)); --history-red: hsl(var(--destructive-text)); --history-scroll-thumb: hsl(var(--foreground) / .24); --history-scroll-thumb-hover: hsl(var(--foreground) / .42); color: var(--history-label); width: var(--history-width); height: 100%; position: absolute; right: 0; top: 0; display: flex; flex-direction: column; background: transparent; font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; user-select: none; -webkit-user-select: none; }
   html[data-native=true] .history-panel { width: 100%; left: 0; right: auto; }
   .history-symbol { display: inline-block; width: 14px; height: 14px; flex-shrink: 0; background: currentColor; -webkit-mask: var(--symbol-url) center / contain no-repeat; mask: var(--symbol-url) center / contain no-repeat; }
-  .history-command-hint { display: inline-grid; place-items: center; width: 14px; height: 14px; flex-shrink: 0; background: hsl(var(--foreground)); color: hsl(var(--background)); border-radius: 3px; font-size: 10px; line-height: 1; font-weight: 700; }
+  .history-command-hint { display: inline-grid; place-items: center; width: 14px; height: 14px; flex-shrink: 0; background: hsl(var(--foreground)); color: hsl(var(--background)); border-radius: 3px; font-family: var(--keycap-font); font-size: 10px; line-height: 1; font-weight: 700; }
   .history-view { position: relative; height: 100%; }
   .history-toolbar { display: flex; align-items: center; gap: 2px; flex-shrink: 0; padding: 10px 10px 0 10px; }
   .history-wordmark { color: hsl(var(--foreground)); background: currentColor; display: inline-block; flex-shrink: 0; margin-right: 4px; -webkit-mask: var(--wordmark-url) center / contain no-repeat; mask: var(--wordmark-url) center / contain no-repeat; user-select: none; -webkit-user-select: none; }
@@ -407,12 +410,12 @@
   .history-search button > svg { width: 16px; height: 16px; stroke-width: 1.65; }
   .history-viewport { position: absolute; inset: 48px 0 28px; display: flex; flex-direction: column; min-height: 0; }
   .history-list-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
-  .history-pinned { position: relative; flex: 0 0 auto; padding: 4px 10px 8px; background: transparent; }
+  .history-pinned { position: relative; flex: 0 0 auto; padding: 4px 8px 8px; background: transparent; }
   .history-pinned:not(.empty)::after { content: ''; position: absolute; pointer-events: none; left: 3%; bottom: 0; }
   .history-pinned.empty { height: 0; padding: 0; }
   .history-list-frame[data-overflow=true] { display: block; padding: 0; }
-  .history-list-frame[data-overflow=true] > .history-unpinned { overflow: visible; padding: 4px 10px 8px; }
-  .history-list { position: relative; flex: 1; min-height: 0; padding: 4px 10px 8px; overflow: auto; scrollbar-width: none; }
+  .history-list-frame[data-overflow=true] > .history-unpinned { overflow: visible; padding: 4px 8px 8px; }
+  .history-list { position: relative; flex: 1; min-height: 0; padding: 4px 8px 8px; overflow: auto; scrollbar-width: none; }
   .history-unpinned { min-width: 0; }
   .history-list::-webkit-scrollbar { display: none; }
   .history-scrollbar { position: absolute; z-index: 2; right: 0; top: 0; bottom: 0; width: 12px; touch-action: none; }
@@ -490,19 +493,19 @@
   .history-shortcuts-group { display: flex; flex-direction: column; gap: 1px; }
   .history-shortcuts-group + .history-shortcuts-group { position: relative; padding-top: 7px; }
   .history-shortcuts-group + .history-shortcuts-group::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: var(--divider-thickness); background: var(--divider-subtle-gradient-x); pointer-events: none; }
-  .history-shortcuts-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 24px; padding: 2px 0; color: var(--history-label); cursor: default; }
+  .history-shortcuts-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 25px; padding: 2.5px 0; color: var(--history-label); cursor: default; }
   .history-shortcut-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; }
-  .history-shortcut-keys { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; flex-shrink: 0; }
-  .history-shortcut-keycap { display: inline-flex; align-items: center; justify-content: center; min-width: 21px; height: 18px; padding: 0 5px; border: 1px solid hsl(var(--foreground) / .07); border-radius: 4.5px; background: hsl(var(--foreground) / .07); color: hsl(var(--foreground) / .78); font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif; font-size: 10.5px; font-weight: 450; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .history-shortcut-keycap[data-single=true] { width: 21px; padding: 0; }
+  .history-shortcut-keys { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex-shrink: 0; }
+  .history-shortcut-keycap { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5.5px; border: 0; border-radius: 5px; background: var(--keycap-bg); color: var(--keycap-color); font-family: var(--keycap-font); font-size: 11px; font-weight: 500; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .history-shortcut-keycap[data-single=true] { width: 20px; padding: 0; }
   .history-shortcut-sep { color: var(--history-secondary); font-size: 10px; line-height: 1; padding-inline: 1px; }
   .history-shortcuts-panel .history-scrollbar { top: 6px; bottom: 6px; right: 1px; width: 10px; }
   .history-shortcuts-panel .history-scrollbar-thumb { right: 2px; width: 3px; }
-  .history-row { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-feature-settings: normal; position: relative; border: 1px solid transparent; border-radius: 10px; margin-bottom: 4px; }
+  .history-row { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-feature-settings: normal; position: relative; border: 1px solid transparent; border-radius: 8px; margin-bottom: 2px; }
   .history-row[hidden] { display: none; }
   .history-row:last-child { margin-bottom: 0; }
   .history-row[data-record-target] { background: var(--row-target-bg); }
-  .history-row-select { display: block; width: 100%; padding: 7px 9px; border-radius: 9px; text-align: left; font-weight: 400; }
+  .history-row-select { display: block; width: 100%; padding: 4px 6px; border-radius: 7px; text-align: left; font-weight: 400; }
   .history-row-select:focus-visible { outline: none; }
   .history-row-select:hover:not(:disabled), .history-row-select:active:not(:disabled) { background: transparent; }
   .history-row-heading { display: flex; align-items: center; gap: 6px; height: 16px; padding-left: 1px; color: hsl(var(--muted-foreground)); }
@@ -541,8 +544,9 @@
   .record-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 20px; margin-top: 4px; }
   .record-copy { position: absolute; right: 6px; top: 8px; opacity: 0; }
   :where(:root:not([data-window-moving=true])) .clipboard-row:hover .record-copy, .clipboard-row:focus-within .record-copy { opacity: 1; }
-  .keycaps { display: flex; gap: 3px; flex-shrink: 0; }
-  .keycaps kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border: 1px solid hsl(var(--foreground) / .12); border-radius: 4px; color: hsl(var(--foreground)); font-size: 12px; font-weight: 400; background: hsl(var(--foreground) / .06); }
+  .keycaps { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .keycaps kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px; border: 0; border-radius: 5.5px; background: var(--keycap-bg); color: var(--keycap-color); font-family: var(--keycap-font); font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .keycaps kbd[data-single=true] { width: 22px; padding: 0; }
   @media (max-width: 600px) { .preview-brand > span { display: none; } }
 }
 
@@ -599,9 +603,9 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .record-context-menu-keys > div::-webkit-scrollbar { display: none; }
 .record-context-menu-keys button { display: flex; align-items: center; gap: 8px; height: auto; min-height: 29px; padding: 3px 8px; }
 .record-context-menu-keys .record-menu-label { flex: 1 1 auto; min-width: 0; padding-inline: 2px 4px; }
-.record-shortcut-hint { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; flex-shrink: 0; margin-left: auto; font: inherit; white-space: nowrap; }
-.record-shortcut-modifiers { display: inline-flex; align-items: center; gap: 3px; }
-.record-shortcut-empty { display: inline-flex; align-items: center; justify-content: center; width: 21px; height: 18px; color: var(--history-secondary, hsl(var(--muted-foreground))); font-size: 11px; line-height: 1; }
+.record-shortcut-hint { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex-shrink: 0; margin-left: auto; font: inherit; white-space: nowrap; }
+.record-shortcut-modifiers { display: inline-flex; align-items: center; gap: 4px; }
+.record-shortcut-empty { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; color: var(--history-secondary, hsl(var(--muted-foreground))); font-size: 11px; line-height: 1; }
 .history-pinned:not(.empty)::after, .record-menu-divider { width: 94%; height: var(--divider-thickness); }
 .history-pinned:not(.empty)::after { background: var(--divider-gradient-x); }
 .record-menu-divider { flex-shrink: 0; margin: 3px auto; background: var(--divider-subtle-gradient-x); }

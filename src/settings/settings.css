@@ -364,8 +364,11 @@
 .settings-dialog h3 { margin: 0 0 6px; font-size: 16px; line-height: 22px; font-weight: 650; }
 .settings-dialog p { margin: 0; color: var(--settings-secondary); }
 .settings-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.settings-dialog-actions kbd { min-width: 17px; height: 17px; padding: 0 4.5px; border: 0; border-radius: 4.5px; background: var(--keycap-bg); color: var(--keycap-color); font-family: var(--keycap-font); font-size: 10px; font-weight: 500; line-height: 1; }
+.settings-dialog-actions kbd[data-single=true] { width: 17px; padding: 0; }
 .settings-popover { border: 0; }
 .settings-shell .clipboard-confirm-action { color: hsl(var(--destructive-text)); }
+.settings-shell .clipboard-confirm-action kbd { background: hsl(var(--destructive) / .11); color: hsl(var(--destructive-text) / .82); }
 
 @media (prefers-reduced-motion: no-preference) {
   .settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder, .clipboard-ignore-chip) { transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out; }
