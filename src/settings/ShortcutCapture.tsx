@@ -3,7 +3,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { X } from 'lucide-react';
 import type { Translate } from '../shared/i18n';
 import { bindingFromEvent, keycapLabels, modifierKey, shortcutActions, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
-import { SettingHintTip } from './SettingHintTip';
 
 export function shortcutMessage(code: string, t: Translate) {
   if (code === 'shortcut_clipboard_panel') return t('clipboardShortcutConflict');
@@ -28,23 +27,21 @@ export function errorCode(error: unknown) {
   return 'shortcut_key';
 }
 
-export function ShortcutRow({ title, hint, hintConflict, unavailable, label, binding, macos, recording, enabled, saving, onEnabled, onToggle, onClear, t }: {
-  title: string; hint?: string; hintConflict?: boolean; unavailable?: string; label: string; binding: KeyBinding | null; macos: boolean;
+export function ShortcutRow({ title, subtitle, subtitleConflict, unavailable, label, binding, macos, recording, enabled, saving, onEnabled, onToggle, onClear, t }: {
+  title: string; subtitle?: string; subtitleConflict?: boolean; unavailable?: string; label: string; binding: KeyBinding | null; macos: boolean;
   recording: boolean; enabled: boolean; saving?: boolean; onEnabled: (enabled: boolean) => void;
   onToggle: () => void; onClear: () => void; t: Translate;
 }) {
   const labelId = useId();
   return <div className="settings-field settings-shortcut-row">
     <div className="settings-field-main">
-      <div className="settings-field-label-row settings-shortcut-name">
-        <span id={labelId} className="settings-field-content">{title}</span>
-        {hint && <SettingHintTip label={t('shortcutHintLabel').replace('{title}', title)} text={hint} conflict={hintConflict} />}
-      </div>
+      <span id={labelId} className="settings-field-content">{title}</span>
+      {subtitle && <p className="settings-field-subtitle" data-conflict={subtitleConflict || undefined}>{subtitle}</p>}
     </div>
     {unavailable ? <span className="settings-badge">{unavailable}</span> : <>
       <ShortcutRecorder label={label} binding={binding} macos={macos} recording={recording}
         saving={saving} onToggle={onToggle} onClear={onClear} t={t} />
-      <input className="settings-checkbox" type="checkbox" aria-labelledby={labelId} aria-description={hint} aria-disabled={saving || undefined}
+      <input className="settings-checkbox" type="checkbox" aria-labelledby={labelId} aria-description={subtitle} aria-disabled={saving || undefined}
         checked={enabled} onChange={(event) => { if (!saving) onEnabled(event.target.checked); }} />
     </>}
   </div>;

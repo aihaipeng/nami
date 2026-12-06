@@ -10,7 +10,7 @@ import { SettingsField } from './SettingsField';
 const rows = [
   { kind: 'text', label: 'text', settingKey: 'clipboard.typeText' },
   { kind: 'image', label: 'clipboardImages', settingKey: 'clipboard.typeImage' },
-  { kind: 'files', label: 'clipboardFiles', subtitle: 'clipboardFilesDescription', settingKey: 'clipboard.typeFiles' },
+  { kind: 'files', label: 'clipboardFiles', settingKey: 'clipboard.typeFiles' },
 ] as const;
 
 export function ClipboardSettings({ t, snapshot, command, native, activity }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & Partial<Pick<ViewProps, 'activity'>>) {
@@ -52,30 +52,25 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
     {options.loadError && <div className="clipboard-load-error" role="alert"><span>{t('clipboardSettingsLoadFailed')}</span>
       <button type="button" className="settings-action" onClick={options.retry}>{t('retry')}</button></div>}
     <section aria-labelledby="clipboard-capture-heading">
-      <div className="settings-section-heading clipboard-section-heading">
+      <div className="settings-section-heading clipboard-section-heading" data-setting-key="clipboard.captureEnabled">
         <h2 id="clipboard-capture-heading">{t('capture')}</h2>
+        <input
+          className="settings-checkbox"
+          id="clipboard-capture-enabled"
+          type="checkbox"
+          aria-label={t('clipboardRecordingEnabled')}
+          checked={enabled}
+          disabled={!canCapture}
+          aria-disabled={savingKey === 'capture' || undefined}
+          onChange={(event) => { if (!pendingCapture.current) void saveRecording(event.target.checked); }}
+        />
       </div>
-      <div className="settings-group">
-        <div className="settings-search-row" data-setting-key="clipboard.captureEnabled">
-          <SettingsField label={t('clipboardRecordingEnabled')} labelId="clipboard-capture-enabled-label" t={t}>
-            <input
-              className="settings-checkbox"
-              id="clipboard-capture-enabled"
-              type="checkbox"
-              aria-labelledby="clipboard-capture-enabled-label"
-              checked={enabled}
-              disabled={!canCapture}
-              aria-disabled={savingKey === 'capture' || undefined}
-              onChange={(event) => { if (!pendingCapture.current) void saveRecording(event.target.checked); }}
-            />
-          </SettingsField>
-        </div>
-        <div className="clipboard-capture-children" data-dimmed={childrenDisabled || undefined}>
+      <div className="clipboard-capture-cards" data-dimmed={childrenDisabled || undefined}>
+        <div className="settings-group">
           <div className="clipboard-recording-types" role="group" aria-label={t('clipboardRecordingTypes')}>
-            {rows.map(({ kind, label, settingKey, ...row }) => <div className="settings-search-row" key={kind} data-setting-key={settingKey}>
+            {rows.map(({ kind, label, settingKey }) => <div className="settings-search-row" key={kind} data-setting-key={settingKey}>
               <SettingsField
                 label={t(label)}
-                subtitle={'subtitle' in row ? t(row.subtitle) : undefined}
                 labelId={`clipboard-type-${kind}-label`}
                 t={t}
               >
@@ -84,7 +79,6 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
                   id={`clipboard-type-${kind}`}
                   type="checkbox"
                   aria-labelledby={`clipboard-type-${kind}-label`}
-                  aria-description={'subtitle' in row ? t(row.subtitle) : undefined}
                   checked={types[kind]}
                   disabled={!canCapture}
                   aria-disabled={savingKey === kind || undefined}
@@ -93,10 +87,12 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
               </SettingsField>
             </div>)}
           </div>
+          {captureStatus && <p className="clipboard-setting-note" role="status">{t(captureStatus)}</p>}
+          {saveError === 'capture' && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
+        </div>
+        <div className="settings-group">
           <ClipboardCaptureSizeLimits t={t} state={options} available={canCapture} locale={resolveLanguage(snapshot.locale)} />
         </div>
-        {captureStatus && <p className="clipboard-setting-note" role="status">{t(captureStatus)}</p>}
-        {saveError === 'capture' && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
       </div>
     </section>
 
@@ -105,11 +101,10 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
       state={options}
       available={canManage}
       platformAvailable={canCapture}
-      quickPasteAvailable={snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste}
       soundFeedbackAvailable={snapshot.capabilities.soundFeedback}
       storageUnavailable={storageUnavailable}
       locale={resolveLanguage(snapshot.locale)}
-      recordsOpenFocus={snapshot.clipboardControls.recordsOpenFocus ?? 'list'}
+      recordsOpenFocus={snapshot.clipboardControls.recordsOpenFocus ?? 'search'}
       imageHeight={normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight)}
       search={snapshot.clipboardControls.search ?? defaultClipboardSearch}
       command={command}

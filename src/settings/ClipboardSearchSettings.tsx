@@ -32,7 +32,7 @@ export function ClipboardSearchRuleRow({ t, search, available, storageUnavailabl
   }
 
   return <>
-    <SettingsField label={t('clipboardSearchRule')} hint={t('clipboardSearchRuleHelp')} t={t} className="clipboard-option-row">
+    <SettingsField label={t('clipboardSearchRule')} t={t} className="clipboard-option-row">
       {available ? <div className="clipboard-picker" data-pending={busy || undefined}>
         <SearchableDropdown
           value={search.mode}
@@ -43,7 +43,6 @@ export function ClipboardSearchRuleRow({ t, search, available, storageUnavailabl
           searchable={false}
           open={open}
           onOpenChange={(next) => { if (!next || !pending.current) setOpen(next); }}
-          description={t('clipboardSearchRuleHelp')}
           onChange={(mode) => { if (mode !== search.mode) void save(mode as ClipboardSearchMode); }}
         />
       </div> : <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}

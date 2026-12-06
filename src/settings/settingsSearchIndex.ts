@@ -15,7 +15,6 @@ export interface SettingsSearchEntry {
   sectionTitleKey: MessageKey;
   titleKey: MessageKey;
   subtitleKey?: MessageKey;
-  hintKey?: MessageKey;
   extraKeys?: readonly MessageKey[];
   keywords?: readonly string[];
 }
@@ -106,7 +105,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardFiles',
-    subtitleKey: 'clipboardFilesDescription',
     extraKeys: ['clipboardRecordingTypes'],
   },
   {
@@ -114,50 +112,47 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardMaxTextSize',
-    hintKey: 'clipboardMaxTextSizeHelp',
+    subtitleKey: 'clipboardMaxTextSizeHelp',
   },
   {
     key: 'clipboard.maxImageSize',
     page: 'clipboard',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardMaxImageSize',
-    hintKey: 'clipboardMaxImageSizeHelp',
+    subtitleKey: 'clipboardMaxImageSizeHelp',
   },
 
-  // Clipboard — Display & Behavior
-  {
-    key: 'clipboard.openFocus',
-    page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
-    titleKey: 'recordsOpenFocus',
-    extraKeys: ['recordsFocusSearch', 'recordsFocusList'],
-  },
-  {
-    key: 'clipboard.imageHeight',
-    page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
-    titleKey: 'clipboardImageHeight',
-    hintKey: 'clipboardImageHeightHelp',
-  },
-  {
-    key: 'clipboard.searchRule',
-    page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
-    titleKey: 'clipboardSearchRule',
-    hintKey: 'clipboardSearchRuleHelp',
-    extraKeys: ['clipboardSearchExact', 'clipboardSearchFuzzy', 'clipboardSearchRegex', 'clipboardSearchMixed'],
-  },
+  // Clipboard — Paste & Actions
   {
     key: 'clipboard.pasteFormat',
     page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
+    sectionTitleKey: 'clipboardPasteActions',
     titleKey: 'clipboardPasteFormat',
     extraKeys: ['clipboardPasteOriginal', 'clipboardPastePlain'],
   },
   {
+    key: 'clipboard.promoteOnPaste',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardPasteActions',
+    titleKey: 'clipboardPromoteOnPaste',
+  },
+  {
+    key: 'clipboard.deleteConfirmPolicy',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardPasteActions',
+    titleKey: 'clipboardDeleteConfirmPolicy',
+    extraKeys: ['clipboardDeleteConfirmMarked', 'clipboardDeleteConfirmAlways', 'clipboardDeleteConfirmNever'],
+  },
+  {
+    key: 'clipboard.soundFeedback',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardPasteActions',
+    titleKey: 'clipboardSoundFeedback',
+  },
+  {
     key: 'clipboard.leftClickAction',
     page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
+    sectionTitleKey: 'clipboardPasteActions',
     titleKey: 'clipboardLeftClickAction',
     extraKeys: [
       'clipboardLeftClickPaste',
@@ -169,74 +164,71 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'clipboard.middleClickAction',
     page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
+    sectionTitleKey: 'clipboardPasteActions',
     titleKey: 'clipboardMiddleClickAction',
     extraKeys: ['clipboardMouseActionPaste', 'clipboardMouseActionCopy', 'clipboardMouseActionToggleDetail'],
   },
+
+  // Clipboard — Display & Preview
   {
-    key: 'clipboard.deleteConfirmPolicy',
+    key: 'clipboard.imageHeight',
     page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
-    titleKey: 'clipboardDeleteConfirmPolicy',
-    extraKeys: ['clipboardDeleteConfirmMarked', 'clipboardDeleteConfirmAlways', 'clipboardDeleteConfirmNever'],
-  },
-  {
-    key: 'clipboard.quickPasteSlots',
-    page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
-    titleKey: 'clipboardQuickPasteSlots',
-    hintKey: 'clipboardQuickPasteSlotsHelp',
-  },
-  {
-    key: 'clipboard.promoteOnPaste',
-    page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
-    titleKey: 'clipboardPromoteOnPaste',
-  },
-  {
-    key: 'clipboard.keepSearchOnHide',
-    page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
-    titleKey: 'clipboardKeepSearchOnHide',
-  },
-  {
-    key: 'clipboard.keepFilterOnHide',
-    page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
-    titleKey: 'clipboardKeepFilterOnHide',
-  },
-  {
-    key: 'clipboard.soundFeedback',
-    page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
-    titleKey: 'clipboardSoundFeedback',
+    sectionTitleKey: 'clipboardDisplayPreview',
+    titleKey: 'clipboardImageHeight',
   },
   {
     key: 'clipboard.showInvisibleCharacters',
     page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
+    sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardShowInvisibleCharacters',
+    subtitleKey: 'clipboardShowInvisibleCharactersSubtitle',
   },
   {
     key: 'clipboard.autoPreview',
     page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
+    sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardAutoPreview',
   },
   {
     key: 'clipboard.previewDelay',
     page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
+    sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardPreviewDelay',
-    hintKey: 'clipboardPreviewDelayHelp',
   },
   {
     key: 'clipboard.linkPreviews',
     page: 'clipboard',
-    sectionTitleKey: 'clipboardDisplayBehavior',
+    sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardLinkPreviews',
     subtitleKey: 'clipboardLinkPreviewsSubtitle',
-    hintKey: 'clipboardLinkPreviewsHelp',
+  },
+
+  // Clipboard — Window & Search
+  {
+    key: 'clipboard.openFocus',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardWindowSearch',
+    titleKey: 'recordsOpenFocus',
+    extraKeys: ['recordsFocusSearch', 'recordsFocusList'],
+  },
+  {
+    key: 'clipboard.searchRule',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardWindowSearch',
+    titleKey: 'clipboardSearchRule',
+    extraKeys: ['clipboardSearchExact', 'clipboardSearchFuzzy', 'clipboardSearchRegex', 'clipboardSearchMixed'],
+  },
+  {
+    key: 'clipboard.keepSearchOnHide',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardWindowSearch',
+    titleKey: 'clipboardKeepSearchOnHide',
+  },
+  {
+    key: 'clipboard.keepFilterOnHide',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardWindowSearch',
+    titleKey: 'clipboardKeepFilterOnHide',
   },
 
   // Translation
@@ -301,14 +293,14 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'shortcuts',
     sectionTitleKey: 'hotkeyGroupGlobal',
     titleKey: 'openTranslation',
-    hintKey: 'openTranslationHint',
+    subtitleKey: 'openTranslationHint',
   },
   {
     key: 'shortcuts.selection',
     page: 'shortcuts',
     sectionTitleKey: 'hotkeyGroupGlobal',
     titleKey: 'autofillInput',
-    hintKey: 'autofillInputHint',
+    subtitleKey: 'autofillInputHint',
   },
   {
     key: 'shortcuts.focusSearch',
@@ -345,7 +337,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'shortcuts',
     sectionTitleKey: 'hotkeyGroupRecords',
     titleKey: 'clipboardShortcutPastePlain',
-    hintKey: 'pastePlainHint',
+    subtitleKey: 'pastePlainHint',
   },
   {
     key: 'shortcuts.favorite',
@@ -370,7 +362,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'shortcuts',
     sectionTitleKey: 'hotkeyGroupRecords',
     titleKey: 'translation',
-    hintKey: 'translateRecordHint',
+    subtitleKey: 'translateRecordHint',
   },
   {
     key: 'shortcuts.openTarget',
@@ -419,14 +411,14 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'privacy',
     sectionTitleKey: 'clipboardIgnoreRulesHeading',
     titleKey: 'clipboardIgnoredTypesHeading',
-    hintKey: 'clipboardIgnoredTypesNote',
+    subtitleKey: 'clipboardIgnoredTypesNote',
   },
   {
     key: 'privacy.ignoredRegex',
     page: 'privacy',
     sectionTitleKey: 'clipboardIgnoreRulesHeading',
     titleKey: 'clipboardIgnoredRegexHeading',
-    hintKey: 'clipboardIgnoredRegexNote',
+    subtitleKey: 'clipboardIgnoredRegexNote',
   },
 
   // Network
@@ -463,7 +455,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'storage',
     sectionTitleKey: 'storageUsageHeading',
     titleKey: 'clipboardStorageUsed',
-    hintKey: 'clipboardStorageUsedHelp',
+    subtitleKey: 'clipboardStorageUsedHelp',
     extraKeys: ['clipboardManualCleanup'],
   },
   {
@@ -471,28 +463,28 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'storage',
     sectionTitleKey: 'clipboardHistoryStorage',
     titleKey: 'clipboardHistoryAge',
-    hintKey: 'clipboardHistoryAgeHelp',
+    subtitleKey: 'clipboardHistoryAgeHelp',
   },
   {
     key: 'storage.historyLimit',
     page: 'storage',
     sectionTitleKey: 'clipboardHistoryStorage',
     titleKey: 'clipboardHistoryLimit',
-    hintKey: 'clipboardHistoryLimitHelp',
+    subtitleKey: 'clipboardHistoryLimitHelp',
   },
   {
     key: 'storage.storageLimit',
     page: 'storage',
     sectionTitleKey: 'clipboardHistoryStorage',
     titleKey: 'clipboardStorageLimit',
-    hintKey: 'clipboardStorageLimitHelp',
+    subtitleKey: 'clipboardStorageLimitHelp',
   },
   {
     key: 'storage.cleanupInterval',
     page: 'storage',
     sectionTitleKey: 'clipboardHistoryStorage',
     titleKey: 'storageAutoCleanupInterval',
-    hintKey: 'storageAutoCleanupIntervalHelp',
+    subtitleKey: 'storageAutoCleanupIntervalHelp',
   },
   {
     key: 'storage.clearOnQuit',
@@ -520,7 +512,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'storageLocationHeading',
     titleKey: 'storageDataDir',
     subtitleKey: 'storageDataDirSubtitle',
-    hintKey: 'storageDataDirHelp',
   },
   {
     key: 'storage.logDir',
@@ -579,12 +570,11 @@ export function searchSettingsIndex(query: string, t: Translate): SettingsSearch
     const entry = SETTINGS_SEARCH_ENTRIES[index];
     const title = t(entry.titleKey);
     const subtitle = entry.subtitleKey ? t(entry.subtitleKey) : undefined;
-    const hint = entry.hintKey ? t(entry.hintKey) : '';
     const sectionTitle = t(entry.sectionTitleKey);
     const pageTitle = t(settingsPageTitleKey(entry.page));
     const extras = (entry.extraKeys ?? []).map((key) => t(key)).join('\n');
     const keywords = (entry.keywords ?? []).join('\n');
-    const extraText = [hint, extras, keywords].filter(Boolean).join('\n');
+    const extraText = [extras, keywords].filter(Boolean).join('\n');
 
     const score = scoreMatch(tokens, title, subtitle ?? '', extraText, sectionTitle, pageTitle);
     if (score === null) continue;

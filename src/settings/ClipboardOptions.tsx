@@ -15,20 +15,16 @@ import {
   DEFAULT_MAX_IMAGE_CAPTURE_MB,
   DEFAULT_MAX_TEXT_CAPTURE_MB,
   DEFAULT_MIDDLE_CLICK_ACTION,
-  DEFAULT_QUICK_PASTE_SLOT_COUNT,
   MAX_CLIPBOARD_IMAGE_HEIGHT,
   MAX_HOVER_PREVIEW_DELAY_MS,
   MAX_IMAGE_CAPTURE_MB,
-  MAX_QUICK_PASTE_SLOT_COUNT,
   MAX_TEXT_CAPTURE_MB,
   MIN_CLIPBOARD_IMAGE_HEIGHT,
   MIN_IMAGE_CAPTURE_MB,
-  MIN_QUICK_PASTE_SLOT_COUNT,
   MIN_TEXT_CAPTURE_MB,
   normalizeClipboardLeftClickAction,
   normalizeClipboardMiddleClickAction,
   normalizeDeleteConfirmPolicy,
-  normalizeQuickPasteSlotCount,
   type ClipboardControls,
   type ClipboardLeftClickAction,
   type ClipboardMiddleClickAction,
@@ -37,8 +33,6 @@ import {
 } from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { ClipboardSearchRuleRow } from './ClipboardSearchSettings';
-import { SettingHintTip } from './SettingHintTip';
-import { SettingsDialog } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
 import { errorCode } from './ShortcutCapture';
 import {
@@ -64,7 +58,6 @@ export type ClipboardOptionsData = {
   deleteConfirmPolicy?: DeleteConfirmPolicy;
   keepSearchOnHide?: boolean;
   keepFilterOnHide?: boolean;
-  quickPasteSlotCount?: number;
   soundFeedbackEnabled?: boolean;
   showInvisibleCharacters?: boolean;
   maxTextSizeMb?: number;
@@ -90,66 +83,25 @@ function controlsOptionsPatch(controls: ClipboardControls): Partial<ClipboardOpt
     ...(controls.deleteConfirmPolicy !== undefined ? { deleteConfirmPolicy: controls.deleteConfirmPolicy } : {}),
     ...(controls.keepSearchOnHide !== undefined ? { keepSearchOnHide: controls.keepSearchOnHide } : {}),
     ...(controls.keepFilterOnHide !== undefined ? { keepFilterOnHide: controls.keepFilterOnHide } : {}),
-    ...(controls.quickPasteSlotCount !== undefined ? { quickPasteSlotCount: controls.quickPasteSlotCount } : {}),
     ...(controls.soundFeedbackEnabled !== undefined ? { soundFeedbackEnabled: controls.soundFeedbackEnabled } : {}),
     ...(controls.showInvisibleCharacters !== undefined ? { showInvisibleCharacters: controls.showInvisibleCharacters } : {}),
   };
 }
 
-export function SectionResetConfirmDialog({
-  t,
-  title,
-  description,
-  loading,
-  error,
-  onCancel,
-  onConfirm,
-}: {
-  t: Translate;
-  title: string;
-  description: string;
-  loading: boolean;
-  error?: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return <SettingsDialog
-    role="alertdialog"
-    title={title}
-    description={description}
-    loading={loading}
-    loadingLabel={t('working')}
-    onClose={onCancel}
-    onConfirm={onConfirm}
-  >
-    {error && <p className="settings-field-note settings-error" role="alert">{t('settingsResetFailed')}</p>}
-    <div className="settings-dialog-actions">
-      <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={loading} onClick={onCancel}>
-        {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
-      </button>
-      <button type="button" data-initial-focus className="settings-action clipboard-confirm-action" aria-keyshortcuts="Enter" disabled={loading} onClick={onConfirm}>
-        {t('settingsResetConfirm')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
-      </button>
-    </div>
-  </SettingsDialog>;
-}
-
 export function SectionResetAction({
   t,
   section,
-  sectionTitle,
   disabled = false,
   onAfterReset,
+  onError,
 }: {
   t: Translate;
   section: SettingsSectionId;
-  sectionTitle: string;
   disabled?: boolean;
   onAfterReset?: () => void | Promise<void>;
+  onError?: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const [error, setError] = useState(false);
   const pending = useRef(false);
   const mounted = useRef(true);
 
@@ -158,55 +110,32 @@ export function SectionResetAction({
     return () => { mounted.current = false; };
   }, []);
 
-  function close() {
-    if (pending.current) return;
-    setOpen(false);
-    setError(false);
-  }
-
-  async function confirm() {
-    if (pending.current) return;
+  async function reset() {
+    if (pending.current || disabled) return;
     pending.current = true;
     setResetting(true);
-    setError(false);
     try {
       await invoke('settings_section_reset', { section });
       await onAfterReset?.();
-      if (mounted.current) setOpen(false);
     } catch {
-      if (mounted.current) setError(true);
+      if (mounted.current) onError?.();
     } finally {
       pending.current = false;
       if (mounted.current) setResetting(false);
     }
   }
 
-  return <>
-    <button
-      type="button"
-      className="settings-action settings-section-reset"
-      aria-haspopup="dialog"
-      disabled={disabled}
-      aria-disabled={resetting || undefined}
-      onClick={(event) => {
-        if (pending.current || resetting) return;
-        event.currentTarget.focus({ preventScroll: true });
-        setError(false);
-        setOpen(true);
-      }}
-    >
-      {t('settingsResetSection')}
-    </button>
-    {open && <SectionResetConfirmDialog
-      t={t}
-      title={t('settingsResetSectionTitle').replace('{section}', sectionTitle)}
-      description={t('settingsResetSectionDescription')}
-      loading={resetting}
-      error={error}
-      onCancel={close}
-      onConfirm={() => void confirm()}
-    />}
-  </>;
+  return <button
+    type="button"
+    className="settings-action settings-section-reset"
+    disabled={disabled}
+    aria-disabled={resetting || undefined}
+    onClick={() => {
+      if (!pending.current && !resetting) void reset();
+    }}
+  >
+    {t('settingsResetSection')}
+  </button>;
 }
 
 export function useClipboardOptions(available: boolean, activity?: ActivityTracker) {
@@ -530,7 +459,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
             return <li className="clipboard-ignore-chip" key={bundleId}>
               <ExcludedAppIcon url={iconDataUrl} />
               <span className="clipboard-excluded-label" title={bundleId}>{name}</span>
-              {duplicate && <ClipboardSettingTip label={t('clipboardAboutExcludedApp').replace('{app}', identity)} text={bundleId} />}
+              {duplicate && <span className="clipboard-excluded-bundle" title={bundleId}>{bundleId}</span>}
               <button
                 type="button"
                 aria-disabled={busy || undefined}
@@ -552,7 +481,6 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
         headingId="clipboard-ignored-types-heading"
         heading={t('clipboardIgnoredTypesHeading')}
         note={t('clipboardIgnoredTypesNote')}
-        tipLabel={t('shortcutHintLabel').replace('{title}', t('clipboardIgnoredTypesHeading'))}
         addLabel={t('clipboardAddType')}
         resetLabel={t('clipboardResetTypes')}
         resetDisabled={isDefaultIgnoredTypes}
@@ -580,7 +508,6 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
         headingId="clipboard-ignored-regex-heading"
         heading={t('clipboardIgnoredRegexHeading')}
         note={t('clipboardIgnoredRegexNote')}
-        tipLabel={t('shortcutHintLabel').replace('{title}', t('clipboardIgnoredRegexHeading'))}
         addLabel={t('clipboardAddRegex')}
         submitLabel={t('clipboardAddRule')}
         placeholder={t('clipboardIgnoredRegexPlaceholder')}
@@ -601,10 +528,10 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
 }
 
 function IgnoreRuleBlock({
-  settingKey, headingId, heading, note, tipLabel, addLabel, resetLabel, resetDisabled, submitLabel, placeholder, items, removeLabel, editLabel,
+  settingKey, headingId, heading, note, addLabel, resetLabel, resetDisabled, submitLabel, placeholder, items, removeLabel, editLabel,
   open, onOpenChange, draft, onDraftChange, error, onClearError, ready, busy, onSubmit, onEdit, onRemove, onReset,
 }: {
-  settingKey?: string; headingId: string; heading: string; note: string; tipLabel: string; addLabel: string; resetLabel?: string; resetDisabled?: boolean; submitLabel: string; placeholder: string;
+  settingKey?: string; headingId: string; heading: string; note: string; addLabel: string; resetLabel?: string; resetDisabled?: boolean; submitLabel: string; placeholder: string;
   items: string[]; removeLabel: (value: string) => string; editLabel?: (value: string) => string; open: boolean; onOpenChange: (open: boolean) => void;
   draft: string; onDraftChange: (value: string) => void; error: string | null; onClearError?: () => void; ready: boolean; busy: boolean;
   onSubmit: () => Promise<boolean>; onEdit?: (oldValue: string, nextValue: string) => Promise<boolean>; onRemove: (value: string, trigger?: HTMLButtonElement, fallback?: HTMLButtonElement | null) => Promise<void>; onReset?: () => Promise<void>;
@@ -709,10 +636,8 @@ function IgnoreRuleBlock({
   return <div className="clipboard-ignore-block" data-setting-key={settingKey}>
     <div className="settings-field clipboard-ignore-row">
       <div className="settings-field-main">
-        <div className="settings-field-label-row settings-shortcut-name">
-          <span id={headingId} className="settings-field-content">{heading}</span>
-          <SettingHintTip label={tipLabel} text={note} />
-        </div>
+        <span id={headingId} className="settings-field-content">{heading}</span>
+        <p className="settings-field-subtitle">{note}</p>
       </div>
       {onReset ? <div className="settings-field-actions">
         <button type="button" className="settings-action clipboard-icon-button clipboard-ignore-reset"
@@ -858,10 +783,6 @@ function ExcludedAppIcon({ url }: { url?: string }) {
     : <AppWindow className="clipboard-excluded-icon clipboard-icon-fallback" aria-hidden="true" />;
 }
 
-export function ClipboardSettingTip({ label, text }: { label: string; text: string }) {
-  return <SettingHintTip label={label} text={text} className="clipboard-tip-trigger" width={220} />;
-}
-
 function CaptureSizeLimitRow({
   settingKey,
   id,
@@ -903,7 +824,7 @@ function CaptureSizeLimitRow({
   const noteId = `${id}-note`;
 
   return <div className="settings-search-row" data-setting-key={settingKey}>
-    <SettingsField htmlFor={id} label={label} hint={help} t={t}>
+    <SettingsField htmlFor={id} label={label} subtitle={help} t={t}>
       {available && ready ? <div className="settings-history-limit">
         <input id={id} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={3} className="settings-text-input"
           aria-describedby={invalid || restored ? noteId : undefined}
@@ -1009,11 +930,10 @@ function ImageHeightField({ t, savedHeight, available, locale, resetToken, onNon
   const noteId = 'clipboard-image-height-note';
 
   return <div className="settings-search-row" data-setting-key="clipboard.imageHeight">
-    <SettingsField htmlFor="clipboard-image-height" label={t('clipboardImageHeight')} hint={t('clipboardImageHeightHelp')} t={t}>
+    <SettingsField htmlFor="clipboard-image-height" label={t('clipboardImageHeight')} t={t}>
       {available ? <div className="settings-history-limit">
         <input id="clipboard-image-height" type="text" inputMode="numeric" pattern="[0-9]+" maxLength={4} className="settings-text-input"
           aria-describedby={invalid || restored ? noteId : undefined}
-          aria-description={t('clipboardImageHeightHelp')}
           {...inputProps} />
         <span className="settings-input-unit">px</span>
       </div> : <span className="settings-badge">—</span>}
@@ -1030,7 +950,6 @@ export function ClipboardReuseSettings({
   state,
   available,
   platformAvailable,
-  quickPasteAvailable,
   soundFeedbackAvailable,
   storageUnavailable = false,
   locale,
@@ -1043,7 +962,6 @@ export function ClipboardReuseSettings({
   state: OptionsState;
   available?: boolean;
   platformAvailable: boolean;
-  quickPasteAvailable?: boolean;
   soundFeedbackAvailable?: boolean;
   storageUnavailable?: boolean;
   locale: string;
@@ -1054,28 +972,33 @@ export function ClipboardReuseSettings({
 }) {
   const [openMenu, setOpenMenu] = useState<'focus' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | null>(null);
   const [savingField, setSavingField] = useState<'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters' | null>(null);
-  const [behaviorError, setBehaviorError] = useState(false);
-  const [behaviorResetToken, setBehaviorResetToken] = useState(0);
+  const [pasteActionsError, setPasteActionsError] = useState(false);
+  const [displayPreviewError, setDisplayPreviewError] = useState(false);
+  const [windowSearchError, setWindowSearchError] = useState(false);
+  const [displayPreviewResetToken, setDisplayPreviewResetToken] = useState(0);
   const [imageHeightNonDefault, setImageHeightNonDefault] = useState(imageHeight !== DEFAULT_CLIPBOARD_IMAGE_HEIGHT);
   const behaviorPending = useRef(false);
   const id = useId();
   const options = state.options;
   const canConfigurePreview = available ?? platformAvailable;
-  const canConfigureQuickPaste = platformAvailable && (quickPasteAvailable ?? true);
   const canConfigureSoundFeedback = canConfigurePreview && (soundFeedbackAvailable ?? true);
   const leftClickAction = normalizeClipboardLeftClickAction(options?.leftClickAction);
   const middleClickAction = normalizeClipboardMiddleClickAction(options?.middleClickAction);
   const deleteConfirmPolicy = normalizeDeleteConfirmPolicy(options?.deleteConfirmPolicy);
   const promoteOnPaste = options?.promoteOnPaste !== false;
-  const keepSearchOnHide = Boolean(options?.keepSearchOnHide);
-  const keepFilterOnHide = Boolean(options?.keepFilterOnHide);
+  const keepSearchOnHide = options?.keepSearchOnHide !== false;
+  const keepFilterOnHide = options?.keepFilterOnHide !== false;
   const soundFeedbackEnabled = Boolean(options?.soundFeedbackEnabled);
   const showInvisibleCharacters = Boolean(options?.showInvisibleCharacters);
-  const quickPasteSlotCount = normalizeQuickPasteSlotCount(options?.quickPasteSlotCount);
-  const hoverPreviewEnabled = Boolean(options?.hoverPreviewEnabled);
+  const hoverPreviewEnabled = options?.hoverPreviewEnabled !== false;
   const savedDelay = options?.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
 
-  useEffect(() => { setOpenMenu(null); }, [locale]);
+  useEffect(() => {
+    setOpenMenu(null);
+    setPasteActionsError(false);
+    setDisplayPreviewError(false);
+    setWindowSearchError(false);
+  }, [locale]);
 
   const {
     dirty: delayDirty,
@@ -1088,51 +1011,48 @@ export function ClipboardReuseSettings({
     min: 0,
     max: MAX_HOVER_PREVIEW_DELAY_MS,
     enabled: canConfigurePreview && Boolean(options) && hoverPreviewEnabled,
-    resetToken: behaviorResetToken,
+    resetToken: displayPreviewResetToken,
     onSave: async (value) => {
       await invoke('clipboard_behavior_set', { hoverPreviewDelayMs: value });
       state.setOptions((previous) => previous && { ...previous, hoverPreviewDelayMs: value });
     },
-    onError: setBehaviorError,
+    onError: setDisplayPreviewError,
   });
 
-  const {
-    dirty: quickPasteDirty,
-    invalid: quickPasteInvalid,
-    restored: quickPasteRestored,
-    inputProps: quickPasteInputProps,
-  } = useAutoSaveNumberSetting({
-    saved: quickPasteSlotCount,
-    min: MIN_QUICK_PASTE_SLOT_COUNT,
-    max: MAX_QUICK_PASTE_SLOT_COUNT,
-    enabled: canConfigureQuickPaste && Boolean(options),
-    resetToken: behaviorResetToken,
-    onSave: async (value) => {
-      await invoke('clipboard_behavior_set', { quickPasteSlotCount: value });
-      state.setOptions((previous) => previous && { ...previous, quickPasteSlotCount: value });
-    },
-    onError: setBehaviorError,
-  });
-
-  const isDefaultBehavior = Boolean(options)
-    && recordsOpenFocus === 'list'
-    && !imageHeightNonDefault
-    && search.mode === defaultClipboardSearch.mode
+  const isDefaultPasteActions = Boolean(options)
     && (!platformAvailable || !options?.pasteAsPlainText)
     && leftClickAction === DEFAULT_LEFT_CLICK_ACTION
     && middleClickAction === DEFAULT_MIDDLE_CLICK_ACTION
-    && !hoverPreviewEnabled
-    && savedDelay === DEFAULT_HOVER_PREVIEW_DELAY_MS
-    && !delayDirty
-    && (options?.linkPreviewEnabled !== false)
     && promoteOnPaste
     && deleteConfirmPolicy === DEFAULT_DELETE_CONFIRM_POLICY
-    && !keepSearchOnHide
-    && !keepFilterOnHide
-    && quickPasteSlotCount === DEFAULT_QUICK_PASTE_SLOT_COUNT
-    && !quickPasteDirty
-    && (!canConfigureSoundFeedback || !soundFeedbackEnabled)
-    && !showInvisibleCharacters;
+    && (!canConfigureSoundFeedback || !soundFeedbackEnabled);
+
+  const isDefaultDisplayPreview = Boolean(options)
+    && !imageHeightNonDefault
+    && !showInvisibleCharacters
+    && hoverPreviewEnabled
+    && savedDelay === DEFAULT_HOVER_PREVIEW_DELAY_MS
+    && !delayDirty
+    && (options?.linkPreviewEnabled !== false);
+
+  const isDefaultWindowSearch = Boolean(options)
+    && recordsOpenFocus === 'search'
+    && search.mode === defaultClipboardSearch.mode
+    && keepSearchOnHide
+    && keepFilterOnHide;
+
+  function setBehaviorErrorForField(
+    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters',
+    failed: boolean,
+  ) {
+    if (field === 'autoPreview' || field === 'showInvisibleCharacters') {
+      setDisplayPreviewError(failed);
+    } else if (field === 'keepSearchOnHide' || field === 'keepFilterOnHide') {
+      setWindowSearchError(failed);
+    } else {
+      setPasteActionsError(failed);
+    }
+  }
 
   async function changeBehavior(
     field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters',
@@ -1151,14 +1071,14 @@ export function ClipboardReuseSettings({
     if ('showInvisibleCharacters' in next && next.showInvisibleCharacters === showInvisibleCharacters) return;
     behaviorPending.current = true;
     setSavingField(field);
-    setBehaviorError(false);
+    setBehaviorErrorForField(field, false);
     try {
       await invoke('clipboard_behavior_set', next);
       state.setOptions((previous) => previous && { ...previous, ...next });
       if ('hoverPreviewEnabled' in next && !next.hoverPreviewEnabled) {
         resetDelay();
       }
-    } catch { setBehaviorError(true); }
+    } catch { setBehaviorErrorForField(field, true); }
     finally { behaviorPending.current = false; setSavingField(null); }
   }
 
@@ -1183,7 +1103,6 @@ export function ClipboardReuseSettings({
   ];
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
   const unavailable = <span className="settings-badge">{platformAvailable ? '—' : unavailableLabel}</span>;
-  const quickPasteUnavailable = <span className="settings-badge">{canConfigureQuickPaste ? '—' : unavailableLabel}</span>;
   const previewUnavailable = <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>;
   const toggleBehaviorMenu = (menu: 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm') => (next: boolean) => {
     if (!next || !behaviorPending.current) setOpenMenu(next ? menu : null);
@@ -1196,10 +1115,12 @@ export function ClipboardReuseSettings({
     checked: boolean,
     buildNext: (checked: boolean) => ClipboardBehaviorSetParams,
     fieldAvailable = canConfigurePreview,
+    subtitle?: string,
   ) => (
     <div className="settings-search-row" data-setting-key={settingKey}>
       <SettingsField
         label={label}
+        subtitle={subtitle}
         labelId={`${id}-${slug}-label`}
         t={t}
       >
@@ -1209,6 +1130,7 @@ export function ClipboardReuseSettings({
               type="checkbox"
               className="settings-checkbox clipboard-behavior-checkbox"
               aria-labelledby={`${id}-${slug}-label`}
+              aria-description={subtitle}
               checked={checked}
               aria-disabled={savingField === field || undefined}
               onChange={(event) => { if (!behaviorPending.current) void changeBehavior(field, buildNext(event.target.checked)); }}
@@ -1218,196 +1140,222 @@ export function ClipboardReuseSettings({
     </div>
   );
 
-  return <section aria-labelledby="clipboard-behavior-heading">
-    <div className="settings-section-heading clipboard-section-heading">
-      <h2 id="clipboard-behavior-heading">{t('clipboardDisplayBehavior')}</h2>
-      <SectionResetAction
-        t={t}
-        section="clipboardBehavior"
-        sectionTitle={t('clipboardDisplayBehavior')}
-        disabled={!canConfigurePreview || !options || isDefaultBehavior}
-        onAfterReset={() => {
-          setBehaviorError(false);
-          setOpenMenu(null);
-          setBehaviorResetToken((value) => value + 1);
-          state.refresh?.();
-        }}
-      />
-    </div>
-    <div className="settings-group">
-      <div className="settings-search-row" data-setting-key="clipboard.openFocus">
-        <SettingsField htmlFor="records-open-focus" label={t('recordsOpenFocus')} t={t}>
-          {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-            <SearchableDropdown
-              id="records-open-focus"
-              value={recordsOpenFocus}
-              onChange={(focus) => void command('records_open_focus_set', { focus: focus as RecordsOpenFocus })}
-              label={t('recordsOpenFocus')}
-              items={[{ code: 'search', name: t('recordsFocusSearch') }, { code: 'list', name: t('recordsFocusList') }]}
-              open={openMenu === 'focus'}
-              onOpenChange={(next) => setOpenMenu(next ? 'focus' : null)}
-              t={t}
-              side="bottom"
-              searchable={false}
-              settings
-            />}
-        </SettingsField>
-      </div>
-
-      <ImageHeightField t={t} savedHeight={imageHeight} available={canConfigurePreview} locale={locale} resetToken={behaviorResetToken} onNonDefaultChange={setImageHeightNonDefault} />
-
-      <div className="settings-search-row" data-setting-key="clipboard.searchRule">
-        <ClipboardSearchRuleRow t={t} search={search} available={canConfigurePreview} storageUnavailable={storageUnavailable} locale={locale} />
-      </div>
-
-      <div className="settings-search-row" data-setting-key="clipboard.pasteFormat">
-        <SettingsField label={t('clipboardPasteFormat')} t={t} className="clipboard-option-row">
-          {platformAvailable && options ? <div className="clipboard-picker" data-pending={savingField === 'pasteFormat' || undefined}>
-            <SearchableDropdown
-              value={options.pasteAsPlainText ? 'plain' : 'original'}
-              label={t('clipboardPasteFormat')}
-              items={pasteFormats}
-              t={t}
-              settings
-              searchable={false}
-              side="top"
-              menuWidth={218}
-              open={openMenu === 'pasteFormat'}
-              onOpenChange={toggleBehaviorMenu('pasteFormat')}
-              onChange={(value) => void changeBehavior('pasteFormat', { pasteAsPlainText: value === 'plain' })}
-            />
-          </div> : unavailable}
-        </SettingsField>
-      </div>
-
-      <div className="settings-search-row" data-setting-key="clipboard.leftClickAction">
-        <SettingsField label={t('clipboardLeftClickAction')} t={t} className="clipboard-option-row">
-          {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'leftClick' || undefined}>
-            <SearchableDropdown
-              value={leftClickAction}
-              label={t('clipboardLeftClickAction')}
-              items={leftClickActionItems}
-              t={t}
-              settings
-              searchable={false}
-              side="top"
-              menuWidth={218}
-              open={openMenu === 'leftClick'}
-              onOpenChange={toggleBehaviorMenu('leftClick')}
-              onChange={(value) => void changeBehavior('leftClick', { leftClickAction: value as ClipboardLeftClickAction })}
-            />
-          </div> : previewUnavailable}
-        </SettingsField>
-      </div>
-
-      <div className="settings-search-row" data-setting-key="clipboard.middleClickAction">
-        <SettingsField label={t('clipboardMiddleClickAction')} t={t} className="clipboard-option-row">
-          {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'middleClick' || undefined}>
-            <SearchableDropdown
-              value={middleClickAction}
-              label={t('clipboardMiddleClickAction')}
-              items={middleClickActionItems}
-              t={t}
-              settings
-              searchable={false}
-              side="top"
-              menuWidth={200}
-              open={openMenu === 'middleClick'}
-              onOpenChange={toggleBehaviorMenu('middleClick')}
-              onChange={(value) => void changeBehavior('middleClick', { middleClickAction: value as ClipboardMiddleClickAction })}
-            />
-          </div> : previewUnavailable}
-        </SettingsField>
-      </div>
-
-      <div className="settings-search-row" data-setting-key="clipboard.deleteConfirmPolicy">
-        <SettingsField label={t('clipboardDeleteConfirmPolicy')} t={t} className="clipboard-option-row">
-          {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'deleteConfirm' || undefined}>
-            <SearchableDropdown
-              value={deleteConfirmPolicy}
-              label={t('clipboardDeleteConfirmPolicy')}
-              items={deleteConfirmPolicyItems}
-              t={t}
-              settings
-              searchable={false}
-              side="top"
-              menuWidth={228}
-              open={openMenu === 'deleteConfirm'}
-              onOpenChange={toggleBehaviorMenu('deleteConfirm')}
-              onChange={(value) => void changeBehavior('deleteConfirm', { deleteConfirmPolicy: value as DeleteConfirmPolicy })}
-            />
-          </div> : previewUnavailable}
-        </SettingsField>
-      </div>
-
-      <div className="settings-search-row" data-setting-key="clipboard.quickPasteSlots">
-        <SettingsField
-          htmlFor={`${id}-quick-paste-slots`}
-          label={t('clipboardQuickPasteSlots')}
-          hint={t('clipboardQuickPasteSlotsHelp')}
+  return <>
+    <section aria-labelledby="clipboard-paste-actions-heading">
+      <div className="settings-section-heading clipboard-section-heading">
+        <h2 id="clipboard-paste-actions-heading">{t('clipboardPasteActions')}</h2>
+        <SectionResetAction
           t={t}
-        >
-          {canConfigureQuickPaste && options ? <div className="settings-history-limit">
-            <input
-              id={`${id}-quick-paste-slots`}
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]+"
-              maxLength={1}
-              className="settings-text-input"
-              aria-describedby={quickPasteInvalid || quickPasteRestored ? `${id}-quick-paste-slots-note` : undefined}
-              aria-description={t('clipboardQuickPasteSlotsHelp')}
-              {...quickPasteInputProps}
-            />
-          </div> : quickPasteUnavailable}
-        </SettingsField>
-        {(quickPasteInvalid || quickPasteRestored) && <p id={`${id}-quick-paste-slots-note`} className="clipboard-setting-note" role={quickPasteInvalid ? 'alert' : 'status'}>
-          {formatNumberRangeNote(t, quickPasteInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', MIN_QUICK_PASTE_SLOT_COUNT, MAX_QUICK_PASTE_SLOT_COUNT)}
-        </p>}
+          section="clipboardPasteActions"
+          disabled={!canConfigurePreview || !options || isDefaultPasteActions}
+          onAfterReset={() => {
+            setPasteActionsError(false);
+            setOpenMenu(null);
+            state.refresh?.();
+          }}
+          onError={() => setPasteActionsError(true)}
+        />
       </div>
+      <div className="settings-card-stack">
+        <div className="settings-group">
+          <div className="settings-search-row" data-setting-key="clipboard.pasteFormat">
+            <SettingsField label={t('clipboardPasteFormat')} t={t} className="clipboard-option-row">
+              {platformAvailable && options ? <div className="clipboard-picker" data-pending={savingField === 'pasteFormat' || undefined}>
+                <SearchableDropdown
+                  value={options.pasteAsPlainText ? 'plain' : 'original'}
+                  label={t('clipboardPasteFormat')}
+                  items={pasteFormats}
+                  t={t}
+                  settings
+                  searchable={false}
+                  side="top"
+                  menuWidth={218}
+                  open={openMenu === 'pasteFormat'}
+                  onOpenChange={toggleBehaviorMenu('pasteFormat')}
+                  onChange={(value) => void changeBehavior('pasteFormat', { pasteAsPlainText: value === 'plain' })}
+                />
+              </div> : unavailable}
+            </SettingsField>
+          </div>
 
-      {renderBehaviorCheckbox('clipboard.promoteOnPaste', 'promote-on-paste', t('clipboardPromoteOnPaste'), 'promoteOnPaste', promoteOnPaste, (checked) => ({ promoteOnPaste: checked }))}
-      {renderBehaviorCheckbox('clipboard.keepSearchOnHide', 'keep-search-on-hide', t('clipboardKeepSearchOnHide'), 'keepSearchOnHide', keepSearchOnHide, (checked) => ({ keepSearchOnHide: checked }))}
-      {renderBehaviorCheckbox('clipboard.keepFilterOnHide', 'keep-filter-on-hide', t('clipboardKeepFilterOnHide'), 'keepFilterOnHide', keepFilterOnHide, (checked) => ({ keepFilterOnHide: checked }))}
-      {renderBehaviorCheckbox('clipboard.soundFeedback', 'sound-feedback', t('clipboardSoundFeedback'), 'soundFeedback', soundFeedbackEnabled, (checked) => ({ soundFeedbackEnabled: checked }), canConfigureSoundFeedback)}
-      {renderBehaviorCheckbox('clipboard.showInvisibleCharacters', 'show-invisible-characters', t('clipboardShowInvisibleCharacters'), 'showInvisibleCharacters', showInvisibleCharacters, (checked) => ({ showInvisibleCharacters: checked }))}
-      {renderBehaviorCheckbox('clipboard.autoPreview', 'auto-preview', t('clipboardAutoPreview'), 'autoPreview', hoverPreviewEnabled, (checked) => ({ hoverPreviewEnabled: checked }))}
+          {renderBehaviorCheckbox('clipboard.promoteOnPaste', 'promote-on-paste', t('clipboardPromoteOnPaste'), 'promoteOnPaste', promoteOnPaste, (checked) => ({ promoteOnPaste: checked }))}
 
-      <div className="settings-search-row" data-setting-key="clipboard.previewDelay">
-        <SettingsField
-          htmlFor={`${id}-preview-delay`}
-          label={t('clipboardPreviewDelay')}
-          hint={t('clipboardPreviewDelayHelp')}
-          dimmed={canConfigurePreview && Boolean(options) && !hoverPreviewEnabled}
-          className="settings-preview-delay"
+          <div className="settings-search-row" data-setting-key="clipboard.deleteConfirmPolicy">
+            <SettingsField label={t('clipboardDeleteConfirmPolicy')} t={t} className="clipboard-option-row">
+              {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'deleteConfirm' || undefined}>
+                <SearchableDropdown
+                  value={deleteConfirmPolicy}
+                  label={t('clipboardDeleteConfirmPolicy')}
+                  items={deleteConfirmPolicyItems}
+                  t={t}
+                  settings
+                  searchable={false}
+                  side="top"
+                  menuWidth={228}
+                  open={openMenu === 'deleteConfirm'}
+                  onOpenChange={toggleBehaviorMenu('deleteConfirm')}
+                  onChange={(value) => void changeBehavior('deleteConfirm', { deleteConfirmPolicy: value as DeleteConfirmPolicy })}
+                />
+              </div> : previewUnavailable}
+            </SettingsField>
+          </div>
+
+          {renderBehaviorCheckbox('clipboard.soundFeedback', 'sound-feedback', t('clipboardSoundFeedback'), 'soundFeedback', soundFeedbackEnabled, (checked) => ({ soundFeedbackEnabled: checked }), canConfigureSoundFeedback)}
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-search-row" data-setting-key="clipboard.leftClickAction">
+            <SettingsField label={t('clipboardLeftClickAction')} t={t} className="clipboard-option-row">
+              {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'leftClick' || undefined}>
+                <SearchableDropdown
+                  value={leftClickAction}
+                  label={t('clipboardLeftClickAction')}
+                  items={leftClickActionItems}
+                  t={t}
+                  settings
+                  searchable={false}
+                  side="top"
+                  menuWidth={218}
+                  open={openMenu === 'leftClick'}
+                  onOpenChange={toggleBehaviorMenu('leftClick')}
+                  onChange={(value) => void changeBehavior('leftClick', { leftClickAction: value as ClipboardLeftClickAction })}
+                />
+              </div> : previewUnavailable}
+            </SettingsField>
+          </div>
+
+          <div className="settings-search-row" data-setting-key="clipboard.middleClickAction">
+            <SettingsField label={t('clipboardMiddleClickAction')} t={t} className="clipboard-option-row">
+              {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'middleClick' || undefined}>
+                <SearchableDropdown
+                  value={middleClickAction}
+                  label={t('clipboardMiddleClickAction')}
+                  items={middleClickActionItems}
+                  t={t}
+                  settings
+                  searchable={false}
+                  side="top"
+                  menuWidth={200}
+                  open={openMenu === 'middleClick'}
+                  onOpenChange={toggleBehaviorMenu('middleClick')}
+                  onChange={(value) => void changeBehavior('middleClick', { middleClickAction: value as ClipboardMiddleClickAction })}
+                />
+              </div> : previewUnavailable}
+            </SettingsField>
+          </div>
+        </div>
+      </div>
+      {pasteActionsError && <p className="settings-field-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
+    </section>
+
+    <section aria-labelledby="clipboard-display-preview-heading">
+      <div className="settings-section-heading clipboard-section-heading">
+        <h2 id="clipboard-display-preview-heading">{t('clipboardDisplayPreview')}</h2>
+        <SectionResetAction
           t={t}
-        >
-          {canConfigurePreview && options ? <div className="settings-history-limit">
-            <input
-              id={`${id}-preview-delay`}
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]+"
-              maxLength={5}
-              className="settings-text-input"
-              disabled={!hoverPreviewEnabled}
-              aria-describedby={delayInvalid || delayRestored ? `${id}-preview-delay-note` : undefined}
-              aria-description={t('clipboardPreviewDelayHelp')}
-              {...delayInputProps}
-            />
-            <span className="settings-input-unit">ms</span>
-          </div> : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
-        </SettingsField>
-        {(delayInvalid || delayRestored) && <p id={`${id}-preview-delay-note`} className="clipboard-setting-note" role={delayInvalid ? 'alert' : 'status'}>
-          {formatNumberRangeNote(t, delayInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, MAX_HOVER_PREVIEW_DELAY_MS)}
-        </p>}
+          section="clipboardDisplayPreview"
+          disabled={!canConfigurePreview || !options || isDefaultDisplayPreview}
+          onAfterReset={() => {
+            setDisplayPreviewError(false);
+            setDisplayPreviewResetToken((value) => value + 1);
+            state.refresh?.();
+          }}
+          onError={() => setDisplayPreviewError(true)}
+        />
       </div>
-      <div className="settings-search-row" data-setting-key="clipboard.linkPreviews">
-        <ClipboardLinkPreviewRow t={t} state={state} available={canConfigurePreview} storageUnavailable={storageUnavailable} />
+      <div className="settings-group">
+        <ImageHeightField t={t} savedHeight={imageHeight} available={canConfigurePreview} locale={locale} resetToken={displayPreviewResetToken} onNonDefaultChange={setImageHeightNonDefault} />
+        {renderBehaviorCheckbox(
+          'clipboard.showInvisibleCharacters',
+          'show-invisible-characters',
+          t('clipboardShowInvisibleCharacters'),
+          'showInvisibleCharacters',
+          showInvisibleCharacters,
+          (checked) => ({ showInvisibleCharacters: checked }),
+          canConfigurePreview,
+          t('clipboardShowInvisibleCharactersSubtitle'),
+        )}
+        {renderBehaviorCheckbox('clipboard.autoPreview', 'auto-preview', t('clipboardAutoPreview'), 'autoPreview', hoverPreviewEnabled, (checked) => ({ hoverPreviewEnabled: checked }))}
+
+        <div className="settings-search-row" data-setting-key="clipboard.previewDelay">
+          <SettingsField
+            htmlFor={`${id}-preview-delay`}
+            label={t('clipboardPreviewDelay')}
+            dimmed={canConfigurePreview && Boolean(options) && !hoverPreviewEnabled}
+            className="settings-preview-delay"
+            t={t}
+          >
+            {canConfigurePreview && options ? <div className="settings-history-limit">
+              <input
+                id={`${id}-preview-delay`}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]+"
+                maxLength={5}
+                className="settings-text-input"
+                disabled={!hoverPreviewEnabled}
+                aria-describedby={delayInvalid || delayRestored ? `${id}-preview-delay-note` : undefined}
+                {...delayInputProps}
+              />
+              <span className="settings-input-unit">ms</span>
+            </div> : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
+          </SettingsField>
+          {(delayInvalid || delayRestored) && <p id={`${id}-preview-delay-note`} className="clipboard-setting-note" role={delayInvalid ? 'alert' : 'status'}>
+            {formatNumberRangeNote(t, delayInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, MAX_HOVER_PREVIEW_DELAY_MS)}
+          </p>}
+        </div>
+        <div className="settings-search-row" data-setting-key="clipboard.linkPreviews">
+          <ClipboardLinkPreviewRow t={t} state={state} available={canConfigurePreview} storageUnavailable={storageUnavailable} />
+        </div>
+        {displayPreviewError && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
       </div>
-      {behaviorError && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
-    </div>
-  </section>;
+    </section>
+
+    <section aria-labelledby="clipboard-window-search-heading">
+      <div className="settings-section-heading clipboard-section-heading">
+        <h2 id="clipboard-window-search-heading">{t('clipboardWindowSearch')}</h2>
+        <SectionResetAction
+          t={t}
+          section="clipboardWindowSearch"
+          disabled={!canConfigurePreview || !options || isDefaultWindowSearch}
+          onAfterReset={() => {
+            setWindowSearchError(false);
+            setOpenMenu(null);
+            state.refresh?.();
+          }}
+          onError={() => setWindowSearchError(true)}
+        />
+      </div>
+      <div className="settings-group">
+        <div className="settings-search-row" data-setting-key="clipboard.openFocus">
+          <SettingsField htmlFor="records-open-focus" label={t('recordsOpenFocus')} t={t}>
+            {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+              <SearchableDropdown
+                id="records-open-focus"
+                value={recordsOpenFocus}
+                onChange={(focus) => void command('records_open_focus_set', { focus: focus as RecordsOpenFocus })}
+                label={t('recordsOpenFocus')}
+                items={[{ code: 'search', name: t('recordsFocusSearch') }, { code: 'list', name: t('recordsFocusList') }]}
+                open={openMenu === 'focus'}
+                onOpenChange={(next) => setOpenMenu(next ? 'focus' : null)}
+                t={t}
+                side="bottom"
+                searchable={false}
+                settings
+              />}
+          </SettingsField>
+        </div>
+
+        <div className="settings-search-row" data-setting-key="clipboard.searchRule">
+          <ClipboardSearchRuleRow t={t} search={search} available={canConfigurePreview} storageUnavailable={storageUnavailable} locale={locale} />
+        </div>
+
+        {renderBehaviorCheckbox('clipboard.keepSearchOnHide', 'keep-search-on-hide', t('clipboardKeepSearchOnHide'), 'keepSearchOnHide', keepSearchOnHide, (checked) => ({ keepSearchOnHide: checked }))}
+        {renderBehaviorCheckbox('clipboard.keepFilterOnHide', 'keep-filter-on-hide', t('clipboardKeepFilterOnHide'), 'keepFilterOnHide', keepFilterOnHide, (checked) => ({ keepFilterOnHide: checked }))}
+        {windowSearchError && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
+      </div>
+    </section>
+  </>;
 }
 
 export function ClipboardLinkPreviewRow({ t, state, available, storageUnavailable = false }: {
@@ -1441,7 +1389,6 @@ export function ClipboardLinkPreviewRow({ t, state, available, storageUnavailabl
     <SettingsField
       label={t('clipboardLinkPreviews')}
       subtitle={t('clipboardLinkPreviewsSubtitle')}
-      hint={t('clipboardLinkPreviewsHelp')}
       labelId={`${id}-link-preview-label`}
       t={t}
     >
@@ -1451,7 +1398,7 @@ export function ClipboardLinkPreviewRow({ t, state, available, storageUnavailabl
             type="checkbox"
             className="settings-checkbox clipboard-behavior-checkbox"
             aria-labelledby={`${id}-link-preview-label`}
-            aria-description={t('clipboardLinkPreviewsHelp')}
+            aria-description={t('clipboardLinkPreviewsSubtitle')}
             checked={linkPreviewEnabled}
             aria-disabled={saving || undefined}
             onChange={(event) => { if (!pending.current) void changeLinkPreview(event.target.checked); }}

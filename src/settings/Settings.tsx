@@ -146,8 +146,8 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     target.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
     const control = target.querySelector<HTMLElement>(
-      'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled):not(.settings-shortcut-tip), [tabindex]:not([tabindex="-1"])',
-    ) ?? target.querySelector<HTMLElement>('button:not(:disabled)');
+      'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    );
     control?.focus({ preventScroll: true });
     target.dataset.searchHighlight = 'true';
     highlightedNode.current = target;
@@ -376,9 +376,7 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     </aside>
     <section key={page} className="settings-content" aria-labelledby="settings-page-title">
       <div className="settings-page">
-        <header className="settings-page-heading">
-          <h1 id="settings-page-title" ref={headingRef} tabIndex={-1}>{t(settingsPageTitleKey(page))}</h1>
-        </header>
+        <h1 id="settings-page-title" ref={headingRef} tabIndex={-1} className="sr-only">{t(settingsPageTitleKey(page))}</h1>
 
         {page === 'general' && <div className="settings-sections">
           <section aria-labelledby="settings-app-heading">
