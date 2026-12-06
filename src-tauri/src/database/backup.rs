@@ -2516,6 +2516,7 @@ mod tests {
 
         let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
         src.preferences_set_batch(&[
+            ("show_in_menu_bar", "false".into()),
             ("clipboard_clear_on_quit", "true".into()),
             ("clipboard_clear_system_clipboard", "true".into()),
             ("clipboard_sound_feedback_enabled", "true".into()),
@@ -2528,6 +2529,10 @@ mod tests {
         let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
         dst.import_backup(&batch2_backup, &dst_img, BackupImportMode::Replace)
             .unwrap();
+        assert_eq!(
+            dst.preference("show_in_menu_bar").unwrap().as_deref(),
+            Some("false")
+        );
         for key in [
             "clipboard_clear_on_quit",
             "clipboard_clear_system_clipboard",
@@ -2548,6 +2553,7 @@ mod tests {
         dst.import_backup(&legacy_backup, &dst_img, BackupImportMode::Replace)
             .unwrap();
         for key in [
+            "show_in_menu_bar",
             "clipboard_clear_on_quit",
             "clipboard_clear_system_clipboard",
             "clipboard_sound_feedback_enabled",

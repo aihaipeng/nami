@@ -172,6 +172,7 @@ describe('native view connection and feedback', () => {
     expect(bridge.listeners.get('storage_error')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_capture_changed')?.size).toBe(1);
     expect(bridge.listeners.get('launch_at_login_changed')?.size).toBe(1);
+    expect(bridge.listeners.get('show_in_menu_bar_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_recording_types_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_binding_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_controls_changed')?.size).toBe(1);
@@ -183,7 +184,7 @@ describe('native view connection and feedback', () => {
     expect(bridge.listeners.get('bookmark_groups_changed')?.size).toBe(1);
     expect(bridge.moved).toHaveBeenCalledTimes(1);
     expect(bridge.resized).toHaveBeenCalledTimes(1);
-    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(18);
+    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(19);
     view.unmount(); await act(async () => {});
     expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(0);
     expect(document.documentElement.dataset.windowMoving).toBeUndefined();

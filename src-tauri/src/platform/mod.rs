@@ -103,13 +103,8 @@ pub struct CopyHudRect {
     pub height: f64,
 }
 
-pub fn copy_hud_label(locale: &str, system_zh: bool) -> &'static str {
-    let zh = match locale {
-        "zh-CN" => true,
-        "en" => false,
-        _ => system_zh,
-    };
-    if zh {
+pub fn copy_hud_label(locale: &str) -> &'static str {
+    if locale == "zh-CN" {
         "已复制到剪贴板"
     } else {
         "Copied to Clipboard"
@@ -212,6 +207,7 @@ pub struct Capabilities {
     pub local_backup: bool,
     pub storage_locations: bool,
     pub launch_at_login: bool,
+    pub menu_bar_toggle: bool,
     pub accessibility_permission: bool,
     pub primary_modifier: &'static str,
 }
@@ -243,6 +239,7 @@ pub fn capabilities() -> Capabilities {
         local_backup: native,
         storage_locations: native,
         launch_at_login: native,
+        menu_bar_toggle: native,
         accessibility_permission: native,
         primary_modifier: if macos { "meta" } else { "control" },
     }
@@ -253,11 +250,11 @@ mod tests {
     use super::{compute_copy_hud_origin, copy_hud_label, CopyHudRect};
 
     #[test]
-    fn copy_hud_label_respects_locale_and_system_fallback() {
-        assert_eq!(copy_hud_label("en", true), "Copied to Clipboard");
-        assert_eq!(copy_hud_label("zh-CN", false), "已复制到剪贴板");
-        assert_eq!(copy_hud_label("system", true), "已复制到剪贴板");
-        assert_eq!(copy_hud_label("system", false), "Copied to Clipboard");
+    fn copy_hud_label_respects_locale_and_defaults_to_english() {
+        assert_eq!(copy_hud_label("en"), "Copied to Clipboard");
+        assert_eq!(copy_hud_label("zh-CN"), "已复制到剪贴板");
+        assert_eq!(copy_hud_label("system"), "Copied to Clipboard");
+        assert_eq!(copy_hud_label("invalid"), "Copied to Clipboard");
     }
 
     #[test]
@@ -289,6 +286,7 @@ mod tests {
         let caps = super::capabilities();
         let expected_native = cfg!(target_os = "macos") && !cfg!(feature = "portable-ui");
         assert_eq!(caps.sound_feedback, expected_native);
+        assert_eq!(caps.menu_bar_toggle, expected_native);
         assert_eq!(caps.clipboard_write, expected_native);
         #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
         assert_eq!(super::clear_clipboard(), Err("platform_unavailable"));

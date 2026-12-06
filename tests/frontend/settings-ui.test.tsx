@@ -699,4 +699,63 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Network' }));
     expect(screen.queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
   });
+
+  it('defaults interface language to English without Follow system and toggles Show in Menu Bar under General App', async () => {
+    const view = await mount('settings');
+    const appSection = screen.getByRole('region', { name: 'App' });
+
+    // Interface language defaults to English and only offers English / 简体中文.
+    const languageTrigger = within(appSection).getByRole('button', { name: /Interface language/ });
+    expect(languageTrigger.textContent).toContain('English');
+    fireEvent.click(languageTrigger);
+    const languageOptions = screen.getAllByRole('option').map((option) => option.textContent);
+    expect(languageOptions).toEqual(['English', '简体中文']);
+    expect(languageOptions.some((text) => /Follow system|跟随系统/.test(text ?? ''))).toBe(false);
+    fireEvent.click(screen.getByRole('option', { name: '简体中文' }));
+    await waitFor(() => expect(calls('locale_set').at(-1)?.[1]).toEqual({ locale: 'zh-CN' }));
+
+    // Show in Menu Bar defaults to on, toggles immediately without confirmation modal or extra hint text.
+    const menuBarToggle = within(appSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show in Menu Bar' });
+    expect(menuBarToggle.checked).toBe(true);
+    fireEvent.click(menuBarToggle);
+    await waitFor(() => expect(menuBarToggle.checked).toBe(false));
+    expect(calls('show_in_menu_bar_set').at(-1)?.[1]).toEqual({ visible: false });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(within(appSection).queryByRole('alert')).toBeNull();
+
+    // Synchronized zh-CN copy.
+    await emit('locale_changed', 'zh-CN');
+    const zhToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: '在菜单栏显示' });
+    expect(zhToggle.checked).toBe(false);
+    fireEvent.click(zhToggle);
+    await waitFor(() => expect(zhToggle.checked).toBe(true));
+    expect(calls('show_in_menu_bar_set').at(-1)?.[1]).toEqual({ visible: true });
+    await emit('locale_changed', 'en');
+
+    // Surfaces inline error when saving Show in Menu Bar fails.
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => (
+      name === 'show_in_menu_bar_set' ? Promise.reject(new Error('tray_visibility_failed')) : baseInvoke(name, args)
+    ));
+    fireEvent.click(within(appSection).getByRole('checkbox', { name: 'Show in Menu Bar' }));
+    expect(await within(appSection).findByRole('alert')).toBeTruthy();
+    bridge.invoke.mockImplementation(baseInvoke);
+    view.unmount();
+
+    // Platform capability gate takes precedence when menuBarToggle is unavailable.
+    bridge.snapshot.capabilities.menuBarToggle = false;
+    const viewUnsupported = await mount('settings');
+    const unsupportedApp = screen.getByRole('region', { name: 'App' });
+    expect(within(unsupportedApp).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
+    expect(within(unsupportedApp).getByText('Not available on this platform yet')).toBeTruthy();
+    viewUnsupported.unmount();
+
+    // Storage unavailable gate when database failed to open on a supported platform.
+    bridge.snapshot.capabilities.menuBarToggle = true;
+    bridge.snapshot.storageError = 'storage_unavailable';
+    await mount('settings');
+    const storageErrApp = screen.getByRole('region', { name: 'App' });
+    expect(within(storageErrApp).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
+    expect(within(storageErrApp).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(3);
+  });
 });

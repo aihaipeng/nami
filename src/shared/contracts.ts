@@ -6,7 +6,7 @@ import { DEFAULT_THEME_ID } from 'virtual:nami-themes';
 import type { ThemeId } from '../themes/schema';
 
 export type { ThemeId, DeleteConfirmPolicy };
-export type Locale = 'system' | 'zh-CN' | 'en';
+export type Locale = 'zh-CN' | 'en';
 export type AppearanceMode = 'system' | 'light' | 'dark';
 export type WindowPositionMode = 'lastPosition' | 'center' | 'mouse' | 'cursor';
 export type ClipboardDetailSide = 'right' | 'left';
@@ -80,6 +80,7 @@ export interface PlatformCapabilities {
   localBackup: boolean;
   storageLocations: boolean;
   launchAtLogin: boolean;
+  menuBarToggle: boolean;
   accessibilityPermission: boolean;
   soundFeedback: boolean;
   primaryModifier: 'meta' | 'control';
@@ -119,6 +120,7 @@ export interface AppSnapshot {
   theme: ThemeId;
   windowPositionMode: WindowPositionMode;
   launchAtLogin: boolean;
+  showInMenuBar: boolean;
   translationEngine: TranslationEngine;
   translationPreferences: TranslationPreferences;
   appleLanguages?: CatalogLanguage[];
@@ -158,12 +160,13 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, accessibilityPermission: false, soundFeedback: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, soundFeedback: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,
   windowPositionMode: 'lastPosition',
   launchAtLogin: false,
+  showInMenuBar: true,
   translationEngine: 'edge',
   translationPreferences: {
     engine: 'edge',

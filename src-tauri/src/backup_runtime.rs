@@ -1,8 +1,8 @@
 use crate::{
     clipboard_preferences, clipboard_runtime,
     commands::{authorize, on_main},
-    load_clipboard_binding, parse_ui_locale, platform, sync_global_shortcuts, AppState,
-    ClipboardShortcut,
+    load_clipboard_binding, parse_show_in_menu_bar, parse_ui_locale, platform,
+    sync_global_shortcuts, AppState, ClipboardShortcut,
 };
 use nami::{
     clipboard::RecordingTypes,
@@ -776,6 +776,8 @@ pub async fn backup_import_apply(
         drop(decrypted_staging);
         let reloaded = if mode == BackupImportMode::Replace {
             let ui_locale = parse_ui_locale(db.preference("ui_locale")?.as_deref());
+            let show_in_menu_bar =
+                parse_show_in_menu_bar(db.preference("show_in_menu_bar")?.as_deref());
             let appearance = AppearanceMode::parse(db.preference("appearance")?.as_deref());
             let theme = nami::theme::ThemeId::parse(db.preference("theme")?.as_deref());
             let window_position_mode =
@@ -810,6 +812,7 @@ pub async fn backup_import_apply(
             );
             Some((
                 ui_locale,
+                show_in_menu_bar,
                 appearance,
                 theme,
                 window_position_mode,
@@ -831,6 +834,7 @@ pub async fn backup_import_apply(
 
     if let Some((
         ui_locale,
+        show_in_menu_bar,
         appearance,
         theme,
         window_position_mode,
@@ -842,10 +846,14 @@ pub async fn backup_import_apply(
     )) = reloaded_prefs
     {
         let capture_active = capture && platform::capabilities().clipboard_write;
+        let show_in_menu_bar = show_in_menu_bar || !platform::capabilities().menu_bar_toggle;
         let controls = clipboard_options.controls();
         let restored_binding = clipboard_shortcut.binding.clone();
         let restored_enabled = clipboard_shortcut.enabled;
         *nami::lock_or_recover(&state.locale) = ui_locale.clone();
+        state
+            .show_in_menu_bar
+            .store(show_in_menu_bar, Ordering::SeqCst);
         *nami::lock_or_recover(&state.appearance) = appearance;
         *nami::lock_or_recover(&state.theme) = theme;
         *nami::lock_or_recover(&state.window_position_mode) = window_position_mode;
@@ -873,6 +881,7 @@ pub async fn backup_import_apply(
             crate::windows::sync_theme(&sync_app);
             sync_global_shortcuts(&sync_app);
             crate::tray_menu::sync(&sync_app);
+            let _ = crate::tray_menu::set_visible(&sync_app, show_in_menu_bar);
             crate::windows::sync_settings_title(&sync_app);
         })
         .await;
@@ -886,6 +895,7 @@ pub async fn backup_import_apply(
         for label in ["translation", "clipboard", "settings"] {
             if let Some(view) = app.get_webview(label) {
                 let _ = view.emit("locale_changed", &ui_locale);
+                let _ = view.emit("show_in_menu_bar_changed", show_in_menu_bar);
                 let _ = view.emit("appearance_changed", appearance);
                 let _ = view.emit("theme_changed", theme);
                 let _ = view.emit("window_position_mode_changed", window_position_mode);

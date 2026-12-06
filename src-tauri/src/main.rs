@@ -132,6 +132,7 @@ pub struct AppState {
     window_position_mode: Mutex<model::WindowPositionMode>,
     pending_window_anchor: Mutex<Option<model::PlacementAnchor>>,
     locale: Mutex<String>,
+    show_in_menu_bar: AtomicBool,
     appearance: Mutex<model::AppearanceMode>,
     theme: Mutex<nami::theme::ThemeId>,
     shortcut_errors: Mutex<Vec<String>>,
@@ -247,6 +248,7 @@ impl Default for AppState {
             window_position_mode: Mutex::new(model::WindowPositionMode::default()),
             pending_window_anchor: Mutex::new(None),
             locale: Mutex::new("en".into()),
+            show_in_menu_bar: AtomicBool::new(true),
             appearance: Mutex::new(model::AppearanceMode::default()),
             theme: Mutex::new(nami::theme::ThemeId::default()),
             shortcut_errors: Mutex::new(Vec::new()),
@@ -346,9 +348,13 @@ fn binding_shortcut(binding: &KeyBinding) -> Result<Shortcut, String> {
 
 pub(crate) fn parse_ui_locale(stored: Option<&str>) -> String {
     match stored {
-        Some(locale @ ("system" | "zh-CN" | "en")) => locale.to_owned(),
+        Some(locale @ ("zh-CN" | "en")) => locale.to_owned(),
         _ => "en".to_owned(),
     }
+}
+
+pub(crate) fn parse_show_in_menu_bar(stored: Option<&str>) -> bool {
+    !matches!(stored, Some("false"))
 }
 
 pub(crate) fn load_clipboard_binding(
@@ -713,6 +719,7 @@ fn main() {
             commands::theme_set,
             commands::window_position_mode_set,
             commands::launch_at_login_set,
+            commands::show_in_menu_bar_set,
             commands::settings_section_reset,
             backup_runtime::backup_export,
             backup_runtime::backup_import_pick,
@@ -775,6 +782,8 @@ fn main() {
                 let mut database =
                     database::HistoryDatabase::open(&directory.join("nami.sqlite3"))?;
                 let ui_locale = parse_ui_locale(database.preference("ui_locale")?.as_deref());
+                let show_in_menu_bar =
+                    parse_show_in_menu_bar(database.preference("show_in_menu_bar")?.as_deref());
                 let appearance =
                     model::AppearanceMode::parse(database.preference("appearance")?.as_deref());
                 let theme = nami::theme::ThemeId::parse(database.preference("theme")?.as_deref());
@@ -827,6 +836,7 @@ fn main() {
                 Ok((
                     database,
                     ui_locale,
+                    show_in_menu_bar,
                     appearance,
                     theme,
                     window_position_mode,
@@ -845,6 +855,7 @@ fn main() {
                 Ok((
                     database,
                     ui_locale,
+                    show_in_menu_bar,
                     appearance,
                     theme,
                     window_position_mode,
@@ -857,6 +868,10 @@ fn main() {
                 )) => {
                     let state = app.state::<AppState>();
                     *nami::lock_or_recover(&state.locale) = ui_locale;
+                    state.show_in_menu_bar.store(
+                        show_in_menu_bar || !platform::capabilities().menu_bar_toggle,
+                        Ordering::SeqCst,
+                    );
                     *nami::lock_or_recover(&state.appearance) = appearance;
                     *nami::lock_or_recover(&state.theme) = theme;
                     platform::apply_app_appearance(appearance);
@@ -948,6 +963,15 @@ fn main() {
                 .icon(app.default_window_icon().ok_or("missing app icon")?.clone());
             tray.build(app)?;
             tray_menu::sync(app.handle());
+            if !app
+                .state::<AppState>()
+                .show_in_menu_bar
+                .load(Ordering::SeqCst)
+            {
+                if let Err(error) = tray_menu::set_visible(app.handle(), false) {
+                    eprintln!("Nami tray visibility: {error}");
+                }
+            }
             tray_menu::start_disk_usage_loop(app.handle());
             if let Err(error) = windows::prewarm_records(app.handle()) {
                 eprintln!("Nami records prewarm: {error}");
@@ -960,6 +984,12 @@ fn main() {
         .expect("failed to build Nami")
         .run(|app, event| match &event {
             tauri::RunEvent::Ready => record_lifecycle(app, "ready", None),
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                if let Err(code) = records_runtime::open_settings_window(app) {
+                    eprintln!("Nami reopen settings: {code}");
+                }
+            }
             tauri::RunEvent::ExitRequested { code, api, .. } => {
                 if code.is_none() {
                     api.prevent_exit();
@@ -1098,8 +1128,43 @@ mod shortcut_tests {
         let database = database::HistoryDatabase::open(&path).unwrap();
         assert_eq!(
             parse_ui_locale(database.preference("ui_locale").unwrap().as_deref()),
-            "system"
+            "en"
         );
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn show_in_menu_bar_persists_across_reopen_and_defaults_true() {
+        let directory =
+            std::env::temp_dir().join(format!("nami-show-in-menu-bar-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("test.sqlite3");
+
+        let mut database = database::HistoryDatabase::open(&path).unwrap();
+        assert_eq!(database.preference("show_in_menu_bar").unwrap(), None);
+        assert!(parse_show_in_menu_bar(None));
+        assert!(parse_show_in_menu_bar(Some("invalid")));
+        assert!(parse_show_in_menu_bar(Some("true")));
+        assert!(!parse_show_in_menu_bar(Some("false")));
+
+        database
+            .preference_set("show_in_menu_bar", "false")
+            .unwrap();
+        drop(database);
+
+        let mut database = database::HistoryDatabase::open(&path).unwrap();
+        assert!(!parse_show_in_menu_bar(
+            database.preference("show_in_menu_bar").unwrap().as_deref()
+        ));
+
+        database.preference_set("show_in_menu_bar", "true").unwrap();
+        drop(database);
+
+        let database = database::HistoryDatabase::open(&path).unwrap();
+        assert!(parse_show_in_menu_bar(
+            database.preference("show_in_menu_bar").unwrap().as_deref()
+        ));
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
     }

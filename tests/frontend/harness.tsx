@@ -81,7 +81,7 @@ beforeEach(() => {
   bridge.label = 'translation';
   bridge.snapshot = structuredClone(initialSnapshot);
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
-  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, accessibilityPermission: true, soundFeedback: true, primaryModifier: 'meta' };
+  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, menuBarToggle: true, accessibilityPermission: true, soundFeedback: true, primaryModifier: 'meta' };
   bridge.snapshot.translationEngine = 'edge';
   bridge.snapshot.translationPreferences = { engine: 'edge', sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { translation: true, linkPreview: true }, selectionEnabled: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
@@ -122,6 +122,11 @@ beforeEach(() => {
       bridge.snapshot.launchAtLogin = Boolean((args as { enabled: boolean }).enabled);
       deliver('launch_at_login_changed', bridge.snapshot.launchAtLogin);
       return bridge.snapshot.launchAtLogin;
+    }
+    if (name === 'show_in_menu_bar_set') {
+      bridge.snapshot.showInMenuBar = Boolean((args as { visible: boolean }).visible);
+      deliver('show_in_menu_bar_changed', bridge.snapshot.showInMenuBar);
+      return bridge.snapshot.showInMenuBar;
     }
     if (name === 'appearance_set') {
       const mode = (args as { mode: typeof bridge.snapshot.appearance }).mode;
