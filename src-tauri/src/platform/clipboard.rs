@@ -925,6 +925,18 @@ pub fn write_clipboard(payload: &ClipboardPayload) -> Result<i64, (&'static str,
     }
 }
 
+unsafe fn clear_pasteboard(board: *mut AnyObject) -> i64 {
+    let _: isize = msg_send![board, clearContents];
+    version(board)
+}
+
+pub fn clear_clipboard() -> Result<i64, &'static str> {
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let board = super::macos::runtime_pasteboard();
+        Ok(clear_pasteboard(board))
+    })
+}
+
 #[link(name = "ImageIO", kind = "framework")]
 unsafe extern "C" {
     fn CGImageSourceCreateWithData(
@@ -3120,6 +3132,32 @@ mod tests {
                 Some(ClipboardPayload::Image { bytes, extension })
                     if bytes.len() == 2 * BYTES_PER_MIB && extension == "png"
             ));
+
+            let _: () = msg_send![board, releaseGlobally];
+        }
+    }
+
+    #[test]
+    fn clear_pasteboard_empties_contents_and_advances_change_count() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.clear-board.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let _: isize = msg_send![board, clearContents];
+            let _: bool = msg_send![
+                board,
+                setString: ns_string!("hello"),
+                forType: ns_string!("public.utf8-plain-text")
+            ];
+            let before = version(board);
+            assert!(read(board).unwrap().is_some());
+
+            let after = clear_pasteboard(board);
+            assert!(after > before);
+            assert_eq!(after, version(board));
+            assert_eq!(read(board).unwrap(), None);
 
             let _: () = msg_send![board, releaseGlobally];
         }

@@ -173,6 +173,26 @@ mod unsupported;
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 pub use unsupported::*;
 
+#[cfg(all(not(test), target_os = "macos", not(feature = "portable-ui")))]
+pub(crate) use macos::play_clipboard_feedback_sound;
+
+#[cfg(all(not(test), any(not(target_os = "macos"), feature = "portable-ui")))]
+pub(crate) use unsupported::play_clipboard_feedback_sound;
+
+#[cfg(test)]
+static SOUND_FEEDBACK_PLAYS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn take_sound_feedback_test_count() -> usize {
+    SOUND_FEEDBACK_PLAYS.swap(0, std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+pub(crate) fn play_clipboard_feedback_sound() {
+    SOUND_FEEDBACK_PLAYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {
@@ -186,6 +206,7 @@ pub struct Capabilities {
     pub apple_translation: bool,
     pub clipboard_write: bool,
     pub auto_paste: bool,
+    pub sound_feedback: bool,
     pub clipboard_open_target: bool,
     pub clipboard_drag: bool,
     pub local_backup: bool,
@@ -216,6 +237,7 @@ pub fn capabilities() -> Capabilities {
         apple_translation: crate::translation::apple_available(),
         clipboard_write: native,
         auto_paste: native,
+        sound_feedback: native,
         clipboard_open_target: native,
         clipboard_drag: native,
         local_backup: native,
@@ -260,5 +282,15 @@ mod tests {
         let (cx, cy) = compute_copy_hud_origin(tiny, 220.0, 46.0);
         assert_eq!(cx, 116.0);
         assert_eq!(cy, 48.0);
+    }
+
+    #[test]
+    fn capabilities_gate_sound_feedback_by_platform_and_portable_feature() {
+        let caps = super::capabilities();
+        let expected_native = cfg!(target_os = "macos") && !cfg!(feature = "portable-ui");
+        assert_eq!(caps.sound_feedback, expected_native);
+        assert_eq!(caps.clipboard_write, expected_native);
+        #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+        assert_eq!(super::clear_clipboard(), Err("platform_unavailable"));
     }
 }

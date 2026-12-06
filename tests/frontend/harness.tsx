@@ -80,7 +80,7 @@ beforeEach(() => {
   bridge.label = 'translation';
   bridge.snapshot = structuredClone(initialSnapshot);
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
-  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, accessibilityPermission: true, primaryModifier: 'meta' };
+  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, accessibilityPermission: true, soundFeedback: true, primaryModifier: 'meta' };
   bridge.snapshot.translationEngine = 'edge';
   bridge.snapshot.translationPreferences = { engine: 'edge', sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { translation: true, linkPreview: true }, selectionEnabled: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
@@ -340,6 +340,10 @@ beforeEach(() => {
         keepSearchOnHide,
         keepFilterOnHide,
         quickPasteSlotCount,
+        clearOnQuit,
+        clearSystemClipboardOnHistoryClear,
+        soundFeedbackEnabled,
+        showInvisibleCharacters,
       } = args as {
         hoverPreviewEnabled?: boolean;
         hoverPreviewDelayMs?: number;
@@ -350,6 +354,10 @@ beforeEach(() => {
         keepSearchOnHide?: boolean;
         keepFilterOnHide?: boolean;
         quickPasteSlotCount?: number;
+        clearOnQuit?: boolean;
+        clearSystemClipboardOnHistoryClear?: boolean;
+        soundFeedbackEnabled?: boolean;
+        showInvisibleCharacters?: boolean;
       };
       let changed = false;
       if (hoverPreviewEnabled !== undefined) {
@@ -389,6 +397,28 @@ beforeEach(() => {
           throw new Error('invalid_argument');
         }
         bridge.snapshot.clipboardControls.quickPasteSlotCount = normalizeQuickPasteSlotCount(quickPasteSlotCount);
+        changed = true;
+      }
+      if (clearOnQuit !== undefined) {
+        bridge.snapshot.clipboardControls.clearOnQuit = clearOnQuit;
+        changed = true;
+      }
+      if (clearSystemClipboardOnHistoryClear !== undefined) {
+        if (!bridge.snapshot.capabilities.clipboardWrite) {
+          throw new Error('platform_unavailable');
+        }
+        bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = clearSystemClipboardOnHistoryClear;
+        changed = true;
+      }
+      if (soundFeedbackEnabled !== undefined) {
+        if (!bridge.snapshot.capabilities.soundFeedback) {
+          throw new Error('platform_unavailable');
+        }
+        bridge.snapshot.clipboardControls.soundFeedbackEnabled = soundFeedbackEnabled;
+        changed = true;
+      }
+      if (showInvisibleCharacters !== undefined) {
+        bridge.snapshot.clipboardControls.showInvisibleCharacters = showInvisibleCharacters;
         changed = true;
       }
       if (changed) {

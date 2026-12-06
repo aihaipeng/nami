@@ -75,6 +75,7 @@ export interface PlatformCapabilities {
   storageLocations: boolean;
   launchAtLogin: boolean;
   accessibilityPermission: boolean;
+  soundFeedback: boolean;
   primaryModifier: 'meta' | 'control';
 }
 
@@ -138,7 +139,11 @@ export type ClipboardBehaviorSetParams =
   | { deleteConfirmPolicy: DeleteConfirmPolicy }
   | { keepSearchOnHide: boolean }
   | { keepFilterOnHide: boolean }
-  | { quickPasteSlotCount: number };
+  | { quickPasteSlotCount: number }
+  | { clearOnQuit: boolean }
+  | { clearSystemClipboardOnHistoryClear: boolean }
+  | { soundFeedbackEnabled: boolean }
+  | { showInvisibleCharacters: boolean };
 
 export interface ClipboardResult {
   status: 'dispatched' | 'failed';
@@ -147,7 +152,7 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, accessibilityPermission: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, accessibilityPermission: false, soundFeedback: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,
@@ -185,6 +190,10 @@ export const initialSnapshot: AppSnapshot = {
     keepSearchOnHide: false,
     keepFilterOnHide: false,
     quickPasteSlotCount: 9,
+    clearOnQuit: false,
+    clearSystemClipboardOnHistoryClear: false,
+    soundFeedbackEnabled: false,
+    showInvisibleCharacters: false,
     shortcuts: defaultClipboardShortcuts('control'),
   },
   bookmarkGroups: [],
