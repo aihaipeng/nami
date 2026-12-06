@@ -770,8 +770,9 @@ pub async fn backup_import_apply(
 
     let primary_modifier = platform::capabilities().primary_modifier;
 
-    let (report, reloaded_prefs) = clipboard_runtime::database(&app, move |db| {
+    let (report, reloaded_groups, reloaded_prefs) = clipboard_runtime::database(&app, move |db| {
         let report = db.commit_prepared_backup_import(prepared, mode)?;
+        let groups = db.bookmark_groups()?;
         drop(decrypted_staging);
         let reloaded = if mode == BackupImportMode::Replace {
             let ui_locale = parse_ui_locale(db.preference("ui_locale")?.as_deref());
@@ -821,10 +822,11 @@ pub async fn backup_import_apply(
         } else {
             None
         };
-        Ok((report, reloaded))
+        Ok((report, groups, reloaded))
     })
     .await?;
 
+    let _ = clipboard_runtime::sync_bookmark_groups(&app, reloaded_groups);
     let _ = clipboard_runtime::changed_immediate(&app);
 
     if let Some((

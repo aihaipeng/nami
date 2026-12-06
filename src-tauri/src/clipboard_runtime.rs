@@ -1,13 +1,29 @@
 use crate::{commands::on_main, platform, AppState};
 use nami::{
     clipboard::{
-        self, ClipboardFileRepresentation, ClipboardRecord, ClipboardTextFormatting, RecordingTypes,
+        self, BookmarkGroup, ClipboardFileRepresentation, ClipboardRecord, ClipboardTextFormatting,
+        RecordingTypes,
     },
     database::HistoryDatabase,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
+
+pub(crate) fn sync_bookmark_groups(
+    app: &AppHandle,
+    groups: Vec<BookmarkGroup>,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    *nami::lock_or_recover(&state.bookmark_groups) = groups.clone();
+    for label in ["clipboard", "translation", "settings"] {
+        if let Some(view) = app.get_webview(label) {
+            view.emit("bookmark_groups_changed", &groups)
+                .map_err(|_| "event_emit")?;
+        }
+    }
+    Ok(())
+}
 
 pub(crate) async fn database<T: Send + 'static>(
     app: &AppHandle,
