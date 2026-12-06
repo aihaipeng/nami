@@ -88,19 +88,15 @@ export function useActionDone(resetKey?: string) {
     commitAnnouncement();
   }, [clearAnnounceHandles]);
 
-  const armDone = useCallback((key: string) => {
-    setDoneKey(key);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      setDoneKey((value) => (value === key ? null : value));
-    }, DONE_DURATION_MS);
-  }, []);
-
   function finish(key: string, current: number, result: boolean | void, animate: boolean, announcementText?: string) {
     if (current !== generation.current) return;
     if (result !== false && announcementText) announce(announcementText);
     if (animate && result !== false) {
-      armDone(key);
+      setDoneKey(key);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => {
+        setDoneKey((value) => (value === key ? null : value));
+      }, DONE_DURATION_MS);
     } else if (!animate) {
       clear(key);
     }
@@ -131,10 +127,5 @@ export function useActionDone(resetKey?: string) {
     });
   }
 
-  const markDone = useCallback((key: string, options?: { announcement?: string }) => {
-    if (options?.announcement) announce(options.announcement);
-    armDone(key);
-  }, [announce, armDone]);
-
-  return { doneKey, announcement, announce, run, clear, markDone };
+  return { doneKey, announcement, announce, run, clear };
 }

@@ -4524,13 +4524,15 @@ it('pins detail Copy directly left of Note for all record types, supports Comman
   expect(copyBtn.querySelector('.copy-success')).toBeTruthy();
   expect(calls('window_hide')).toHaveLength(0);
 
-  // Switch to image record: Image tab copies record payload; Text tab copies OCR text.
+  // Switch to image record: Image tab copies record payload; Text tab copies OCR text (derived copy does not trigger list toast).
   fireEvent.focus(row('img').querySelector('button')!);
   await waitFor(() => expect(within(pane()).getByRole('tablist', { name: 'Image view' })).toBeTruthy());
   expect(actionIds()).toEqual(['copy', 'note', 'favorite', 'pin', 'delete']);
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Copy' }).classList.contains('record-copied')).toBe(false));
   fireEvent.click(within(pane()).getByRole('button', { name: 'Copy' }));
   await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(2));
   expect(calls('clipboard_record_copy').at(-1)?.[1]).toEqual({ recordId: 'img' });
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copied'));
 
   fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Image OCR line'));
@@ -4539,7 +4541,7 @@ it('pins detail Copy directly left of Note for all record types, supports Comman
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'Image OCR line', sourceRecordId: 'img' }));
   expect(calls('clipboard_record_copy')).toHaveLength(2);
 
-  // Switch to missing-file record: Copy fails silently without green checkmark.
+  // Switch to missing-file record: Copy fails without green checkmark and reports File not found toast in the list header.
   fireEvent.focus(row('files').querySelector('button')!);
   await waitFor(() => expect(within(pane()).getByText('missing.txt')).toBeTruthy());
   expect(actionIds()).toEqual(['copy', 'note', 'favorite', 'pin', 'delete']);
@@ -4548,9 +4550,15 @@ it('pins detail Copy directly left of Note for all record types, supports Comman
   await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(3));
   expect(calls('clipboard_record_copy').at(-1)?.[1]).toEqual({ recordId: 'files' });
   expect(fileCopyBtn.classList.contains('record-copied')).toBe(false);
+  await waitFor(() => {
+    const toast = document.querySelector('.clipboard-feedback-toast');
+    expect(toast?.getAttribute('data-feedback-kind')).toBe('copyFileMissing');
+    expect(toast?.getAttribute('data-tone')).toBe('error');
+    expect(toast?.textContent).toContain('File not found');
+  });
   expect(calls('window_hide')).toHaveLength(0);
 
-  // Switch back to text record: macOS DOM copy event in detail triggers Copy when unselected, and external clipboard_record_copied flashes done state.
+  // Switch back to text record: macOS DOM copy event in detail triggers Copy when unselected.
   fireEvent.focus(row('first').querySelector('button')!);
   await waitFor(() => expect(actionIds()).toEqual(['translate', 'copy', 'note', 'favorite', 'pin', 'delete']));
   pane().focus();
@@ -4560,12 +4568,13 @@ it('pins detail Copy directly left of Note for all record types, supports Comman
   const detailCopyBtn = within(pane()).getByRole('button', { name: 'Copy' });
   await waitFor(() => expect(detailCopyBtn.classList.contains('record-copied')).toBe(true));
 
-  // External copy event (e.g. from list Cmd+C / context menu) lights up detail Copy button on the matching record.
+  // List Cmd+C shows the feedback toast in the list header without lighting up the detail Copy button twice.
   fireEvent.focus(row('img').querySelector('button')!);
   await waitFor(() => expect(actionIds()).toEqual(['copy', 'note', 'favorite', 'pin', 'delete']));
   const imgCopyBtn = within(pane()).getByRole('button', { name: 'Copy' });
   expect(imgCopyBtn.classList.contains('record-copied')).toBe(false);
-  await emit('clipboard_record_copied', 'img');
-  await waitFor(() => expect(imgCopyBtn.classList.contains('record-copied')).toBe(true));
-  expect(imgCopyBtn.querySelector('.copy-success')).toBeTruthy();
+  fireEvent.keyDown(row('img').querySelector('button')!, { key: 'c', code: 'KeyC', metaKey: true });
+  await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(5));
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copied'));
+  expect(imgCopyBtn.classList.contains('record-copied')).toBe(false);
 });

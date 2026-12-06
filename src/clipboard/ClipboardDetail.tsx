@@ -14,6 +14,7 @@ import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDele
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
 import { BookmarkPickerDialog } from './BookmarkPickerDialog';
 import { ClipboardEditor } from './ClipboardEditor';
+import { dispatchLocalClipboardFeedback, resolveCopyFeedbackKind, resolveUpdatedPinState, type ClipboardFeedbackKind } from './clipboardFeedback';
 import { bookmarkColorVar } from '../shared/bookmarks';
 import { ImagePreview, isSingleImage, isSvgFilePath, type FileEntry } from './ClipboardMedia';
 const LazyClipboardDetailTranslate = lazy(() => import('./ClipboardTranslatePane').then((module) => ({ default: module.ClipboardDetailTranslate })));
@@ -630,20 +631,21 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       return false;
     }
   }
-  const [copyDoneSignal, setCopyDoneSignal] = useState<{ key: string; seq: number; announcement?: string } | null>(null);
-  const localRecordCopyingRef = useRef<string | null>(null);
+  function emitPortableFeedback(kind: ClipboardFeedbackKind) {
+    if (!snapshot.capabilities.nativeHistory) dispatchLocalClipboardFeedback(kind);
+  }
   async function copyCurrentRecord(): Promise<boolean> {
     if (!native || !current || snapshot.storageError || !snapshot.capabilities.clipboardWrite) return false;
     const revision = operation.current;
     const recordId = current.id;
-    localRecordCopyingRef.current = recordId;
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_copy', { recordId });
+      const feedbackKind = resolveCopyFeedbackKind(result);
+      if (feedbackKind) emitPortableFeedback(feedbackKind);
       return operation.current === revision && result.copyStatus === 'current';
     } catch {
+      emitPortableFeedback('copyFailed');
       return false;
-    } finally {
-      if (localRecordCopyingRef.current === recordId) localRecordCopyingRef.current = null;
     }
   }
   async function pasteDerivedText(text: string, sourceRecordId?: string): Promise<boolean> {
@@ -726,15 +728,26 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (!current || loading || processing.current && (process || type === 'delete')) return false;
     const revision = operation.current;
     const targetRecordId = current.id;
+    const wasPinned = current.isPinned;
+    const wasFavorite = Boolean(current.bookmarkId);
     if (process) { processing.current = true; setBusy(true); }
     try {
       if (process) await invoke('clipboard_record_process', { recordId: targetRecordId, action: type });
       else {
-        await invoke('clipboard_record_update', { recordId: targetRecordId, action: type });
-        if (type === 'delete') invalidateRecordCaches(targetRecordId);
+        const updateResult = await invoke<{ isPinned?: boolean } | void>('clipboard_record_update', { recordId: targetRecordId, action: type });
+        if (type === 'delete') {
+          invalidateRecordCaches(targetRecordId);
+          emitPortableFeedback('deleted');
+        } else if (type === 'pin') {
+          const nextPinned = resolveUpdatedPinState(updateResult, !wasPinned);
+          emitPortableFeedback(nextPinned ? 'pinned' : 'unpinned');
+        } else if (type === 'favorite') {
+          emitPortableFeedback(wasFavorite ? 'unbookmarked' : 'bookmarked');
+        }
       }
       return operation.current === revision;
     } catch {
+      if (!process) emitPortableFeedback('actionFailed');
       return false;
     } finally {
       if (process && operation.current === revision) { processing.current = false; setBusy(false); }
@@ -764,8 +777,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const targetRecordId = current.id;
     try {
       await invoke('clipboard_record_update', { recordId: targetRecordId, action: 'bookmark', bookmarkId: targetBookmarkId });
+      emitPortableFeedback(targetBookmarkId ? 'bookmarked' : 'unbookmarked');
       return operation.current === revision;
     } catch {
+      emitPortableFeedback('actionFailed');
       return false;
     }
   }
@@ -805,22 +820,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       requestDelete();
     }
   });
-  const handleExternalRecordCopied = useEffectEvent((recordId: string) => {
-    if (!active || !current || showingImageText || recordId !== current.id) return;
-    if (localRecordCopyingRef.current === recordId) return;
-    setCopyDoneSignal((prev) => ({ key: 'copy', seq: (prev?.seq ?? 0) + 1, announcement: t('copiedToClipboard') }));
-  });
-  useEffect(() => {
-    if (!active || !native) return;
-    let disposed = false;
-    const subscription = listen<string>('clipboard_record_copied', ({ payload }) => {
-      if (!disposed && typeof payload === 'string') handleExternalRecordCopied(payload);
-    });
-    return () => {
-      disposed = true;
-      void subscription.then((unlisten) => unlisten()).catch(() => {});
-    };
-  }, [active, native]);
   useEffect(() => {
     if (!active) return;
     const listener = (event: Event) => handleDetailAction(event);
@@ -1210,7 +1209,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
-        {shown && <RecordActions detailMode recordId={showingImageText ? `${shown.id}:text` : shown.id} doneSignal={copyDoneSignal} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shownBookmarked} pinned={shown.isPinned} noted={Boolean(shown.title)} bookmarkColor={shownBookmarkColor} bookmarkOpensDialog={snapshot.bookmarkGroups.length !== 1} deleteLabel={t('deleteClipboard')}
+        {shown && <RecordActions detailMode recordId={showingImageText ? `${shown.id}:text` : shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shownBookmarked} pinned={shown.isPinned} noted={Boolean(shown.title)} bookmarkColor={shownBookmarkColor} bookmarkOpensDialog={snapshot.bookmarkGroups.length !== 1} deleteLabel={t('deleteClipboard')}
           onOpenTarget={openTargetAction}
           onPreview={previewAction}
           onCopy={showToolbarCopy ? () => (derivedActionText !== null ? copyDerivedText(derivedActionText, derivedCopySourceId) : copyCurrentRecord()) : undefined}
@@ -1295,6 +1294,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /><div /></footer> : null}
     </>}
     {editing && <ClipboardEditor recordId={editing.id} t={t} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => {
+      emitPortableFeedback('saved');
       if (saved.kind === 'text') translationSession.invalidateIfTextChanged(editing.id, saved.text);
       setDetail((value) => {
         if (!value || value.id !== editing.id) return value;

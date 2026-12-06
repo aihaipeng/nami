@@ -6509,4 +6509,122 @@ describe('clipboard open target', () => {
     expect(search.dispatchEvent(selectedCopyEvent)).toBe(true);
     expect(calls('clipboard_record_copy')).toHaveLength(2);
   });
+
+  it('shows top feedback toast for copy, pin, bookmark, note save, delete, and failure states', async () => {
+    bridge.snapshot.bookmarkGroups = [{ id: 'bm-1', name: 'Work', color: 'azure', position: 0, createdAt: 1 }];
+    records = [
+      { id: 'first', kind: 'text', text: 'First item', date: '2026-11-16T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'second', kind: 'text', text: 'Second item', date: '2026-11-16T09:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
+    let copyResult: { status: string; copyStatus: string; code: string | null } = { status: 'dispatched', copyStatus: 'current', code: null };
+    let failUpdate = false;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_record_copy') return copyResult;
+      if (name === 'clipboard_record_update' && failUpdate) throw new Error('storage_error');
+      return baseInvoke(name, args);
+    });
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+
+    const toast = () => document.querySelector('.clipboard-feedback-toast');
+
+    // Copy success.
+    fireEvent.keyDown(row('first').querySelector('button')!, { key: 'c', code: 'KeyC', metaKey: true });
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('copied');
+      expect(toast()?.getAttribute('data-tone')).toBe('success');
+      expect(toast()?.textContent).toBe('Copied');
+    });
+
+    // Pin & Unpin replace the single toast cleanly.
+    fireEvent.contextMenu(row('first'));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Pin' }));
+    await waitFor(() => {
+      expect(document.querySelectorAll('.clipboard-feedback-toast')).toHaveLength(1);
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('pinned');
+      expect(toast()?.textContent).toBe('Pinned');
+    });
+
+    fireEvent.contextMenu(row('first'));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Unpin' }));
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('unpinned');
+      expect(toast()?.textContent).toBe('Unpinned');
+    });
+
+    // Bookmark & Unbookmark (single group direct toggle).
+    fireEvent.contextMenu(row('first'));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Bookmark' }));
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('bookmarked');
+      expect(toast()?.textContent).toBe('Bookmarked');
+    });
+
+    fireEvent.contextMenu(row('first'));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Bookmark' }));
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('unbookmarked');
+      expect(toast()?.textContent).toBe('Bookmark removed');
+    });
+
+    // Note save success.
+    fireEvent.contextMenu(row('first'));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Note' }));
+    const titleInput = await screen.findByRole('textbox', { name: 'Title' });
+    await waitFor(() => expect((titleInput as HTMLInputElement).disabled).toBe(false));
+    fireEvent.change(titleInput, { target: { value: 'Quick note' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }));
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('saved');
+      expect(toast()?.textContent).toBe('Saved');
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // Delete success.
+    fireEvent.contextMenu(row('second'));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('deleted');
+      expect(toast()?.textContent).toBe('Deleted');
+    });
+
+    // Copy failure variants (file missing, image missing, cancelled stays silent).
+    copyResult = { status: 'failed', copyStatus: 'not_written', code: 'clipboard_file_missing' };
+    fireEvent.keyDown(row('first').querySelector('button')!, { key: 'c', code: 'KeyC', metaKey: true });
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('copyFileMissing');
+      expect(toast()?.getAttribute('data-tone')).toBe('error');
+      expect(toast()?.textContent).toBe('File not found');
+    });
+
+    copyResult = { status: 'failed', copyStatus: 'not_written', code: 'clipboard_image_missing' };
+    fireEvent.keyDown(row('first').querySelector('button')!, { key: 'c', code: 'KeyC', metaKey: true });
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('copyImageMissing');
+      expect(toast()?.textContent).toBe('Image not found');
+    });
+
+    // Cross-webview backend event displays toast and hides cleanly when the clipboard session resets.
+    await emit('clipboard_feedback', 'pinned');
+    await waitFor(() => expect(toast()?.getAttribute('data-feedback-kind')).toBe('pinned'));
+
+    copyResult = { status: 'failed', copyStatus: 'not_written', code: 'cancelled' };
+    fireEvent.keyDown(row('first').querySelector('button')!, { key: 'c', code: 'KeyC', metaKey: true });
+    await waitFor(() => expect(toast()?.getAttribute('data-feedback-kind')).toBe('pinned'));
+
+    // Update failure reports Action failed.
+    failUpdate = true;
+    fireEvent.contextMenu(row('first'));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Pin' }));
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('actionFailed');
+      expect(toast()?.getAttribute('data-tone')).toBe('error');
+      expect(toast()?.textContent).toBe('Action failed');
+    });
+
+    // Hiding / resetting session clears any active toast immediately.
+    await emit('window_state', { ...bridge.snapshot.window, recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
+    await waitFor(() => expect(toast()).toBeNull());
+  });
 });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
+import { resolveUpdatedPinState } from './clipboardFeedback';
 import { hibernateMediaCaches } from './ClipboardMedia';
 import { classifyClipboardTextSubtype } from './textClassify';
 
@@ -536,7 +537,11 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     }
   }, [native, fetchPage, applyBookmarkPatch]);
 
-  const update = useCallback(async (recordId: string, action: 'favorite' | 'pin' | 'delete'): Promise<boolean> => {
+  const update = useCallback(async (
+    recordId: string,
+    action: 'favorite' | 'pin' | 'delete',
+    onSettled?: (outcome: { ok: boolean; isPinned?: boolean }) => void,
+  ): Promise<boolean> => {
     if (!native || !active.current) return false;
     setWriteError(false);
     const session = lifecycle.current;
@@ -550,10 +555,13 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     if (!active.current || session !== lifecycle.current) { --localWrites.current; release(); return false; }
     const previous = latest.current.records.find((record) => record.id === recordId);
     try {
-      const updateResult = await invoke<{ pinPasteKeys?: { id: string; key: string }[] } | void>('clipboard_record_update', { recordId, action });
+      const updateResult = await invoke<{ pinPasteKeys?: { id: string; key: string }[]; isPinned?: boolean } | void>('clipboard_record_update', { recordId, action });
       if (!active.current || session !== lifecycle.current) return false;
       const serverPinKeys = updateResult && typeof updateResult === 'object' && Array.isArray(updateResult.pinPasteKeys)
         ? updateResult.pinPasteKeys
+        : undefined;
+      const resolvedPinned = action === 'pin'
+        ? resolveUpdatedPinState(updateResult, previous ? !previous.isPinned : undefined)
         : undefined;
       if (action === 'pin') copiedMark.current = null;
       const inDefaultView = !filters.current.query && !filters.current.kind && !filters.current.bookmarkId;
@@ -644,9 +652,13 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
         const next = pages.current.get(cacheKey(filters.current.kind, filters.current.bookmarkId));
         if (next) { latest.current = next; setPage(next); }
       }
+      onSettled?.({ ok: true, ...(resolvedPinned !== undefined ? { isPinned: resolvedPinned } : {}) });
       return true;
     } catch {
-      if (active.current && session === lifecycle.current) setWriteError(true);
+      if (active.current && session === lifecycle.current) {
+        setWriteError(true);
+        onSettled?.({ ok: false });
+      }
       return false;
     } finally {
       --localWrites.current; release();
