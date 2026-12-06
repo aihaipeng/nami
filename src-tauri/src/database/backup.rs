@@ -2423,4 +2423,83 @@ mod tests {
         drop(dst);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn backup_export_and_replace_import_round_trip_batch1_preferences_and_clear_missing_legacy_keys(
+    ) {
+        let root =
+            std::env::temp_dir().join(format!("nami-bk-batch1-prefs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let src_img = root.join("src_img");
+        let dst_img = root.join("dst_img");
+        std::fs::create_dir_all(&src_img).unwrap();
+        std::fs::create_dir_all(&dst_img).unwrap();
+
+        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        src.preferences_set_batch(&[
+            ("clipboard_promote_on_paste", "false".into()),
+            ("clipboard_delete_confirm_policy", "always".into()),
+            ("clipboard_keep_search_on_hide", "true".into()),
+            ("clipboard_keep_filter_on_hide", "true".into()),
+            ("clipboard_quick_paste_slot_count", "3".into()),
+        ])
+        .unwrap();
+        let batch1_backup = root.join("batch1.namibak");
+        src.export_backup(&src_img, &batch1_backup).unwrap();
+
+        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+        dst.import_backup(&batch1_backup, &dst_img, BackupImportMode::Replace)
+            .unwrap();
+        assert_eq!(
+            dst.preference("clipboard_promote_on_paste")
+                .unwrap()
+                .as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            dst.preference("clipboard_delete_confirm_policy")
+                .unwrap()
+                .as_deref(),
+            Some("always")
+        );
+        assert_eq!(
+            dst.preference("clipboard_keep_search_on_hide")
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            dst.preference("clipboard_keep_filter_on_hide")
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            dst.preference("clipboard_quick_paste_slot_count")
+                .unwrap()
+                .as_deref(),
+            Some("3")
+        );
+
+        // Legacy backup without Batch 1 keys clears local overrides on Replace so loader defaults apply.
+        let legacy_src = HistoryDatabase::open(&root.join("legacy.sqlite3")).unwrap();
+        let legacy_backup = root.join("legacy.namibak");
+        legacy_src.export_backup(&src_img, &legacy_backup).unwrap();
+        dst.import_backup(&legacy_backup, &dst_img, BackupImportMode::Replace)
+            .unwrap();
+        for key in [
+            "clipboard_promote_on_paste",
+            "clipboard_delete_confirm_policy",
+            "clipboard_keep_search_on_hide",
+            "clipboard_keep_filter_on_hide",
+            "clipboard_quick_paste_slot_count",
+        ] {
+            assert_eq!(dst.preference(key).unwrap(), None, "key {key}");
+        }
+
+        drop(src);
+        drop(legacy_src);
+        drop(dst);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

@@ -4579,3 +4579,110 @@ it('pins detail Copy directly left of Note for all record types, supports Comman
   await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copied'));
   expect(imgCopyBtn.classList.contains('record-copied')).toBe(false);
 });
+
+it('applies deleteConfirmPolicy marked, always, and never consistently in ClipboardDetail', async () => {
+  // 1) Under 'always', deleting a regular unmarked record shows confirmation with unmarked description.
+  bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'always';
+  const view = direct();
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+  const alwaysDialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  expect(alwaysDialog.textContent).toContain('This record cannot be recovered once deleted.');
+  expect(calls('clipboard_record_update')).toHaveLength(0);
+  fireEvent.click(within(alwaysDialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+  // Confirming deletes the record.
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+  const confirmAlways = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  fireEvent.click(within(confirmAlways).getByRole('button', { name: 'Delete' }));
+  await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'delete' }));
+
+  // 2) Under 'never', deleting a pinned + bookmarked record deletes immediately without confirmation.
+  records = [
+    { id: 'pinned-bm', kind: 'text', title: '', text: 'Protected', date: '2026-11-16T10:00:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: true, width: null, height: null, size: null, characterCount: 9, files: [] },
+  ];
+  bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
+  bridge.snapshot.window.clipboardDetailId = 'pinned-bm';
+  view.rerender(<ClipboardDetail snapshot={structuredClone(bridge.snapshot)} native t={translator('en')} command={async (name, args) => { await bridge.invoke(name, args); }} activity={vi.fn()} />);
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Protected'));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned-bm', action: 'delete' }));
+});
+
+it('enforces quickPasteSlotCount and shortcut precedence when forwarding digits from ClipboardDetail', async () => {
+  records = [
+    { id: 'pinned-item', kind: 'text', title: '', text: 'Pinned item', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true, pinPasteKey: 'B', width: null, height: null, size: null, characterCount: 11, files: [] },
+    ...Array.from({ length: 9 }, (_, i) => ({
+      id: i === 0 ? 'first' : `ord-${i + 1}`,
+      kind: 'text' as const,
+      title: '',
+      text: `Ordinary ${i + 1}`,
+      date: `2026-11-16T10:0${9 - i}:00Z`,
+      isFavorite: false,
+      bookmarkId: null,
+      isPinned: false,
+      width: null,
+      height: null,
+      size: null,
+      characterCount: 10,
+      files: [],
+    })),
+  ];
+  bridge.snapshot.clipboardControls.promoteOnPaste = false;
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name, args) => {
+    const res = await baseInvoke(name, args);
+    if (name === 'clipboard_query' && res && typeof res === 'object' && 'page' in res) {
+      const data = res as { page: Record<string, unknown>; alternate: Record<string, unknown> };
+      const pinPasteKeys = [{ id: 'pinned-item', key: 'B' }];
+      return {
+        page: { ...data.page, pinPasteKeys },
+        alternate: { ...data.alternate, pinPasteKeys },
+      };
+    }
+    return res;
+  });
+  await open();
+  await waitFor(() => expect(row('ord-9')).toBeTruthy());
+  const detail = pane();
+  act(() => detail.focus());
+
+  // Default 9: Cmd+9 forwards and pastes ord-9.
+  expect(fireEvent.keyDown(detail, { key: '9', code: 'Digit9', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-9', action: 'paste' }));
+
+  // Slot count 3: Cmd+3 pastes ord-3, Cmd+4 does not paste or forward.
+  await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, quickPasteSlotCount: 3 });
+  expect(fireEvent.keyDown(detail, { key: '3', code: 'Digit3', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-3', action: 'paste' }));
+  const usesBefore4 = calls('clipboard_record_use').length;
+  expect(fireEvent.keyDown(detail, { key: '4', code: 'Digit4', metaKey: true })).toBe(true);
+  expect(calls('clipboard_record_use')).toHaveLength(usesBefore4);
+
+  // User-bound Cmd+2 for favorite takes precedence over slot 2 in detail pane.
+  await emit('clipboard_controls_changed', {
+    ...bridge.snapshot.clipboardControls,
+    quickPasteSlotCount: 3,
+    shortcuts: {
+      ...bridge.snapshot.clipboardControls.shortcuts,
+      favorite: { enabled: true, binding: { code: 'Digit2', modifiers: ['meta'] } },
+    },
+  });
+  const updatesBefore2 = calls('clipboard_record_update').length;
+  expect(fireEvent.keyDown(detail, { key: '2', code: 'Digit2', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_update')).toHaveLength(updatesBefore2 + 1));
+  expect(calls('clipboard_record_use')).toHaveLength(usesBefore4);
+
+  // Slot count 0: Cmd+1 does not quick-paste, while pinned Cmd+B still forwards and pastes.
+  await emit('clipboard_controls_changed', {
+    ...bridge.snapshot.clipboardControls,
+    quickPasteSlotCount: 0,
+    shortcuts: bridge.snapshot.clipboardControls.shortcuts,
+  });
+  expect(fireEvent.keyDown(detail, { key: '1', code: 'Digit1', metaKey: true })).toBe(true);
+  expect(calls('clipboard_record_use')).toHaveLength(usesBefore4);
+  expect(fireEvent.keyDown(detail, { key: 'b', code: 'KeyB', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned-item', action: 'paste' }));
+});

@@ -51,6 +51,7 @@ import { extractImagePalette, releaseImagePaletteCanvas } from './imagePalette';
 import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './imageDataExport';
 import { analyzeDetailText, buildSmartImageDataSrc, formatLocalTimestamp, type SmartImageData } from './smartDetail';
 import { resolveLanguage, type Translate } from '../shared/i18n';
+import { shouldConfirmRecordDelete } from '../shared/clipboardShortcuts';
 import type { ClipboardResult } from '../shared/contracts';
 import { classifyRecordTextSubtype, type ClipboardRecord, type ClipboardTextSubtype } from './useClipboard';
 import './clipboard.css';
@@ -768,7 +769,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   function requestDelete() {
     if (!current || loading || processing.current) return;
     const bookmarkMarked = Boolean(current.bookmarkId && snapshot.bookmarkGroups.some((group) => group.id === current.bookmarkId));
-    if (bookmarkMarked || current.isPinned) setConfirmDelete(true);
+    if (shouldConfirmRecordDelete(snapshot.clipboardControls.deleteConfirmPolicy, current.isPinned, bookmarkMarked)) setConfirmDelete(true);
     else void action('delete');
   }
   async function setRecordBookmark(targetBookmarkId: string | null): Promise<boolean> {

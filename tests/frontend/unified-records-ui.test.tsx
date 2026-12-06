@@ -783,12 +783,19 @@ describe('unified records workspace', () => {
     await waitFor(() => expect(within(panel()).getByText('1 record')).toBeTruthy());
   });
 
-  it('clears clipboard search while retaining the selected filter on session change', async () => {
+  it('clears clipboard search and active filter by default on session change and retains the filter when keepFilterOnHide is enabled', async () => {
     await mount('translation');
     fireEvent.change(search(), { target: { value: 'text' } });
     selectFilter('bookmark:bm-1');
     expect(search().value).toBe('text');
     await windowState({ recordsSession: 1 });
+    expect(search().value).toBe('');
+    expect(filterTrigger().dataset.filter).toBe('all');
+
+    await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, keepFilterOnHide: true });
+    fireEvent.change(search(), { target: { value: 'text' } });
+    selectFilter('bookmark:bm-1');
+    await windowState({ recordsSession: 2 });
     expect(search().value).toBe('');
     expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
   });

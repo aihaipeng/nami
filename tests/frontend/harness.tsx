@@ -1,7 +1,7 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { initialSnapshot, type AppSnapshot, type TranslationOutput, type TranslationPreferences, type TranslationScope, type WindowState } from '../../src/shared/contracts';
-import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction } from '../../src/shared/clipboardShortcuts';
+import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, normalizeDeleteConfirmPolicy, normalizeQuickPasteSlotCount, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction, type DeleteConfirmPolicy } from '../../src/shared/clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
 import { resetWindowMoveGuard } from '../../src/shared/windowMoveGuard';
 import { clearDetailLinkPreviewCache, resetFaviconSessionCache } from '../../src/clipboard/linkPreview';
@@ -335,11 +335,21 @@ beforeEach(() => {
         hoverPreviewDelayMs,
         leftClickAction,
         middleClickAction,
+        promoteOnPaste,
+        deleteConfirmPolicy,
+        keepSearchOnHide,
+        keepFilterOnHide,
+        quickPasteSlotCount,
       } = args as {
         hoverPreviewEnabled?: boolean;
         hoverPreviewDelayMs?: number;
         leftClickAction?: ClipboardLeftClickAction;
         middleClickAction?: ClipboardMiddleClickAction;
+        promoteOnPaste?: boolean;
+        deleteConfirmPolicy?: DeleteConfirmPolicy;
+        keepSearchOnHide?: boolean;
+        keepFilterOnHide?: boolean;
+        quickPasteSlotCount?: number;
       };
       let changed = false;
       if (hoverPreviewEnabled !== undefined) {
@@ -356,6 +366,29 @@ beforeEach(() => {
       }
       if (middleClickAction !== undefined) {
         bridge.snapshot.clipboardControls.middleClickAction = normalizeClipboardMiddleClickAction(middleClickAction);
+        changed = true;
+      }
+      if (promoteOnPaste !== undefined) {
+        bridge.snapshot.clipboardControls.promoteOnPaste = promoteOnPaste;
+        changed = true;
+      }
+      if (deleteConfirmPolicy !== undefined) {
+        bridge.snapshot.clipboardControls.deleteConfirmPolicy = normalizeDeleteConfirmPolicy(deleteConfirmPolicy);
+        changed = true;
+      }
+      if (keepSearchOnHide !== undefined) {
+        bridge.snapshot.clipboardControls.keepSearchOnHide = keepSearchOnHide;
+        changed = true;
+      }
+      if (keepFilterOnHide !== undefined) {
+        bridge.snapshot.clipboardControls.keepFilterOnHide = keepFilterOnHide;
+        changed = true;
+      }
+      if (quickPasteSlotCount !== undefined) {
+        if (!Number.isInteger(quickPasteSlotCount) || quickPasteSlotCount < 0 || quickPasteSlotCount > 9) {
+          throw new Error('invalid_argument');
+        }
+        bridge.snapshot.clipboardControls.quickPasteSlotCount = normalizeQuickPasteSlotCount(quickPasteSlotCount);
         changed = true;
       }
       if (changed) {

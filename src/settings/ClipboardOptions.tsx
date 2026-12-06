@@ -4,6 +4,7 @@ import { AppWindow, Plus, RotateCcw, X } from 'lucide-react';
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
 import type { ViewProps } from '../App';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
+import type { ClipboardBehaviorSetParams } from '../shared/contracts';
 import type { ClipboardSearchOptions } from '../shared/clipboardSearch';
 import {
   DEFAULT_HOVER_PREVIEW_DELAY_MS,
@@ -12,14 +13,19 @@ import {
   MAX_CLIPBOARD_IMAGE_HEIGHT,
   MAX_HOVER_PREVIEW_DELAY_MS,
   MAX_IMAGE_CAPTURE_MB,
+  MAX_QUICK_PASTE_SLOT_COUNT,
   MAX_TEXT_CAPTURE_MB,
   MIN_CLIPBOARD_IMAGE_HEIGHT,
   MIN_IMAGE_CAPTURE_MB,
+  MIN_QUICK_PASTE_SLOT_COUNT,
   MIN_TEXT_CAPTURE_MB,
   normalizeClipboardLeftClickAction,
   normalizeClipboardMiddleClickAction,
+  normalizeDeleteConfirmPolicy,
+  normalizeQuickPasteSlotCount,
   type ClipboardLeftClickAction,
   type ClipboardMiddleClickAction,
+  type DeleteConfirmPolicy,
   type RecordsOpenFocus,
 } from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
@@ -46,6 +52,11 @@ export type ClipboardOptionsData = {
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
   linkPreviewEnabled?: boolean;
+  promoteOnPaste?: boolean;
+  deleteConfirmPolicy?: DeleteConfirmPolicy;
+  keepSearchOnHide?: boolean;
+  keepFilterOnHide?: boolean;
+  quickPasteSlotCount?: number;
   maxTextSizeMb?: number;
   maxImageSizeMb?: number;
 };
@@ -808,6 +819,7 @@ export function ClipboardReuseSettings({
   state,
   available,
   platformAvailable,
+  quickPasteAvailable,
   storageUnavailable = false,
   locale,
   recordsOpenFocus,
@@ -819,6 +831,7 @@ export function ClipboardReuseSettings({
   state: OptionsState;
   available?: boolean;
   platformAvailable: boolean;
+  quickPasteAvailable?: boolean;
   storageUnavailable?: boolean;
   locale: string;
   recordsOpenFocus: RecordsOpenFocus;
@@ -826,15 +839,21 @@ export function ClipboardReuseSettings({
   search: ClipboardSearchOptions;
   command: ViewProps['command'];
 }) {
-  const [openMenu, setOpenMenu] = useState<'focus' | 'pasteFormat' | 'leftClick' | 'middleClick' | null>(null);
-  const [savingField, setSavingField] = useState<'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'focus' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | null>(null);
+  const [savingField, setSavingField] = useState<'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | null>(null);
   const [behaviorError, setBehaviorError] = useState(false);
   const behaviorPending = useRef(false);
   const id = useId();
   const options = state.options;
   const canConfigurePreview = available ?? platformAvailable;
+  const canConfigureQuickPaste = platformAvailable && (quickPasteAvailable ?? true);
   const leftClickAction = normalizeClipboardLeftClickAction(options?.leftClickAction);
   const middleClickAction = normalizeClipboardMiddleClickAction(options?.middleClickAction);
+  const deleteConfirmPolicy = normalizeDeleteConfirmPolicy(options?.deleteConfirmPolicy);
+  const promoteOnPaste = options?.promoteOnPaste !== false;
+  const keepSearchOnHide = Boolean(options?.keepSearchOnHide);
+  const keepFilterOnHide = Boolean(options?.keepFilterOnHide);
+  const quickPasteSlotCount = normalizeQuickPasteSlotCount(options?.quickPasteSlotCount);
   const hoverPreviewEnabled = Boolean(options?.hoverPreviewEnabled);
   const savedDelay = options?.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
 
@@ -857,19 +876,35 @@ export function ClipboardReuseSettings({
     onError: setBehaviorError,
   });
 
+  const {
+    invalid: quickPasteInvalid,
+    restored: quickPasteRestored,
+    inputProps: quickPasteInputProps,
+  } = useAutoSaveNumberSetting({
+    saved: quickPasteSlotCount,
+    min: MIN_QUICK_PASTE_SLOT_COUNT,
+    max: MAX_QUICK_PASTE_SLOT_COUNT,
+    enabled: canConfigureQuickPaste && Boolean(options),
+    onSave: async (value) => {
+      await invoke('clipboard_behavior_set', { quickPasteSlotCount: value });
+      state.setOptions((previous) => previous && { ...previous, quickPasteSlotCount: value });
+    },
+    onError: setBehaviorError,
+  });
+
   async function changeBehavior(
-    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview',
-    next:
-      | { pasteAsPlainText: boolean }
-      | { leftClickAction: ClipboardLeftClickAction }
-      | { middleClickAction: ClipboardMiddleClickAction }
-      | { hoverPreviewEnabled: boolean },
+    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide',
+    next: ClipboardBehaviorSetParams,
   ) {
     if (!options || behaviorPending.current) return;
     if ('pasteAsPlainText' in next && next.pasteAsPlainText === options.pasteAsPlainText) return;
     if ('leftClickAction' in next && next.leftClickAction === leftClickAction) return;
     if ('middleClickAction' in next && next.middleClickAction === middleClickAction) return;
     if ('hoverPreviewEnabled' in next && next.hoverPreviewEnabled === hoverPreviewEnabled) return;
+    if ('promoteOnPaste' in next && next.promoteOnPaste === promoteOnPaste) return;
+    if ('deleteConfirmPolicy' in next && next.deleteConfirmPolicy === deleteConfirmPolicy) return;
+    if ('keepSearchOnHide' in next && next.keepSearchOnHide === keepSearchOnHide) return;
+    if ('keepFilterOnHide' in next && next.keepFilterOnHide === keepFilterOnHide) return;
     behaviorPending.current = true;
     setSavingField(field);
     setBehaviorError(false);
@@ -897,12 +932,43 @@ export function ClipboardReuseSettings({
     { code: 'copy', name: t('clipboardMouseActionCopy') },
     { code: 'toggleDetail', name: t('clipboardMouseActionToggleDetail') },
   ];
+  const deleteConfirmPolicyItems: { code: DeleteConfirmPolicy; name: string }[] = [
+    { code: 'marked', name: t('clipboardDeleteConfirmMarked') },
+    { code: 'always', name: t('clipboardDeleteConfirmAlways') },
+    { code: 'never', name: t('clipboardDeleteConfirmNever') },
+  ];
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
   const unavailable = <span className="settings-badge">{platformAvailable ? '—' : unavailableLabel}</span>;
+  const quickPasteUnavailable = <span className="settings-badge">{canConfigureQuickPaste ? '—' : unavailableLabel}</span>;
   const previewUnavailable = <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>;
-  const toggleBehaviorMenu = (menu: 'pasteFormat' | 'leftClick' | 'middleClick') => (next: boolean) => {
+  const toggleBehaviorMenu = (menu: 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm') => (next: boolean) => {
     if (!next || !behaviorPending.current) setOpenMenu(next ? menu : null);
   };
+  const renderBehaviorCheckbox = (
+    slug: string,
+    label: string,
+    field: 'autoPreview' | 'promoteOnPaste' | 'keepSearchOnHide' | 'keepFilterOnHide',
+    checked: boolean,
+    buildNext: (checked: boolean) => ClipboardBehaviorSetParams,
+  ) => (
+    <SettingsField
+      label={label}
+      labelId={`${id}-${slug}-label`}
+      t={t}
+    >
+      {canConfigurePreview && options
+        ? <input
+            id={`${id}-${slug}`}
+            type="checkbox"
+            className="settings-checkbox clipboard-behavior-checkbox"
+            aria-labelledby={`${id}-${slug}-label`}
+            checked={checked}
+            aria-disabled={savingField === field || undefined}
+            onChange={(event) => { if (!behaviorPending.current) void changeBehavior(field, buildNext(event.target.checked)); }}
+          />
+        : previewUnavailable}
+    </SettingsField>
+  );
 
   return <section aria-labelledby="clipboard-behavior-heading">
     <h2 id="clipboard-behavior-heading">{t('clipboardDisplayBehavior')}</h2>
@@ -982,23 +1048,52 @@ export function ClipboardReuseSettings({
         </div> : previewUnavailable}
       </SettingsField>
 
+      <SettingsField label={t('clipboardDeleteConfirmPolicy')} t={t} className="clipboard-option-row">
+        {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'deleteConfirm' || undefined}>
+          <SearchableDropdown
+            value={deleteConfirmPolicy}
+            label={t('clipboardDeleteConfirmPolicy')}
+            items={deleteConfirmPolicyItems}
+            t={t}
+            settings
+            searchable={false}
+            side="top"
+            menuWidth={228}
+            open={openMenu === 'deleteConfirm'}
+            onOpenChange={toggleBehaviorMenu('deleteConfirm')}
+            onChange={(value) => void changeBehavior('deleteConfirm', { deleteConfirmPolicy: value as DeleteConfirmPolicy })}
+          />
+        </div> : previewUnavailable}
+      </SettingsField>
+
       <SettingsField
-        label={t('clipboardAutoPreview')}
-        labelId={`${id}-auto-preview-label`}
+        htmlFor={`${id}-quick-paste-slots`}
+        label={t('clipboardQuickPasteSlots')}
+        hint={t('clipboardQuickPasteSlotsHelp')}
         t={t}
       >
-        {canConfigurePreview && options
-          ? <input
-              id={`${id}-auto-preview`}
-              type="checkbox"
-              className="settings-checkbox clipboard-behavior-checkbox"
-              aria-labelledby={`${id}-auto-preview-label`}
-              checked={hoverPreviewEnabled}
-              aria-disabled={savingField === 'autoPreview' || undefined}
-              onChange={(event) => { if (!behaviorPending.current) void changeBehavior('autoPreview', { hoverPreviewEnabled: event.target.checked }); }}
-            />
-          : previewUnavailable}
+        {canConfigureQuickPaste && options ? <div className="settings-history-limit">
+          <input
+            id={`${id}-quick-paste-slots`}
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]+"
+            maxLength={1}
+            className="settings-text-input"
+            aria-describedby={quickPasteInvalid || quickPasteRestored ? `${id}-quick-paste-slots-note` : undefined}
+            aria-description={t('clipboardQuickPasteSlotsHelp')}
+            {...quickPasteInputProps}
+          />
+        </div> : quickPasteUnavailable}
       </SettingsField>
+      {(quickPasteInvalid || quickPasteRestored) && <p id={`${id}-quick-paste-slots-note`} className="clipboard-setting-note" role={quickPasteInvalid ? 'alert' : 'status'}>
+        {formatNumberRangeNote(t, quickPasteInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', MIN_QUICK_PASTE_SLOT_COUNT, MAX_QUICK_PASTE_SLOT_COUNT)}
+      </p>}
+
+      {renderBehaviorCheckbox('promote-on-paste', t('clipboardPromoteOnPaste'), 'promoteOnPaste', promoteOnPaste, (checked) => ({ promoteOnPaste: checked }))}
+      {renderBehaviorCheckbox('keep-search-on-hide', t('clipboardKeepSearchOnHide'), 'keepSearchOnHide', keepSearchOnHide, (checked) => ({ keepSearchOnHide: checked }))}
+      {renderBehaviorCheckbox('keep-filter-on-hide', t('clipboardKeepFilterOnHide'), 'keepFilterOnHide', keepFilterOnHide, (checked) => ({ keepFilterOnHide: checked }))}
+      {renderBehaviorCheckbox('auto-preview', t('clipboardAutoPreview'), 'autoPreview', hoverPreviewEnabled, (checked) => ({ hoverPreviewEnabled: checked }))}
 
       <SettingsField
         htmlFor={`${id}-preview-delay`}

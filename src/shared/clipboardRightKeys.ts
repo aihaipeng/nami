@@ -13,6 +13,7 @@ import {
   isClipboardCopyBindingTaken,
   isClipboardCopyKey,
   isClipboardTranslateLaunchKey,
+  quickPasteDigitSlot,
 } from './clipboardShortcuts';
 import { editsText, matchesBinding, recordWindowActions, sameBinding, shortcutActions } from './shortcuts';
 
@@ -105,7 +106,7 @@ export function classifyClipboardRightKey(
 
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
   if (!inTranslateView && quickPaste && isQuickPasteModifier(event)) {
-    if (/^Digit([1-5])$/.test(event.code)) {
+    if (quickPasteDigitSlot(event.code, shortcuts, snapshot) !== null) {
       return { focusClipboard: false, repeatable: false };
     }
     if (/^Key([BEGHIJLMQRUY])$/.test(event.code)) {

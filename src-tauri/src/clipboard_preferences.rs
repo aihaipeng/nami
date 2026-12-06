@@ -96,6 +96,34 @@ impl ClipboardMiddleClickAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeleteConfirmPolicy {
+    #[default]
+    Marked,
+    Always,
+    Never,
+}
+
+impl DeleteConfirmPolicy {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Marked => "marked",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "marked" => Some(Self::Marked),
+            "always" => Some(Self::Always),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct RecordPreviewLines {
     clipboard: u8,
@@ -122,6 +150,8 @@ pub(crate) const MAX_HOVER_PREVIEW_DELAY_MS: u32 = 5000;
 pub(crate) const MIN_IMAGE_HEIGHT: u16 = 32;
 pub(crate) const DEFAULT_IMAGE_HEIGHT: u16 = 64;
 pub(crate) const MAX_IMAGE_HEIGHT: u16 = 200;
+pub(crate) const DEFAULT_QUICK_PASTE_SLOT_COUNT: u8 = 9;
+pub(crate) const MAX_QUICK_PASTE_SLOT_COUNT: u8 = 9;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +169,11 @@ pub(crate) struct ClipboardOptions {
     pub hover_preview_enabled: bool,
     pub hover_preview_delay_ms: u32,
     pub link_preview_enabled: bool,
+    pub promote_on_paste: bool,
+    pub delete_confirm_policy: DeleteConfirmPolicy,
+    pub keep_search_on_hide: bool,
+    pub keep_filter_on_hide: bool,
+    pub quick_paste_slot_count: u8,
     pub max_text_size_mb: u32,
     pub max_image_size_mb: u32,
     pub search: ClipboardSearchOptions,
@@ -176,6 +211,11 @@ impl Default for ClipboardOptions {
             hover_preview_enabled: false,
             hover_preview_delay_ms: DEFAULT_HOVER_PREVIEW_DELAY_MS,
             link_preview_enabled: true,
+            promote_on_paste: true,
+            delete_confirm_policy: DeleteConfirmPolicy::Marked,
+            keep_search_on_hide: false,
+            keep_filter_on_hide: false,
+            quick_paste_slot_count: DEFAULT_QUICK_PASTE_SLOT_COUNT,
             max_text_size_mb: nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB,
             max_image_size_mb: nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB,
             search: ClipboardSearchOptions::default(),
@@ -252,6 +292,24 @@ impl ClipboardOptions {
             .unwrap_or(DEFAULT_HOVER_PREVIEW_DELAY_MS);
         options.link_preview_enabled =
             db.preference("clipboard_link_preview_enabled")?.as_deref() != Some("false");
+        options.promote_on_paste =
+            db.preference("clipboard_promote_on_paste")?.as_deref() != Some("false");
+        options.delete_confirm_policy = db
+            .preference("clipboard_delete_confirm_policy")?
+            .as_deref()
+            .and_then(DeleteConfirmPolicy::parse)
+            .unwrap_or(DeleteConfirmPolicy::Marked);
+        options.keep_search_on_hide = db
+            .preference("clipboard_keep_search_on_hide")?
+            .is_some_and(|value| value == "true");
+        options.keep_filter_on_hide = db
+            .preference("clipboard_keep_filter_on_hide")?
+            .is_some_and(|value| value == "true");
+        options.quick_paste_slot_count = db
+            .preference("clipboard_quick_paste_slot_count")?
+            .and_then(|value| value.parse::<u8>().ok())
+            .filter(|count| *count <= MAX_QUICK_PASTE_SLOT_COUNT)
+            .unwrap_or(DEFAULT_QUICK_PASTE_SLOT_COUNT);
         options.max_text_size_mb = db
             .preference("clipboard_max_text_size_mb")?
             .and_then(|value| value.parse::<u32>().ok())
@@ -784,6 +842,11 @@ pub(crate) struct ClipboardControls {
     hover_preview_enabled: bool,
     hover_preview_delay_ms: u32,
     link_preview_enabled: bool,
+    promote_on_paste: bool,
+    delete_confirm_policy: DeleteConfirmPolicy,
+    keep_search_on_hide: bool,
+    keep_filter_on_hide: bool,
+    quick_paste_slot_count: u8,
     shortcuts: nami::shortcuts::ClipboardRecordShortcuts,
 }
 
@@ -799,6 +862,11 @@ impl ClipboardOptions {
             hover_preview_enabled: self.hover_preview_enabled,
             hover_preview_delay_ms: self.hover_preview_delay_ms,
             link_preview_enabled: self.link_preview_enabled,
+            promote_on_paste: self.promote_on_paste,
+            delete_confirm_policy: self.delete_confirm_policy,
+            keep_search_on_hide: self.keep_search_on_hide,
+            keep_filter_on_hide: self.keep_filter_on_hide,
+            quick_paste_slot_count: self.quick_paste_slot_count,
             shortcuts: self.record_shortcuts.clone(),
         }
     }
@@ -829,10 +897,14 @@ pub async fn clipboard_record_shortcut_set(
     let reserved = std::iter::once(clipboard.as_ref())
         .chain(preferences.bindings_for_record(action).map(Some))
         .collect::<Vec<_>>();
-    let mut shortcuts = nami::lock_or_recover(&state.clipboard_options)
-        .record_shortcuts
-        .clone();
-    shortcuts.set(action, binding, enabled, &reserved)?;
+    let (mut shortcuts, slot_count) = {
+        let options = nami::lock_or_recover(&state.clipboard_options);
+        (
+            options.record_shortcuts.clone(),
+            options.quick_paste_slot_count,
+        )
+    };
+    shortcuts.set_for_slots(action, binding, enabled, &reserved, slot_count)?;
     let value = serde_json::to_string(&shortcuts).map_err(|_| "storage_record")?;
     let letters_changed = database(&app, move |db| {
         db.preference_set("clipboard_record_shortcuts", &value)?;
@@ -847,7 +919,134 @@ pub async fn clipboard_record_shortcut_set(
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum BehaviorUpdate {
+    PasteAsPlainText(bool),
+    HoverPreviewEnabled(bool),
+    HoverPreviewDelayMs(u32),
+    LeftClickAction(ClipboardLeftClickAction),
+    MiddleClickAction(ClipboardMiddleClickAction),
+    PromoteOnPaste(bool),
+    DeleteConfirmPolicy(DeleteConfirmPolicy),
+    KeepSearchOnHide(bool),
+    KeepFilterOnHide(bool),
+    QuickPasteSlotCount(u8),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_behavior_update(
+    paste_as_plain_text: Option<bool>,
+    hover_preview_enabled: Option<bool>,
+    hover_preview_delay_ms: Option<u32>,
+    left_click_action: Option<ClipboardLeftClickAction>,
+    middle_click_action: Option<ClipboardMiddleClickAction>,
+    promote_on_paste: Option<bool>,
+    delete_confirm_policy: Option<DeleteConfirmPolicy>,
+    keep_search_on_hide: Option<bool>,
+    keep_filter_on_hide: Option<bool>,
+    quick_paste_slot_count: Option<u8>,
+) -> Result<(&'static str, String, bool, BehaviorUpdate), String> {
+    let mut selected: Option<(&'static str, String, bool, BehaviorUpdate)> = None;
+    let mut push = |entry: (&'static str, String, bool, BehaviorUpdate)| -> Result<(), String> {
+        if selected.is_some() {
+            return Err("invalid_argument".into());
+        }
+        selected = Some(entry);
+        Ok(())
+    };
+
+    if let Some(plain) = paste_as_plain_text {
+        push((
+            "clipboard_paste_as_plain_text",
+            plain.to_string(),
+            false,
+            BehaviorUpdate::PasteAsPlainText(plain),
+        ))?;
+    }
+    if let Some(enabled) = hover_preview_enabled {
+        push((
+            "clipboard_hover_preview_enabled",
+            enabled.to_string(),
+            true,
+            BehaviorUpdate::HoverPreviewEnabled(enabled),
+        ))?;
+    }
+    if let Some(delay_ms) = hover_preview_delay_ms {
+        if delay_ms > MAX_HOVER_PREVIEW_DELAY_MS {
+            return Err("invalid_argument".into());
+        }
+        push((
+            "clipboard_hover_preview_delay_ms",
+            delay_ms.to_string(),
+            true,
+            BehaviorUpdate::HoverPreviewDelayMs(delay_ms),
+        ))?;
+    }
+    if let Some(action) = left_click_action {
+        push((
+            "clipboard_left_click_action",
+            action.as_str().to_owned(),
+            true,
+            BehaviorUpdate::LeftClickAction(action),
+        ))?;
+    }
+    if let Some(action) = middle_click_action {
+        push((
+            "clipboard_middle_click_action",
+            action.as_str().to_owned(),
+            true,
+            BehaviorUpdate::MiddleClickAction(action),
+        ))?;
+    }
+    if let Some(promote) = promote_on_paste {
+        push((
+            "clipboard_promote_on_paste",
+            promote.to_string(),
+            true,
+            BehaviorUpdate::PromoteOnPaste(promote),
+        ))?;
+    }
+    if let Some(policy) = delete_confirm_policy {
+        push((
+            "clipboard_delete_confirm_policy",
+            policy.as_str().to_owned(),
+            true,
+            BehaviorUpdate::DeleteConfirmPolicy(policy),
+        ))?;
+    }
+    if let Some(keep_search) = keep_search_on_hide {
+        push((
+            "clipboard_keep_search_on_hide",
+            keep_search.to_string(),
+            true,
+            BehaviorUpdate::KeepSearchOnHide(keep_search),
+        ))?;
+    }
+    if let Some(keep_filter) = keep_filter_on_hide {
+        push((
+            "clipboard_keep_filter_on_hide",
+            keep_filter.to_string(),
+            true,
+            BehaviorUpdate::KeepFilterOnHide(keep_filter),
+        ))?;
+    }
+    if let Some(slot_count) = quick_paste_slot_count {
+        if slot_count > MAX_QUICK_PASTE_SLOT_COUNT {
+            return Err("invalid_argument".into());
+        }
+        push((
+            "clipboard_quick_paste_slot_count",
+            slot_count.to_string(),
+            true,
+            BehaviorUpdate::QuickPasteSlotCount(slot_count),
+        ))?;
+    }
+
+    selected.ok_or_else(|| "invalid_argument".into())
+}
+
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn clipboard_behavior_set(
     window: Webview,
     app: AppHandle,
@@ -856,61 +1055,52 @@ pub async fn clipboard_behavior_set(
     hover_preview_delay_ms: Option<u32>,
     left_click_action: Option<ClipboardLeftClickAction>,
     middle_click_action: Option<ClipboardMiddleClickAction>,
+    promote_on_paste: Option<bool>,
+    delete_confirm_policy: Option<DeleteConfirmPolicy>,
+    keep_search_on_hide: Option<bool>,
+    keep_filter_on_hide: Option<bool>,
+    quick_paste_slot_count: Option<u8>,
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
     if paste_as_plain_text.is_some() && !platform::capabilities().clipboard_write {
         return Err("platform_unavailable".into());
     }
-    let (key, value, broadcast) = match (
+    let (key, value, broadcast, update) = resolve_behavior_update(
         paste_as_plain_text,
         hover_preview_enabled,
         hover_preview_delay_ms,
         left_click_action,
         middle_click_action,
-    ) {
-        (Some(plain), None, None, None, None) => {
-            ("clipboard_paste_as_plain_text", plain.to_string(), false)
-        }
-        (None, Some(enabled), None, None, None) => {
-            ("clipboard_hover_preview_enabled", enabled.to_string(), true)
-        }
-        (None, None, Some(delay_ms), None, None) => {
-            if delay_ms > MAX_HOVER_PREVIEW_DELAY_MS {
-                return Err("invalid_argument".into());
-            }
-            (
-                "clipboard_hover_preview_delay_ms",
-                delay_ms.to_string(),
-                true,
-            )
-        }
-        (None, None, None, Some(action), None) => (
-            "clipboard_left_click_action",
-            action.as_str().to_owned(),
-            true,
-        ),
-        (None, None, None, None, Some(action)) => (
-            "clipboard_middle_click_action",
-            action.as_str().to_owned(),
-            true,
-        ),
-        _ => return Err("invalid_argument".into()),
-    };
+        promote_on_paste,
+        delete_confirm_policy,
+        keep_search_on_hide,
+        keep_filter_on_hide,
+        quick_paste_slot_count,
+    )?;
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
     database(&app, move |db| db.preference_set(key, &value)).await?;
     {
         let mut options = nami::lock_or_recover(&state.clipboard_options);
-        if let Some(plain) = paste_as_plain_text {
-            options.paste_as_plain_text = plain;
-        } else if let Some(enabled) = hover_preview_enabled {
-            options.hover_preview_enabled = enabled;
-        } else if let Some(delay_ms) = hover_preview_delay_ms {
-            options.hover_preview_delay_ms = delay_ms;
-        } else if let Some(action) = left_click_action {
-            options.left_click_action = action;
-        } else if let Some(action) = middle_click_action {
-            options.middle_click_action = action;
+        match update {
+            BehaviorUpdate::PasteAsPlainText(plain) => options.paste_as_plain_text = plain,
+            BehaviorUpdate::HoverPreviewEnabled(enabled) => options.hover_preview_enabled = enabled,
+            BehaviorUpdate::HoverPreviewDelayMs(delay_ms) => {
+                options.hover_preview_delay_ms = delay_ms
+            }
+            BehaviorUpdate::LeftClickAction(action) => options.left_click_action = action,
+            BehaviorUpdate::MiddleClickAction(action) => options.middle_click_action = action,
+            BehaviorUpdate::PromoteOnPaste(promote) => options.promote_on_paste = promote,
+            BehaviorUpdate::DeleteConfirmPolicy(policy) => options.delete_confirm_policy = policy,
+            BehaviorUpdate::KeepSearchOnHide(keep_search) => {
+                options.keep_search_on_hide = keep_search
+            }
+            BehaviorUpdate::KeepFilterOnHide(keep_filter) => {
+                options.keep_filter_on_hide = keep_filter
+            }
+            BehaviorUpdate::QuickPasteSlotCount(slot_count) => {
+                options.quick_paste_slot_count = slot_count
+            }
         }
     }
     if broadcast {
@@ -1899,5 +2089,302 @@ mod tests {
             ClipboardMiddleClickAction::ToggleDetail
         );
         assert!(configured.hover_preview_enabled);
+    }
+
+    #[test]
+    fn loads_batch1_behavior_preferences_with_safe_defaults_and_bounds() {
+        let mut db =
+            crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        let fresh = ClipboardOptions::load(&db).unwrap();
+        assert!(fresh.promote_on_paste);
+        assert_eq!(fresh.delete_confirm_policy, DeleteConfirmPolicy::Marked);
+        assert!(!fresh.keep_search_on_hide);
+        assert!(!fresh.keep_filter_on_hide);
+        assert_eq!(fresh.quick_paste_slot_count, 9);
+
+        let controls = serde_json::to_value(fresh.controls()).unwrap();
+        assert_eq!(controls["promoteOnPaste"], true);
+        assert_eq!(controls["deleteConfirmPolicy"], "marked");
+        assert_eq!(controls["keepSearchOnHide"], false);
+        assert_eq!(controls["keepFilterOnHide"], false);
+        assert_eq!(controls["quickPasteSlotCount"], 9);
+
+        // Invalid DB values fall back cleanly to documented defaults.
+        db.preference_set("clipboard_promote_on_paste", "invalid")
+            .unwrap();
+        db.preference_set("clipboard_delete_confirm_policy", "invalid")
+            .unwrap();
+        db.preference_set("clipboard_keep_search_on_hide", "yes")
+            .unwrap();
+        db.preference_set("clipboard_keep_filter_on_hide", "1")
+            .unwrap();
+        db.preference_set("clipboard_quick_paste_slot_count", "10")
+            .unwrap();
+        let fallback = ClipboardOptions::load(&db).unwrap();
+        assert!(fallback.promote_on_paste);
+        assert_eq!(fallback.delete_confirm_policy, DeleteConfirmPolicy::Marked);
+        assert!(!fallback.keep_search_on_hide);
+        assert!(!fallback.keep_filter_on_hide);
+        assert_eq!(fallback.quick_paste_slot_count, 9);
+
+        // Negative / non-numeric quick-paste slot count also falls back to 9.
+        db.preference_set("clipboard_quick_paste_slot_count", "-1")
+            .unwrap();
+        assert_eq!(
+            ClipboardOptions::load(&db).unwrap().quick_paste_slot_count,
+            9
+        );
+        db.preference_set("clipboard_quick_paste_slot_count", "abc")
+            .unwrap();
+        assert_eq!(
+            ClipboardOptions::load(&db).unwrap().quick_paste_slot_count,
+            9
+        );
+
+        // Valid configured values persist and serialize into controls.
+        db.preference_set("clipboard_promote_on_paste", "false")
+            .unwrap();
+        db.preference_set("clipboard_delete_confirm_policy", "always")
+            .unwrap();
+        db.preference_set("clipboard_keep_search_on_hide", "true")
+            .unwrap();
+        db.preference_set("clipboard_keep_filter_on_hide", "true")
+            .unwrap();
+        db.preference_set("clipboard_quick_paste_slot_count", "0")
+            .unwrap();
+        let configured = ClipboardOptions::load(&db).unwrap();
+        assert!(!configured.promote_on_paste);
+        assert_eq!(
+            configured.delete_confirm_policy,
+            DeleteConfirmPolicy::Always
+        );
+        assert!(configured.keep_search_on_hide);
+        assert!(configured.keep_filter_on_hide);
+        assert_eq!(configured.quick_paste_slot_count, 0);
+        let controls = serde_json::to_value(configured.controls()).unwrap();
+        assert_eq!(controls["promoteOnPaste"], false);
+        assert_eq!(controls["deleteConfirmPolicy"], "always");
+        assert_eq!(controls["keepSearchOnHide"], true);
+        assert_eq!(controls["keepFilterOnHide"], true);
+        assert_eq!(controls["quickPasteSlotCount"], 0);
+
+        db.preference_set("clipboard_delete_confirm_policy", "never")
+            .unwrap();
+        db.preference_set("clipboard_quick_paste_slot_count", "3")
+            .unwrap();
+        let configured_three = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            configured_three.delete_confirm_policy,
+            DeleteConfirmPolicy::Never
+        );
+        assert_eq!(configured_three.quick_paste_slot_count, 3);
+    }
+
+    #[test]
+    fn behavior_update_validates_single_field_and_quick_paste_bounds() {
+        // 0 fields -> invalid_argument
+        assert_eq!(
+            resolve_behavior_update(None, None, None, None, None, None, None, None, None, None),
+            Err("invalid_argument".into())
+        );
+
+        // >1 fields -> invalid_argument
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(false),
+                None,
+                Some(true),
+                None,
+                None
+            ),
+            Err("invalid_argument".into())
+        );
+
+        // Out-of-range quick_paste_slot_count (> 9) -> invalid_argument
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(10)
+            ),
+            Err("invalid_argument".into())
+        );
+
+        // Valid Batch 1 updates resolve to exact DB keys, values, and broadcast=true
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(false),
+                None,
+                None,
+                None,
+                None
+            ),
+            Ok((
+                "clipboard_promote_on_paste",
+                "false".into(),
+                true,
+                BehaviorUpdate::PromoteOnPaste(false)
+            ))
+        );
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(DeleteConfirmPolicy::Never),
+                None,
+                None,
+                None
+            ),
+            Ok((
+                "clipboard_delete_confirm_policy",
+                "never".into(),
+                true,
+                BehaviorUpdate::DeleteConfirmPolicy(DeleteConfirmPolicy::Never)
+            ))
+        );
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+                None
+            ),
+            Ok((
+                "clipboard_keep_search_on_hide",
+                "true".into(),
+                true,
+                BehaviorUpdate::KeepSearchOnHide(true)
+            ))
+        );
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None
+            ),
+            Ok((
+                "clipboard_keep_filter_on_hide",
+                "true".into(),
+                true,
+                BehaviorUpdate::KeepFilterOnHide(true)
+            ))
+        );
+        for count in 0..=9 {
+            assert_eq!(
+                resolve_behavior_update(
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(count)
+                ),
+                Ok((
+                    "clipboard_quick_paste_slot_count",
+                    count.to_string(),
+                    true,
+                    BehaviorUpdate::QuickPasteSlotCount(count)
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn clipboard_options_round_trips_through_backup_replace_and_defaults_for_legacy_backups() {
+        let root = std::env::temp_dir().join(format!("nami-prefs-backup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let src_images = root.join("src_images");
+        let dst_images = root.join("dst_images");
+        std::fs::create_dir_all(&src_images).unwrap();
+        std::fs::create_dir_all(&dst_images).unwrap();
+
+        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        src.preferences_set_batch(&[
+            ("clipboard_promote_on_paste", "false".into()),
+            ("clipboard_delete_confirm_policy", "never".into()),
+            ("clipboard_keep_search_on_hide", "true".into()),
+            ("clipboard_keep_filter_on_hide", "true".into()),
+            ("clipboard_quick_paste_slot_count", "3".into()),
+        ])
+        .unwrap();
+        let backup_path = root.join("prefs.namibak");
+        src.export_backup(&src_images, &backup_path).unwrap();
+
+        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+        dst.import_backup(
+            &backup_path,
+            &dst_images,
+            nami::database::BackupImportMode::Replace,
+        )
+        .unwrap();
+        let restored = ClipboardOptions::load(&dst).unwrap();
+        assert!(!restored.promote_on_paste);
+        assert_eq!(restored.delete_confirm_policy, DeleteConfirmPolicy::Never);
+        assert!(restored.keep_search_on_hide);
+        assert!(restored.keep_filter_on_hide);
+        assert_eq!(restored.quick_paste_slot_count, 3);
+
+        // Legacy backup without Batch 1 keys falls back to defaults cleanly.
+        let legacy_src = HistoryDatabase::open(&root.join("legacy.sqlite3")).unwrap();
+        let legacy_path = root.join("legacy.namibak");
+        legacy_src.export_backup(&src_images, &legacy_path).unwrap();
+        dst.import_backup(
+            &legacy_path,
+            &dst_images,
+            nami::database::BackupImportMode::Replace,
+        )
+        .unwrap();
+        let legacy_loaded = ClipboardOptions::load(&dst).unwrap();
+        assert!(legacy_loaded.promote_on_paste);
+        assert_eq!(
+            legacy_loaded.delete_confirm_policy,
+            DeleteConfirmPolicy::Marked
+        );
+        assert!(!legacy_loaded.keep_search_on_hide);
+        assert!(!legacy_loaded.keep_filter_on_hide);
+        assert_eq!(legacy_loaded.quick_paste_slot_count, 9);
+
+        drop(src);
+        drop(legacy_src);
+        drop(dst);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
