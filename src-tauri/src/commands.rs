@@ -965,9 +965,11 @@ pub async fn clipboard_record_use(
         Ok((target, version, written_at, return_session, hid_window))
     })
     .await?;
+    let should_promote = nami::lock_or_recover(&state.clipboard_options).promote_on_paste;
     finalize_clipboard_use(
         initial,
         write,
+        should_promote,
         || promote_pasted_record(&app, used_id),
         |(target, version, written_at, return_session)| {
             deliver_pasted_keys(
@@ -1112,19 +1114,22 @@ async fn finalize_clipboard_use<
 >(
     initial: Result<PreparedClipboardUse<T>, (OperationResult, bool)>,
     write: tokio::sync::MutexGuard<'_, ()>,
+    should_promote: bool,
     promote: impl FnOnce() -> PromoteFut,
     deliver: impl FnOnce((T, i64, std::time::Instant, Option<PinnedPasteSession>)) -> DeliverFut,
     mut reveal: impl FnMut(OperationResult, bool) -> RevealFut,
 ) -> Result<OperationResult, String> {
     let (target, version, written_at, return_session, hid_window) = match initial {
         Ok(values) => {
-            if let Err(error) = promote().await {
-                eprintln!("promote_pasted_record failed: {error}");
+            if should_promote {
+                if let Err(error) = promote().await {
+                    eprintln!("promote_pasted_record failed: {error}");
+                }
             }
             values
         }
         Err((result, hid_window)) => {
-            if result.copy_status == "current" {
+            if should_promote && result.copy_status == "current" {
                 if let Err(error) = promote().await {
                     eprintln!("promote_pasted_record failed: {error}");
                 }
@@ -1504,7 +1509,14 @@ pub async fn translation_shortcut_set(
         let clipboard = nami::lock_or_recover(&state.clipboard_shortcut)
             .binding
             .clone();
-        preferences.set_shortcut(&action, binding, clipboard.as_ref())?;
+        let slot_count = nami::lock_or_recover(&state.clipboard_options).quick_paste_slot_count;
+        preferences.shortcuts = crate::shortcuts::assign_shortcut_for_slots(
+            &preferences.shortcuts,
+            shortcut_action,
+            binding,
+            clipboard.as_ref(),
+            slot_count,
+        )?;
     }
     if let Some(enabled) = enabled {
         preferences.set_shortcut_enabled(&action, enabled)?;
@@ -1550,16 +1562,20 @@ pub async fn translation_shortcuts_restore(
 ) -> Result<(), String> {
     use crate::shortcuts::{
         clipboard_binding, is_general_window_action, validate_clipboard_binding,
-        validate_quick_paste_reservation, ShortcutAction, ShortcutRestoreGroup,
+        validate_quick_paste_reservation_for_slots, ShortcutAction, ShortcutRestoreGroup,
     };
     authorize(&window, &["settings"])?;
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
     let primary = platform::capabilities().primary_modifier;
     let current_preferences = nami::lock_or_recover(&state.translation_preferences).clone();
-    let current_records = nami::lock_or_recover(&state.clipboard_options)
-        .record_shortcuts
-        .clone();
+    let (current_records, slot_count) = {
+        let options = nami::lock_or_recover(&state.clipboard_options);
+        (
+            options.record_shortcuts.clone(),
+            options.quick_paste_slot_count,
+        )
+    };
     let current_clipboard = nami::lock_or_recover(&state.clipboard_shortcut).clone();
 
     let mut next_preferences: Option<crate::translation::Preferences> = None;
@@ -1582,7 +1598,7 @@ pub async fn translation_shortcuts_restore(
                 Some(&default_clipboard),
             )?;
             validate_clipboard_binding(default_clipboard.clone(), &preferences.shortcuts)?;
-            validate_quick_paste_reservation(&default_clipboard)?;
+            validate_quick_paste_reservation_for_slots(&default_clipboard, slot_count)?;
             preferences
                 .disabled_shortcuts
                 .retain(|action| !action.is_global_translation());
@@ -2921,16 +2937,18 @@ pub async fn clipboard_text_paste(
         Ok((target, version, written_at, return_session))
     })
     .await?;
+    let promote_record_id = source_record_id
+        .filter(|_| nami::lock_or_recover(&state.clipboard_options).promote_on_paste);
     let (target, version, written_at, return_session) = match initial {
         Ok(values) => {
-            if let Some(record_id) = source_record_id {
+            if let Some(record_id) = promote_record_id {
                 let _ = promote_pasted_record(&app, record_id).await;
             }
             values
         }
         Err(result) => {
             if result.copy_status == "current" {
-                if let Some(record_id) = source_record_id {
+                if let Some(record_id) = promote_record_id {
                     let _ = promote_pasted_record(&app, record_id).await;
                 }
             }
@@ -3538,12 +3556,13 @@ pub async fn clipboard_shortcut_set(
         }
         if let Some(binding) = shortcut.binding.as_ref().filter(|_| enabled) {
             let preferences = nami::lock_or_recover(&state.translation_preferences);
+            let options = nami::lock_or_recover(&state.clipboard_options);
             validate_clipboard_binding(binding.clone(), &preferences.shortcuts)?;
-            crate::shortcuts::validate_quick_paste_reservation(binding)?;
-            if nami::lock_or_recover(&state.clipboard_options)
-                .record_shortcuts
-                .conflicts(binding, None)
-            {
+            crate::shortcuts::validate_quick_paste_reservation_for_slots(
+                binding,
+                options.quick_paste_slot_count,
+            )?;
+            if options.record_shortcuts.conflicts(binding, None) {
                 return Err("shortcut_clipboard_panel".into());
             }
         }
@@ -3551,17 +3570,20 @@ pub async fn clipboard_shortcut_set(
         ("clipboard_shortcut_enabled", enabled.to_string())
     } else {
         let preferences = nami::lock_or_recover(&state.translation_preferences);
+        let options = nami::lock_or_recover(&state.clipboard_options);
         shortcut.binding = defaults
             .as_ref()
             .map(|_| clipboard_binding())
             .or(binding)
             .map(|binding| {
                 let binding = validate_clipboard_binding(binding, &preferences.shortcuts)?;
-                crate::shortcuts::validate_quick_paste_reservation(&binding)?;
+                crate::shortcuts::validate_quick_paste_reservation_for_slots(
+                    &binding,
+                    options.quick_paste_slot_count,
+                )?;
                 Ok::<_, String>(binding)
             })
             .transpose()?;
-        let options = nami::lock_or_recover(&state.clipboard_options);
         let records = defaults.as_ref().unwrap_or(&options.record_shortcuts);
         if shortcut
             .binding
@@ -4387,6 +4409,7 @@ mod tests {
             let result = super::finalize_clipboard_use(
                 Ok((42_u32, 99_i64, std::time::Instant::now(), None, true)),
                 write_guard,
+                true,
                 || async { Err("storage_unavailable".into()) },
                 |(target, version, _, _)| {
                     delivered = true;
@@ -4422,6 +4445,7 @@ mod tests {
                     true,
                 )),
                 write_guard,
+                true,
                 || async { Err("storage_unavailable".into()) },
                 |_: (u32, i64, std::time::Instant, Option<PinnedPasteSession>)| async {
                     unreachable!("deliver must not run on initial error");
@@ -4436,6 +4460,95 @@ mod tests {
 
             assert_eq!(err_result.code, Some("target_unavailable"));
             assert_eq!(revealed_err, Some((Some("target_unavailable"), false)));
+        });
+    }
+
+    #[test]
+    fn clipboard_use_skips_promote_when_promote_on_paste_is_disabled() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let write_mutex = tokio::sync::Mutex::new(());
+
+            // Success path with promote_on_paste = false: delivers paste without promoting.
+            let write_guard = write_mutex.lock().await;
+            let mut promoted = false;
+            let mut delivered = false;
+            let ok_result = super::finalize_clipboard_use(
+                Ok((7_u32, 100_i64, std::time::Instant::now(), None, true)),
+                write_guard,
+                false,
+                || {
+                    promoted = true;
+                    async { Ok(()) }
+                },
+                |_| {
+                    delivered = true;
+                    async {
+                        Ok(super::OperationResult {
+                            status: "dispatched",
+                            copy_status: "current",
+                            code: None,
+                        })
+                    }
+                },
+                |_, _| async { Ok(()) },
+            )
+            .await
+            .unwrap();
+            assert!(!promoted);
+            assert!(delivered);
+            assert_eq!(ok_result.status, "dispatched");
+
+            // Failure path with copy_status == "current" and promote_on_paste = false: does not promote.
+            let write_guard = write_mutex.lock().await;
+            let mut promoted_on_err = false;
+            let err_result = super::finalize_clipboard_use(
+                Err((
+                    super::OperationResult::failed("target_unavailable", Some(100), 100),
+                    true,
+                )),
+                write_guard,
+                false,
+                || {
+                    promoted_on_err = true;
+                    async { Ok(()) }
+                },
+                |_: (u32, i64, std::time::Instant, Option<PinnedPasteSession>)| async {
+                    unreachable!("deliver must not run on initial error");
+                },
+                |_, _| async { Ok(()) },
+            )
+            .await
+            .unwrap();
+            assert!(!promoted_on_err);
+            assert_eq!(err_result.code, Some("target_unavailable"));
+
+            // Success path with promote_on_paste = true: promotes once before delivery.
+            let write_guard = write_mutex.lock().await;
+            let mut promoted_when_enabled = false;
+            let enabled_result = super::finalize_clipboard_use(
+                Ok((7_u32, 101_i64, std::time::Instant::now(), None, false)),
+                write_guard,
+                true,
+                || {
+                    promoted_when_enabled = true;
+                    async { Ok(()) }
+                },
+                |_| async {
+                    Ok(super::OperationResult {
+                        status: "dispatched",
+                        copy_status: "current",
+                        code: None,
+                    })
+                },
+                |_, _| async { Ok(()) },
+            )
+            .await
+            .unwrap();
+            assert!(promoted_when_enabled);
+            assert_eq!(enabled_result.status, "dispatched");
         });
     }
 

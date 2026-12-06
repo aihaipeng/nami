@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { ViewProps } from '../App';
 import { bookmarkColorVar, type BookmarkGroup } from './bookmarks';
-import { clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
+import { clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, normalizeQuickPasteSlotCount, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
 import { translationShortcutEnabled } from './contracts';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, type ShortcutAction } from './shortcuts';
 import type { ClipboardKind } from '../clipboard/useClipboard';
@@ -472,6 +472,11 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const resolvedPrimaryModifier = primaryModifier ?? capabilities.primaryModifier ?? 'meta';
   const primaryModSymbol = resolvedPrimaryModifier === 'meta' ? '⌘' : 'Ctrl';
   const primaryAriaModifier = resolvedPrimaryModifier === 'meta' ? 'Meta' : 'Control';
+  const quickPasteSlotCount = normalizeQuickPasteSlotCount(snapshot.clipboardControls.quickPasteSlotCount);
+  const quickPasteLabel = quickPasteSlotCount === 1
+    ? t('clipboardQuickPasteOne')
+    : t('clipboardQuickPaste').replace('{count}', String(quickPasteSlotCount));
+  const quickPasteRange = quickPasteSlotCount === 1 ? '1' : `1-${quickPasteSlotCount}`;
   const windowEntry = (action: ShortcutAction): ShortcutEntry[] => {
     const entry = shortcuts.find((item) => item.action === action);
     return entry ? [{ key: action, label: t(shortcutTitles[action]), chords: [keyLabels(entry.binding)] }] : [];
@@ -524,8 +529,8 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
             { key: 'activate', label: t(clipboard ? 'clipboardPasteSelection' : 'clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] },
             ...(clipboard && native && !snapshot.storageError && capabilities.clipboardWrite
               ? [{ key: 'copy-selection', label: t('clipboardCopySelection'), chords: [[primaryModSymbol, 'C']] }] : []),
-            ...(clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste
-              ? [{ key: 'quick-paste', label: t('clipboardQuickPaste'), chords: [[primaryModSymbol, '1-5']] }] : []),
+            ...(clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste && quickPasteSlotCount > 0
+              ? [{ key: 'quick-paste', label: quickPasteLabel, chords: [[primaryModSymbol, quickPasteRange]] }] : []),
             { key: 'navigate', label: t('navigateRecords'), chords: [['↑'], ['↓']] },
             ...localShortcuts
               .filter(({ action, binding }) => action === 'preview' && Boolean(binding))

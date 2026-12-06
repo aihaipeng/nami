@@ -1,8 +1,17 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 const MAX_SAVED_POSITIONS = 16;
 
-export function useRecordBrowser(session: number | undefined, active: boolean, list: RefObject<HTMLDivElement | null>, dataReady: () => boolean = () => true, contentVersion: () => unknown = () => undefined, filterKey: string | null = null, onScrollRestored?: () => void) {
+export function useRecordBrowser(
+  session: number | undefined,
+  active: boolean,
+  list: RefObject<HTMLDivElement | null>,
+  dataReady: () => boolean = () => true,
+  contentVersion: () => unknown = () => undefined,
+  filterKey: string | null = null,
+  onScrollRestored?: () => void,
+  keepQueryOnReset = false,
+) {
   const [query, setQuery] = useState('');
   const [bookmarkId, setBookmarkId] = useState<string | null>(null);
   const positions = useRef(new Map<string, { top: number }>());
@@ -56,7 +65,7 @@ export function useRecordBrowser(session: number | undefined, active: boolean, l
     const stateChanged = reset || changedQuery || old.bookmarkId !== bookmarkId || old.filterKey !== filterKey || old.active !== active;
     if (!stateChanged && previousContent.current === version && !restoring.current) return;
     if (reset || changedQuery) { positions.current.clear(); anchor.current = null; restoring.current = null; }
-    if (reset) setQuery('');
+    if (reset && !keepQueryOnReset) setQuery('');
     if (active && (reset || changedQuery || old.bookmarkId !== bookmarkId || old.filterKey !== filterKey || !old.active)) {
       const saved = reset || changedQuery ? undefined : positions.current.get(`${filterKey ?? ''}:${bookmarkId ?? ''}`);
       restoring.current = saved ?? { top: 0 };
@@ -85,10 +94,23 @@ export function useRecordBrowser(session: number | undefined, active: boolean, l
     list.current?.scrollTo({ top: saved.top });
     onScrollRestored?.();
   }
+  const clearPositions = useCallback(() => {
+    positions.current.clear();
+    anchor.current = null;
+    restoring.current = null;
+  }, []);
+  const resetQuery = useCallback(() => {
+    clearPositions();
+    setQuery('');
+  }, [clearPositions]);
+  const resetBookmark = useCallback(() => {
+    clearPositions();
+    setBookmarkId(null);
+  }, [clearPositions]);
   function clearPosition(nextBookmarkId: string | null, nextFilterKey: string | null) {
     positions.current.delete(`${nextFilterKey ?? ''}:${nextBookmarkId ?? ''}`);
   }
   function changeQuery(value: string) { remember(); setQuery(value); }
   function changeBookmarkId(value: string | null) { remember(); setBookmarkId(value); }
-  return { query, setQuery: changeQuery, bookmarkId, setBookmarkId: changeBookmarkId, remember, restoreScroll, clearPosition };
+  return { query, setQuery: changeQuery, resetQuery, bookmarkId, setBookmarkId: changeBookmarkId, resetBookmark, remember, restoreScroll, clearPosition, clearPositions };
 }

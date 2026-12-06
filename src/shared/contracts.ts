@@ -1,11 +1,11 @@
 import type { CatalogLanguage, TranslationEngine } from './languages';
-import { defaultClipboardShortcuts, type ClipboardControls } from './clipboardShortcuts';
+import { defaultClipboardShortcuts, type ClipboardControls, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type DeleteConfirmPolicy } from './clipboardShortcuts';
 import type { BookmarkGroup } from './bookmarks';
 import { defaultClipboardBinding, defaultTranslationShortcuts, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from './shortcuts';
 import { DEFAULT_THEME_ID } from 'virtual:nami-themes';
 import type { ThemeId } from '../themes/schema';
 
-export type { ThemeId };
+export type { ThemeId, DeleteConfirmPolicy };
 export type Locale = 'system' | 'zh-CN' | 'en';
 export type AppearanceMode = 'system' | 'light' | 'dark';
 export type WindowPositionMode = 'lastPosition' | 'center' | 'mouse' | 'cursor';
@@ -128,6 +128,18 @@ export interface AppSnapshot {
   window: WindowState;
 }
 
+export type ClipboardBehaviorSetParams =
+  | { pasteAsPlainText: boolean }
+  | { hoverPreviewEnabled: boolean }
+  | { hoverPreviewDelayMs: number }
+  | { leftClickAction: ClipboardLeftClickAction }
+  | { middleClickAction: ClipboardMiddleClickAction }
+  | { promoteOnPaste: boolean }
+  | { deleteConfirmPolicy: DeleteConfirmPolicy }
+  | { keepSearchOnHide: boolean }
+  | { keepFilterOnHide: boolean }
+  | { quickPasteSlotCount: number };
+
 export interface ClipboardResult {
   status: 'dispatched' | 'failed';
   copyStatus: 'not_written' | 'current' | 'superseded';
@@ -159,7 +171,22 @@ export const initialSnapshot: AppSnapshot = {
   clipboardRecordingTypes: { text: true, image: true, files: true },
   clipboardBinding: defaultClipboardBinding,
   clipboardShortcutEnabled: true,
-  clipboardControls: { recordsOpenFocus: 'list', previewLines: { clipboard: 3 }, imageHeight: 64, leftClickAction: 'clickPaste', middleClickAction: 'none', hoverPreviewEnabled: false, hoverPreviewDelayMs: 1000, linkPreviewEnabled: true, shortcuts: defaultClipboardShortcuts('control') },
+  clipboardControls: {
+    recordsOpenFocus: 'list',
+    previewLines: { clipboard: 3 },
+    imageHeight: 64,
+    leftClickAction: 'clickPaste',
+    middleClickAction: 'none',
+    hoverPreviewEnabled: false,
+    hoverPreviewDelayMs: 1000,
+    linkPreviewEnabled: true,
+    promoteOnPaste: true,
+    deleteConfirmPolicy: 'marked',
+    keepSearchOnHide: false,
+    keepFilterOnHide: false,
+    quickPasteSlotCount: 9,
+    shortcuts: defaultClipboardShortcuts('control'),
+  },
   bookmarkGroups: [],
   accessibility: false,
   shortcutErrors: [],

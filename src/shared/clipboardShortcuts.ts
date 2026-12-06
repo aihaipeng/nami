@@ -1,7 +1,7 @@
 import { translationShortcutEnabled, type AppSnapshot } from './contracts';
 import type { ClipboardSearchOptions } from './clipboardSearch';
 import type { MessageKey } from './i18n';
-import { bindingFromEvent, editsText, globalTranslationActions, recordWindowActions, sameBinding, type KeyBinding } from './shortcuts';
+import { bindingFromEvent, editsText, globalTranslationActions, recordWindowActions, sameBinding, shortcutActions, type KeyBinding } from './shortcuts';
 
 export const sharedRecordActions = ['preview', 'note', 'favorite', 'pin', 'delete'] as const;
 export const clipboardOnlyActions = ['openTarget', 'translate', 'pastePlain'] as const;
@@ -48,6 +48,39 @@ export function normalizeClipboardImageHeight(value?: number) {
     ? value
     : DEFAULT_CLIPBOARD_IMAGE_HEIGHT;
 }
+export const deleteConfirmPolicies = ['marked', 'always', 'never'] as const;
+export type DeleteConfirmPolicy = typeof deleteConfirmPolicies[number];
+export const DEFAULT_DELETE_CONFIRM_POLICY: DeleteConfirmPolicy = 'marked';
+
+export function normalizeDeleteConfirmPolicy(value: unknown): DeleteConfirmPolicy {
+  return typeof value === 'string' && (deleteConfirmPolicies as readonly string[]).includes(value)
+    ? (value as DeleteConfirmPolicy)
+    : DEFAULT_DELETE_CONFIRM_POLICY;
+}
+
+export function shouldConfirmRecordDelete(
+  policy: DeleteConfirmPolicy | undefined,
+  isPinned: boolean,
+  isBookmarked: boolean,
+): boolean {
+  if (policy === 'never') return false;
+  if (policy === 'always') return true;
+  return isPinned || isBookmarked;
+}
+
+export const MIN_QUICK_PASTE_SLOT_COUNT = 0;
+export const DEFAULT_QUICK_PASTE_SLOT_COUNT = 9;
+export const MAX_QUICK_PASTE_SLOT_COUNT = 9;
+
+export function normalizeQuickPasteSlotCount(value: unknown): number {
+  return typeof value === 'number'
+    && Number.isInteger(value)
+    && value >= MIN_QUICK_PASTE_SLOT_COUNT
+    && value <= MAX_QUICK_PASTE_SLOT_COUNT
+    ? value
+    : DEFAULT_QUICK_PASTE_SLOT_COUNT;
+}
+
 export type ClipboardControls = {
   search?: ClipboardSearchOptions;
   recordsOpenFocus?: RecordsOpenFocus;
@@ -58,6 +91,11 @@ export type ClipboardControls = {
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
   linkPreviewEnabled?: boolean;
+  promoteOnPaste?: boolean;
+  deleteConfirmPolicy?: DeleteConfirmPolicy;
+  keepSearchOnHide?: boolean;
+  keepFilterOnHide?: boolean;
+  quickPasteSlotCount?: number;
   shortcuts: Record<ClipboardRecordAction, RecordShortcut>;
 };
 
@@ -185,6 +223,33 @@ export function isClipboardCopyBindingTaken(
   return shortcuts.some(({ enabled, globalConflict, binding }) =>
     enabled && !globalConflict && binding && sameClipboardBinding(binding, copyBinding))
     || clipboardGlobalBindings(snapshot).some((binding) => Boolean(binding && sameClipboardBinding(binding, copyBinding)));
+}
+
+export function isQuickPasteDigitTaken(
+  digit: number,
+  shortcuts: ReturnType<typeof clipboardPanelShortcuts>,
+  snapshot: AppSnapshot,
+) {
+  const binding: KeyBinding = { code: `Digit${digit}`, modifiers: ['meta'] };
+  return shortcuts.some(({ enabled, globalConflict, binding: local }) =>
+    enabled && !globalConflict && local && sameClipboardBinding(local, binding))
+    || clipboardGlobalBindings(snapshot).some((global) => Boolean(global && sameBinding(global, binding)))
+    || shortcutActions.some((action) => translationShortcutEnabled(snapshot.translationPreferences, action)
+      && snapshot.translationPreferences.shortcuts[action]
+      && sameBinding(snapshot.translationPreferences.shortcuts[action]!, binding));
+}
+
+export function quickPasteDigitSlot(
+  code: string,
+  shortcuts: ReturnType<typeof clipboardPanelShortcuts>,
+  snapshot: AppSnapshot,
+): number | null {
+  const match = /^Digit([1-9])$/.exec(code);
+  if (!match) return null;
+  const digit = Number(match[1]);
+  const slotCount = normalizeQuickPasteSlotCount(snapshot.clipboardControls.quickPasteSlotCount);
+  if (digit > slotCount || isQuickPasteDigitTaken(digit, shortcuts, snapshot)) return null;
+  return digit;
 }
 
 export function eventTargetElement(target: EventTarget | null): Element | null {

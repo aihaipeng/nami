@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount } from './harness';
+import { ClipboardReuseSettings } from '../../src/settings/ClipboardOptions';
+import { defaultClipboardSearch } from '../../src/shared/clipboardSearch';
+import { translator } from '../../src/shared/i18n';
 
 describe('clipboard recording settings', () => {
   it('omits retired preview lines and clipboard-only controls under General while keeping Image Height in Clipboard', async () => {
@@ -2484,5 +2487,125 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(within(locationAlert).getByRole('button', { name: 'Retry' }));
     await within(locationRegion).findByText('/Users/synthetic/Library/Application Support/dev.local.nami');
     expect(within(locationRegion).queryByRole('alert')).toBeNull();
+  });
+
+  it('configures promoteOnPaste, deleteConfirmPolicy, hide retention toggles, and single quick-paste slot count input under Display & Behavior', async () => {
+    await openSettings();
+    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
+
+    // #3 Promote pasted item to top (defaults on).
+    const promoteToggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Promote pasted item to top' });
+    expect(promoteToggle.checked).toBe(true);
+    fireEvent.click(promoteToggle);
+    await waitFor(() => expect(promoteToggle.checked).toBe(false));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ promoteOnPaste: false });
+
+    // #5 Delete Confirmation policy dropdown (defaults to Pinned and bookmarked only).
+    const deleteTrigger = () => within(behavior).getByRole<HTMLButtonElement>('button', { name: /^Delete Confirmation:/ });
+    expect(deleteTrigger().getAttribute('aria-label')).toBe('Delete Confirmation: Pinned and bookmarked only');
+    fireEvent.click(deleteTrigger());
+    expect(screen.getAllByRole('option').map((el) => el.textContent)).toEqual([
+      'Pinned and bookmarked only',
+      'Always',
+      'Never',
+    ]);
+    fireEvent.click(screen.getByRole('option', { name: 'Always' }));
+    await waitFor(() => expect(deleteTrigger().getAttribute('aria-label')).toBe('Delete Confirmation: Always'));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ deleteConfirmPolicy: 'always' });
+    fireEvent.click(deleteTrigger());
+    fireEvent.click(screen.getByRole('option', { name: 'Never' }));
+    await waitFor(() => expect(deleteTrigger().getAttribute('aria-label')).toBe('Delete Confirmation: Never'));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ deleteConfirmPolicy: 'never' });
+
+    // #8 Independent hide retention checkboxes (both default off).
+    const keepSearchToggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Keep search query on hide' });
+    const keepFilterToggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Keep active filter on hide' });
+    expect(keepSearchToggle.checked).toBe(false);
+    expect(keepFilterToggle.checked).toBe(false);
+    fireEvent.click(keepSearchToggle);
+    await waitFor(() => expect(keepSearchToggle.checked).toBe(true));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ keepSearchOnHide: true });
+    expect(keepFilterToggle.checked).toBe(false);
+    fireEvent.click(keepFilterToggle);
+    await waitFor(() => expect(keepFilterToggle.checked).toBe(true));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ keepFilterOnHide: true });
+
+    // #9 Single numeric input (0-9, default 9) without a separate enable toggle.
+    expect(within(behavior).queryByRole('checkbox', { name: /Quick-Paste/i })).toBeNull();
+    const quickSlots = within(behavior).getByRole<HTMLInputElement>('textbox', { name: 'Quick-Paste Numeric Slots' });
+    expect(quickSlots.value).toBe('9');
+    expect(quickSlots.maxLength).toBe(1);
+
+    fireEvent.change(quickSlots, { target: { value: 'a' } });
+    expect(quickSlots.getAttribute('aria-invalid')).toBe('true');
+    expect(within(behavior).getByRole('alert').textContent).toBe('Enter a number from 0 to 9.');
+    fireEvent.blur(quickSlots);
+    expect(quickSlots.value).toBe('9');
+    expect(within(behavior).getByRole('status').textContent).toBe('Restored previous value (allowed: 0–9).');
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(quickSlots, { target: { value: '3' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ quickPasteSlotCount: 3 });
+
+      fireEvent.change(quickSlots, { target: { value: '0' } });
+      fireEvent.keyDown(quickSlots, { key: 'Enter' });
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ quickPasteSlotCount: 0 }));
+
+    // Verify synchronized zh-CN copy.
+    await emit('locale_changed', 'zh-CN');
+    expect(within(behavior).getByRole('checkbox', { name: '粘贴后置顶记录' })).toBeTruthy();
+    expect(within(behavior).getByRole('button', { name: '删除前确认: 从不确认' })).toBeTruthy();
+    expect(within(behavior).getByRole('checkbox', { name: '隐藏窗口时保留搜索内容' })).toBeTruthy();
+    expect(within(behavior).getByRole('checkbox', { name: '隐藏窗口时保留分类筛选' })).toBeTruthy();
+    expect(within(behavior).getByRole('textbox', { name: '快速回贴数字位' })).toBeTruthy();
+  });
+
+  it('gates Quick-Paste Numeric Slots input on quickPasteAvailable independently of clipboardWrite', () => {
+    const view = render(
+      <ClipboardReuseSettings
+        t={translator('en')}
+        state={{
+          options: {
+            excludedApps: [],
+            pasteAsPlainText: false,
+            promoteOnPaste: true,
+            deleteConfirmPolicy: 'marked',
+            keepSearchOnHide: false,
+            keepFilterOnHide: false,
+            quickPasteSlotCount: 9,
+          },
+          setOptions: vi.fn(),
+          loadError: false,
+          retry: vi.fn(),
+        }}
+        available
+        platformAvailable
+        quickPasteAvailable={false}
+        locale="en"
+        recordsOpenFocus="list"
+        imageHeight={64}
+        search={defaultClipboardSearch}
+        command={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('textbox', { name: 'Quick-Paste Numeric Slots' })).toBeNull();
+    expect(screen.getByText('Not available on this platform yet')).toBeTruthy();
+    view.unmount();
+  });
+
+  it('gates Quick-Paste Numeric Slots via ClipboardSettings when platform is not macOS or autoPaste is unavailable', async () => {
+    bridge.snapshot.capabilities.platform = 'windows';
+    bridge.snapshot.capabilities.clipboardWrite = true;
+    bridge.snapshot.capabilities.autoPaste = false;
+    await openSettings();
+    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
+    expect(within(behavior).getByRole('checkbox', { name: 'Promote pasted item to top' })).toBeTruthy();
+    expect(within(behavior).queryByRole('textbox', { name: 'Quick-Paste Numeric Slots' })).toBeNull();
+    expect(within(behavior).getByText('Not available on this platform yet')).toBeTruthy();
   });
 });

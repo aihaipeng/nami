@@ -194,7 +194,7 @@ describe('shared clipboard host and platform capabilities', () => {
     expect(btn.getAttribute('aria-keyshortcuts')).toBe('Meta+K');
     fireEvent.click(btn);
     let dialog = screen.getByRole('dialog', { name: 'HotKey' });
-    expect(within(dialog).getByText('Paste one of first 5 items').nextElementSibling?.textContent).toBe('⌘ 1-5');
+    expect(within(dialog).getByText('Paste one of first 9 items').nextElementSibling?.textContent).toBe('⌘ 1-9');
 
     const ctrlSnapshot = structuredClone(macSnapshot);
     ctrlSnapshot.capabilities = { ...ctrlSnapshot.capabilities, primaryModifier: 'control' };
@@ -214,8 +214,47 @@ describe('shared clipboard host and platform capabilities', () => {
     );
     expect(btn.getAttribute('aria-keyshortcuts')).toBe('Control+K');
     dialog = screen.getByRole('dialog', { name: 'HotKey' });
-    expect(within(dialog).getByText('Paste one of first 5 items').nextElementSibling?.textContent).toBe('Ctrl 1-5');
+    expect(within(dialog).getByText('Paste one of first 9 items').nextElementSibling?.textContent).toBe('Ctrl 1-9');
     expect(dialog.textContent).not.toContain('⌘');
+
+    const slotZeroSnapshot = structuredClone(macSnapshot);
+    slotZeroSnapshot.clipboardControls.quickPasteSlotCount = 0;
+    view.rerender(
+      <HistoryFooter
+        t={t}
+        snapshot={slotZeroSnapshot}
+        command={vi.fn()}
+        native
+        active
+        search={search}
+        total={3}
+        clipboard
+        shortcutsHint="K"
+        primaryModifier="meta"
+      />,
+    );
+    dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    expect(within(dialog).queryByText(/Paste one of first/)).toBeNull();
+    expect(within(dialog).queryByText('Paste first item')).toBeNull();
+
+    const slotThreeSnapshot = structuredClone(macSnapshot);
+    slotThreeSnapshot.clipboardControls.quickPasteSlotCount = 3;
+    view.rerender(
+      <HistoryFooter
+        t={t}
+        snapshot={slotThreeSnapshot}
+        command={vi.fn()}
+        native
+        active
+        search={search}
+        total={3}
+        clipboard
+        shortcutsHint="K"
+        primaryModifier="meta"
+      />,
+    );
+    dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    expect(within(dialog).getByText('Paste one of first 3 items').nextElementSibling?.textContent).toBe('⌘ 1-3');
     view.unmount();
   });
 
