@@ -1,27 +1,21 @@
 import type { ReactNode } from 'react';
 import type { Translate } from '../shared/i18n';
-import { SettingHintTip } from './SettingHintTip';
 
-/** Shared row layout enforcing uniform alignment, subtitles, hints, and dimmed states across settings pages. */
+/** Shared row layout enforcing uniform alignment, subtitles, and dimmed states across settings pages. */
 export function SettingsField({
   label,
   subtitle,
-  hint,
-  hintConflict,
-  hintWidth,
+  subtitleConflict,
   htmlFor,
   labelId,
   dimmed,
   readonly,
   className,
-  t,
   children,
 }: {
   label: string;
   subtitle?: string;
-  hint?: string;
-  hintConflict?: boolean;
-  hintWidth?: number;
+  subtitleConflict?: boolean;
   htmlFor?: string;
   labelId?: string;
   dimmed?: boolean;
@@ -30,7 +24,6 @@ export function SettingsField({
   t?: Translate;
   children?: ReactNode;
 }) {
-  const hintLabel = hint && t ? t('shortcutHintLabel').replace('{title}', label) : `${label} info`;
   const classes = [
     'settings-field',
     readonly ? 'settings-field-readonly' : '',
@@ -39,13 +32,10 @@ export function SettingsField({
 
   return <div className={classes} data-dimmed={dimmed || undefined}>
     <div className="settings-field-main">
-      <div className="settings-field-label-row settings-shortcut-name">
-        {htmlFor
-          ? <label className="settings-field-content" htmlFor={htmlFor} id={labelId}>{label}</label>
-          : <span className="settings-field-content" id={labelId}>{label}</span>}
-        {hint && <SettingHintTip label={hintLabel} text={hint} conflict={hintConflict} width={hintWidth} />}
-      </div>
-      {subtitle && <p className="settings-field-subtitle">{subtitle}</p>}
+      {htmlFor
+        ? <label className="settings-field-content" htmlFor={htmlFor} id={labelId}>{label}</label>
+        : <span className="settings-field-content" id={labelId}>{label}</span>}
+      {subtitle && <p className="settings-field-subtitle" data-conflict={subtitleConflict || undefined}>{subtitle}</p>}
     </div>
     {children}
   </div>;

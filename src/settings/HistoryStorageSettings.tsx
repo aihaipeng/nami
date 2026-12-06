@@ -18,10 +18,8 @@ import {
   registerSettingsFlush,
 } from './autoSave';
 import { BackupSettings } from './BackupSettings';
-import { SectionResetConfirmDialog } from './ClipboardOptions';
 import { SettingsDialog } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
-import { SettingHintTip } from './SettingHintTip';
 import { errorCode } from './ShortcutCapture';
 import {
   type CleanupBusyKind,
@@ -150,10 +148,8 @@ function PolicyNumberField({
   return <div className="settings-search-row" data-setting-key={settingKey}>
     <form noValidate className="settings-field" onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>
       <div className="settings-field-main">
-        <div className="settings-field-label-row settings-shortcut-name">
-          <label className="settings-field-content" htmlFor={inputId}>{label}</label>
-          <SettingHintTip label={t('shortcutHintLabel').replace('{title}', label)} text={help} />
-        </div>
+        <label className="settings-field-content" htmlFor={inputId}>{label}</label>
+        <p className="settings-field-subtitle">{help}</p>
       </div>
       {available ? <div className="settings-history-limit">
         <input id={inputId} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={maxLength} className="settings-text-input"
@@ -245,15 +241,11 @@ export function HistoryStorageSettings({
   const [intervalDraft, setIntervalDraft] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState(0);
   const [restoredField, setRestoredField] = useState<PolicyField | null>(null);
-  const [cleanup, setCleanup] = useState<(Preview & { policy: Policy | null; sectionReset?: boolean })>();
+  const [cleanup, setCleanup] = useState<(Preview & { policy: Policy | null })>();
   const [mask, setMask] = useState(0);
   const [clearCache, setClearCache] = useState(false);
   const [savingQuitField, setSavingQuitField] = useState<'clearOnQuit' | 'clearSystemClipboard' | null>(null);
   const [quitFieldError, setQuitFieldError] = useState(false);
-  const [retentionResetOpen, setRetentionResetOpen] = useState(false);
-  const [retentionResetBusy, setRetentionResetBusy] = useState(false);
-  const [retentionResetError, setRetentionResetError] = useState(false);
-  const retentionResetPending = useRef(false);
   const quitFieldPending = useRef(false);
   const pending = useRef(false);
   const mounted = useRef(false);
@@ -462,18 +454,13 @@ export function HistoryStorageSettings({
     clearPolicyDrafts();
   }
 
-  async function apply({ policy, token, sectionReset }: Preview & { policy: Policy | null; sectionReset?: boolean }, selected?: number, shouldClearCache = false) {
-    let result: CleanupApplyResult | null = null;
-    if (sectionReset) {
-      await invoke('settings_section_reset', { section: 'storageRetention', cleanupToken: token });
-    } else {
-      result = await invoke<CleanupApplyResult>('records_cleanup_apply', {
-        policy,
-        token,
-        ...(selected === undefined ? {} : { categories: selected }),
-        ...(shouldClearCache ? { clearCache: true } : {}),
-      });
-    }
+  async function apply({ policy, token }: Preview & { policy: Policy | null }, selected?: number, shouldClearCache = false) {
+    const result = await invoke<CleanupApplyResult>('records_cleanup_apply', {
+      policy,
+      token,
+      ...(selected === undefined ? {} : { categories: selected }),
+      ...(shouldClearCache ? { clearCache: true } : {}),
+    });
     if (result?.mediaCleanupFailed) {
       storageTasks.setCleanupFeedback({ message: 'clipboardCleanupMediaFailed', error: true });
     }
@@ -491,7 +478,7 @@ export function HistoryStorageSettings({
   }
 
   function buildMergedPolicy(): Policy | null {
-    if (!available || !storage || cleanup || busy || retentionResetOpen || retentionResetBusy || hasInvalidDraft || !hasValidPolicyChange) return null;
+    if (!available || !storage || cleanup || busy || hasInvalidDraft || !hasValidPolicyChange) return null;
     return buildPolicy({
       ...(canSaveLimit ? { limit: parsedLimit } : {}),
       ...(canSaveAge ? { maxAgeDays: parsedAge } : {}),
@@ -502,7 +489,7 @@ export function HistoryStorageSettings({
 
   function preview(policy: Policy | null): Promise<'ok' | 'blocked'> {
     clearPolicyAutoSave();
-    if (!available || cleanup || retentionResetOpen || retentionResetBusy) return Promise.resolve('ok');
+    if (!available || cleanup) return Promise.resolve('ok');
     if (pending.current || storageTasks.getSnapshot().cleanupBusy !== null) return inFlightPolicy.current ?? Promise.resolve('ok');
     let outcome: 'ok' | 'blocked' = 'ok';
     if (!policy) {
@@ -532,56 +519,29 @@ export function HistoryStorageSettings({
   }
 
   async function handleResetRetentionClick() {
-    if (!available || !storage || cleanup || busy || retentionResetOpen || retentionResetBusy || retentionResetPending.current) return;
+    if (!available || !storage || cleanup || busy) return;
     if (pending.current || storageTasks.getSnapshot().cleanupBusy !== null) return;
     clearPolicyAutoSave();
-    setRetentionResetError(false);
     setQuitFieldError(false);
     const policyIsDefault = currentLimit === DEFAULT_HISTORY_POLICY.limit
       && currentAge === 0
       && currentStorageMb === 0
       && currentInterval === DEFAULT_HISTORY_POLICY.autoCleanupIntervalHours;
-    if (policyIsDefault) {
-      setRetentionResetOpen(true);
-      return;
-    }
-    await perform('preview-policy', async () => {
-      const result = await invoke<Preview>('records_cleanup_preview', { policy: DEFAULT_HISTORY_POLICY });
-      if (!mounted.current) return;
-      if (!result.count) {
-        setRetentionResetOpen(true);
-      } else {
-        setMask(0);
-        setClearCache(false);
-        setCleanup({ ...result, policy: DEFAULT_HISTORY_POLICY, sectionReset: true });
+    await perform('apply', async () => {
+      let cleanupToken: string | undefined;
+      if (!policyIsDefault) {
+        const result = await invoke<Preview>('records_cleanup_preview', { policy: DEFAULT_HISTORY_POLICY });
+        if (result.count > 0) cleanupToken = result.token;
       }
-    });
-  }
-
-  function closeRetentionResetDialog() {
-    if (retentionResetPending.current) return;
-    setRetentionResetOpen(false);
-    setRetentionResetError(false);
-  }
-
-  async function confirmRetentionResetDialog() {
-    if (retentionResetPending.current) return;
-    retentionResetPending.current = true;
-    setRetentionResetBusy(true);
-    setRetentionResetError(false);
-    try {
-      await invoke('settings_section_reset', { section: 'storageRetention' });
+      await invoke('settings_section_reset', {
+        section: 'storageRetention',
+        ...(cleanupToken ? { cleanupToken } : {}),
+      });
       if (!mounted.current) return;
       clearPolicyAutoSave();
       applyPolicyToStorage(DEFAULT_HISTORY_POLICY);
-      setRetentionResetOpen(false);
       reload();
-    } catch {
-      if (mounted.current) setRetentionResetError(true);
-    } finally {
-      retentionResetPending.current = false;
-      if (mounted.current) setRetentionResetBusy(false);
-    }
+    });
   }
 
   const latestAutoSaveRef = useRef<() => void>(() => {});
@@ -593,7 +553,7 @@ export function HistoryStorageSettings({
   useEffect(() => {
     if (draftRevision === 0) return;
     clearPolicyAutoSave();
-    if (!available || !storage || cleanup || busy || retentionResetOpen || retentionResetBusy || hasInvalidDraft || !hasValidPolicyChange) return;
+    if (!available || !storage || cleanup || busy || hasInvalidDraft || !hasValidPolicyChange) return;
     policyAutoSaveTimer.current = window.setTimeout(() => {
       policyAutoSaveTimer.current = null;
       latestAutoSaveRef.current();
@@ -625,7 +585,7 @@ export function HistoryStorageSettings({
     if (pending.current) return;
     clearPolicyAutoSave();
     const hadPolicy = Boolean(cleanup?.policy);
-    if (hadPolicy && !cleanup?.sectionReset) {
+    if (hadPolicy) {
       clearPolicyDrafts();
     }
     setClearCache(false);
@@ -855,13 +815,7 @@ export function HistoryStorageSettings({
   let cleanupConfirmLabel = '';
   if (cleanup) {
     const countText = number.format(cleanup.count);
-    if (cleanup.sectionReset) {
-      cleanupDialogTitle = t('settingsResetSectionTitle').replace('{section}', t('clipboardHistoryStorage'));
-      cleanupDialogDescription = t(
-        cleanup.count === 1 ? 'settingsResetSectionCleanupDescriptionOne' : 'settingsResetSectionCleanupDescription',
-      ).replace('{count}', countText);
-      cleanupConfirmLabel = t('settingsResetConfirm');
-    } else if (cleanup.policy) {
+    if (cleanup.policy) {
       cleanupDialogTitle = t('clipboardHistoryPolicyHeading');
       cleanupDialogDescription = t(
         cleanup.count === 1 ? 'clipboardCleanupMessageOne' : 'clipboardCleanupMessage',
@@ -890,9 +844,9 @@ export function HistoryStorageSettings({
       <div className="settings-group">
         <div className="storage-usage-overview" data-setting-key="storage.usage">
           <div className="storage-usage-header">
-            <div className="settings-shortcut-name">
+            <div className="settings-field-main">
               <span className="settings-field-content">{t('clipboardStorageUsed')}</span>
-              <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('clipboardStorageUsed'))} text={storageHelp} />
+              <p className="settings-field-subtitle">{storageHelp}</p>
             </div>
             <span className="storage-usage-total" aria-live="polite">{storageUnavailable || storageError ? t('clipboardStorageUnavailable') : storage ? storageSize(storage.bytes, locale) : '—'}</span>
           </div>
@@ -938,9 +892,8 @@ export function HistoryStorageSettings({
           ref={resetRetentionButton}
           type="button"
           className="settings-action settings-section-reset"
-          aria-haspopup="dialog"
           disabled={!available || !storage || isDefaultRetention}
-          aria-disabled={busy || retentionResetBusy || undefined}
+          aria-disabled={busy || undefined}
           onMouseDown={() => {
             clickingResetRetention.current = true;
             requestAnimationFrame(() => { clickingResetRetention.current = false; });
@@ -955,7 +908,7 @@ export function HistoryStorageSettings({
         </button>
       </div>
       <div className="settings-group" onBlur={(event) => {
-        if (!available || !storage || cleanup || busy || retentionResetOpen || retentionResetBusy) return;
+        if (!available || !storage || cleanup || busy) return;
         const next = event.relatedTarget as Node | null;
         if (
           clickingManualCleanup.current
@@ -1027,10 +980,7 @@ export function HistoryStorageSettings({
       <div className="settings-group">
         <div className="settings-field storage-location-item" data-setting-key="storage.dataDir">
           <div className="settings-field-main">
-            <div className="settings-field-label-row settings-shortcut-name">
-              <span className="settings-field-content">{t('storageDataDir')}</span>
-              <SettingHintTip label={t('shortcutHintLabel').replace('{title}', t('storageDataDir'))} text={t('storageDataDirHelp')} />
-            </div>
+            <span className="settings-field-content">{t('storageDataDir')}</span>
             <p className="settings-field-subtitle">{t('storageDataDirSubtitle')}</p>
           </div>
           <div className="storage-location-detail">
@@ -1050,9 +1000,7 @@ export function HistoryStorageSettings({
         </div>
         <div className="settings-field storage-location-item" data-setting-key="storage.logDir">
           <div className="settings-field-main">
-            <div className="settings-field-label-row">
-              <span className="settings-field-content">{t('storageLogDir')}</span>
-            </div>
+            <span className="settings-field-content">{t('storageLogDir')}</span>
             <p className="settings-field-subtitle">{t('storageLogDirDescription')}</p>
           </div>
           <div className="storage-location-detail">
@@ -1072,16 +1020,6 @@ export function HistoryStorageSettings({
           role={locationFeedback.error ? 'alert' : 'status'}>{t(locationFeedback.key)}</p>}
       </div>
     </section>
-
-    {retentionResetOpen && <SectionResetConfirmDialog
-      t={t}
-      title={t('settingsResetSectionTitle').replace('{section}', t('clipboardHistoryStorage'))}
-      description={t('settingsResetSectionDescription')}
-      loading={retentionResetBusy}
-      error={retentionResetError}
-      onCancel={closeRetentionResetDialog}
-      onConfirm={() => void confirmRetentionResetDialog()}
-    />}
 
     {cleanup && <SettingsDialog role="alertdialog" className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
       title={cleanupDialogTitle} description={cleanupDialogDescription}

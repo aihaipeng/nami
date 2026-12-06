@@ -32,13 +32,13 @@ export function normalizeClipboardMiddleClickAction(value: unknown): ClipboardMi
 }
 export const MAX_HOVER_PREVIEW_DELAY_MS = 5000;
 export const MIN_TEXT_CAPTURE_MB = 1;
-export const DEFAULT_MAX_TEXT_CAPTURE_MB = 4;
+export const DEFAULT_MAX_TEXT_CAPTURE_MB = 16;
 export const MAX_TEXT_CAPTURE_MB = 16;
 export const MIN_IMAGE_CAPTURE_MB = 1;
-export const DEFAULT_MAX_IMAGE_CAPTURE_MB = 32;
+export const DEFAULT_MAX_IMAGE_CAPTURE_MB = 64;
 export const MAX_IMAGE_CAPTURE_MB = 64;
 export const MIN_CLIPBOARD_IMAGE_HEIGHT = 32;
-export const DEFAULT_CLIPBOARD_IMAGE_HEIGHT = 64;
+export const DEFAULT_CLIPBOARD_IMAGE_HEIGHT = 50;
 export const MAX_CLIPBOARD_IMAGE_HEIGHT = 200;
 export function normalizeClipboardImageHeight(value?: number) {
   return typeof value === 'number'
@@ -68,18 +68,7 @@ export function shouldConfirmRecordDelete(
   return isPinned || isBookmarked;
 }
 
-export const MIN_QUICK_PASTE_SLOT_COUNT = 0;
-export const DEFAULT_QUICK_PASTE_SLOT_COUNT = 9;
-export const MAX_QUICK_PASTE_SLOT_COUNT = 9;
-
-export function normalizeQuickPasteSlotCount(value: unknown): number {
-  return typeof value === 'number'
-    && Number.isInteger(value)
-    && value >= MIN_QUICK_PASTE_SLOT_COUNT
-    && value <= MAX_QUICK_PASTE_SLOT_COUNT
-    ? value
-    : DEFAULT_QUICK_PASTE_SLOT_COUNT;
-}
+export const QUICK_PASTE_DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0] as const;
 
 export type ClipboardControls = {
   search?: ClipboardSearchOptions;
@@ -95,7 +84,6 @@ export type ClipboardControls = {
   deleteConfirmPolicy?: DeleteConfirmPolicy;
   keepSearchOnHide?: boolean;
   keepFilterOnHide?: boolean;
-  quickPasteSlotCount?: number;
   clearOnQuit?: boolean;
   clearSystemClipboardOnHistoryClear?: boolean;
   soundFeedbackEnabled?: boolean;
@@ -248,12 +236,11 @@ export function quickPasteDigitSlot(
   shortcuts: ReturnType<typeof clipboardPanelShortcuts>,
   snapshot: AppSnapshot,
 ): number | null {
-  const match = /^Digit([1-9])$/.exec(code);
+  const match = /^Digit([0-9])$/.exec(code);
   if (!match) return null;
   const digit = Number(match[1]);
-  const slotCount = normalizeQuickPasteSlotCount(snapshot.clipboardControls.quickPasteSlotCount);
-  if (digit > slotCount || isQuickPasteDigitTaken(digit, shortcuts, snapshot)) return null;
-  return digit;
+  if (isQuickPasteDigitTaken(digit, shortcuts, snapshot)) return null;
+  return digit === 0 ? 10 : digit;
 }
 
 export function eventTargetElement(target: EventTarget | null): Element | null {

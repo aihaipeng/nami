@@ -17,7 +17,7 @@ import { useClipboardReorder } from './useClipboardReorder';
 import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
-import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardCopyBindingTaken, isClipboardCopyKey, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, normalizeQuickPasteSlotCount, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
+import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardCopyBindingTaken, isClipboardCopyKey, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
 import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
@@ -256,7 +256,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const wasDetailVisible = useRef(snapshot.window.clipboardDetailVisible);
   const leftClickAction = normalizeClipboardLeftClickAction(snapshot.clipboardControls.leftClickAction);
   const middleClickAction = normalizeClipboardMiddleClickAction(snapshot.clipboardControls.middleClickAction);
-  const hoverPreviewEnabled = Boolean(snapshot.clipboardControls.hoverPreviewEnabled);
+  const hoverPreviewEnabled = snapshot.clipboardControls.hoverPreviewEnabled !== false;
   const hoverPreviewDelayMs = snapshot.clipboardControls.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
   const linkPreviewEnabled = snapshot.clipboardControls.linkPreviewEnabled !== false;
   const prevLinkPreviewEnabled = useRef(linkPreviewEnabled);
@@ -323,8 +323,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     cancelNoteReveal();
     setRevealed(null);
   }, [cancelNoteReveal]);
-  const keepSearchOnHide = Boolean(snapshot.clipboardControls.keepSearchOnHide);
-  const keepFilterOnHide = Boolean(snapshot.clipboardControls.keepFilterOnHide);
+  const keepSearchOnHide = snapshot.clipboardControls.keepSearchOnHide !== false;
+  const keepFilterOnHide = snapshot.clipboardControls.keepFilterOnHide !== false;
   const keepSearchOnHideRef = useRef(keepSearchOnHide);
   keepSearchOnHideRef.current = keepSearchOnHide;
   const keepFilterOnHideRef = useRef(keepFilterOnHide);
@@ -379,10 +379,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const pinned = useMemo(() => records.filter((record) => record.isPinned), [records]);
   const retainedPins = useMemo(() => clipboard.retainedRecords.filter((record) => record.isPinned), [clipboard.retainedRecords]);
   const ordered = useMemo(() => [...pinned, ...ordinary], [pinned, ordinary]);
-  const quickPasteSlotCount = normalizeQuickPasteSlotCount(snapshot.clipboardControls.quickPasteSlotCount);
   const quickPasteCandidates = useMemo(
-    () => ordinary.slice(0, quickPasteSlotCount),
-    [ordinary, quickPasteSlotCount],
+    () => ordinary.slice(0, QUICK_PASTE_DIGITS.length),
+    [ordinary],
   );
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
   const bookmarkModalOpen = groupDialog !== null || deleteGroupDialog !== null || pickerTarget !== null;
@@ -1453,16 +1452,16 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
 
   const quickSlotById = useMemo(() => {
     const map = new Map<string, string>();
-    if (quickPaste && quickPasteSlotCount > 0 && clipboard.displayReady && !clipboard.error) {
+    if (quickPaste && clipboard.displayReady && !clipboard.error) {
       for (let i = 0; i < quickPasteCandidates.length; i += 1) {
-        const digit = i + 1;
+        const digit = QUICK_PASTE_DIGITS[i];
         if (!isQuickPasteDigitTaken(digit, shortcuts, snapshot)) {
           map.set(quickPasteCandidates[i].id, String(digit));
         }
       }
     }
     return map;
-  }, [quickPaste, quickPasteSlotCount, clipboard.displayReady, clipboard.error, quickPasteCandidates, shortcuts, snapshot]);
+  }, [quickPaste, clipboard.displayReady, clipboard.error, quickPasteCandidates, shortcuts, snapshot]);
   const targetId = (menuOpen ? menu?.id : undefined) ?? (snapshot.window.clipboardDetailVisible
     ? (detailLocked ? (snapshot.window.clipboardDetailId ?? selected) : (selected && visibleIds.has(selected) ? selected : snapshot.window.clipboardDetailId))
     : (selected ?? (query.trim() ? keyboardId : null)));

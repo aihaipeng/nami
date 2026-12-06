@@ -118,7 +118,7 @@ const translationSettingKeys: Record<ShortcutAction, string> = {
         : undefined;
     return <div className="settings-search-row" key={action} data-setting-key={translationSettingKeys[action]}>
       <ShortcutRow title={title} label={`${title} ${t('clipboardShortcutLabel')}`}
-        hint={hintKey ? t(hintKey) : undefined} binding={preferences.shortcuts[action]} macos={macos}
+        subtitle={hintKey ? t(hintKey) : undefined} binding={preferences.shortcuts[action]} macos={macos}
         unavailable={unavailable}
         recording={recording?.domain === 'translation' && recording.action === action} saving={savingTranslation === action}
         enabled={translationShortcutEnabled(preferences, action)}
@@ -127,10 +127,10 @@ const translationSettingKeys: Record<ShortcutAction, string> = {
     </div>;
   }
 
-  function clipboardRow(action: ClipboardAction, title: string, binding: KeyBinding | null, enabled: boolean, unavailable?: string, hint?: string, hintConflict?: boolean) {
+  function clipboardRow(action: ClipboardAction, title: string, binding: KeyBinding | null, enabled: boolean, unavailable?: string, subtitle?: string, subtitleConflict?: boolean) {
     const settingKey = action === 'global' ? 'shortcuts.globalClipboard' : recordSettingKeys[action];
     return <div className="settings-search-row" key={action} data-setting-key={settingKey}>
-      <ShortcutRow title={title} label={`${title} ${t('clipboardShortcutLabel')}`} hint={hint} hintConflict={hintConflict} unavailable={unavailable}
+      <ShortcutRow title={title} label={`${title} ${t('clipboardShortcutLabel')}`} subtitle={subtitle} subtitleConflict={subtitleConflict} unavailable={unavailable}
         binding={binding} macos={macos} recording={recording?.domain === 'clipboard' && recording.action === action} saving={savingAction === action}
         enabled={enabled} onEnabled={(enabled) => void saveClipboard(action, { enabled })} onToggle={() => toggleRecorder({ domain: 'clipboard', action })}
         onClear={() => void saveClipboard(action, { binding: null })} t={t} />

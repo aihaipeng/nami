@@ -13,7 +13,11 @@ export type ClipboardDetailSide = 'right' | 'left';
 export type Region = 'translation' | 'clipboard' | 'settings';
 export type WindowTarget = Region;
 export type TranslationScope = 'standalone' | 'clipboard';
-export type SettingsSectionId = 'clipboardBehavior' | 'storageRetention';
+export type SettingsSectionId =
+  | 'clipboardPasteActions'
+  | 'clipboardDisplayPreview'
+  | 'clipboardWindowSearch'
+  | 'storageRetention';
 
 export interface SettingsSectionResetParams {
   section: SettingsSectionId;
@@ -147,7 +151,6 @@ export type ClipboardBehaviorSetParams =
   | { deleteConfirmPolicy: DeleteConfirmPolicy }
   | { keepSearchOnHide: boolean }
   | { keepFilterOnHide: boolean }
-  | { quickPasteSlotCount: number }
   | { clearOnQuit: boolean }
   | { clearSystemClipboardOnHistoryClear: boolean }
   | { soundFeedbackEnabled: boolean }
@@ -164,8 +167,8 @@ export const initialSnapshot: AppSnapshot = {
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,
-  windowPositionMode: 'lastPosition',
-  launchAtLogin: false,
+  windowPositionMode: 'mouse',
+  launchAtLogin: true,
   showInMenuBar: true,
   translationEngine: 'edge',
   translationPreferences: {
@@ -181,24 +184,23 @@ export const initialSnapshot: AppSnapshot = {
     shortcuts: defaultTranslationShortcuts('control'),
   },
   storageError: null,
-  clipboardCaptureEnabled: false,
+  clipboardCaptureEnabled: true,
   clipboardRecordingTypes: { text: true, image: true, files: true },
   clipboardBinding: defaultClipboardBinding,
   clipboardShortcutEnabled: true,
   clipboardControls: {
-    recordsOpenFocus: 'list',
+    recordsOpenFocus: 'search',
     previewLines: { clipboard: 3 },
-    imageHeight: 64,
+    imageHeight: 50,
     leftClickAction: 'clickPaste',
     middleClickAction: 'none',
-    hoverPreviewEnabled: false,
+    hoverPreviewEnabled: true,
     hoverPreviewDelayMs: 1000,
     linkPreviewEnabled: true,
     promoteOnPaste: true,
     deleteConfirmPolicy: 'marked',
-    keepSearchOnHide: false,
-    keepFilterOnHide: false,
-    quickPasteSlotCount: 9,
+    keepSearchOnHide: true,
+    keepFilterOnHide: true,
     clearOnQuit: false,
     clearSystemClipboardOnHistoryClear: false,
     soundFeedbackEnabled: false,
