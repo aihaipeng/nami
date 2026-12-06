@@ -423,6 +423,7 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
       style={!onEnlarge ? boxStyle : undefined}
       crossOrigin={onImageLoad ? 'anonymous' : undefined}
       decoding="async"
+      draggable={false}
       alt={t('clipboardImage')}
       onLoad={(event) => markLoaded(event.currentTarget, cacheKey, src)}
       onError={() => {

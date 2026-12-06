@@ -17,16 +17,17 @@ export function computeTargetIndex(
 ): number {
   const count = tops.length;
   if (count <= 1 || fromIndex < 0 || fromIndex >= count) return fromIndex;
-  const dragCenter = tops[fromIndex] + dy + heights[fromIndex] / 2;
   let target = fromIndex;
   if (dy < 0) {
+    const dragTop = tops[fromIndex] + dy;
     for (let i = fromIndex - 1; i >= 0; i -= 1) {
-      if (dragCenter < tops[i] + heights[i] / 2) target = i;
+      if (dragTop < tops[i] + heights[i] / 2) target = i;
       else break;
     }
   } else if (dy > 0) {
+    const dragBottom = tops[fromIndex] + heights[fromIndex] + dy;
     for (let i = fromIndex + 1; i < count; i += 1) {
-      if (dragCenter > tops[i] + heights[i] / 2) target = i;
+      if (dragBottom > tops[i] + heights[i] / 2) target = i;
       else break;
     }
   }
