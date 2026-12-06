@@ -3,6 +3,28 @@ use serde::{Deserialize, Serialize};
 
 use super::{engine_available, known_language, languages, supports_language, STRATEGY_VERSION};
 
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyScopes {
+    #[serde(default = "default_true")]
+    pub translation: bool,
+    #[serde(default = "default_true")]
+    pub link_preview: bool,
+}
+
+impl Default for ProxyScopes {
+    fn default() -> Self {
+        Self {
+            translation: true,
+            link_preview: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
@@ -12,6 +34,8 @@ pub struct Preferences {
     pub secondary_language: String,
     pub proxy_url: String,
     pub proxy_enabled: bool,
+    #[serde(default)]
+    pub proxy_scopes: ProxyScopes,
     pub selection_enabled: bool,
     #[serde(default)]
     pub disabled_shortcuts: Vec<shortcuts::ShortcutAction>,
@@ -35,6 +59,7 @@ impl Preferences {
             secondary_language: "zh-CN".into(),
             proxy_url: String::new(),
             proxy_enabled: false,
+            proxy_scopes: ProxyScopes::default(),
             selection_enabled: true,
             disabled_shortcuts: Vec::new(),
             shortcuts: TranslationShortcuts::defaults(primary),
@@ -76,6 +101,11 @@ impl Preferences {
             && !proxy_contains_credentials(stored_proxy)
         {
             preferences.proxy_enabled = true;
+        }
+        if let Some(scopes) = read("translation_proxy_scopes")
+            .and_then(|value| serde_json::from_str::<ProxyScopes>(&value).ok())
+        {
+            preferences.proxy_scopes = scopes;
         }
         if let Some(enabled) = read("translation_selection_enabled") {
             preferences.selection_enabled = enabled == "true";
@@ -169,6 +199,9 @@ impl Preferences {
             self.proxy_url = url.to_string();
             self.proxy_enabled = enabled;
         }
+        if let Some(scopes) = patch.proxy_scopes {
+            self.proxy_scopes = scopes;
+        }
         if let Some(enabled) = patch.selection_enabled {
             self.selection_enabled = enabled;
         }
@@ -223,6 +256,11 @@ impl Preferences {
                 if self.proxy_enabled { "true" } else { "false" }.into(),
             ),
             (
+                "translation_proxy_scopes",
+                serde_json::to_string(&self.proxy_scopes)
+                    .unwrap_or_else(|_| r#"{"translation":true,"linkPreview":true}"#.into()),
+            ),
+            (
                 "translation_selection_enabled",
                 if self.selection_enabled {
                     "true"
@@ -252,6 +290,7 @@ pub struct PreferencePatch {
     pub secondary_language: Option<String>,
     pub proxy_url: Option<String>,
     pub proxy_enabled: Option<bool>,
+    pub proxy_scopes: Option<ProxyScopes>,
     pub selection_enabled: Option<bool>,
 }
 
@@ -309,22 +348,22 @@ pub fn configured_proxy(url: &str, enabled: bool) -> Result<Option<reqwest::Prox
         return Err("Proxy URLs cannot include a username or password.".into());
     }
     if url.is_empty() {
-        return Err("Enter a valid HTTP or HTTPS proxy URL.".into());
+        return Err("Enter a valid HTTP, HTTPS, or SOCKS5 proxy URL.".into());
     }
     let parsed = reqwest::Url::parse(url)
-        .map_err(|_| "Enter a valid HTTP or HTTPS proxy URL.".to_string())?;
+        .map_err(|_| "Enter a valid HTTP, HTTPS, or SOCKS5 proxy URL.".to_string())?;
     let path_ok = parsed.path().is_empty() || parsed.path() == "/";
-    if !matches!(parsed.scheme(), "http" | "https")
+    if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h")
         || parsed.host_str().is_none_or(str::is_empty)
         || !path_ok
         || parsed.query().is_some()
         || parsed.fragment().is_some()
     {
-        return Err("Enter a valid HTTP or HTTPS proxy URL.".into());
+        return Err("Enter a valid HTTP, HTTPS, or SOCKS5 proxy URL.".into());
     }
     reqwest::Proxy::all(parsed)
         .map(Some)
-        .map_err(|_| "Enter a valid HTTP or HTTPS proxy URL.".into())
+        .map_err(|_| "Enter a valid HTTP, HTTPS, or SOCKS5 proxy URL.".into())
 }
 
 #[cfg(test)]
@@ -475,22 +514,31 @@ mod tests {
     }
 
     #[test]
-    fn proxy_accepts_http_urls_and_rejects_other_forms() {
+    fn proxy_accepts_http_https_and_socks5_urls_and_rejects_other_forms() {
         assert!(configured_proxy("http://127.0.0.1:7890", true).is_ok());
         assert!(configured_proxy("https://proxy.example.com:8443", true).is_ok());
+        assert!(configured_proxy("socks5://127.0.0.1:1080", true).is_ok());
+        assert!(configured_proxy("socks5h://127.0.0.1:1080", true).is_ok());
         assert!(configured_proxy("http://proxy.example.com:8080", false)
             .unwrap()
             .is_none());
         assert!(configured_proxy("https://user:pass@proxy.example.com:8443", true).is_err());
-        assert!(configured_proxy("socks5://127.0.0.1:1080", true).is_err());
+        assert!(configured_proxy("ftp://127.0.0.1:21", true).is_err());
         assert!(configured_proxy("http://proxy.example.com/path", true).is_err());
         assert!(configured_proxy("http://proxy.example.com:8080?x=1", true).is_err());
         assert!(configured_proxy("", true).is_err());
     }
 
     #[test]
-    fn proxy_preferences_reject_invalid_changes_before_they_can_replace_active_settings() {
+    fn proxy_preferences_reject_invalid_changes_and_persist_proxy_scopes() {
         let mut preferences = Preferences::defaults("meta");
+        assert_eq!(
+            preferences.proxy_scopes,
+            ProxyScopes {
+                translation: true,
+                link_preview: true,
+            }
+        );
         let patch = |url: Option<&str>, enabled| PreferencePatch {
             proxy_url: url.map(str::to_string),
             proxy_enabled: enabled,
@@ -501,14 +549,45 @@ mod tests {
             Err("proxy_url".into())
         );
         assert_eq!(
-            preferences.apply(patch(Some("socks5://127.0.0.1:1080"), None)),
+            preferences.apply(patch(Some("ftp://127.0.0.1:21"), None)),
             Err("proxy_url".into())
         );
         assert!(preferences.proxy_url.is_empty());
         assert!(!preferences.proxy_enabled);
         preferences
+            .apply(patch(Some("socks5://127.0.0.1:1080"), Some(true)))
+            .unwrap();
+        assert_eq!(preferences.proxy_url, "socks5://127.0.0.1:1080");
+        assert!(preferences.proxy_enabled);
+        preferences
             .apply(patch(Some(" https://proxy.example.com:8443 "), Some(true)))
             .unwrap();
+        preferences
+            .apply(PreferencePatch {
+                proxy_scopes: Some(ProxyScopes {
+                    translation: true,
+                    link_preview: false,
+                }),
+                ..PreferencePatch::default()
+            })
+            .unwrap();
+        let entries = preferences.entries();
+        let reloaded = Preferences::from_store(
+            |key| {
+                entries
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| value.clone())
+            },
+            "meta",
+        );
+        assert_eq!(
+            reloaded.proxy_scopes,
+            ProxyScopes {
+                translation: true,
+                link_preview: false,
+            }
+        );
         for url in [
             "",
             "http://proxy.example.com/path",
