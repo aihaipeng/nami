@@ -925,7 +925,7 @@ describe('clipboard detail translate view', () => {
 
     act(() => detailPane().focus());
     expect(fireEvent.keyDown(detailPane(), { key: 'ArrowRight', code: 'ArrowRight' })).toBe(false);
-    await waitFor(() => expect(document.querySelector('.history-filter-trigger')?.getAttribute('data-filter')).toBe('favorites'));
+    await waitFor(() => expect(document.querySelector('.history-filter-trigger')?.getAttribute('data-filter')).toBe('text'));
   });
 
   it('offers current-engine Retry and alternate-engine Retry on total failure and retranslates all supported targets', async () => {
@@ -1436,7 +1436,7 @@ describe('clipboard detail translate view', () => {
       fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Bookmark' }));
       await waitFor(() => expect(actionsLive().textContent).toBe('Bookmark'));
       actionsView.rerender(<RecordActions t={en} native favorite pinned={false} deleteLabel="Delete" onCopy={onCopy} onUpdate={onUpdate} />);
-      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Remove bookmark' }));
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Bookmark', pressed: true }));
       await waitFor(() => expect(actionsLive().textContent).toBe('Remove bookmark'));
 
       fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Pin record' }));
