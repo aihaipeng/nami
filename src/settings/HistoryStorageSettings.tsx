@@ -8,6 +8,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
+import type { ClipboardControls } from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
 import {
   RESTORED_NOTICE_MS,
@@ -192,6 +193,20 @@ function migrationErrorKey(error: unknown): MessageKey {
   return 'storageDirMigrateFailed';
 }
 
+export type HistoryStorageSettingsProps = {
+  t: Translate;
+  available: boolean;
+  storageUnavailable?: boolean;
+  locationsAvailable: boolean;
+  locationsWritable?: boolean;
+  backupAvailable: boolean;
+  native?: boolean;
+  canClearSystemClipboard?: boolean;
+  clipboardControls?: Pick<ClipboardControls, 'clearOnQuit' | 'clearSystemClipboardOnHistoryClear'>;
+  locale: string;
+  activity?: ActivityTracker;
+};
+
 export function HistoryStorageSettings({
   t,
   available,
@@ -199,18 +214,12 @@ export function HistoryStorageSettings({
   locationsAvailable,
   locationsWritable = locationsAvailable,
   backupAvailable,
+  native = true,
+  canClearSystemClipboard,
+  clipboardControls,
   locale,
   activity,
-}: {
-  t: Translate;
-  available: boolean;
-  storageUnavailable?: boolean;
-  locationsAvailable: boolean;
-  locationsWritable?: boolean;
-  backupAvailable: boolean;
-  locale: string;
-  activity?: ActivityTracker;
-}) {
+}: HistoryStorageSettingsProps) {
   const id = useId();
   const storageTasks = useStorageTaskStore();
   const taskState = useStorageTaskSnapshot(storageTasks);
@@ -235,6 +244,9 @@ export function HistoryStorageSettings({
   const [cleanup, setCleanup] = useState<(Preview & { policy: Policy | null })>();
   const [mask, setMask] = useState(0);
   const [clearCache, setClearCache] = useState(false);
+  const [savingQuitField, setSavingQuitField] = useState<'clearOnQuit' | 'clearSystemClipboard' | null>(null);
+  const [quitFieldError, setQuitFieldError] = useState(false);
+  const quitFieldPending = useRef(false);
   const pending = useRef(false);
   const mounted = useRef(false);
   const storageRequestSeq = useRef(0);
@@ -253,6 +265,9 @@ export function HistoryStorageSettings({
   const currentAge = storage?.maxAgeDays ?? 0;
   const currentStorageMb = storage?.maxStorageMb ?? 0;
   const currentInterval = storage?.autoCleanupIntervalHours ?? 1;
+  const clearOnQuit = Boolean(clipboardControls?.clearOnQuit);
+  const clearSystemClipboardOnHistoryClear = Boolean(clipboardControls?.clearSystemClipboardOnHistoryClear);
+  const clearSystemClipboardAvailable = canClearSystemClipboard ?? (available && native);
 
   const { parsed: parsedLimit, valid: limitValid, invalid: limitInvalid } = parseNumberInRange(limitDraft, 0, 1_000_000);
   const canSaveLimit = limitValid && parsedLimit !== currentLimit;
@@ -670,6 +685,31 @@ export function HistoryStorageSettings({
     if (next) preview(next);
   }
 
+  async function changeQuitBehavior(
+    field: 'clearOnQuit' | 'clearSystemClipboard',
+    enabled: boolean,
+  ) {
+    if (quitFieldPending.current) return;
+    if (field === 'clearOnQuit' && (!available || enabled === clearOnQuit)) return;
+    if (field === 'clearSystemClipboard' && (!clearSystemClipboardAvailable || enabled === clearSystemClipboardOnHistoryClear)) return;
+    quitFieldPending.current = true;
+    setSavingQuitField(field);
+    setQuitFieldError(false);
+    try {
+      await invoke(
+        'clipboard_behavior_set',
+        field === 'clearOnQuit'
+          ? { clearOnQuit: enabled }
+          : { clearSystemClipboardOnHistoryClear: enabled },
+      );
+    } catch {
+      if (mounted.current) setQuitFieldError(true);
+    } finally {
+      quitFieldPending.current = false;
+      if (mounted.current) setSavingQuitField(null);
+    }
+  }
+
   function makePolicyProps(
     field: PolicyField,
     max: number,
@@ -700,6 +740,32 @@ export function HistoryStorageSettings({
       onStep: (event: KeyboardEvent<HTMLInputElement>) => stepPolicyInput(event, field, valid, parsed, current, max, setDraft),
     };
   }
+
+  const renderRetentionCheckbox = (
+    slug: string,
+    label: string,
+    field: 'clearOnQuit' | 'clearSystemClipboard',
+    checked: boolean,
+    fieldAvailable: boolean,
+  ) => (
+    <SettingsField
+      label={label}
+      labelId={`${id}-${slug}-label`}
+      t={t}
+    >
+      {fieldAvailable
+        ? <input
+            id={`${id}-${slug}`}
+            type="checkbox"
+            className="settings-checkbox clipboard-behavior-checkbox"
+            aria-labelledby={`${id}-${slug}-label`}
+            checked={checked}
+            aria-disabled={savingQuitField === field || undefined}
+            onChange={(event) => { if (!quitFieldPending.current) void changeQuitBehavior(field, event.target.checked); }}
+          />
+        : <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
+    </SettingsField>
+  );
 
   return <div className="settings-sections">
     <section aria-labelledby="clipboard-storage-usage-heading">
@@ -806,6 +872,9 @@ export function HistoryStorageSettings({
           maxLength={3}
           {...makePolicyProps('interval', 720, intervalDraft, setIntervalDraft, intervalValid, intervalInvalid, parsedInterval, currentInterval)}
         />
+        {renderRetentionCheckbox('clear-on-quit', t('clipboardClearOnQuit'), 'clearOnQuit', clearOnQuit, available)}
+        {renderRetentionCheckbox('clear-system-clipboard', t('clipboardClearSystemClipboard'), 'clearSystemClipboard', clearSystemClipboardOnHistoryClear, clearSystemClipboardAvailable)}
+        {quitFieldError && <p className="settings-field-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
         {feedback && <p className="settings-field-note" role={feedback.error ? 'alert' : 'status'}>{t(feedback.message)}</p>}
       </div>
     </section>

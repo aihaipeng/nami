@@ -2502,4 +2502,63 @@ mod tests {
         drop(dst);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn backup_export_and_replace_import_round_trip_batch2_preferences_and_clear_missing_legacy_keys(
+    ) {
+        let root =
+            std::env::temp_dir().join(format!("nami-bk-batch2-prefs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let src_img = root.join("src_img");
+        let dst_img = root.join("dst_img");
+        std::fs::create_dir_all(&src_img).unwrap();
+        std::fs::create_dir_all(&dst_img).unwrap();
+
+        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        src.preferences_set_batch(&[
+            ("clipboard_clear_on_quit", "true".into()),
+            ("clipboard_clear_system_clipboard", "true".into()),
+            ("clipboard_sound_feedback_enabled", "true".into()),
+            ("clipboard_show_invisible_characters", "true".into()),
+        ])
+        .unwrap();
+        let batch2_backup = root.join("batch2.namibak");
+        src.export_backup(&src_img, &batch2_backup).unwrap();
+
+        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+        dst.import_backup(&batch2_backup, &dst_img, BackupImportMode::Replace)
+            .unwrap();
+        for key in [
+            "clipboard_clear_on_quit",
+            "clipboard_clear_system_clipboard",
+            "clipboard_sound_feedback_enabled",
+            "clipboard_show_invisible_characters",
+        ] {
+            assert_eq!(
+                dst.preference(key).unwrap().as_deref(),
+                Some("true"),
+                "key {key}"
+            );
+        }
+
+        // Legacy backup without Batch 2 keys clears local overrides on Replace so loader defaults apply.
+        let legacy_src = HistoryDatabase::open(&root.join("legacy.sqlite3")).unwrap();
+        let legacy_backup = root.join("legacy.namibak");
+        legacy_src.export_backup(&src_img, &legacy_backup).unwrap();
+        dst.import_backup(&legacy_backup, &dst_img, BackupImportMode::Replace)
+            .unwrap();
+        for key in [
+            "clipboard_clear_on_quit",
+            "clipboard_clear_system_clipboard",
+            "clipboard_sound_feedback_enabled",
+            "clipboard_show_invisible_characters",
+        ] {
+            assert_eq!(dst.preference(key).unwrap(), None, "key {key}");
+        }
+
+        drop(src);
+        drop(legacy_src);
+        drop(dst);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

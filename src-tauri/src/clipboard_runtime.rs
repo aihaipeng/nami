@@ -1013,6 +1013,9 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                             acknowledge(&state.clipboard_version, baseline, captured_version);
                             retry_state.reset();
                             if saved {
+                                crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(
+                                    &app,
+                                );
                                 let _ = changed(&app);
                             }
                         }
@@ -2977,5 +2980,55 @@ mod tests {
         )
         .await;
         assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn background_capture_only_triggers_sound_when_new_record_is_saved() {
+        let root = std::env::temp_dir().join(format!("nami-cap-sound-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut db = HistoryDatabase::open(&root.join("cap.sqlite3")).unwrap();
+
+        let capture_text = platform::ClipboardCapture {
+            version: 1,
+            payload: platform::ClipboardPayload::Text("hello world".into()),
+            source_app: None,
+        };
+        // Skipped when text recording type is disabled -> saved == false.
+        let skipped = persist_capture_with(
+            &root,
+            capture_text,
+            RecordingTypes {
+                text: false,
+                image: true,
+                files: true,
+            },
+            |record, rep, fmt, dirs| {
+                db.clipboard_insert_capture_with_dirs(record, rep, fmt, dirs)
+                    .map(|_| ())
+            },
+        )
+        .unwrap();
+        assert!(!skipped);
+
+        // Saved when text recording type is enabled -> saved == true.
+        let saved_capture = platform::ClipboardCapture {
+            version: 2,
+            payload: platform::ClipboardPayload::Text("hello world".into()),
+            source_app: None,
+        };
+        let saved = persist_capture_with(
+            &root,
+            saved_capture,
+            RecordingTypes::default(),
+            |record, rep, fmt, dirs| {
+                db.clipboard_insert_capture_with_dirs(record, rep, fmt, dirs)
+                    .map(|_| ())
+            },
+        )
+        .unwrap();
+        assert!(saved);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

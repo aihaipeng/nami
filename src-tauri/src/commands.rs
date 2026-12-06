@@ -966,7 +966,7 @@ pub async fn clipboard_record_use(
     })
     .await?;
     let should_promote = nami::lock_or_recover(&state.clipboard_options).promote_on_paste;
-    finalize_clipboard_use(
+    let result = finalize_clipboard_use(
         initial,
         write,
         should_promote,
@@ -987,7 +987,19 @@ pub async fn clipboard_record_use(
             async move { reveal_failure(&app, operation, &result, reveal_window).await }
         },
     )
-    .await
+    .await?;
+    if should_play_paste_sound(&result) {
+        crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
+    }
+    Ok(result)
+}
+
+fn should_play_paste_sound(result: &OperationResult) -> bool {
+    result.status == "dispatched" && result.copy_status == "current"
+}
+
+fn should_play_copy_sound(result: &OperationResult) -> bool {
+    result.copy_status == "current"
 }
 
 fn emit_clipboard_feedback(app: &AppHandle, source_window: &Webview, kind: &str) {
@@ -1092,6 +1104,9 @@ pub async fn clipboard_record_copy(
     authorize(&window, &["clipboard", "translation"])?;
     match clipboard_record_copy_inner(&app, record_id).await {
         Ok(result) => {
+            if should_play_copy_sound(&result) {
+                crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
+            }
             if let Some(kind) = copy_feedback_kind(&result) {
                 emit_clipboard_feedback(&app, &window, kind);
             }
@@ -2831,6 +2846,7 @@ pub async fn clipboard_text_copy(
         }
         Err(error) => eprintln!("Nami clipboard history after detail copy: {error}"),
     }
+    crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
     Ok(())
 }
 
@@ -2957,7 +2973,7 @@ pub async fn clipboard_text_paste(
         }
     };
     drop(write);
-    deliver_pasted_keys(
+    let result = deliver_pasted_keys(
         &app,
         target,
         version,
@@ -2966,7 +2982,11 @@ pub async fn clipboard_text_paste(
         operation,
         return_session,
     )
-    .await
+    .await?;
+    if should_play_paste_sound(&result) {
+        crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -4652,5 +4672,52 @@ mod tests {
             let result = task.await.expect("translation task should not panic");
             assert!(matches!(result, Err(ref err) if err == "cancelled"));
         });
+    }
+
+    #[test]
+    fn sound_feedback_triggers_strictly_on_full_paste_or_copy_success() {
+        let dispatched = super::OperationResult {
+            status: "dispatched",
+            copy_status: "current",
+            code: None,
+        };
+        assert!(super::should_play_paste_sound(&dispatched));
+        assert!(super::should_play_copy_sound(&dispatched));
+
+        let paste_failed_but_copied =
+            super::OperationResult::failed("target_unavailable", Some(1), 1);
+        assert_eq!(paste_failed_but_copied.status, "failed");
+        assert_eq!(paste_failed_but_copied.copy_status, "current");
+        assert!(!super::should_play_paste_sound(&paste_failed_but_copied));
+        assert!(super::should_play_copy_sound(&paste_failed_but_copied));
+
+        for failed in [
+            super::OperationResult::failed("clipboard_file_missing", None, 0),
+            super::OperationResult::failed("ocr_no_text", None, 0),
+            super::OperationResult::failed("cancelled", None, 0),
+            super::OperationResult::failed("clipboard_write", None, 1),
+        ] {
+            assert!(!super::should_play_paste_sound(&failed));
+            assert!(!super::should_play_copy_sound(&failed));
+        }
+
+        // Verify test seam fires when enabled & supported, and stays silent when disabled or unsupported.
+        let _ = crate::platform::take_sound_feedback_test_count();
+        let trigger = |enabled: bool, supported: bool, result: &super::OperationResult| {
+            if super::should_play_paste_sound(result)
+                && crate::clipboard_preferences::should_play_clipboard_feedback_sound(
+                    enabled, supported,
+                )
+            {
+                crate::platform::play_clipboard_feedback_sound();
+            }
+        };
+        trigger(false, true, &dispatched);
+        trigger(true, false, &dispatched);
+        trigger(true, true, &paste_failed_but_copied);
+        assert_eq!(crate::platform::take_sound_feedback_test_count(), 0);
+
+        trigger(true, true, &dispatched);
+        assert_eq!(crate::platform::take_sound_feedback_test_count(), 1);
     }
 }

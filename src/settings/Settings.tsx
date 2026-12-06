@@ -271,7 +271,7 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
         {page === 'shortcuts' && <HotKeySettings t={t} snapshot={snapshot} native={native} />}
         {page === 'privacy' && <PrivacySettings t={t} snapshot={snapshot} command={command} native={native} activity={activity} />}
         {page === 'network' && <NetworkSettings t={t} preferences={snapshot.translationPreferences} native={native} command={command} storageUnavailable={native && Boolean(snapshot.storageError)} />}
-        {page === 'storage' && <HistoryStorageSettings t={t} available={canManageRecords} storageUnavailable={Boolean(snapshot.storageError)} locationsAvailable={native && snapshot.capabilities.storageLocations} locationsWritable={native && !snapshot.storageError && snapshot.capabilities.storageLocations} backupAvailable={native && !snapshot.storageError && snapshot.capabilities.localBackup} locale={resolveLanguage(snapshot.locale)} activity={activity} />}
+        {page === 'storage' && <HistoryStorageSettings t={t} available={canManageRecords} storageUnavailable={Boolean(snapshot.storageError)} locationsAvailable={native && snapshot.capabilities.storageLocations} locationsWritable={native && !snapshot.storageError && snapshot.capabilities.storageLocations} backupAvailable={native && !snapshot.storageError && snapshot.capabilities.localBackup} native={native} canClearSystemClipboard={canManageRecords && snapshot.capabilities.clipboardWrite} clipboardControls={snapshot.clipboardControls} locale={resolveLanguage(snapshot.locale)} activity={activity} />}
 
         {page === 'shortcuts' && snapshot.shortcutErrors.length > 0 && <p className="settings-callout settings-error" role="alert">{t('shortcutFailed')}</p>}
       </div>

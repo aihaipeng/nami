@@ -174,6 +174,10 @@ pub(crate) struct ClipboardOptions {
     pub keep_search_on_hide: bool,
     pub keep_filter_on_hide: bool,
     pub quick_paste_slot_count: u8,
+    pub clear_on_quit: bool,
+    pub clear_system_clipboard_on_history_clear: bool,
+    pub sound_feedback_enabled: bool,
+    pub show_invisible_characters: bool,
     pub max_text_size_mb: u32,
     pub max_image_size_mb: u32,
     pub search: ClipboardSearchOptions,
@@ -216,6 +220,10 @@ impl Default for ClipboardOptions {
             keep_search_on_hide: false,
             keep_filter_on_hide: false,
             quick_paste_slot_count: DEFAULT_QUICK_PASTE_SLOT_COUNT,
+            clear_on_quit: false,
+            clear_system_clipboard_on_history_clear: false,
+            sound_feedback_enabled: false,
+            show_invisible_characters: false,
             max_text_size_mb: nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB,
             max_image_size_mb: nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB,
             search: ClipboardSearchOptions::default(),
@@ -310,6 +318,18 @@ impl ClipboardOptions {
             .and_then(|value| value.parse::<u8>().ok())
             .filter(|count| *count <= MAX_QUICK_PASTE_SLOT_COUNT)
             .unwrap_or(DEFAULT_QUICK_PASTE_SLOT_COUNT);
+        options.clear_on_quit = db
+            .preference("clipboard_clear_on_quit")?
+            .is_some_and(|value| value == "true");
+        options.clear_system_clipboard_on_history_clear = db
+            .preference("clipboard_clear_system_clipboard")?
+            .is_some_and(|value| value == "true");
+        options.sound_feedback_enabled = db
+            .preference("clipboard_sound_feedback_enabled")?
+            .is_some_and(|value| value == "true");
+        options.show_invisible_characters = db
+            .preference("clipboard_show_invisible_characters")?
+            .is_some_and(|value| value == "true");
         options.max_text_size_mb = db
             .preference("clipboard_max_text_size_mb")?
             .and_then(|value| value.parse::<u32>().ok())
@@ -847,6 +867,10 @@ pub(crate) struct ClipboardControls {
     keep_search_on_hide: bool,
     keep_filter_on_hide: bool,
     quick_paste_slot_count: u8,
+    clear_on_quit: bool,
+    clear_system_clipboard_on_history_clear: bool,
+    sound_feedback_enabled: bool,
+    show_invisible_characters: bool,
     shortcuts: nami::shortcuts::ClipboardRecordShortcuts,
 }
 
@@ -867,6 +891,10 @@ impl ClipboardOptions {
             keep_search_on_hide: self.keep_search_on_hide,
             keep_filter_on_hide: self.keep_filter_on_hide,
             quick_paste_slot_count: self.quick_paste_slot_count,
+            clear_on_quit: self.clear_on_quit,
+            clear_system_clipboard_on_history_clear: self.clear_system_clipboard_on_history_clear,
+            sound_feedback_enabled: self.sound_feedback_enabled,
+            show_invisible_characters: self.show_invisible_characters,
             shortcuts: self.record_shortcuts.clone(),
         }
     }
@@ -931,6 +959,10 @@ enum BehaviorUpdate {
     KeepSearchOnHide(bool),
     KeepFilterOnHide(bool),
     QuickPasteSlotCount(u8),
+    ClearOnQuit(bool),
+    ClearSystemClipboardOnHistoryClear(bool),
+    SoundFeedbackEnabled(bool),
+    ShowInvisibleCharacters(bool),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -945,6 +977,10 @@ fn resolve_behavior_update(
     keep_search_on_hide: Option<bool>,
     keep_filter_on_hide: Option<bool>,
     quick_paste_slot_count: Option<u8>,
+    clear_on_quit: Option<bool>,
+    clear_system_clipboard_on_history_clear: Option<bool>,
+    sound_feedback_enabled: Option<bool>,
+    show_invisible_characters: Option<bool>,
 ) -> Result<(&'static str, String, bool, BehaviorUpdate), String> {
     let mut selected: Option<(&'static str, String, bool, BehaviorUpdate)> = None;
     let mut push = |entry: (&'static str, String, bool, BehaviorUpdate)| -> Result<(), String> {
@@ -1041,6 +1077,38 @@ fn resolve_behavior_update(
             BehaviorUpdate::QuickPasteSlotCount(slot_count),
         ))?;
     }
+    if let Some(clear_quit) = clear_on_quit {
+        push((
+            "clipboard_clear_on_quit",
+            clear_quit.to_string(),
+            true,
+            BehaviorUpdate::ClearOnQuit(clear_quit),
+        ))?;
+    }
+    if let Some(clear_sys) = clear_system_clipboard_on_history_clear {
+        push((
+            "clipboard_clear_system_clipboard",
+            clear_sys.to_string(),
+            true,
+            BehaviorUpdate::ClearSystemClipboardOnHistoryClear(clear_sys),
+        ))?;
+    }
+    if let Some(sound) = sound_feedback_enabled {
+        push((
+            "clipboard_sound_feedback_enabled",
+            sound.to_string(),
+            true,
+            BehaviorUpdate::SoundFeedbackEnabled(sound),
+        ))?;
+    }
+    if let Some(show_invis) = show_invisible_characters {
+        push((
+            "clipboard_show_invisible_characters",
+            show_invis.to_string(),
+            true,
+            BehaviorUpdate::ShowInvisibleCharacters(show_invis),
+        ))?;
+    }
 
     selected.ok_or_else(|| "invalid_argument".into())
 }
@@ -1060,9 +1128,19 @@ pub async fn clipboard_behavior_set(
     keep_search_on_hide: Option<bool>,
     keep_filter_on_hide: Option<bool>,
     quick_paste_slot_count: Option<u8>,
+    clear_on_quit: Option<bool>,
+    clear_system_clipboard_on_history_clear: Option<bool>,
+    sound_feedback_enabled: Option<bool>,
+    show_invisible_characters: Option<bool>,
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
-    if paste_as_plain_text.is_some() && !platform::capabilities().clipboard_write {
+    let caps = platform::capabilities();
+    if (paste_as_plain_text.is_some() || clear_system_clipboard_on_history_clear.is_some())
+        && !caps.clipboard_write
+    {
+        return Err("platform_unavailable".into());
+    }
+    if sound_feedback_enabled.is_some() && !caps.sound_feedback {
         return Err("platform_unavailable".into());
     }
     let (key, value, broadcast, update) = resolve_behavior_update(
@@ -1076,6 +1154,10 @@ pub async fn clipboard_behavior_set(
         keep_search_on_hide,
         keep_filter_on_hide,
         quick_paste_slot_count,
+        clear_on_quit,
+        clear_system_clipboard_on_history_clear,
+        sound_feedback_enabled,
+        show_invisible_characters,
     )?;
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
@@ -1100,6 +1182,14 @@ pub async fn clipboard_behavior_set(
             }
             BehaviorUpdate::QuickPasteSlotCount(slot_count) => {
                 options.quick_paste_slot_count = slot_count
+            }
+            BehaviorUpdate::ClearOnQuit(clear_quit) => options.clear_on_quit = clear_quit,
+            BehaviorUpdate::ClearSystemClipboardOnHistoryClear(clear_sys) => {
+                options.clear_system_clipboard_on_history_clear = clear_sys
+            }
+            BehaviorUpdate::SoundFeedbackEnabled(sound) => options.sound_feedback_enabled = sound,
+            BehaviorUpdate::ShowInvisibleCharacters(show_invis) => {
+                options.show_invisible_characters = show_invis
             }
         }
     }
@@ -1489,6 +1579,87 @@ where
     cleared_cache_bytes
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CleanupClipboardAction {
+    None,
+    RefreshVersion,
+    ClearAndSync,
+}
+
+pub(crate) fn decide_cleanup_clipboard_action(
+    policy: Option<HistoryPolicy>,
+    categories: u8,
+    removed: usize,
+    clear_system_clipboard_on_history_clear: bool,
+    clipboard_write_capable: bool,
+) -> CleanupClipboardAction {
+    if removed == 0 || !clipboard_write_capable {
+        return CleanupClipboardAction::None;
+    }
+    if policy.is_none() && categories > 0 && clear_system_clipboard_on_history_clear {
+        CleanupClipboardAction::ClearAndSync
+    } else {
+        CleanupClipboardAction::RefreshVersion
+    }
+}
+
+pub(crate) fn should_play_clipboard_feedback_sound(enabled: bool, supported: bool) -> bool {
+    enabled && supported
+}
+
+pub(crate) fn maybe_play_clipboard_feedback_sound(app: &AppHandle) {
+    let enabled =
+        nami::lock_or_recover(&app.state::<AppState>().clipboard_options).sound_feedback_enabled;
+    if should_play_clipboard_feedback_sound(enabled, platform::capabilities().sound_feedback) {
+        platform::play_clipboard_feedback_sound();
+    }
+}
+
+pub(crate) fn run_quit_history_cleanup(
+    database: &std::sync::Mutex<Option<HistoryDatabase>>,
+    image_root: &Path,
+    thumb_cache_dir: Option<&Path>,
+    backup_image_gate: &crate::backup_runtime::BackupImageGate,
+) -> Result<usize, String> {
+    if backup_image_gate.defer_pending_deletion_if_exporting() {
+        return Ok(0);
+    }
+    let (removed, removed_files, pending) = {
+        let mut guard = nami::lock_or_recover(database);
+        let Some(db) = guard.as_mut() else {
+            return Ok(0);
+        };
+        let preview = db.records_cleanup_preview_with_media(None, Some(image_root))?;
+        let (removed, images, removed_files) =
+            db.clipboard_cleanup_with_media_info(None, 1, Some(&preview.token), Some(image_root))?;
+        let pending = if removed > 0 || !images.is_empty() {
+            db.pending_clipboard_image_deletions()?
+        } else {
+            Vec::new()
+        };
+        (removed, removed_files, pending)
+    };
+    if !pending.is_empty() && !backup_image_gate.defer_pending_deletion_if_exporting() {
+        let (complete, _failed) =
+            nami::database::unlink_pending_clipboard_images(image_root, pending);
+        if !complete.is_empty() {
+            if let Some(thumbs) = thumb_cache_dir {
+                crate::media::remove_thumbs_for_image_paths_in(thumbs, &complete);
+            }
+            let mut guard = nami::lock_or_recover(database);
+            if let Some(db) = guard.as_mut() {
+                db.acknowledge_clipboard_image_deletions(&complete)?;
+            }
+        }
+    }
+    if removed_files {
+        if let Some(thumbs) = thumb_cache_dir {
+            crate::media::remove_file_thumbs_in(thumbs);
+        }
+    }
+    Ok(removed)
+}
+
 async fn cleanup_locked(
     app: &AppHandle,
     policy: Option<HistoryPolicy>,
@@ -1559,6 +1730,32 @@ async fn cleanup_locked(
     };
     if notify && removed > 0 {
         let _ = changed_immediate(app);
+    }
+    let clear_system_clipboard = nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
+        .clear_system_clipboard_on_history_clear;
+    let clipboard_sync = match decide_cleanup_clipboard_action(
+        policy,
+        categories,
+        removed,
+        clear_system_clipboard,
+        platform::capabilities().clipboard_write,
+    ) {
+        CleanupClipboardAction::ClearAndSync => Some(true),
+        CleanupClipboardAction::RefreshVersion => Some(false),
+        CleanupClipboardAction::None => None,
+    };
+    if let Some(should_clear) = clipboard_sync {
+        let _ = on_main(app, move |app| {
+            let version = if should_clear {
+                platform::clear_clipboard().unwrap_or_else(|_| platform::clipboard_version())
+            } else {
+                platform::clipboard_version()
+            };
+            app.state::<AppState>()
+                .clipboard_version
+                .store(version, Ordering::SeqCst);
+        })
+        .await;
     }
     let media_cleanup_failed = if notify || !images.is_empty() {
         retry_image_deletions_locked(app, root)
@@ -2184,7 +2381,9 @@ mod tests {
     fn behavior_update_validates_single_field_and_quick_paste_bounds() {
         // 0 fields -> invalid_argument
         assert_eq!(
-            resolve_behavior_update(None, None, None, None, None, None, None, None, None, None),
+            resolve_behavior_update(
+                None, None, None, None, None, None, None, None, None, None, None, None, None, None
+            ),
             Err("invalid_argument".into())
         );
 
@@ -2198,6 +2397,29 @@ mod tests {
                 None,
                 Some(false),
                 None,
+                Some(true),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            ),
+            Err("invalid_argument".into())
+        );
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
                 Some(true),
                 None,
                 None
@@ -2217,7 +2439,11 @@ mod tests {
                 None,
                 None,
                 None,
-                Some(10)
+                Some(10),
+                None,
+                None,
+                None,
+                None
             ),
             Err("invalid_argument".into())
         );
@@ -2231,6 +2457,10 @@ mod tests {
                 None,
                 None,
                 Some(false),
+                None,
+                None,
+                None,
+                None,
                 None,
                 None,
                 None,
@@ -2254,6 +2484,10 @@ mod tests {
                 Some(DeleteConfirmPolicy::Never),
                 None,
                 None,
+                None,
+                None,
+                None,
+                None,
                 None
             ),
             Ok((
@@ -2273,6 +2507,10 @@ mod tests {
                 None,
                 None,
                 Some(true),
+                None,
+                None,
+                None,
+                None,
                 None,
                 None
             ),
@@ -2294,6 +2532,10 @@ mod tests {
                 None,
                 None,
                 Some(true),
+                None,
+                None,
+                None,
+                None,
                 None
             ),
             Ok((
@@ -2315,7 +2557,11 @@ mod tests {
                     None,
                     None,
                     None,
-                    Some(count)
+                    Some(count),
+                    None,
+                    None,
+                    None,
+                    None
                 ),
                 Ok((
                     "clipboard_quick_paste_slot_count",
@@ -2325,6 +2571,352 @@ mod tests {
                 ))
             );
         }
+
+        // Valid Batch 2 updates resolve to exact DB keys, values, and broadcast=true
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+                None
+            ),
+            Ok((
+                "clipboard_clear_on_quit",
+                "true".into(),
+                true,
+                BehaviorUpdate::ClearOnQuit(true)
+            ))
+        );
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+                None
+            ),
+            Ok((
+                "clipboard_clear_system_clipboard",
+                "true".into(),
+                true,
+                BehaviorUpdate::ClearSystemClipboardOnHistoryClear(true)
+            ))
+        );
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None
+            ),
+            Ok((
+                "clipboard_sound_feedback_enabled",
+                "true".into(),
+                true,
+                BehaviorUpdate::SoundFeedbackEnabled(true)
+            ))
+        );
+        assert_eq!(
+            resolve_behavior_update(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true)
+            ),
+            Ok((
+                "clipboard_show_invisible_characters",
+                "true".into(),
+                true,
+                BehaviorUpdate::ShowInvisibleCharacters(true)
+            ))
+        );
+    }
+
+    #[test]
+    fn loads_batch2_preferences_with_safe_defaults_and_controls_mapping() {
+        let mut db =
+            crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        let fresh = ClipboardOptions::load(&db).unwrap();
+        assert!(!fresh.clear_on_quit);
+        assert!(!fresh.clear_system_clipboard_on_history_clear);
+        assert!(!fresh.sound_feedback_enabled);
+        assert!(!fresh.show_invisible_characters);
+
+        let controls = serde_json::to_value(fresh.controls()).unwrap();
+        assert_eq!(controls["clearOnQuit"], false);
+        assert_eq!(controls["clearSystemClipboardOnHistoryClear"], false);
+        assert_eq!(controls["soundFeedbackEnabled"], false);
+        assert_eq!(controls["showInvisibleCharacters"], false);
+
+        // Non-"true" values fall back safely to false.
+        for key in [
+            "clipboard_clear_on_quit",
+            "clipboard_clear_system_clipboard",
+            "clipboard_sound_feedback_enabled",
+            "clipboard_show_invisible_characters",
+        ] {
+            db.preference_set(key, "yes").unwrap();
+        }
+        let invalid = ClipboardOptions::load(&db).unwrap();
+        assert!(!invalid.clear_on_quit);
+        assert!(!invalid.clear_system_clipboard_on_history_clear);
+        assert!(!invalid.sound_feedback_enabled);
+        assert!(!invalid.show_invisible_characters);
+
+        for key in [
+            "clipboard_clear_on_quit",
+            "clipboard_clear_system_clipboard",
+            "clipboard_sound_feedback_enabled",
+            "clipboard_show_invisible_characters",
+        ] {
+            db.preference_set(key, "true").unwrap();
+        }
+        let enabled = ClipboardOptions::load(&db).unwrap();
+        assert!(enabled.clear_on_quit);
+        assert!(enabled.clear_system_clipboard_on_history_clear);
+        assert!(enabled.sound_feedback_enabled);
+        assert!(enabled.show_invisible_characters);
+        let controls = serde_json::to_value(enabled.controls()).unwrap();
+        assert_eq!(controls["clearOnQuit"], true);
+        assert_eq!(controls["clearSystemClipboardOnHistoryClear"], true);
+        assert_eq!(controls["soundFeedbackEnabled"], true);
+        assert_eq!(controls["showInvisibleCharacters"], true);
+    }
+
+    #[test]
+    fn cleanup_clipboard_action_distinguishes_manual_clear_from_retention_and_zero_removed() {
+        let policy = Some(HistoryPolicy::default());
+        // Manual clear with removed > 0 and toggle ON -> ClearAndSync
+        assert_eq!(
+            decide_cleanup_clipboard_action(None, 1, 3, true, true),
+            CleanupClipboardAction::ClearAndSync
+        );
+        // Manual clear with removed > 0 and toggle OFF -> RefreshVersion
+        assert_eq!(
+            decide_cleanup_clipboard_action(None, 1, 3, false, true),
+            CleanupClipboardAction::RefreshVersion
+        );
+        // Manual clear with removed == 0 and toggle ON -> None (must not wipe system clipboard)
+        assert_eq!(
+            decide_cleanup_clipboard_action(None, 1, 0, true, true),
+            CleanupClipboardAction::None
+        );
+        // Automatic retention policy with toggle ON -> RefreshVersion (not ClearAndSync)
+        assert_eq!(
+            decide_cleanup_clipboard_action(policy, 0, 5, true, true),
+            CleanupClipboardAction::RefreshVersion
+        );
+        // Cache-only clear (categories == 0, policy == None) -> None / not ClearAndSync
+        assert_eq!(
+            decide_cleanup_clipboard_action(None, 0, 1, true, true),
+            CleanupClipboardAction::RefreshVersion
+        );
+        // Platform without clipboard_write -> None
+        assert_eq!(
+            decide_cleanup_clipboard_action(None, 1, 5, true, false),
+            CleanupClipboardAction::None
+        );
+    }
+
+    #[tokio::test]
+    async fn quit_history_cleanup_preserves_pinned_and_bookmarked_and_deletes_regular_media() {
+        use nami::clipboard::{
+            fingerprint, store_image, ClipboardFileRepresentation, ClipboardRecord,
+        };
+        use std::sync::Arc;
+
+        let root = std::env::temp_dir().join(format!("nami-quit-cleanup-{}", uuid::Uuid::new_v4()));
+        let image_root = root.join("images");
+        let thumb_dir = root.join("clipboard-thumbs");
+        std::fs::create_dir_all(&image_root).unwrap();
+        std::fs::create_dir_all(&thumb_dir).unwrap();
+
+        let png_regular = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, b'I', b'D', b'A', b'T', 0x08,
+            0xD7, 0x63, 0xF8, 0xFF, 0xFF, 0x3F, 0x00, 0x05, 0xFE, 0x02, 0xFE, 0xDC, 0xCC, 0x59,
+            0xE7, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let mut png_bookmarked = png_regular.clone();
+        png_bookmarked[20] ^= 0x01;
+
+        let regular_rel = store_image(&image_root, &png_regular, "png").unwrap();
+        let bookmarked_rel = store_image(&image_root, &png_bookmarked, "png").unwrap();
+        let reg_hash = regular_rel
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .split('.')
+            .next()
+            .unwrap();
+        let bm_hash = bookmarked_rel
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .split('.')
+            .next()
+            .unwrap();
+        let reg_thumb = thumb_dir.join(format!("img_{reg_hash}_64.png"));
+        let bm_thumb = thumb_dir.join(format!("img_{bm_hash}_64.png"));
+        let file_thumb = thumb_dir.join("file_deadbeef.png");
+        std::fs::write(&reg_thumb, b"thumb-reg").unwrap();
+        std::fs::write(&bm_thumb, b"thumb-bm").unwrap();
+        std::fs::write(&file_thumb, b"thumb-file").unwrap();
+
+        let mut db = HistoryDatabase::open(&root.join("nami.sqlite3")).unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "reg-text".into(),
+            kind: "text".into(),
+            text: "regular text".into(),
+            date: "2026-12-06T10:00:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+            fingerprint: fingerprint("text", b"regular text"),
+        })
+        .unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "reg-img".into(),
+            kind: "image".into(),
+            text: String::new(),
+            date: "2026-12-06T10:01:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(regular_rel.clone()),
+            fingerprint: fingerprint("image", &png_regular),
+        })
+        .unwrap();
+        let files_json = serde_json::to_string(&vec!["/tmp/quit-cleanup-dummy.txt"]).unwrap();
+        db.clipboard_insert_capture(
+            &ClipboardRecord {
+                id: "reg-files".into(),
+                kind: "files".into(),
+                text: files_json.clone(),
+                date: "2026-12-06T10:02:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+                fingerprint: fingerprint("files", files_json.as_bytes()),
+            },
+            Some(&ClipboardFileRepresentation {
+                paths: vec!["/tmp/quit-cleanup-dummy.txt".into()],
+                image_path: regular_rel.clone(),
+            }),
+            None,
+        )
+        .unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "pin-text".into(),
+            kind: "text".into(),
+            text: "pinned text".into(),
+            date: "2026-12-06T10:03:00Z".into(),
+            is_favorite: false,
+            is_pinned: true,
+            source_app: None,
+            image_path: None,
+            fingerprint: fingerprint("text", b"pinned text"),
+        })
+        .unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "bm-img".into(),
+            kind: "image".into(),
+            text: String::new(),
+            date: "2026-12-06T10:04:00Z".into(),
+            is_favorite: true,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(bookmarked_rel.clone()),
+            fingerprint: fingerprint("image", &png_bookmarked),
+        })
+        .unwrap();
+
+        let db_mutex = std::sync::Mutex::new(Some(db));
+        let gate = Arc::new(crate::backup_runtime::BackupImageGate::default());
+
+        // Active backup export guard skips quit cleanup safely without deleting anything.
+        {
+            let _export = gate.acquire_export().await;
+            let skipped =
+                run_quit_history_cleanup(&db_mutex, &image_root, Some(&thumb_dir), &gate).unwrap();
+            assert_eq!(skipped, 0);
+            assert!(image_root.join(&regular_rel).exists());
+        }
+
+        // Once idle, quit cleanup removes the 3 regular records + orphaned regular image/thumbs,
+        // while preserving pinned & bookmarked records and bookmarked media.
+        let removed =
+            run_quit_history_cleanup(&db_mutex, &image_root, Some(&thumb_dir), &gate).unwrap();
+        assert_eq!(removed, 3);
+        assert!(!image_root.join(&regular_rel).exists());
+        assert!(!reg_thumb.exists());
+        assert!(!file_thumb.exists());
+        assert!(image_root.join(&bookmarked_rel).exists());
+        assert!(bm_thumb.exists());
+
+        {
+            let guard = db_mutex.lock().unwrap();
+            let db = guard.as_ref().unwrap();
+            assert!(db.clipboard_record("reg-text").is_err());
+            assert!(db.clipboard_record("reg-img").is_err());
+            assert!(db.clipboard_record("reg-files").is_err());
+            assert!(db.clipboard_record("pin-text").is_ok());
+            assert!(db.clipboard_record("bm-img").is_ok());
+            assert!(db.pending_clipboard_image_deletions().unwrap().is_empty());
+        }
+
+        drop(db_mutex);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sound_feedback_gate_requires_both_enabled_and_capability() {
+        assert!(!should_play_clipboard_feedback_sound(false, false));
+        assert!(!should_play_clipboard_feedback_sound(false, true));
+        assert!(!should_play_clipboard_feedback_sound(true, false));
+        assert!(should_play_clipboard_feedback_sound(true, true));
     }
 
     #[test]
@@ -2343,6 +2935,10 @@ mod tests {
             ("clipboard_keep_search_on_hide", "true".into()),
             ("clipboard_keep_filter_on_hide", "true".into()),
             ("clipboard_quick_paste_slot_count", "3".into()),
+            ("clipboard_clear_on_quit", "true".into()),
+            ("clipboard_clear_system_clipboard", "true".into()),
+            ("clipboard_sound_feedback_enabled", "true".into()),
+            ("clipboard_show_invisible_characters", "true".into()),
         ])
         .unwrap();
         let backup_path = root.join("prefs.namibak");
@@ -2361,8 +2957,12 @@ mod tests {
         assert!(restored.keep_search_on_hide);
         assert!(restored.keep_filter_on_hide);
         assert_eq!(restored.quick_paste_slot_count, 3);
+        assert!(restored.clear_on_quit);
+        assert!(restored.clear_system_clipboard_on_history_clear);
+        assert!(restored.sound_feedback_enabled);
+        assert!(restored.show_invisible_characters);
 
-        // Legacy backup without Batch 1 keys falls back to defaults cleanly.
+        // Legacy backup without Batch 1 / Batch 2 keys falls back to defaults cleanly.
         let legacy_src = HistoryDatabase::open(&root.join("legacy.sqlite3")).unwrap();
         let legacy_path = root.join("legacy.namibak");
         legacy_src.export_backup(&src_images, &legacy_path).unwrap();
@@ -2381,6 +2981,10 @@ mod tests {
         assert!(!legacy_loaded.keep_search_on_hide);
         assert!(!legacy_loaded.keep_filter_on_hide);
         assert_eq!(legacy_loaded.quick_paste_slot_count, 9);
+        assert!(!legacy_loaded.clear_on_quit);
+        assert!(!legacy_loaded.clear_system_clipboard_on_history_clear);
+        assert!(!legacy_loaded.sound_feedback_enabled);
+        assert!(!legacy_loaded.show_invisible_characters);
 
         drop(src);
         drop(legacy_src);

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { Braces, Clock, Code2, Database, Folder, Image, KeyRound, Link2, Terminal, Type } from 'lucide-react';
 import { BuiltinBrandIcon, resolveBuiltinSite } from './BrandIcons';
 import { swatchTone } from './colorSwatch';
@@ -10,6 +10,7 @@ import {
   type TextRecognitionResult,
 } from './contentRecognition';
 import { EMAIL_ICON_SPECS, resolveEmailIconSpec } from './emailIcons';
+import { tokenizeInvisibleCharacters } from './invisibleCharacters';
 import {
   canonicalFaviconHost,
   getFaviconEpoch,
@@ -402,6 +403,26 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
   );
 });
 
+function renderInvisibleText(text: string): ReactNode {
+  return tokenizeInvisibleCharacters(text).map((token, index) => {
+    if (token.kind === 'space') {
+      return <span key={index} className="clipboard-invis-space" data-invis="·">{' '}</span>;
+    }
+    if (token.kind === 'tab') {
+      return <span key={index} className="clipboard-invis-tab" data-invis="⇥">{'\t'}</span>;
+    }
+    if (token.kind === 'newline') {
+      return (
+        <Fragment key={index}>
+          <span className="clipboard-invis-newline" aria-hidden="true" />
+          {token.text}
+        </Fragment>
+      );
+    }
+    return token.text;
+  });
+}
+
 export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   text,
   className,
@@ -411,6 +432,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   textSubtype,
   summaryTruncated,
   recognized,
+  showInvisible = false,
   native = false,
   active = true,
   linkPreviewEnabled = true,
@@ -424,6 +446,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   textSubtype?: ClipboardTextSubtype;
   summaryTruncated?: boolean;
   recognized?: TextRecognitionResult | null;
+  showInvisible?: boolean;
   native?: boolean;
   active?: boolean;
   linkPreviewEnabled?: boolean;
@@ -453,6 +476,18 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
     const { text: capped } = truncatePreviewByParagraphBytes(text);
     return { text: capped, chunks: splitLargeDetailChunks(capped) };
   }, [layout, filePreviewMode, detailRecognized, text]);
+  const showInvisibles = showInvisible && !filePreviewMode && detailPreview !== null;
+  const invisibleChunks = useMemo(() => {
+    if (!showInvisibles || !detailPreview?.chunks) return null;
+    return detailPreview.chunks.map((chunk, index, all) => ({
+      content: renderInvisibleText(chunk.text),
+      trailingBreak: index < all.length - 1 && !chunk.text.endsWith('\r'),
+    }));
+  }, [showInvisibles, detailPreview]);
+  const invisibleBody = useMemo(() => {
+    if (!showInvisibles || !detailPreview || detailPreview.chunks) return null;
+    return renderInvisibleText(detailPreview.text);
+  }, [showInvisibles, detailPreview]);
   const Tag = as;
 
   if (filePreviewMode) {
@@ -540,22 +575,26 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   if (detailPreview?.chunks) {
     return (
       <Tag className={className} data-content-kind={kind} data-tauri-drag-region={dragRegion}>
-        {detailPreview.chunks.map((chunk, index) => (
-          <div
-            key={index}
-            className="clipboard-detail-chunk"
-            style={{ '--chunk-lines': chunk.lines } as CSSProperties}
-          >
-            {chunk.text}
-          </div>
-        ))}
+        {detailPreview.chunks.map((chunk, index) => {
+          const invisible = invisibleChunks?.[index];
+          return (
+            <div
+              key={index}
+              className="clipboard-detail-chunk"
+              style={{ '--chunk-lines': chunk.lines } as CSSProperties}
+            >
+              {invisible ? invisible.content : chunk.text}
+              {invisible?.trailingBreak && <span className="clipboard-invis-newline" aria-hidden="true" />}
+            </div>
+          );
+        })}
       </Tag>
     );
   }
 
   return (
     <Tag className={className} data-content-kind={kind} data-tauri-drag-region={dragRegion}>
-      {detailPreview ? detailPreview.text : text}
+      {invisibleBody ?? (detailPreview ? detailPreview.text : text)}
     </Tag>
   );
 });

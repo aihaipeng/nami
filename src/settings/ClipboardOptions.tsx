@@ -57,6 +57,8 @@ export type ClipboardOptionsData = {
   keepSearchOnHide?: boolean;
   keepFilterOnHide?: boolean;
   quickPasteSlotCount?: number;
+  soundFeedbackEnabled?: boolean;
+  showInvisibleCharacters?: boolean;
   maxTextSizeMb?: number;
   maxImageSizeMb?: number;
 };
@@ -820,6 +822,7 @@ export function ClipboardReuseSettings({
   available,
   platformAvailable,
   quickPasteAvailable,
+  soundFeedbackAvailable,
   storageUnavailable = false,
   locale,
   recordsOpenFocus,
@@ -832,6 +835,7 @@ export function ClipboardReuseSettings({
   available?: boolean;
   platformAvailable: boolean;
   quickPasteAvailable?: boolean;
+  soundFeedbackAvailable?: boolean;
   storageUnavailable?: boolean;
   locale: string;
   recordsOpenFocus: RecordsOpenFocus;
@@ -840,19 +844,22 @@ export function ClipboardReuseSettings({
   command: ViewProps['command'];
 }) {
   const [openMenu, setOpenMenu] = useState<'focus' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | null>(null);
-  const [savingField, setSavingField] = useState<'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | null>(null);
+  const [savingField, setSavingField] = useState<'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters' | null>(null);
   const [behaviorError, setBehaviorError] = useState(false);
   const behaviorPending = useRef(false);
   const id = useId();
   const options = state.options;
   const canConfigurePreview = available ?? platformAvailable;
   const canConfigureQuickPaste = platformAvailable && (quickPasteAvailable ?? true);
+  const canConfigureSoundFeedback = canConfigurePreview && (soundFeedbackAvailable ?? true);
   const leftClickAction = normalizeClipboardLeftClickAction(options?.leftClickAction);
   const middleClickAction = normalizeClipboardMiddleClickAction(options?.middleClickAction);
   const deleteConfirmPolicy = normalizeDeleteConfirmPolicy(options?.deleteConfirmPolicy);
   const promoteOnPaste = options?.promoteOnPaste !== false;
   const keepSearchOnHide = Boolean(options?.keepSearchOnHide);
   const keepFilterOnHide = Boolean(options?.keepFilterOnHide);
+  const soundFeedbackEnabled = Boolean(options?.soundFeedbackEnabled);
+  const showInvisibleCharacters = Boolean(options?.showInvisibleCharacters);
   const quickPasteSlotCount = normalizeQuickPasteSlotCount(options?.quickPasteSlotCount);
   const hoverPreviewEnabled = Boolean(options?.hoverPreviewEnabled);
   const savedDelay = options?.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
@@ -893,7 +900,7 @@ export function ClipboardReuseSettings({
   });
 
   async function changeBehavior(
-    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide',
+    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters',
     next: ClipboardBehaviorSetParams,
   ) {
     if (!options || behaviorPending.current) return;
@@ -905,6 +912,8 @@ export function ClipboardReuseSettings({
     if ('deleteConfirmPolicy' in next && next.deleteConfirmPolicy === deleteConfirmPolicy) return;
     if ('keepSearchOnHide' in next && next.keepSearchOnHide === keepSearchOnHide) return;
     if ('keepFilterOnHide' in next && next.keepFilterOnHide === keepFilterOnHide) return;
+    if ('soundFeedbackEnabled' in next && next.soundFeedbackEnabled === soundFeedbackEnabled) return;
+    if ('showInvisibleCharacters' in next && next.showInvisibleCharacters === showInvisibleCharacters) return;
     behaviorPending.current = true;
     setSavingField(field);
     setBehaviorError(false);
@@ -947,16 +956,17 @@ export function ClipboardReuseSettings({
   const renderBehaviorCheckbox = (
     slug: string,
     label: string,
-    field: 'autoPreview' | 'promoteOnPaste' | 'keepSearchOnHide' | 'keepFilterOnHide',
+    field: 'autoPreview' | 'promoteOnPaste' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters',
     checked: boolean,
     buildNext: (checked: boolean) => ClipboardBehaviorSetParams,
+    fieldAvailable = canConfigurePreview,
   ) => (
     <SettingsField
       label={label}
       labelId={`${id}-${slug}-label`}
       t={t}
     >
-      {canConfigurePreview && options
+      {fieldAvailable && options
         ? <input
             id={`${id}-${slug}`}
             type="checkbox"
@@ -966,7 +976,7 @@ export function ClipboardReuseSettings({
             aria-disabled={savingField === field || undefined}
             onChange={(event) => { if (!behaviorPending.current) void changeBehavior(field, buildNext(event.target.checked)); }}
           />
-        : previewUnavailable}
+        : <span className="settings-badge">{fieldAvailable ? '—' : unavailableLabel}</span>}
     </SettingsField>
   );
 
@@ -1093,6 +1103,8 @@ export function ClipboardReuseSettings({
       {renderBehaviorCheckbox('promote-on-paste', t('clipboardPromoteOnPaste'), 'promoteOnPaste', promoteOnPaste, (checked) => ({ promoteOnPaste: checked }))}
       {renderBehaviorCheckbox('keep-search-on-hide', t('clipboardKeepSearchOnHide'), 'keepSearchOnHide', keepSearchOnHide, (checked) => ({ keepSearchOnHide: checked }))}
       {renderBehaviorCheckbox('keep-filter-on-hide', t('clipboardKeepFilterOnHide'), 'keepFilterOnHide', keepFilterOnHide, (checked) => ({ keepFilterOnHide: checked }))}
+      {renderBehaviorCheckbox('sound-feedback', t('clipboardSoundFeedback'), 'soundFeedback', soundFeedbackEnabled, (checked) => ({ soundFeedbackEnabled: checked }), canConfigureSoundFeedback)}
+      {renderBehaviorCheckbox('show-invisible-characters', t('clipboardShowInvisibleCharacters'), 'showInvisibleCharacters', showInvisibleCharacters, (checked) => ({ showInvisibleCharacters: checked }))}
       {renderBehaviorCheckbox('auto-preview', t('clipboardAutoPreview'), 'autoPreview', hoverPreviewEnabled, (checked) => ({ hoverPreviewEnabled: checked }))}
 
       <SettingsField

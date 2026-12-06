@@ -4686,3 +4686,115 @@ it('enforces quickPasteSlotCount and shortcut precedence when forwarding digits 
   expect(fireEvent.keyDown(detail, { key: 'b', code: 'KeyB', metaKey: true })).toBe(false);
   await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned-item', action: 'paste' }));
 });
+
+it('renders invisible whitespace markers only in detail plain-text view without altering textContent or selection copy', async () => {
+  const sampleText = '  alpha beta  \n\tgamma  delta\r\n';
+  records[1] = {
+    ...first(),
+    text: sampleText,
+    characterCount: sampleText.length,
+  };
+
+  // Default off: no invisible character markers rendered.
+  await open();
+  const detailText = () => pane().querySelector<HTMLElement>('.clipboard-detail-text')!;
+  expect(detailText().textContent).toBe(sampleText);
+  expect(detailText().querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(0);
+
+  // Enable showInvisibleCharacters via live control event: renders markers only in detail plain-text view.
+  await emit('clipboard_controls_changed', {
+    ...bridge.snapshot.clipboardControls,
+    showInvisibleCharacters: true,
+  });
+
+  await waitFor(() => expect(detailText().querySelectorAll('.clipboard-invis-space')).toHaveLength(5));
+  expect(detailText().querySelectorAll('.clipboard-invis-tab')).toHaveLength(1);
+  expect(detailText().querySelectorAll('.clipboard-invis-newline')).toHaveLength(2);
+  expect(Array.from(detailText().querySelectorAll<HTMLElement>('.clipboard-invis-space')).every((el) => el.dataset.invis === '·')).toBe(true);
+  expect(detailText().querySelector<HTMLElement>('.clipboard-invis-tab')?.dataset.invis).toBe('⇥');
+
+  // List row remains completely clean without invisible markers.
+  expect(row('first').querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(0);
+
+  // textContent and selection.toString() stay identical to originalText (no ·, ⇥, or ↵ leaked).
+  expect(detailText().textContent).toBe(sampleText);
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(detailText());
+  selection.removeAllRanges();
+  selection.addRange(range);
+  try {
+    expect(selection.toString()).toBe(sampleText);
+  } finally {
+    selection.removeAllRanges();
+  }
+
+  // Rich link, email, and color detail views remain unaffected.
+  records[1] = { ...first(), text: 'https://example.com/path?a=1', characterCount: 28 };
+  await emit('clipboard_changed', 101);
+  await waitFor(() => expect(detailText().dataset.contentKind).toBe('link'));
+  expect(detailText().querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(0);
+
+  records[1] = { ...first(), text: 'user@example.com', characterCount: 16 };
+  await emit('clipboard_changed', 102);
+  await waitFor(() => expect(detailText().dataset.contentKind).toBe('email'));
+  expect(detailText().querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(0);
+
+  records[1] = { ...first(), text: '  #0ea5e9  ', characterCount: 11 };
+  await emit('clipboard_changed', 103);
+  await waitFor(() => expect(detailText().dataset.contentKind).toBe('color'));
+  expect(detailText().querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(0);
+
+  // OCR image text preview and filePreviewMode remain unaffected.
+  records[1] = {
+    ...first(),
+    kind: 'image',
+    text: '',
+    ocrText: '  OCR  line\t1\n',
+    imageIndexStatus: 'indexed',
+    characterCount: null,
+  };
+  await emit('clipboard_changed', 104);
+  fireEvent.click(await within(pane()).findByRole('tab', { name: 'Text' }));
+  await waitFor(() => expect(detailText().textContent).toBe('  OCR  line\t1\n'));
+  expect(detailText().querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(0);
+
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_file_text_preview') {
+      return { text: '  file  line\t1\n', isCode: true, truncated: false };
+    }
+    return baseInvoke(name, args);
+  });
+  records[1] = {
+    ...first(),
+    kind: 'files',
+    text: JSON.stringify(['/tmp/sample.ts']),
+    files: [{ path: '/tmp/sample.ts', name: 'sample.ts', exists: true, isDir: false, isImage: false, textPreviewable: true, iconDataUrl: null }],
+    imageIndexStatus: undefined,
+    ocrText: undefined,
+  };
+  await emit('clipboard_changed', 105);
+  fireEvent.click(await within(pane()).findByRole('button', { name: 'Preview' }));
+  await waitFor(() => expect(detailText().dataset.filePreview).toBe('code'));
+  expect(detailText().textContent).toBe('  file  line\t1\n');
+  expect(detailText().querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(0);
+
+  // Large chunked plain-text detail renders markers inside every chunk including chunk-boundary newline.
+  const largeLines = Array.from({ length: 100 }, (_, i) => `  Line ${i}: ${'x'.repeat(170)}`);
+  const largeText = largeLines.join('\n');
+  records[1] = {
+    ...first(),
+    kind: 'text',
+    text: largeText,
+    files: [],
+    characterCount: largeText.length,
+  };
+  await emit('clipboard_changed', 106);
+  await waitFor(() => expect(detailText().querySelectorAll('.clipboard-detail-chunk').length).toBeGreaterThan(1));
+  const chunks = Array.from(detailText().querySelectorAll<HTMLElement>('.clipboard-detail-chunk'));
+  expect(chunks[0].querySelectorAll('.clipboard-invis-space')).toHaveLength(80 * 2);
+  expect(chunks[0].querySelectorAll('.clipboard-invis-newline')).toHaveLength(80);
+  expect(chunks[1].querySelectorAll('.clipboard-invis-space')).toHaveLength(20 * 2);
+  expect(chunks[1].querySelectorAll('.clipboard-invis-newline')).toHaveLength(19);
+});

@@ -155,6 +155,7 @@ pub struct AppState {
     pending_backup_import: Mutex<Option<backup_runtime::PendingBackupImport>>,
     backup_image_gate: std::sync::Arc<backup_runtime::BackupImageGate>,
     storage_task_active: AtomicUsize,
+    quit_cleanup_done: AtomicBool,
     last_heavy_retention_sweep: Mutex<Option<std::time::Instant>>,
 }
 
@@ -271,6 +272,7 @@ impl Default for AppState {
             pending_backup_import: Mutex::new(None),
             backup_image_gate: std::sync::Arc::new(backup_runtime::BackupImageGate::default()),
             storage_task_active: AtomicUsize::new(0),
+            quit_cleanup_done: AtomicBool::new(false),
             last_heavy_retention_sweep: Mutex::new(None),
         }
     }
@@ -410,6 +412,52 @@ pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
     }
     *nami::lock_or_recover(&state.shortcut_errors) = failures;
     *nami::lock_or_recover(&state.registered_shortcuts) = desired;
+}
+
+fn perform_quit_cleanup(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    if state.quit_cleanup_done.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (clear_on_quit, clear_system_clipboard) = {
+        let options = nami::lock_or_recover(&state.clipboard_options);
+        (
+            options.clear_on_quit,
+            options.clear_system_clipboard_on_history_clear,
+        )
+    };
+    if clear_on_quit {
+        let storage_idle = state.storage_task_active.load(Ordering::SeqCst) == 0
+            && nami::lock_or_recover(&state.storage_error).is_none();
+        if storage_idle {
+            let _write_guard = state.clipboard_writes.try_lock().ok();
+            if let Ok(root) = clipboard_runtime::image_root(app) {
+                let thumb_dir = media::thumb_cache_dir(app);
+                match clipboard_preferences::run_quit_history_cleanup(
+                    &state.database,
+                    &root,
+                    thumb_dir.as_deref(),
+                    &state.backup_image_gate,
+                ) {
+                    Ok(removed) if removed > 0 => {
+                        state
+                            .clipboard_version
+                            .store(platform::clipboard_version(), Ordering::SeqCst);
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("Nami quit cleanup: {error}"),
+                }
+            }
+        }
+    }
+    if clear_system_clipboard && platform::capabilities().clipboard_write {
+        match platform::clear_clipboard() {
+            Ok(version) => {
+                state.clipboard_version.store(version, Ordering::SeqCst);
+            }
+            Err(error) => eprintln!("Nami quit clipboard clear: {error}"),
+        }
+    }
 }
 
 fn main() {
@@ -919,6 +967,7 @@ fn main() {
                 }
             }
             tauri::RunEvent::Exit => {
+                perform_quit_cleanup(app);
                 platform::close_enlarged_qr();
                 tray_menu::cleanup(app);
                 platform::shutdown_vision_worker();

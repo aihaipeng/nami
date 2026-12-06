@@ -360,6 +360,8 @@ export const messages = {
   clipboardDeleteConfirmNever: ['从不确认', 'Never'],
   clipboardKeepSearchOnHide: ['隐藏窗口时保留搜索内容', 'Keep search query on hide'],
   clipboardKeepFilterOnHide: ['隐藏窗口时保留分类筛选', 'Keep active filter on hide'],
+  clipboardSoundFeedback: ['拷贝与粘贴音效反馈', 'Copy and paste sound feedback'],
+  clipboardShowInvisibleCharacters: ['显示不可见字符', 'Show invisible characters'],
   clipboardShortcutOpenTarget: ['打开链接、发送邮件或定位文件', 'Open Link, Send Email or Locate File'],
   clipboardRevealFile: ['在 Finder 中定位', 'Show in Finder'],
   clipboardRevealInFileManager: ['在资源管理器中展示', 'Show in File Manager'],
@@ -495,6 +497,8 @@ export const messages = {
   clipboardQrOpenLink: ['打开链接', 'Open Link'],
   clipboardHistoryLimit: ['最大保留条数', 'Max History Items'],
   clipboardHistoryLimitHelp: ['超出上限自动清理较旧普通记录\n书签与置顶始终保留\n0 表示不限数量（范围 0–1,000,000）', 'Removes oldest ordinary items above limit\nBookmarks and pins are always kept\n0 means unlimited (0–1,000,000)'],
+  clipboardClearOnQuit: ['退出时清理非置顶和非书签记录', 'Clear unpinned & unbookmarked history on quit'],
+  clipboardClearSystemClipboard: ['清理历史时同时清空系统剪贴板', 'Also clear system clipboard when clearing history'],
   clipboardStorageUsed: ['存储估算', 'Estimated Storage'],
   translationStorageUsedHelp: ['本机翻译记录的估算大小。', 'Estimated size of local translation records.'],
   clipboardStorageUsedHelp: [

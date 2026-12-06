@@ -89,7 +89,7 @@ pub(crate) fn rewrite_page_source_icons(page: &mut ClipboardPage) {
     }
 }
 
-fn thumb_cache_dir(app: &AppHandle) -> Option<PathBuf> {
+pub(crate) fn thumb_cache_dir(app: &AppHandle) -> Option<PathBuf> {
     app.path()
         .app_cache_dir()
         .ok()
@@ -344,7 +344,7 @@ pub(crate) async fn remove_thumbs_for_image_paths_async(
     .await;
 }
 
-fn remove_thumbs_for_image_paths_in(directory: &Path, relative_paths: &[String]) {
+pub(crate) fn remove_thumbs_for_image_paths_in(directory: &Path, relative_paths: &[String]) {
     let prefixes: Vec<String> = relative_paths
         .iter()
         .filter_map(|path| extract_stored_image_hash(path))
@@ -384,7 +384,7 @@ pub(crate) async fn remove_file_thumbs_async(app: &AppHandle) {
     .await;
 }
 
-fn remove_file_thumbs_in(directory: &Path) {
+pub(crate) fn remove_file_thumbs_in(directory: &Path) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };

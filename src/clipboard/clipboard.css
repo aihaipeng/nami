@@ -233,6 +233,12 @@
 .clipboard-detail-content { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .clipboard-detail-text { --detail-line-height: 1.38; font-size: 13px; line-height: 1.38; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 28px; user-select: text; -webkit-user-select: text; }
 .clipboard-detail-chunk { content-visibility: auto; contain-intrinsic-block-size: auto calc(var(--chunk-lines, 80) * var(--detail-line-height, 1.38) * 1em); }
+.clipboard-invis-space, .clipboard-invis-tab { position: relative; }
+.clipboard-invis-space::before, .clipboard-invis-tab::before { position: absolute; left: 0; top: 0; opacity: 0.36; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.clipboard-invis-space::before { content: attr(data-invis); right: 0; text-align: center; }
+.clipboard-invis-tab::before { content: attr(data-invis); }
+.clipboard-invis-newline { display: inline-block; width: 0; overflow: visible; line-height: inherit; vertical-align: baseline; white-space: nowrap; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.clipboard-invis-newline::before { content: '↵'; opacity: 0.36; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .clipboard-detail .clipboard-image-preview { display: flex; justify-content: center; margin: 0; overflow: hidden; }
 .clipboard-detail .clipboard-image-preview img { max-height: none; max-width: 100%; border-radius: 6px; }
 .clipboard-detail .clipboard-image-preview img[data-vector=true] { border-radius: 0; }

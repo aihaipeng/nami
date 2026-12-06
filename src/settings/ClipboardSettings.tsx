@@ -103,6 +103,7 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
       available={canManage}
       platformAvailable={canCapture}
       quickPasteAvailable={snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste}
+      soundFeedbackAvailable={snapshot.capabilities.soundFeedback}
       storageUnavailable={storageUnavailable}
       locale={resolveLanguage(snapshot.locale)}
       recordsOpenFocus={snapshot.clipboardControls.recordsOpenFocus ?? 'list'}

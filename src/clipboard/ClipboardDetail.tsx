@@ -232,6 +232,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [linkPreviewImageFailed, setLinkPreviewImageFailed] = useState(false);
   const [linkPreviewCacheEpoch, setLinkPreviewCacheEpoch] = useState(0);
   const linkPreviewEnabled = snapshot.clipboardControls.linkPreviewEnabled !== false;
+  const showInvisibleCharacters = Boolean(snapshot.clipboardControls.showInvisibleCharacters);
   const operation = useRef(0);
   const processing = useRef(false);
   const enlargingRef = useRef(false);
@@ -1222,7 +1223,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <HistoryList
         scrollOnly
         active={active}
-        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${current?.ocrText?.length ?? 0}:${current?.files.length ?? 0}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${showingImageText}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}`}
+        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${current?.ocrText?.length ?? 0}:${current?.files.length ?? 0}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${showingImageText}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
         scrollLabel={t('scrollClipboardDetailsAria')}
         list={list}
         pinnedList={pinned}
@@ -1248,7 +1249,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                 />}
                 {isLinkRecord
                   ? <ClipboardUrlCard
-                    source={<ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                    source={<ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} showInvisible={showInvisibleCharacters} className="clipboard-detail-text" data-tauri-drag-region="false" />}
                     url={smart?.kind === 'url' ? smart : null}
                     title={activeLinkPreviewTitle}
                     finalUrl={activeLinkPreviewFinalUrl}
@@ -1256,7 +1257,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                     onCopy={copyDerivedText}
                     t={t}
                   />
-                  : <ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+                  : <ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} showInvisible={showInvisibleCharacters} className="clipboard-detail-text" data-tauri-drag-region="false" />}
                 {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
                 {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
                 {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}

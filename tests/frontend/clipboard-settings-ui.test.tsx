@@ -1610,7 +1610,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(4);
     expect(screen.queryByText('Not available on this platform yet')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    expect(screen.getByText('Storage unavailable')).toBeTruthy();
+    expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(3);
     expect(screen.queryByText('Not available on this platform yet')).toBeNull();
     // Even under storageError, Storage Location paths remain readable and Open Folder / Open Log Folder stay enabled for troubleshooting.
     const openLog = screen.getByRole<HTMLButtonElement>('button', { name: 'Open Log Folder' });
@@ -2607,5 +2607,37 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(behavior).getByRole('checkbox', { name: 'Promote pasted item to top' })).toBeTruthy();
     expect(within(behavior).queryByRole('textbox', { name: 'Quick-Paste Numeric Slots' })).toBeNull();
     expect(within(behavior).getByText('Not available on this platform yet')).toBeTruthy();
+  });
+
+  it('configures soundFeedbackEnabled and showInvisibleCharacters under Display & Behavior with capability gating and zh-CN copy', async () => {
+    await openSettings();
+    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
+
+    const soundToggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Copy and paste sound feedback' });
+    const invisibleToggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Show invisible characters' });
+    expect(soundToggle.checked).toBe(false);
+    expect(invisibleToggle.checked).toBe(false);
+
+    fireEvent.click(soundToggle);
+    await waitFor(() => expect(soundToggle.checked).toBe(true));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ soundFeedbackEnabled: true });
+
+    fireEvent.click(invisibleToggle);
+    await waitFor(() => expect(invisibleToggle.checked).toBe(true));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ showInvisibleCharacters: true });
+
+    await emit('locale_changed', 'zh-CN');
+    expect(within(behavior).getByRole<HTMLInputElement>('checkbox', { name: '拷贝与粘贴音效反馈' }).checked).toBe(true);
+    expect(within(behavior).getByRole<HTMLInputElement>('checkbox', { name: '显示不可见字符' }).checked).toBe(true);
+    await emit('locale_changed', 'en');
+  });
+
+  it('gates soundFeedbackEnabled on capabilities.soundFeedback while keeping showInvisibleCharacters available', async () => {
+    bridge.snapshot.capabilities.soundFeedback = false;
+    await openSettings();
+    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
+    expect(within(behavior).queryByRole('checkbox', { name: 'Copy and paste sound feedback' })).toBeNull();
+    expect(within(behavior).getByText('Not available on this platform yet')).toBeTruthy();
+    expect(within(behavior).getByRole('checkbox', { name: 'Show invisible characters' })).toBeTruthy();
   });
 });

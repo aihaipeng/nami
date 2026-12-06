@@ -532,4 +532,52 @@ describe('Settings', () => {
     await user.keyboard('{Enter}');
     await waitFor(() => expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-kb-import', mode: 'merge' }));
   });
+
+  it('configures independent quit cleanup and system clipboard clearing toggles under Storage Retention & Cleanup', async () => {
+    const view = await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const retention = screen.getByRole('region', { name: 'Retention & Cleanup' });
+
+    const clearOnQuitToggle = within(retention).getByRole<HTMLInputElement>('checkbox', { name: 'Clear unpinned & unbookmarked history on quit' });
+    const clearSystemToggle = within(retention).getByRole<HTMLInputElement>('checkbox', { name: 'Also clear system clipboard when clearing history' });
+    expect(clearOnQuitToggle.checked).toBe(false);
+    expect(clearSystemToggle.checked).toBe(false);
+
+    // Toggle 2 works independently while Toggle 1 remains off.
+    fireEvent.click(clearSystemToggle);
+    await waitFor(() => expect(clearSystemToggle.checked).toBe(true));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ clearSystemClipboardOnHistoryClear: true });
+    expect(clearOnQuitToggle.checked).toBe(false);
+
+    // Toggle 1 updates independently.
+    fireEvent.click(clearOnQuitToggle);
+    await waitFor(() => expect(clearOnQuitToggle.checked).toBe(true));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ clearOnQuit: true });
+
+    // Verify synchronized zh-CN copy.
+    await emit('locale_changed', 'zh-CN');
+    expect(within(retention).getByRole<HTMLInputElement>('checkbox', { name: '退出时清理非置顶和非书签记录' }).checked).toBe(true);
+    expect(within(retention).getByRole<HTMLInputElement>('checkbox', { name: '清理历史时同时清空系统剪贴板' }).checked).toBe(true);
+    await emit('locale_changed', 'en');
+    view.unmount();
+
+    // When clipboardWrite is false, Toggle 1 remains editable while Toggle 2 reports platformUnavailable.
+    bridge.snapshot.capabilities.clipboardWrite = false;
+    const viewNoClipboardWrite = await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const retentionNoWrite = screen.getByRole('region', { name: 'Retention & Cleanup' });
+    expect(within(retentionNoWrite).getByRole('checkbox', { name: 'Clear unpinned & unbookmarked history on quit' })).toBeTruthy();
+    expect(within(retentionNoWrite).queryByRole('checkbox', { name: 'Also clear system clipboard when clearing history' })).toBeNull();
+    expect(within(retentionNoWrite).getByText('Not available on this platform yet')).toBeTruthy();
+    viewNoClipboardWrite.unmount();
+
+    // When storageError is set, both toggles show Storage unavailable.
+    bridge.snapshot.capabilities.clipboardWrite = true;
+    bridge.snapshot.storageError = 'storage_unavailable';
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const retentionErr = screen.getByRole('region', { name: 'Retention & Cleanup' });
+    expect(within(retentionErr).queryByRole('checkbox')).toBeNull();
+    expect(within(retentionErr).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(2);
+  });
 });
