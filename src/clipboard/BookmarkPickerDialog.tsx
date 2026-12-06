@@ -1,0 +1,320 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { Bookmark, Check } from 'lucide-react';
+import { bookmarkColorVar, type BookmarkGroup } from '../shared/bookmarks';
+import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
+import type { Translate } from '../shared/i18n';
+import { HistoryIcon } from '../translation/HistoryIcon';
+
+const pickerOutsideSwallower = createOutsideInteractionSwallower();
+
+export function BookmarkPickerDialog({
+  groups,
+  currentBookmarkId,
+  native = false,
+  portalTarget,
+  t,
+  onCancel,
+  onSelect,
+}: {
+  groups: readonly BookmarkGroup[];
+  currentBookmarkId: string | null;
+  native?: boolean;
+  portalTarget?: Element | null;
+  t: Translate;
+  onCancel: () => void;
+  onSelect: (bookmarkId: string | null) => void;
+}) {
+  const hasRemoveOption = currentBookmarkId !== null;
+  const optionCount = groups.length + (hasRemoveOption ? 1 : 0);
+  const [activeIndex, setActiveIndex] = useState(() => {
+    if (groups.length === 0) return -1;
+    if (currentBookmarkId) {
+      const idx = groups.findIndex((group) => group.id === currentBookmarkId);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  });
+  const dialog = useRef<HTMLDialogElement>(null);
+  const scopedBox = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const pointer = useRef<{ x: number; y: number } | null>(null);
+  const cancelRef = useRef(onCancel);
+  const selectRef = useRef(onSelect);
+  cancelRef.current = onCancel;
+  selectRef.current = onSelect;
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+  const activeIndexRef = useRef(activeIndex);
+  activeIndexRef.current = activeIndex;
+  const currentIdRef = useRef(currentBookmarkId);
+  currentIdRef.current = currentBookmarkId;
+  const optionCountRef = useRef(optionCount);
+  optionCountRef.current = optionCount;
+  const scoped = Boolean(portalTarget);
+
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    void invoke('records_editor_set', { dirty: false, open: true }).catch(() => {});
+    const escapeSubscription = listen('records_escape_requested', () => {
+      if (!disposed) cancelRef.current();
+    });
+    return () => {
+      disposed = true;
+      void escapeSubscription.then((remove) => remove()).catch(() => {});
+      void invoke('records_editor_set', { dirty: false, open: false }).catch(() => {});
+    };
+  }, [native]);
+
+  useLayoutEffect(() => {
+    const element = scoped ? scopedBox.current : dialog.current;
+    if (!element) return;
+    pickerOutsideSwallower.clear();
+    const trigger = document.activeElement;
+    if (!scoped && element instanceof HTMLDialogElement) element.showModal();
+    const initialIndex = activeIndexRef.current;
+    const initialOption = initialIndex >= 0
+      ? listRef.current?.querySelectorAll<HTMLButtonElement>('button[role=option]')[initialIndex]
+      : undefined;
+    if (initialOption) initialOption.focus({ preventScroll: true });
+    else element.focus({ preventScroll: true });
+
+    const confirmActive = () => {
+      const list = groupsRef.current;
+      const cur = activeIndexRef.current;
+      if (cur === list.length && currentIdRef.current !== null) {
+        selectRef.current(null);
+        return;
+      }
+      const chosen = cur >= 0 && cur < list.length ? list[cur] : undefined;
+      if (!chosen) return;
+      if (chosen.id === currentIdRef.current) cancelRef.current();
+      else selectRef.current(chosen.id);
+    };
+
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      const total = optionCountRef.current;
+      const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat && !modified) cancelRef.current();
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+        if (modified || total === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const cur = activeIndexRef.current;
+        const nextIndex = event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? total - 1
+            : cur < 0
+              ? (event.key === 'ArrowDown' ? 0 : total - 1)
+              : (cur + (event.key === 'ArrowDown' ? 1 : total - 1)) % total;
+        activeIndexRef.current = nextIndex;
+        setActiveIndex(nextIndex);
+        listRef.current?.querySelectorAll<HTMLButtonElement>('button[role=option]')[nextIndex]?.focus({ preventScroll: true });
+        return;
+      }
+      if (event.key === 'Tab') {
+        const focusables = [...element.querySelectorAll<HTMLElement>('button:not(:disabled)')];
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const activeEl = document.activeElement;
+          if (event.shiftKey) {
+            if (activeEl === first || activeEl === element || !element.contains(activeEl)) {
+              event.preventDefault();
+              last.focus({ preventScroll: true });
+            }
+          } else if (activeEl === last || !element.contains(activeEl)) {
+            event.preventDefault();
+            first.focus({ preventScroll: true });
+          }
+        } else {
+          event.preventDefault();
+        }
+        return;
+      }
+      if (event.key === 'Enter' || event.key === ' ') {
+        if (modified) return;
+        const activeEl = document.activeElement;
+        if (activeEl instanceof HTMLButtonElement && activeEl.dataset.pickerAction) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) confirmActive();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      if (!scoped && element instanceof HTMLDialogElement) element.close();
+      if (trigger instanceof HTMLElement && trigger.isConnected && !trigger.closest('[inert]')) trigger.focus({ preventScroll: true });
+    };
+  }, [scoped]);
+
+  function dismissFromBackdrop(event: ReactPointerEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    pickerOutsideSwallower.swallow(undefined, portalTarget ?? document.querySelector('.app-surface'));
+    cancelRef.current();
+  }
+
+  function handleConfirm() {
+    if (activeIndex === groups.length && hasRemoveOption) {
+      onSelect(null);
+      return;
+    }
+    const chosen = activeIndex >= 0 && activeIndex < groups.length ? groups[activeIndex] : undefined;
+    if (!chosen) return;
+    if (chosen.id === currentBookmarkId) onCancel();
+    else onSelect(chosen.id);
+  }
+
+  const removeOptionIndex = groups.length;
+  const hasActiveOption = activeIndex >= 0 && activeIndex < optionCount;
+
+  const body = <>
+    <div className="bookmark-picker-header">
+      <strong id={titleId} className="bookmark-dialog-title">
+        <span className="bookmark-dialog-title-icon" data-symbol="bookmark" aria-hidden="true">
+          <Bookmark className="bookmark-dialog-title-svg" strokeWidth={2.1} aria-hidden="true" />
+        </span>
+        <span>{t('bookmarkPickerTitle')}</span>
+      </strong>
+    </div>
+    <div ref={listRef} className="bookmark-picker-list" role="listbox" aria-labelledby={titleId}>
+      {groups.map((group, index) => {
+        const assigned = group.id === currentBookmarkId;
+        const active = index === activeIndex;
+        return <button
+          key={group.id}
+          type="button"
+          role="option"
+          aria-selected={assigned}
+          data-active={active || undefined}
+          data-bookmark-id={group.id}
+          className="bookmark-picker-option"
+          onPointerMove={(event) => {
+            if (pointer.current && pointer.current.x === event.clientX && pointer.current.y === event.clientY) return;
+            pointer.current = { x: event.clientX, y: event.clientY };
+            activeIndexRef.current = index;
+            if (activeIndex !== index) setActiveIndex(index);
+            if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
+          }}
+          onFocus={() => {
+            activeIndexRef.current = index;
+            if (activeIndex !== index) setActiveIndex(index);
+          }}
+          onClick={() => {
+            if (assigned) onCancel();
+            else onSelect(group.id);
+          }}
+        >
+          <span className="bookmark-picker-option-label">
+            <span className="bookmark-picker-option-icon" style={{ color: bookmarkColorVar(group.color) } as CSSProperties}>
+              <HistoryIcon name="bookmark" />
+            </span>
+            <span className="bookmark-picker-option-name">{group.name}</span>
+          </span>
+          {assigned && <Check className="bookmark-picker-check" aria-hidden="true" />}
+        </button>;
+      })}
+      {hasRemoveOption && <>
+        <span className="record-menu-divider bookmark-picker-divider" role="separator" />
+        <button
+          type="button"
+          role="option"
+          aria-selected={false}
+          data-active={activeIndex === removeOptionIndex || undefined}
+          data-bookmark-action="remove"
+          className="bookmark-picker-option bookmark-picker-remove-option"
+          onPointerMove={(event) => {
+            if (pointer.current && pointer.current.x === event.clientX && pointer.current.y === event.clientY) return;
+            pointer.current = { x: event.clientX, y: event.clientY };
+            activeIndexRef.current = removeOptionIndex;
+            if (activeIndex !== removeOptionIndex) setActiveIndex(removeOptionIndex);
+            if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
+          }}
+          onFocus={() => {
+            activeIndexRef.current = removeOptionIndex;
+            if (activeIndex !== removeOptionIndex) setActiveIndex(removeOptionIndex);
+          }}
+          onClick={() => onSelect(null)}
+        >
+          <span className="bookmark-picker-option-label">
+            <span className="bookmark-picker-option-icon bookmark-picker-remove-icon">
+              <HistoryIcon name="bookmark.slash" />
+            </span>
+            <span className="bookmark-picker-option-name">{t('bookmarkPickerRemoveOption')}</span>
+          </span>
+        </button>
+      </>}
+    </div>
+    <div className="clipboard-delete-confirm-actions bookmark-picker-actions">
+      <button type="button" data-picker-action="cancel" aria-keyshortcuts="Escape" onClick={onCancel}>
+        {t('clipboardCancel')}
+        <span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+      </button>
+      <button
+        type="button"
+        data-picker-action="confirm"
+        className="bookmark-dialog-primary"
+        disabled={!hasActiveOption}
+        aria-keyshortcuts="Enter"
+        onClick={handleConfirm}
+      >
+        {t('bookmarkPickerSelect')}
+        <span className="keycaps" aria-hidden="true"><kbd>↵</kbd></span>
+      </button>
+    </div>
+  </>;
+
+  if (scoped && portalTarget) {
+    return createPortal(
+      <div
+        className="clipboard-delete-confirm-layer"
+        onPointerDown={(event) => {
+          if (event.button !== 0 || event.target !== event.currentTarget) return;
+          dismissFromBackdrop(event);
+        }}
+      >
+        <div ref={scopedBox} tabIndex={-1} className="clipboard-delete-confirm bookmark-dialog bookmark-picker-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+          {body}
+        </div>
+      </div>,
+      portalTarget,
+    );
+  }
+
+  return createPortal(
+    <dialog
+      ref={dialog}
+      tabIndex={-1}
+      className="clipboard-delete-confirm bookmark-dialog bookmark-picker-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || event.target !== event.currentTarget) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (rect.width > 0 && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) {
+          dismissFromBackdrop(event);
+        }
+      }}
+      onCancel={(event) => { event.preventDefault(); cancelRef.current(); }}
+    >
+      {body}
+    </dialog>,
+    document.body,
+  );
+}

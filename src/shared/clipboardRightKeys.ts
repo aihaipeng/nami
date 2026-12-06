@@ -12,7 +12,7 @@ import {
 } from './clipboardShortcuts';
 import { editsText, matchesBinding, recordWindowActions, sameBinding, shortcutActions } from './shortcuts';
 
-export const CLIPBOARD_BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .language-popover, .clipboard-navigation-confirm, .clipboard-delete-confirm';
+export const CLIPBOARD_BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .language-popover, .clipboard-navigation-confirm, .clipboard-delete-confirm, .bookmark-dialog';
 const EXCLUDED_CONTAINERS = '.translation-panel, .preview-bar';
 export const CLIPBOARD_DETAIL_ACTION_EVENT = 'nami:clipboard-detail-action';
 
@@ -31,7 +31,7 @@ export interface ForwardedClipboardKey {
 export interface ClipboardRightKeyDecision {
   focusClipboard: boolean;
   repeatable: boolean;
-  localAction?: 'note' | 'delete';
+  localAction?: 'note' | 'delete' | 'favorite';
 }
 
 function isQuickPasteModifier(event: KeyboardEvent) {
@@ -107,6 +107,10 @@ export function classifyClipboardRightKey(
     }
   }
 
+  if (plain && !action && event.key === 'Tab' && !inTranslateView) {
+    return { focusClipboard: true, repeatable: false };
+  }
+
   if (clipboardCategoryArrowDirection(shortcuts, snapshot, event, null) !== 0) {
     return { focusClipboard: true, repeatable: false };
   }
@@ -121,7 +125,7 @@ export function classifyClipboardRightKey(
   }
 
   if (action && clipboardShortcutAvailable(snapshot, native, action)) {
-    const localAction = snapshot.window.clipboardDetailVisible && (action === 'note' || action === 'delete')
+    const localAction = snapshot.window.clipboardDetailVisible && (action === 'note' || action === 'delete' || action === 'favorite')
       ? action
       : undefined;
     return {

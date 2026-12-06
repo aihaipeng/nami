@@ -1,11 +1,13 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
+const MAX_SAVED_POSITIONS = 16;
+
 export function useRecordBrowser(session: number | undefined, active: boolean, list: RefObject<HTMLDivElement | null>, dataReady: () => boolean = () => true, contentVersion: () => unknown = () => undefined, filterKey: string | null = null, onScrollRestored?: () => void) {
   const [query, setQuery] = useState('');
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [bookmarkId, setBookmarkId] = useState<string | null>(null);
   const positions = useRef(new Map<string, { top: number }>());
   const restoring = useRef<{ top: number } | null>(null);
-  const previous = useRef({ query, favoritesOnly, active, session, filterKey });
+  const previous = useRef({ query, bookmarkId, active, session, filterKey });
   const anchor = useRef<{ id: string; offset: number; element?: HTMLElement } | null>(null);
   const previousContent = useRef<unknown>(undefined);
   function remember() {
@@ -13,7 +15,13 @@ export function useRecordBrowser(session: number | undefined, active: boolean, l
     restoring.current = null;
     const element = list.current;
     const scrollTop = element?.scrollTop ?? 0;
-    positions.current.set(`${filterKey ?? ''}:${favoritesOnly}`, { top: scrollTop });
+    const posKey = `${filterKey ?? ''}:${bookmarkId ?? ''}`;
+    positions.current.delete(posKey);
+    positions.current.set(posKey, { top: scrollTop });
+    if (positions.current.size > MAX_SAVED_POSITIONS) {
+      const oldest = positions.current.keys().next().value;
+      if (oldest !== undefined) positions.current.delete(oldest);
+    }
     if (!element || scrollTop <= 0) {
       anchor.current = null;
       return;
@@ -45,12 +53,12 @@ export function useRecordBrowser(session: number | undefined, active: boolean, l
     const old = previous.current;
     const reset = old.session !== session;
     const changedQuery = old.query !== query;
-    const stateChanged = reset || changedQuery || old.favoritesOnly !== favoritesOnly || old.filterKey !== filterKey || old.active !== active;
+    const stateChanged = reset || changedQuery || old.bookmarkId !== bookmarkId || old.filterKey !== filterKey || old.active !== active;
     if (!stateChanged && previousContent.current === version && !restoring.current) return;
     if (reset || changedQuery) { positions.current.clear(); anchor.current = null; restoring.current = null; }
     if (reset) setQuery('');
-    if (active && (reset || changedQuery || old.favoritesOnly !== favoritesOnly || old.filterKey !== filterKey || !old.active)) {
-      const saved = reset || changedQuery ? undefined : positions.current.get(`${filterKey ?? ''}:${favoritesOnly}`);
+    if (active && (reset || changedQuery || old.bookmarkId !== bookmarkId || old.filterKey !== filterKey || !old.active)) {
+      const saved = reset || changedQuery ? undefined : positions.current.get(`${filterKey ?? ''}:${bookmarkId ?? ''}`);
       restoring.current = saved ?? { top: 0 };
       anchor.current = null;
     } else if (active && previousContent.current !== version && anchor.current && list.current) {
@@ -68,19 +76,19 @@ export function useRecordBrowser(session: number | undefined, active: boolean, l
       onScrollRestored?.();
       if (ready && (list.current?.scrollHeight ?? 0) - (list.current?.clientHeight ?? 0) >= saved.top) restoring.current = null;
     }
-    previous.current = { query, favoritesOnly, active, session, filterKey };
+    previous.current = { query, bookmarkId, active, session, filterKey };
     previousContent.current = version;
   });
   function restoreScroll() {
-    const saved = restoring.current ?? positions.current.get(`${filterKey ?? ''}:${favoritesOnly}`) ?? { top: 0 };
+    const saved = restoring.current ?? positions.current.get(`${filterKey ?? ''}:${bookmarkId ?? ''}`) ?? { top: 0 };
     restoring.current = saved;
     list.current?.scrollTo({ top: saved.top });
     onScrollRestored?.();
   }
-  function clearPosition(nextFavorites: boolean, nextFilterKey: string | null) {
-    positions.current.delete(`${nextFilterKey ?? ''}:${nextFavorites}`);
+  function clearPosition(nextBookmarkId: string | null, nextFilterKey: string | null) {
+    positions.current.delete(`${nextFilterKey ?? ''}:${nextBookmarkId ?? ''}`);
   }
   function changeQuery(value: string) { remember(); setQuery(value); }
-  function toggleFavorites() { remember(); setFavoritesOnly((value) => !value); }
-  return { query, setQuery: changeQuery, favoritesOnly, setFavoritesOnly, toggleFavorites, remember, restoreScroll, clearPosition };
+  function changeBookmarkId(value: string | null) { remember(); setBookmarkId(value); }
+  return { query, setQuery: changeQuery, bookmarkId, setBookmarkId: changeBookmarkId, remember, restoreScroll, clearPosition };
 }

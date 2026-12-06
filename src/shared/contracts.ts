@@ -1,5 +1,6 @@
 import type { CatalogLanguage, TranslationEngine } from './languages';
 import { defaultClipboardShortcuts, type ClipboardControls } from './clipboardShortcuts';
+import type { BookmarkGroup } from './bookmarks';
 import { defaultClipboardBinding, defaultTranslationShortcuts, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from './shortcuts';
 import { DEFAULT_THEME_ID } from 'virtual:nami-themes';
 import type { ThemeId } from '../themes/schema';
@@ -109,6 +110,7 @@ export interface AppSnapshot {
   clipboardBinding: KeyBinding | null;
   clipboardShortcutEnabled: boolean;
   clipboardControls: ClipboardControls;
+  bookmarkGroups: BookmarkGroup[];
   initialSettingsPage?: string;
   accessibility: boolean;
   shortcutErrors: string[];
@@ -146,6 +148,7 @@ export const initialSnapshot: AppSnapshot = {
   clipboardBinding: defaultClipboardBinding,
   clipboardShortcutEnabled: true,
   clipboardControls: { recordsOpenFocus: 'list', previewLines: { clipboard: 3 }, imageHeight: 64, hoverPreviewEnabled: false, hoverPreviewDelayMs: 1000, linkPreviewEnabled: true, shortcuts: defaultClipboardShortcuts('control') },
+  bookmarkGroups: [],
   accessibility: false,
   shortcutErrors: [],
   window: {
