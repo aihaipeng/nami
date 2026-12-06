@@ -9049,7 +9049,7 @@ return {selectable,nativeCopyAllowed,nativeCopyEventAllowed};
         {
             return Err("detail toolbar Copy button did not write the isolated pasteboard".into());
         }
-        // Real macOS Command-C in the list (dispatched via WKWebView copy event) copies the focused record and lights up the detail Copy button.
+        // Real macOS Command-C in the list (dispatched via WKWebView copy event) copies the focused record and shows the top feedback toast in the list window.
         let version_before_cmd_c = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
         evaluate_view_dom(
             app,
@@ -9073,9 +9073,10 @@ return {selectable,nativeCopyAllowed,nativeCopyEventAllowed};
         if !cmd_c_copied {
             return Err("real macOS Command-C in list did not copy the focused record".into());
         }
-        samples.push(wait_dom(
+        samples.push(wait_view_dom(
             app,
-            r#"const btn=document.querySelector('.clipboard-detail [data-action=copy] button');return {ready:!!btn?.classList.contains('record-copied')&&!!btn?.querySelector('.copy-success'),listCmdCSyncedDetailDone:true};"#,
+            "clipboard",
+            r#"const toast=document.querySelector('.clipboard-feedback-toast[data-feedback-kind="copied"]');return {ready:!!toast&&toast.getAttribute('data-tone')==='success',listCmdCFeedbackToast:true};"#,
         )?);
 
         for (action, pressed) in [("favorite", "Remove bookmark"), ("pin", "Unpin record")] {

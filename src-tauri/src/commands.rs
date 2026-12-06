@@ -988,18 +988,36 @@ pub async fn clipboard_record_use(
     .await
 }
 
-#[tauri::command]
-pub async fn clipboard_record_copy(
-    window: Webview,
-    app: AppHandle,
+fn emit_clipboard_feedback(app: &AppHandle, source_window: &Webview, kind: &str) {
+    if source_window.label() == "clipboard" {
+        return;
+    }
+    if let Some(view) = app.get_webview("clipboard") {
+        let _ = view.emit("clipboard_feedback", kind);
+    }
+}
+
+fn copy_feedback_kind(result: &OperationResult) -> Option<&'static str> {
+    if result.copy_status == "current" {
+        return Some("copied");
+    }
+    match result.code {
+        Some("cancelled") => None,
+        Some("clipboard_file_missing") => Some("copyFileMissing"),
+        Some("clipboard_image_missing") => Some("copyImageMissing"),
+        _ => Some("copyFailed"),
+    }
+}
+
+async fn clipboard_record_copy_inner(
+    app: &AppHandle,
     record_id: String,
 ) -> Result<OperationResult, String> {
-    authorize(&window, &["clipboard", "translation"])?;
     if !platform::capabilities().clipboard_write {
         return Err("platform_unavailable".into());
     }
     use crate::clipboard_runtime::PayloadMode;
-    let operation = on_main(&app, |app| {
+    let operation = on_main(app, |app| {
         let state = app.state::<AppState>();
         let operation = state.operation.fetch_add(1, Ordering::SeqCst) + 1;
         state.image_text_operation.fetch_add(1, Ordering::SeqCst);
@@ -1007,10 +1025,9 @@ pub async fn clipboard_record_copy(
     })
     .await?;
     let state = app.state::<AppState>();
-    let copied_id = record_id.clone();
     let write = state.clipboard_writes.lock().await;
     let payload = match crate::clipboard_runtime::payload(
-        &app,
+        app,
         record_id,
         PayloadMode::Restore { plain_text: false },
     )
@@ -1029,7 +1046,7 @@ pub async fn clipboard_record_copy(
         tauri::async_runtime::spawn_blocking(move || platform::prepare_image_paste(payload))
             .await
             .map_err(|_| "storage_worker".to_string())?;
-    let written = on_main(&app, move |app| {
+    let written = on_main(app, move |app| {
         let state = app.state::<AppState>();
         if state.operation.load(Ordering::SeqCst) != operation {
             return Err(OperationResult::failed(
@@ -1053,20 +1070,36 @@ pub async fn clipboard_record_copy(
     })
     .await?;
     let result = match written {
-        Ok(()) => {
-            if let Some(view) = app.get_webview("translation") {
-                let _ = view.emit("clipboard_record_copied", &copied_id);
-            }
-            OperationResult {
-                status: "dispatched",
-                copy_status: "current",
-                code: None,
-            }
-        }
+        Ok(()) => OperationResult {
+            status: "dispatched",
+            copy_status: "current",
+            code: None,
+        },
         Err(result) => result,
     };
     drop(write);
     Ok(result)
+}
+
+#[tauri::command]
+pub async fn clipboard_record_copy(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+) -> Result<OperationResult, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    match clipboard_record_copy_inner(&app, record_id).await {
+        Ok(result) => {
+            if let Some(kind) = copy_feedback_kind(&result) {
+                emit_clipboard_feedback(&app, &window, kind);
+            }
+            Ok(result)
+        }
+        Err(error) => {
+            emit_clipboard_feedback(&app, &window, "copyFailed");
+            Err(error)
+        }
+    }
 }
 
 type PreparedClipboardUse<T> = (T, i64, std::time::Instant, Option<PinnedPasteSession>, bool);
@@ -3044,84 +3077,119 @@ pub fn clipboard_translation_take(
 pub struct ClipboardRecordUpdateResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pin_paste_keys: Option<Vec<nami::clipboard::PinPasteKey>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_pinned: Option<bool>,
 }
 
-#[tauri::command]
-pub async fn clipboard_record_update(
-    window: Webview,
-    app: AppHandle,
+#[derive(Default)]
+struct ClipboardRecordUpdateOutcome {
+    invalidated_id: Option<String>,
+    deleted_had_files: bool,
+    removed_link_text: Option<String>,
+    pin_paste_keys: Option<Vec<nami::clipboard::PinPasteKey>>,
+    is_pinned: Option<bool>,
+    feedback: Option<&'static str>,
+}
+
+async fn clipboard_record_update_inner(
+    app: &AppHandle,
     record_id: String,
     action: String,
     title: Option<String>,
     text: Option<String>,
     bookmark_id: Option<String>,
-) -> Result<ClipboardRecordUpdateResult, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+) -> Result<(ClipboardRecordUpdateResult, Option<&'static str>), String> {
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let root = crate::clipboard_runtime::image_root(&app)?;
+    let root = crate::clipboard_runtime::image_root(app)?;
     let deleting = action == "delete";
-    let (invalidated_id, deleted_had_files, removed_link_text, pin_paste_keys) =
-        crate::clipboard_runtime::database(&app, move |database| {
-            if action == "edit" {
-                if bookmark_id.is_some() {
-                    return Err("invalid_argument".into());
-                }
-                let previous_text = text.as_deref().and_then(|next| {
-                    database
-                        .clipboard_record(&record_id)
-                        .ok()
-                        .filter(|existing| existing.kind == "text" && existing.text != next)
-                        .map(|existing| existing.text)
-                });
-                let text_changed = previous_text.is_some();
-                database.clipboard_edit(
-                    &record_id,
-                    title.as_deref().ok_or("invalid_argument")?,
-                    text.as_deref(),
-                )?;
-                Ok((
-                    text_changed.then_some(record_id),
-                    false,
-                    previous_text,
-                    None,
-                ))
-            } else if action == "bookmark" {
-                if title.is_some() || text.is_some() {
-                    return Err("invalid_argument".into());
-                }
-                database.clipboard_set_bookmark(&record_id, bookmark_id.as_deref())?;
-                Ok((None, false, None, None))
-            } else {
-                if title.is_some() || text.is_some() || bookmark_id.is_some() {
-                    return Err("invalid_argument".into());
-                }
-                let deleted_record = (action == "delete")
-                    .then(|| database.clipboard_record(&record_id).ok())
-                    .flatten();
-                let had_files = deleted_record
-                    .as_ref()
-                    .is_some_and(|existing| existing.kind == "files");
-                let deleted_text = deleted_record
-                    .filter(|existing| existing.kind == "text")
-                    .map(|existing| existing.text);
-                database.clipboard_update(&record_id, &action)?;
-                let keys = matches!(action.as_str(), "pin" | "delete")
-                    .then(|| database.clipboard_pin_paste_keys())
-                    .transpose()?;
-                Ok((
-                    (action == "delete").then_some(record_id),
-                    had_files,
-                    deleted_text,
-                    keys,
-                ))
+    let outcome = crate::clipboard_runtime::database(app, move |database| {
+        if action == "edit" {
+            if bookmark_id.is_some() {
+                return Err("invalid_argument".into());
             }
+            let previous_text = text.as_deref().and_then(|next| {
+                database
+                    .clipboard_record(&record_id)
+                    .ok()
+                    .filter(|existing| existing.kind == "text" && existing.text != next)
+                    .map(|existing| existing.text)
+            });
+            let text_changed = previous_text.is_some();
+            database.clipboard_edit(
+                &record_id,
+                title.as_deref().ok_or("invalid_argument")?,
+                text.as_deref(),
+            )?;
+            return Ok(ClipboardRecordUpdateOutcome {
+                invalidated_id: text_changed.then_some(record_id),
+                removed_link_text: previous_text,
+                feedback: Some("saved"),
+                ..Default::default()
+            });
+        }
+        if action == "bookmark" {
+            if title.is_some() || text.is_some() {
+                return Err("invalid_argument".into());
+            }
+            let bookmarked = bookmark_id.is_some();
+            database.clipboard_set_bookmark(&record_id, bookmark_id.as_deref())?;
+            return Ok(ClipboardRecordUpdateOutcome {
+                feedback: Some(if bookmarked {
+                    "bookmarked"
+                } else {
+                    "unbookmarked"
+                }),
+                ..Default::default()
+            });
+        }
+        if title.is_some() || text.is_some() || bookmark_id.is_some() {
+            return Err("invalid_argument".into());
+        }
+        let existing = matches!(action.as_str(), "delete" | "pin" | "favorite")
+            .then(|| database.clipboard_record(&record_id).ok())
+            .flatten();
+        let (deleted_had_files, removed_link_text, is_pinned, feedback) = match action.as_str() {
+            "delete" => {
+                let had_files = existing.as_ref().is_some_and(|r| r.kind == "files");
+                let text = existing.filter(|r| r.kind == "text").map(|r| r.text);
+                (had_files, text, None, Some("deleted"))
+            }
+            "pin" => {
+                let next = existing.map(|r| !r.is_pinned);
+                let kind = next.map(|pinned| if pinned { "pinned" } else { "unpinned" });
+                (false, None, next, kind)
+            }
+            "favorite" => {
+                let kind = existing.map(|r| {
+                    if !r.is_favorite {
+                        "bookmarked"
+                    } else {
+                        "unbookmarked"
+                    }
+                });
+                (false, None, None, kind)
+            }
+            _ => (false, None, None, None),
+        };
+        database.clipboard_update(&record_id, &action)?;
+        let pin_paste_keys = matches!(action.as_str(), "pin" | "delete")
+            .then(|| database.clipboard_pin_paste_keys())
+            .transpose()?;
+        Ok(ClipboardRecordUpdateOutcome {
+            invalidated_id: (action == "delete").then_some(record_id),
+            deleted_had_files,
+            removed_link_text,
+            pin_paste_keys,
+            is_pinned,
+            feedback,
         })
-        .await?;
-    if let Some(old_text) = removed_link_text {
-        crate::link_preview::remove_detail_cache_for_text(&app, &old_text);
+    })
+    .await?;
+    if let Some(old_text) = outcome.removed_link_text {
+        crate::link_preview::remove_detail_cache_for_text(app, &old_text);
     }
-    if let Some(invalidated_id) = invalidated_id {
+    if let Some(invalidated_id) = outcome.invalidated_id {
         let (active_changed, exited_translate) = {
             let mut regions = nami::lock_or_recover(&state.windows);
             regions.forget_clipboard_detail_mode(&invalidated_id)
@@ -3139,20 +3207,54 @@ pub async fn clipboard_record_update(
             }
         }
         if active_changed {
-            let _ = on_main(&app, |app| windows::emit_state(&app)).await;
+            let _ = on_main(app, |app| windows::emit_state(&app)).await;
         }
     }
-    crate::clipboard_runtime::changed_immediate(&app)?;
+    crate::clipboard_runtime::changed_immediate(app)?;
     if deleting {
         state.verified_image_cache.clear();
-        if deleted_had_files {
-            crate::media::remove_file_thumbs(&app);
+        if outcome.deleted_had_files {
+            crate::media::remove_file_thumbs(app);
         }
-        if crate::clipboard_preferences::retry_image_deletions_locked(&app, root).await? {
+        if crate::clipboard_preferences::retry_image_deletions_locked(app, root).await? {
             return Err("clipboard_cleanup_failed".into());
         }
     }
-    Ok(ClipboardRecordUpdateResult { pin_paste_keys })
+    Ok((
+        ClipboardRecordUpdateResult {
+            pin_paste_keys: outcome.pin_paste_keys,
+            is_pinned: outcome.is_pinned,
+        },
+        outcome.feedback,
+    ))
+}
+
+#[tauri::command]
+pub async fn clipboard_record_update(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+    action: String,
+    title: Option<String>,
+    text: Option<String>,
+    bookmark_id: Option<String>,
+) -> Result<ClipboardRecordUpdateResult, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    let emit_error = action != "edit";
+    match clipboard_record_update_inner(&app, record_id, action, title, text, bookmark_id).await {
+        Ok((result, feedback)) => {
+            if let Some(kind) = feedback {
+                emit_clipboard_feedback(&app, &window, kind);
+            }
+            Ok(result)
+        }
+        Err(error) => {
+            if emit_error {
+                emit_clipboard_feedback(&app, &window, "actionFailed");
+            }
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -4335,6 +4437,40 @@ mod tests {
             assert_eq!(err_result.code, Some("target_unavailable"));
             assert_eq!(revealed_err, Some((Some("target_unavailable"), false)));
         });
+    }
+
+    #[test]
+    fn copy_feedback_kind_maps_copy_outcomes() {
+        let ok = super::OperationResult {
+            status: "dispatched",
+            copy_status: "current",
+            code: None,
+        };
+        assert_eq!(super::copy_feedback_kind(&ok), Some("copied"));
+        assert_eq!(
+            super::copy_feedback_kind(&super::OperationResult::failed("cancelled", None, 0)),
+            None
+        );
+        assert_eq!(
+            super::copy_feedback_kind(&super::OperationResult::failed(
+                "clipboard_file_missing",
+                None,
+                0
+            )),
+            Some("copyFileMissing")
+        );
+        assert_eq!(
+            super::copy_feedback_kind(&super::OperationResult::failed(
+                "clipboard_image_missing",
+                None,
+                0
+            )),
+            Some("copyImageMissing")
+        );
+        assert_eq!(
+            super::copy_feedback_kind(&super::OperationResult::failed("clipboard_write", None, 0)),
+            Some("copyFailed")
+        );
     }
 
     #[test]
