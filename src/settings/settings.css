@@ -93,10 +93,10 @@
 }
 .settings-theme-divider {
   flex: none;
-  width: var(--hairline);
+  width: var(--divider-thickness);
   height: 14px;
   border-radius: 999px;
-  background: var(--settings-stroke);
+  background: var(--divider-gradient-y);
 }
 @media (forced-colors: active) {
   .settings-theme-swatch[aria-checked=true] .settings-theme-swatch-dot { outline: 2px solid Highlight; outline-offset: 2px; }
