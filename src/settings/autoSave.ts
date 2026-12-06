@@ -262,5 +262,7 @@ export function useAutoSaveNumberSetting({
     },
   };
 
-  return { invalid, restored, reset, inputProps };
+  const dirty = draft !== null && (!valid || parsed !== saved);
+
+  return { dirty, invalid, restored, reset, inputProps };
 }

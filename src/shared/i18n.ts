@@ -650,13 +650,13 @@ export const messages = {
   settingsSearchShortcutHint: ['搜索设置 ({shortcut})', 'Search settings ({shortcut})'],
   settingsSearchResults: ['搜索结果', 'Search results'],
   settingsSearchEmpty: ['没有匹配的设置项', 'No matching settings'],
-  settingsResetSection: ['重置本节为默认', 'Reset section to defaults'],
-  settingsResetSectionTitle: ['重置「{section}」？', 'Reset {section} to defaults?'],
-  settingsResetSectionDescription: ['将本节偏好设置恢复为默认值。历史记录、书签、忽略列表与代理配置不会受到影响。', 'Restores preferences in this section to their defaults. History records, bookmarks, ignore lists, and proxy settings are preserved.'],
+  settingsResetSection: ['恢复默认', 'Restore Defaults'],
+  settingsResetSectionTitle: ['恢复「{section}」默认设置？', 'Restore defaults for {section}?'],
+  settingsResetSectionDescription: ['将本节偏好设置恢复为默认值。历史记录、书签与忽略列表不会受到影响。', 'Restores preferences in this section to their defaults. History records, bookmarks, and ignore lists are preserved.'],
   settingsResetSectionCleanupDescription: ['将保留规则与清理设置恢复为默认值，并永久删除 {count} 条超出默认规则的普通记录。书签、置顶与系统剪贴板不受影响。', 'Restores retention and cleanup settings to defaults and permanently removes {count} unprotected items under the default policy. Bookmarks, pinned items, and the system clipboard are unaffected.'],
   settingsResetSectionCleanupDescriptionOne: ['将保留规则与清理设置恢复为默认值，并永久删除 1 条超出默认规则的普通记录。书签、置顶与系统剪贴板不受影响。', 'Restores retention and cleanup settings to defaults and permanently removes 1 unprotected item under the default policy. Bookmarks, pinned items, and the system clipboard are unaffected.'],
-  settingsResetConfirm: ['重置', 'Reset'],
-  settingsResetFailed: ['无法重置本节设置，原设置已保留。', 'Could not reset this section. Previous settings were kept.'],
+  settingsResetConfirm: ['恢复默认', 'Restore'],
+  settingsResetFailed: ['无法恢复默认设置，原设置已保留。', 'Could not restore defaults. Previous settings were kept.'],
 } as const;
 
 export type MessageKey = keyof typeof messages;

@@ -8,7 +8,6 @@ import { resolveLanguage } from '../shared/i18n';
 import { normalizeThemeId, THEME_PRESETS, themeDisplayName } from '../themes';
 import './settings.css';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
-import { SectionResetAction } from './ClipboardOptions';
 import { ClipboardSettings } from './ClipboardSettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { HotKeySettings } from './HotKeySettings';
@@ -356,16 +355,6 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
           <section aria-labelledby="settings-app-heading">
             <div className="settings-section-heading">
               <h2 id="settings-app-heading">{t('settingsAppHeading')}</h2>
-              <SectionResetAction
-                t={t}
-                section="generalApp"
-                sectionTitle={t('settingsAppHeading')}
-                disabled={!native || Boolean(snapshot.storageError)}
-                onAfterReset={() => {
-                  setOpenDropdown(null);
-                  setLaunchError(false);
-                }}
-              />
             </div>
             <div className="settings-group">
               <div className="settings-search-row" data-setting-key="general.locale">
@@ -404,13 +393,6 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
           <section aria-labelledby="settings-appearance-heading">
             <div className="settings-section-heading">
               <h2 id="settings-appearance-heading">{t('appearance')}</h2>
-              <SectionResetAction
-                t={t}
-                section="generalAppearance"
-                sectionTitle={t('appearance')}
-                disabled={!native || Boolean(snapshot.storageError)}
-                onAfterReset={() => setOpenDropdown(null)}
-              />
             </div>
             <div className="settings-group">
               <div className="settings-search-row" data-setting-key="general.theme">

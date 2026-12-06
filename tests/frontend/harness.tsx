@@ -2,7 +2,6 @@ import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { initialSnapshot, type AppSnapshot, type SettingsSectionResetParams, type TranslationOutput, type TranslationPreferences, type TranslationScope, type WindowState } from '../../src/shared/contracts';
 import { defaultClipboardSearch } from '../../src/shared/clipboardSearch';
-import { DEFAULT_THEME_ID } from '../../src/themes';
 import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, normalizeDeleteConfirmPolicy, normalizeQuickPasteSlotCount, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction, type DeleteConfirmPolicy } from '../../src/shared/clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
 import { resetWindowMoveGuard } from '../../src/shared/windowMoveGuard';
@@ -466,34 +465,6 @@ beforeEach(() => {
     }
     if (name === 'settings_section_reset') {
       const { section } = args as SettingsSectionResetParams;
-      if (section === 'generalApp') {
-        bridge.snapshot.locale = 'system';
-        bridge.snapshot.windowPositionMode = 'lastPosition';
-        if (bridge.snapshot.capabilities.launchAtLogin) {
-          bridge.snapshot.launchAtLogin = false;
-          deliver('launch_at_login_changed', false);
-        }
-        deliver('locale_changed', 'system');
-        deliver('window_position_mode_changed', 'lastPosition');
-        return;
-      }
-      if (section === 'generalAppearance') {
-        bridge.snapshot.theme = DEFAULT_THEME_ID;
-        bridge.snapshot.appearance = 'system';
-        deliver('theme_changed', DEFAULT_THEME_ID);
-        deliver('appearance_changed', 'system');
-        return;
-      }
-      if (section === 'clipboardCapture') {
-        bridge.snapshot.clipboardRecordingTypes = { text: true, image: true, files: true };
-        if (bridge.snapshot.capabilities.clipboardWrite) {
-          bridge.snapshot.clipboardCaptureEnabled = false;
-          deliver('clipboard_capture_changed', false);
-        }
-        deliver('clipboard_recording_types_changed', structuredClone(bridge.snapshot.clipboardRecordingTypes));
-        deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
-        return;
-      }
       if (section === 'clipboardBehavior') {
         bridge.snapshot.clipboardControls = {
           ...bridge.snapshot.clipboardControls,
@@ -514,19 +485,6 @@ beforeEach(() => {
           showInvisibleCharacters: false,
         };
         deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
-        return;
-      }
-      if (section === 'translationLanguages') {
-        bridge.snapshot.translationEngine = 'edge';
-        bridge.snapshot.translationPreferences = {
-          ...bridge.snapshot.translationPreferences,
-          engine: 'edge',
-          sourceLanguage: 'auto',
-          primaryLanguage: 'en',
-          secondaryLanguage: 'zh-CN',
-        };
-        deliver('translation_preferences_changed', structuredClone(bridge.snapshot.translationPreferences));
-        deliver('translation_engine_changed', 'edge');
         return;
       }
       if (section === 'storageRetention') {

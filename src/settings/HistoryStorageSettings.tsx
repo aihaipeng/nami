@@ -293,6 +293,14 @@ export function HistoryStorageSettings({
 
   const hasInvalidDraft = limitInvalid || ageInvalid || storageMbInvalid || intervalInvalid;
   const hasValidPolicyChange = canSaveLimit || canSaveAge || canSaveStorageMb || canSaveInterval;
+  const isDefaultRetention = currentLimit === DEFAULT_HISTORY_POLICY.limit
+    && currentAge === 0
+    && currentStorageMb === 0
+    && currentInterval === DEFAULT_HISTORY_POLICY.autoCleanupIntervalHours
+    && !clearOnQuit
+    && (!clearSystemClipboardAvailable || !clearSystemClipboardOnHistoryClear)
+    && !hasInvalidDraft
+    && !hasValidPolicyChange;
 
   function clearPolicyAutoSave() {
     if (policyAutoSaveTimer.current !== null) {
@@ -931,7 +939,7 @@ export function HistoryStorageSettings({
           type="button"
           className="settings-action settings-section-reset"
           aria-haspopup="dialog"
-          disabled={!available || !storage}
+          disabled={!available || !storage || isDefaultRetention}
           aria-disabled={busy || retentionResetBusy || undefined}
           onMouseDown={() => {
             clickingResetRetention.current = true;

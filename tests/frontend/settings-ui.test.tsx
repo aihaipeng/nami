@@ -643,15 +643,14 @@ describe('Settings', () => {
       expect(searchInput.value).toBe('');
 
       // Open dialog blocks Cmd+F from stealing focus.
-      await user.click(screen.getByRole('button', { name: 'General' }));
-      const appSection = screen.getByRole('region', { name: 'App' });
-      fireEvent.click(within(appSection).getByRole('button', { name: 'Reset section to defaults' }));
-      await screen.findByRole('alertdialog');
+      await user.click(screen.getByRole('button', { name: 'Storage' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Export Backup' }));
+      await screen.findByRole('dialog');
       const blockedByDialog = new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', metaKey: true, bubbles: true, cancelable: true });
       window.dispatchEvent(blockedByDialog);
       expect(document.activeElement).not.toBe(searchInput);
       fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(screen.queryByRole('dialog')).toBeNull();
 
       // Active ShortcutCapture blocks Cmd+F from stealing focus.
       await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
@@ -676,114 +675,28 @@ describe('Settings', () => {
     }
   });
 
-  it('resets generalApp, generalAppearance, and translationLanguages via SettingsDialog keyboard spec while protecting non-eligible sections', async () => {
-    const user = userEvent.setup();
-    bridge.snapshot.locale = 'zh-CN';
-    bridge.snapshot.windowPositionMode = 'center';
-    bridge.snapshot.launchAtLogin = true;
-    bridge.snapshot.theme = 'nebula';
-    bridge.snapshot.appearance = 'dark';
-    bridge.snapshot.translationEngine = 'google';
-    bridge.snapshot.translationPreferences.engine = 'google';
-    bridge.snapshot.translationPreferences.sourceLanguage = 'ja';
-    bridge.snapshot.translationPreferences.primaryLanguage = 'fr';
-    bridge.snapshot.translationPreferences.secondaryLanguage = 'de';
-    bridge.snapshot.translationPreferences.selectionEnabled = false;
-    bridge.snapshot.translationPreferences.proxyEnabled = true;
-    bridge.snapshot.translationPreferences.proxyUrl = 'http://127.0.0.1:8080';
-
+  it('omits Restore Defaults buttons from simple and protected settings pages while keeping existing local resets', async () => {
     await mount('settings');
-    await emit('locale_changed', 'en');
-    bridge.snapshot.locale = 'zh-CN';
 
-    // 1. generalApp reset: keyboard Tab trap, Enter on Cancel restores focus without resetting, then Enter confirms with ActivityBeam and resets only generalApp.
-    const appSection = screen.getByRole('region', { name: 'App' });
-    const appResetBtn = within(appSection).getByRole('button', { name: 'Reset section to defaults' });
-    appResetBtn.focus();
-    fireEvent.click(appResetBtn);
-    const appDialog = await screen.findByRole('alertdialog', { name: 'Reset App to defaults?' });
-    const resetConfirm = within(appDialog).getByRole('button', { name: 'Reset' });
-    const cancelBtn = within(appDialog).getByRole('button', { name: 'Cancel' });
-    expect(document.activeElement).toBe(resetConfirm);
-    await user.tab();
-    expect(document.activeElement).toBe(cancelBtn);
-    await user.tab();
-    expect(document.activeElement).toBe(resetConfirm);
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(cancelBtn);
-    await user.keyboard('{Enter}');
-    expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(calls('settings_section_reset')).toHaveLength(0);
-    expect(document.activeElement).toBe(appResetBtn);
+    // General sections (App, Appearance) do not expose Restore Defaults.
+    expect(within(screen.getByRole('region', { name: 'App' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Appearance' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
-    // Confirm with loading beam in-flight.
-    const baseInvoke = bridge.invoke.getMockImplementation()!;
-    let resolveReset!: () => void;
-    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
-      if (name === 'settings_section_reset') {
-        return new Promise<void>((resolve) => {
-          resolveReset = () => { void Promise.resolve(baseInvoke(name, args)).then(() => resolve()); };
-        });
-      }
-      return baseInvoke(name, args);
-    });
-    fireEvent.click(appResetBtn);
-    const appDialog2 = await screen.findByRole('alertdialog', { name: 'Reset App to defaults?' });
-    await user.keyboard('{Enter}');
-    await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(1));
-    expect(within(appDialog2).getByRole('progressbar')).toBeTruthy();
-    // Escape must not dismiss while loading.
-    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-    expect(screen.getByRole('alertdialog')).toBeTruthy();
-    await act(async () => { resolveReset(); });
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    expect(document.activeElement).toBe(appResetBtn);
-    expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'generalApp' });
-    expect(bridge.snapshot.locale).toBe('system');
-    expect(bridge.snapshot.windowPositionMode).toBe('lastPosition');
-    expect(bridge.snapshot.launchAtLogin).toBe(false);
-    // generalAppearance remained untouched.
-    expect(bridge.snapshot.theme).toBe('nebula');
-    expect(bridge.snapshot.appearance).toBe('dark');
-    bridge.invoke.mockImplementation(baseInvoke);
-
-    // 2. generalAppearance reset.
-    const appearanceSection = screen.getByRole('region', { name: 'Appearance' });
-    fireEvent.click(within(appearanceSection).getByRole('button', { name: 'Reset section to defaults' }));
-    await screen.findByRole('alertdialog', { name: 'Reset Appearance to defaults?' });
-    await user.keyboard('{Enter}');
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'generalAppearance' });
-    expect(bridge.snapshot.theme).toBe('lunar');
-    expect(bridge.snapshot.appearance).toBe('system');
-
-    // 3. translationLanguages reset preserves selectionEnabled and proxy settings.
+    // Translation sections do not expose Restore Defaults.
     fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
-    const langSection = screen.getByRole('region', { name: 'Service & Languages' });
-    const selSection = screen.getByRole('region', { name: 'Selection Translation' });
-    expect(within(selSection).queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
-    fireEvent.click(within(langSection).getByRole('button', { name: 'Reset section to defaults' }));
-    await screen.findByRole('alertdialog', { name: 'Reset Service & Languages to defaults?' });
-    await user.keyboard('{Enter}');
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'translationLanguages' });
-    expect(bridge.snapshot.translationPreferences.engine).toBe('edge');
-    expect(bridge.snapshot.translationPreferences.sourceLanguage).toBe('auto');
-    expect(bridge.snapshot.translationPreferences.primaryLanguage).toBe('en');
-    expect(bridge.snapshot.translationPreferences.secondaryLanguage).toBe('zh-CN');
-    expect(bridge.snapshot.translationPreferences.selectionEnabled).toBe(false);
-    expect(bridge.snapshot.translationPreferences.proxyEnabled).toBe(true);
-    expect(bridge.snapshot.translationPreferences.proxyUrl).toBe('http://127.0.0.1:8080');
+    expect(within(screen.getByRole('region', { name: 'Service & Languages' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Selection Translation' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
-    // 4. Protected pages keep their existing local reset buttons and never expose section reset buttons.
+    // Shortcuts keeps its 3 existing Restore Default Shortcuts buttons and never adds Restore Defaults.
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    expect(screen.queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Restore Default Shortcuts' })).toHaveLength(3);
 
+    // Privacy and Network never expose section-level Restore Defaults.
     fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
-    expect(screen.queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Network' }));
-    expect(screen.queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
   });
 });

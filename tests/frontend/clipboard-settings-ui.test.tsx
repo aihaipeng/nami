@@ -2642,7 +2642,8 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(behavior).getByRole('checkbox', { name: 'Show invisible characters' })).toBeTruthy();
   });
 
-  it('resets clipboardCapture and clipboardBehavior sections, clears dirty auto-save drafts, and refreshes useClipboardOptions', async () => {
+  it('omits Restore Defaults from Clipboard Recording, disables Display & Behavior reset when at defaults, and resets via SettingsDialog keyboard spec', async () => {
+    const user = userEvent.setup();
     bridge.snapshot.clipboardCaptureEnabled = true;
     bridge.snapshot.clipboardRecordingTypes = { text: false, image: false, files: true };
     bridge.snapshot.clipboardControls.recordsOpenFocus = 'search';
@@ -2703,14 +2704,16 @@ describe('clipboard privacy, retention and behavior', () => {
       maxImageSizeMb: 48,
     };
 
+    let holdReset: (() => void) | null = null;
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'clipboard_options_get') return structuredClone(optionsState);
       if (name === 'settings_section_reset') {
         const { section } = args as { section: string };
-        if (section === 'clipboardCapture') {
-          optionsState = { ...optionsState, maxTextSizeMb: 4, maxImageSizeMb: 32 };
-        } else if (section === 'clipboardBehavior') {
+        if (holdReset) {
+          await new Promise<void>((resolve) => { holdReset = resolve; });
+        }
+        if (section === 'clipboardBehavior') {
           optionsState = {
             ...optionsState,
             pasteAsPlainText: false,
@@ -2738,6 +2741,8 @@ describe('clipboard privacy, retention and behavior', () => {
 
     const captureSection = screen.getByRole('region', { name: 'Clipboard Recording' });
     const behaviorSection = screen.getByRole('region', { name: 'Display & Behavior' });
+    expect(within(captureSection).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+
     const maxTextInput = await within(captureSection).findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
     const imageHeightInput = within(behaviorSection).getByRole<HTMLInputElement>('textbox', { name: 'Image Height' });
     const delayInput = within(behaviorSection).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
@@ -2745,38 +2750,43 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(imageHeightInput.value).toBe('140');
     expect(delayInput.value).toBe('350');
 
-    // Type a dirty draft with a pending 2s autoSaveTimer, then reset clipboardCapture via dialog.
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      fireEvent.change(maxTextInput, { target: { value: '8' } });
-      const captureResetBtn = within(captureSection).getByRole('button', { name: 'Reset section to defaults' });
-      fireEvent.click(captureResetBtn);
-      const captureDialog = await screen.findByRole('alertdialog', { name: 'Reset Clipboard Recording to defaults?' });
-      fireEvent.click(within(captureDialog).getByRole('button', { name: 'Reset' }));
-      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
-      expect(calls('clipboard_capture_limits_set')).toHaveLength(0);
-    } finally {
-      vi.useRealTimers();
-    }
+    const behaviorResetBtn = within(behaviorSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
+    expect(behaviorResetBtn.disabled).toBe(false);
 
-    await waitFor(() => expect(maxTextInput.value).toBe('4'));
-    expect(within(captureSection).getByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' }).value).toBe('32');
-    expect(within(captureSection).getByRole<HTMLInputElement>('checkbox', { name: 'Record Clipboard History' }).checked).toBe(false);
-    expect(within(captureSection).getByRole<HTMLInputElement>('checkbox', { name: 'Text' }).checked).toBe(true);
-    expect(within(captureSection).getByRole<HTMLInputElement>('checkbox', { name: 'Images' }).checked).toBe(true);
-    expect(within(captureSection).getByRole<HTMLInputElement>('checkbox', { name: 'Files' }).checked).toBe(true);
-    expect(document.activeElement).toBe(within(captureSection).getByRole('button', { name: 'Reset section to defaults' }));
+    // Keyboard Tab trap + Enter on Cancel restores focus without resetting.
+    behaviorResetBtn.focus();
+    fireEvent.click(behaviorResetBtn);
+    const dialog = await screen.findByRole('alertdialog', { name: 'Restore defaults for Display & Behavior?' });
+    const confirmBtn = within(dialog).getByRole('button', { name: 'Restore' });
+    const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
+    expect(document.activeElement).toBe(confirmBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(cancelBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(confirmBtn);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(cancelBtn);
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls('settings_section_reset')).toHaveLength(0);
+    expect(document.activeElement).toBe(behaviorResetBtn);
 
-    // Edit Image Height + Preview Delay drafts, then reset clipboardBehavior and confirm refresh of all fields outside ClipboardControls too.
+    // Edit Image Height + Preview Delay drafts, confirm with loading beam in-flight, and verify Esc does not dismiss while loading.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       fireEvent.change(imageHeightInput, { target: { value: '180' } });
       fireEvent.change(delayInput, { target: { value: '900' } });
-      const behaviorResetBtn = within(behaviorSection).getByRole('button', { name: 'Reset section to defaults' });
+      holdReset = () => {};
       fireEvent.click(behaviorResetBtn);
-      const behaviorDialog = await screen.findByRole('alertdialog', { name: 'Reset Display & Behavior to defaults?' });
-      fireEvent.click(within(behaviorDialog).getByRole('button', { name: 'Reset' }));
+      const behaviorDialog = await screen.findByRole('alertdialog', { name: 'Restore defaults for Display & Behavior?' });
+      fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+      await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(1));
+      expect(within(behaviorDialog).getByRole('progressbar')).toBeTruthy();
+      fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+      expect(screen.getByRole('alertdialog')).toBeTruthy();
+      const release = holdReset!;
+      holdReset = null;
+      await act(async () => { release(); });
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
       await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
       expect(calls('records_image_height_set')).toHaveLength(0);
@@ -2799,13 +2809,21 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show invisible characters' }).checked).toBe(false);
     expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' }).checked).toBe(true);
 
-    // Privacy ignore lists remained completely untouched.
+    // Once all behavior fields match defaults, Restore Defaults becomes disabled; typing a non-default draft re-enables it.
+    await waitFor(() => expect(behaviorResetBtn.disabled).toBe(true));
+    fireEvent.change(imageHeightInput, { target: { value: '96' } });
+    expect(behaviorResetBtn.disabled).toBe(false);
+    fireEvent.change(imageHeightInput, { target: { value: '64' } });
+    expect(behaviorResetBtn.disabled).toBe(true);
+
+    // Capture settings and privacy ignore lists remained completely untouched.
+    expect(maxTextInput.value).toBe('12');
     expect(optionsState.excludedApps).toHaveLength(1);
     expect(optionsState.ignoredPasteboardTypes).toEqual(['com.custom.rule']);
     expect(optionsState.ignoredRegexps).toEqual(['^secret-']);
   });
 
-  it('implements single-dialog preview safety flow for storageRetention reset across default, count=0, and count>0 policies', async () => {
+  it('implements single-dialog preview safety flow and default-state disabling for storageRetention reset across default, count=0, and count>0 policies', async () => {
     const user = userEvent.setup();
     let policy: { limit: number; maxAgeDays?: number; maxStorageMb?: number; autoCleanupIntervalHours: number } = {
       limit: 500,
@@ -2835,23 +2853,35 @@ describe('clipboard privacy, retention and behavior', () => {
       return baseInvoke(name, args);
     });
 
-    bridge.snapshot.clipboardControls.clearOnQuit = true;
-    bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = true;
+    // Case 0: When policy and quit toggles are already at defaults, Restore Defaults is disabled until modified.
+    bridge.snapshot.clipboardControls.clearOnQuit = false;
+    bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = false;
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     const retentionSection = await screen.findByRole('region', { name: 'Retention & Cleanup' });
-    await within(retentionSection).findByDisplayValue('500');
-    const resetBtn = within(retentionSection).getByRole('button', { name: 'Reset section to defaults' });
+    const limitInput = await within(retentionSection).findByDisplayValue<HTMLInputElement>('500');
+    const resetBtn = within(retentionSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
+    expect(resetBtn.disabled).toBe(true);
 
-    // Non-eligible Storage sections never expose section reset.
-    expect(within(screen.getByRole('region', { name: 'Storage Usage' })).queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Backup & Migration' })).queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Locations & Logs' })).queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
+    // Typing a dirty draft re-enables Restore Defaults; reverting to default disables it again.
+    fireEvent.change(limitInput, { target: { value: '800' } });
+    expect(resetBtn.disabled).toBe(false);
+    fireEvent.keyDown(limitInput, { key: 'Escape', code: 'Escape' });
+    expect(resetBtn.disabled).toBe(true);
 
-    // Case 1: Policy already matches defaults -> opens standard section reset dialog directly without preview.
+    // Non-eligible Storage sections never expose Restore Defaults.
+    expect(within(screen.getByRole('region', { name: 'Storage Usage' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Backup & Migration' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Locations & Logs' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+
+    // Case 1: Policy matches defaults but quit toggles are enabled -> button enabled, opens standard dialog directly without preview.
+    bridge.snapshot.clipboardControls.clearOnQuit = true;
+    bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = true;
+    await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+    await waitFor(() => expect(resetBtn.disabled).toBe(false));
     resetBtn.focus();
     fireEvent.click(resetBtn);
-    const defaultDialog = await screen.findByRole('alertdialog', { name: 'Reset Retention & Cleanup to defaults?' });
+    await screen.findByRole('alertdialog', { name: 'Restore defaults for Retention & Cleanup?' });
     expect(calls('records_cleanup_preview')).toHaveLength(0);
     expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
     await user.keyboard('{Enter}');
@@ -2859,7 +2889,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'storageRetention' });
     expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(false);
     expect(bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear).toBe(false);
-    expect(document.activeElement).toBe(resetBtn);
+    await waitFor(() => expect(resetBtn.disabled).toBe(true));
 
     // Case 2: Policy differs from defaults and preview count === 0 -> single section-reset dialog resets both policy and quit toggles atomically.
     policy = { limit: 200, maxAgeDays: 14, autoCleanupIntervalHours: 4 };
@@ -2870,13 +2900,14 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     const retention2 = await screen.findByRole('region', { name: 'Retention & Cleanup' });
     await within(retention2).findByDisplayValue('200');
-    const resetBtn2 = within(retention2).getByRole('button', { name: 'Reset section to defaults' });
+    const resetBtn2 = within(retention2).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
+    expect(resetBtn2.disabled).toBe(false);
     resetBtn2.focus();
     fireEvent.click(resetBtn2);
-    const zeroCountDialog = await screen.findByRole('alertdialog', { name: 'Reset Retention & Cleanup to defaults?' });
+    const zeroCountDialog = await screen.findByRole('alertdialog', { name: 'Restore defaults for Retention & Cleanup?' });
     expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({ policy: { limit: 500, autoCleanupIntervalHours: 1 } });
     expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
-    fireEvent.click(within(zeroCountDialog).getByRole('button', { name: 'Reset' }));
+    fireEvent.click(within(zeroCountDialog).getByRole('button', { name: 'Restore' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'storageRetention' });
     expect(policy).toEqual({ limit: 500, autoCleanupIntervalHours: 1 });
@@ -2884,6 +2915,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear).toBe(false);
     expect(within(retention2).getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' }).value).toBe('0');
     expect(within(retention2).getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' }).value).toBe('500');
+    await waitFor(() => expect(resetBtn2.disabled).toBe(true));
 
     // Case 3: Policy differs from defaults and preview count > 0 -> single cleanup confirmation dialog; Cancel preserves all, Confirm resets all with cleanupToken.
     policy = { limit: 100, maxAgeDays: 7, autoCleanupIntervalHours: 6 };
@@ -2894,12 +2926,13 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     const retention3 = await screen.findByRole('region', { name: 'Retention & Cleanup' });
     await within(retention3).findByDisplayValue('100');
-    const resetBtn3 = within(retention3).getByRole('button', { name: 'Reset section to defaults' });
+    const resetBtn3 = within(retention3).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
+    expect(resetBtn3.disabled).toBe(false);
 
     const resetsBeforeCancel = calls('settings_section_reset').length;
     resetBtn3.focus();
     fireEvent.click(resetBtn3);
-    const cleanupDialogCancel = await screen.findByRole('alertdialog', { name: 'Reset Retention & Cleanup to defaults?' });
+    const cleanupDialogCancel = await screen.findByRole('alertdialog', { name: 'Restore defaults for Retention & Cleanup?' });
     expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
     expect(cleanupDialogCancel.textContent).toContain('permanently removes 3 unprotected items');
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
@@ -2913,9 +2946,9 @@ describe('clipboard privacy, retention and behavior', () => {
 
     // Confirming passes cleanupToken and resets both policy and quit toggles atomically.
     fireEvent.click(resetBtn3);
-    const cleanupDialogConfirm = await screen.findByRole('alertdialog', { name: 'Reset Retention & Cleanup to defaults?' });
+    const cleanupDialogConfirm = await screen.findByRole('alertdialog', { name: 'Restore defaults for Retention & Cleanup?' });
     expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
-    fireEvent.click(within(cleanupDialogConfirm).getByRole('button', { name: /Reset/ }));
+    fireEvent.click(within(cleanupDialogConfirm).getByRole('button', { name: /Restore/ }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({
       section: 'storageRetention',
@@ -2924,6 +2957,6 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(policy).toEqual({ limit: 500, autoCleanupIntervalHours: 1 });
     expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(false);
     expect(bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear).toBe(false);
-    expect(document.activeElement).toBe(resetBtn3);
+    await waitFor(() => expect(resetBtn3.disabled).toBe(true));
   });
 });

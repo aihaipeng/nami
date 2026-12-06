@@ -4,7 +4,6 @@ import { autoDetectOption, languageName, providerLanguages, supportsLanguage, su
 import { availableTranslationServices, translationServices } from '../shared/translationServices';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { type Translate } from '../shared/i18n';
-import { SectionResetAction } from './ClipboardOptions';
 import { SettingsField } from './SettingsField';
 
 export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewProps, 'activity'>) {
@@ -30,13 +29,6 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
     <section aria-labelledby="translation-languages-heading">
       <div className="settings-section-heading">
         <h2 id="translation-languages-heading">{t('settingsServiceAndLanguages')}</h2>
-        <SectionResetAction
-          t={t}
-          section="translationLanguages"
-          sectionTitle={t('settingsServiceAndLanguages')}
-          disabled={!native || storageUnavailable}
-          onAfterReset={() => setOpen(null)}
-        />
       </div>
       <div className="settings-group">
         <SettingsChoice

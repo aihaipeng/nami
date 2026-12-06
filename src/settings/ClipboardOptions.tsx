@@ -6,11 +6,16 @@ import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
 import type { ViewProps } from '../App';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import type { ClipboardBehaviorSetParams, SettingsSectionId } from '../shared/contracts';
-import type { ClipboardSearchOptions } from '../shared/clipboardSearch';
+import { defaultClipboardSearch, type ClipboardSearchOptions } from '../shared/clipboardSearch';
 import {
+  DEFAULT_CLIPBOARD_IMAGE_HEIGHT,
+  DEFAULT_DELETE_CONFIRM_POLICY,
   DEFAULT_HOVER_PREVIEW_DELAY_MS,
+  DEFAULT_LEFT_CLICK_ACTION,
   DEFAULT_MAX_IMAGE_CAPTURE_MB,
   DEFAULT_MAX_TEXT_CAPTURE_MB,
+  DEFAULT_MIDDLE_CLICK_ACTION,
+  DEFAULT_QUICK_PASTE_SLOT_COUNT,
   MAX_CLIPBOARD_IMAGE_HEIGHT,
   MAX_HOVER_PREVIEW_DELAY_MS,
   MAX_IMAGE_CAPTURE_MB,
@@ -868,7 +873,6 @@ function CaptureSizeLimitRow({
   max,
   available,
   ready,
-  resetToken,
   t,
   onSave,
   onError,
@@ -883,7 +887,6 @@ function CaptureSizeLimitRow({
   max: number;
   available: boolean;
   ready: boolean;
-  resetToken?: number;
   t: Translate;
   onSave: (value: number) => Promise<void>;
   onError: (failed: boolean) => void;
@@ -893,7 +896,6 @@ function CaptureSizeLimitRow({
     min,
     max,
     enabled: available && ready,
-    resetToken,
     onSave,
     onError,
   });
@@ -916,15 +918,14 @@ function CaptureSizeLimitRow({
   </div>;
 }
 
-export function ClipboardCaptureSizeLimits({ t, state, available, locale, resetToken }: {
+export function ClipboardCaptureSizeLimits({ t, state, available, locale }: {
   t: Translate;
   state: OptionsState;
   available: boolean;
   locale: string;
-  resetToken?: number;
 }) {
   const [saveError, setSaveError] = useState(false);
-  useEffect(() => { setSaveError(false); }, [locale, resetToken]);
+  useEffect(() => { setSaveError(false); }, [locale]);
   const options = state.options;
   const maxTextSizeMb = options?.maxTextSizeMb ?? DEFAULT_MAX_TEXT_CAPTURE_MB;
   const maxImageSizeMb = options?.maxImageSizeMb ?? DEFAULT_MAX_IMAGE_CAPTURE_MB;
@@ -951,7 +952,6 @@ export function ClipboardCaptureSizeLimits({ t, state, available, locale, resetT
       max={MAX_TEXT_CAPTURE_MB}
       available={available}
       ready={Boolean(options)}
-      resetToken={resetToken}
       t={t}
       onSave={saveTextLimit}
       onError={setSaveError}
@@ -967,7 +967,6 @@ export function ClipboardCaptureSizeLimits({ t, state, available, locale, resetT
       max={MAX_IMAGE_CAPTURE_MB}
       available={available}
       ready={Boolean(options)}
-      resetToken={resetToken}
       t={t}
       onSave={saveImageLimit}
       onError={setSaveError}
@@ -976,19 +975,20 @@ export function ClipboardCaptureSizeLimits({ t, state, available, locale, resetT
   </>;
 }
 
-function ImageHeightField({ t, savedHeight, available, locale, resetToken }: {
+function ImageHeightField({ t, savedHeight, available, locale, resetToken, onNonDefaultChange }: {
   t: Translate;
   savedHeight: number;
   available: boolean;
   locale: string;
   resetToken?: number;
+  onNonDefaultChange?: (nonDefault: boolean) => void;
 }) {
   const [localSaved, setLocalSaved] = useState(savedHeight);
   const [saveFailed, setSaveFailed] = useState(false);
   useEffect(() => { setLocalSaved(savedHeight); }, [savedHeight]);
   useEffect(() => { setSaveFailed(false); }, [locale, resetToken]);
 
-  const { invalid, restored, inputProps } = useAutoSaveNumberSetting({
+  const { dirty, invalid, restored, inputProps } = useAutoSaveNumberSetting({
     saved: localSaved,
     min: MIN_CLIPBOARD_IMAGE_HEIGHT,
     max: MAX_CLIPBOARD_IMAGE_HEIGHT,
@@ -1000,6 +1000,11 @@ function ImageHeightField({ t, savedHeight, available, locale, resetToken }: {
     },
     onError: setSaveFailed,
   });
+
+  const nonDefault = dirty || localSaved !== DEFAULT_CLIPBOARD_IMAGE_HEIGHT;
+  useEffect(() => {
+    onNonDefaultChange?.(nonDefault);
+  }, [nonDefault, onNonDefaultChange]);
 
   const noteId = 'clipboard-image-height-note';
 
@@ -1051,6 +1056,7 @@ export function ClipboardReuseSettings({
   const [savingField, setSavingField] = useState<'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters' | null>(null);
   const [behaviorError, setBehaviorError] = useState(false);
   const [behaviorResetToken, setBehaviorResetToken] = useState(0);
+  const [imageHeightNonDefault, setImageHeightNonDefault] = useState(imageHeight !== DEFAULT_CLIPBOARD_IMAGE_HEIGHT);
   const behaviorPending = useRef(false);
   const id = useId();
   const options = state.options;
@@ -1072,6 +1078,7 @@ export function ClipboardReuseSettings({
   useEffect(() => { setOpenMenu(null); }, [locale]);
 
   const {
+    dirty: delayDirty,
     invalid: delayInvalid,
     restored: delayRestored,
     reset: resetDelay,
@@ -1090,6 +1097,7 @@ export function ClipboardReuseSettings({
   });
 
   const {
+    dirty: quickPasteDirty,
     invalid: quickPasteInvalid,
     restored: quickPasteRestored,
     inputProps: quickPasteInputProps,
@@ -1105,6 +1113,26 @@ export function ClipboardReuseSettings({
     },
     onError: setBehaviorError,
   });
+
+  const isDefaultBehavior = Boolean(options)
+    && recordsOpenFocus === 'list'
+    && !imageHeightNonDefault
+    && search.mode === defaultClipboardSearch.mode
+    && (!platformAvailable || !options?.pasteAsPlainText)
+    && leftClickAction === DEFAULT_LEFT_CLICK_ACTION
+    && middleClickAction === DEFAULT_MIDDLE_CLICK_ACTION
+    && !hoverPreviewEnabled
+    && savedDelay === DEFAULT_HOVER_PREVIEW_DELAY_MS
+    && !delayDirty
+    && (options?.linkPreviewEnabled !== false)
+    && promoteOnPaste
+    && deleteConfirmPolicy === DEFAULT_DELETE_CONFIRM_POLICY
+    && !keepSearchOnHide
+    && !keepFilterOnHide
+    && quickPasteSlotCount === DEFAULT_QUICK_PASTE_SLOT_COUNT
+    && !quickPasteDirty
+    && (!canConfigureSoundFeedback || !soundFeedbackEnabled)
+    && !showInvisibleCharacters;
 
   async function changeBehavior(
     field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters',
@@ -1197,7 +1225,7 @@ export function ClipboardReuseSettings({
         t={t}
         section="clipboardBehavior"
         sectionTitle={t('clipboardDisplayBehavior')}
-        disabled={!canConfigurePreview}
+        disabled={!canConfigurePreview || !options || isDefaultBehavior}
         onAfterReset={() => {
           setBehaviorError(false);
           setOpenMenu(null);
@@ -1226,7 +1254,7 @@ export function ClipboardReuseSettings({
         </SettingsField>
       </div>
 
-      <ImageHeightField t={t} savedHeight={imageHeight} available={canConfigurePreview} locale={locale} resetToken={behaviorResetToken} />
+      <ImageHeightField t={t} savedHeight={imageHeight} available={canConfigurePreview} locale={locale} resetToken={behaviorResetToken} onNonDefaultChange={setImageHeightNonDefault} />
 
       <div className="settings-search-row" data-setting-key="clipboard.searchRule">
         <ClipboardSearchRuleRow t={t} search={search} available={canConfigurePreview} storageUnavailable={storageUnavailable} locale={locale} />
