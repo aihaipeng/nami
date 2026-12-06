@@ -523,12 +523,13 @@ function isAllMissingFiles(entries: FileEntry[], totalCount: number): boolean {
   return resolvedTotal === entries.length && entries.every((entry) => !entry.exists);
 }
 
-export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons }: {
+export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons, hideIcon = false }: {
   entries: FileEntry[];
   totalCount?: number;
   hasFiles?: boolean;
   hasFolders?: boolean;
   stackIcons?: FilesPreviewIcon[];
+  hideIcon?: boolean;
 }) {
   if (entries.length === 0) return <span className="clipboard-files" />;
   const resolvedTotal = Math.max(totalCount ?? entries.length, entries.length);
@@ -545,7 +546,7 @@ export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons
   const hasMore = resolvedTotal > entries.length;
   return <span className="clipboard-files" data-file-kind={kind}>
     <span className="clipboard-file" data-missing={allMissing}>
-      <FileRowIcon payload={payload} allMissing={allMissing} />
+      {!hideIcon && <FileRowIcon payload={payload} allMissing={allMissing} />}
       <span className="clipboard-file-name">
         {single
           ? <span className="clipboard-file-name-item" data-missing={!single.exists || undefined}>{renderSingleFileName(single.name)}</span>
@@ -651,6 +652,7 @@ function SingleImageFileRow({
   visible,
   thumbFailed = false,
   onThumbError,
+  hideIcon = false,
 }: {
   recordId: string;
   entry: FileEntry;
@@ -659,10 +661,11 @@ function SingleImageFileRow({
   visible: boolean;
   thumbFailed?: boolean;
   onThumbError?: () => void;
+  hideIcon?: boolean;
 }) {
   return <span className="clipboard-files" data-file-kind="image-file">
     <span className="clipboard-file" data-missing={!entry.exists}>
-      <SingleImageFileThumb
+      {!hideIcon && <SingleImageFileThumb
         recordId={recordId}
         version={entry.mtimeMs}
         vector={isSvgFilePath(entry.path)}
@@ -671,7 +674,7 @@ function SingleImageFileRow({
         visible={visible}
         externalFailed={thumbFailed}
         onError={onThumbError}
-      />
+      />}
       <span className="clipboard-file-name">
         <span className="clipboard-file-name-item" data-missing={!entry.exists || undefined}>
           {renderSingleFileName(entry.name)}
@@ -791,6 +794,7 @@ export const FilesPreviewContent = memo(function FilesPreviewContent({
   visible,
   thumbFailed = false,
   onThumbError,
+  hideIcon = false,
   t = fallbackTranslate,
 }: {
   recordId: string;
@@ -801,6 +805,7 @@ export const FilesPreviewContent = memo(function FilesPreviewContent({
   visible: boolean;
   thumbFailed?: boolean;
   onThumbError?: () => void;
+  hideIcon?: boolean;
   t?: Translate;
 }) {
   if (failed) {
@@ -819,8 +824,9 @@ export const FilesPreviewContent = memo(function FilesPreviewContent({
       visible={visible}
       thumbFailed={thumbFailed}
       onThumbError={onThumbError}
+      hideIcon={hideIcon}
     />
-    : <FileList entries={preview.entries} totalCount={preview.totalCount} hasFiles={preview.hasFiles} hasFolders={preview.hasFolders} stackIcons={preview.stackIcons} />;
+    : <FileList entries={preview.entries} totalCount={preview.totalCount} hasFiles={preview.hasFiles} hasFolders={preview.hasFolders} stackIcons={preview.stackIcons} hideIcon={hideIcon} />;
 });
 
 const FilesPreview = memo(function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaProps) {
