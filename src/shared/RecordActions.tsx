@@ -9,7 +9,7 @@ import { useReducedMotion } from './useReducedMotion';
 type ActionOutcome = boolean | void | Promise<boolean | void>;
 const DELETE_EXIT_MS = 160;
 
-export function RecordActions({ t, favorite, pinned, noted = false, native, deleteLabel, onOpenTarget, onPreview, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, showBookmark = true, bookmarkColor, bookmarkOpensDialog = false, detailMode = false, tabIndex, recordId, doneSignal = null }: Pick<ViewProps, 't' | 'native'> & {
+export function RecordActions({ t, favorite, pinned, noted = false, native, deleteLabel, onOpenTarget, onPreview, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, showBookmark = true, bookmarkColor, bookmarkOpensDialog = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
   favorite: boolean; pinned: boolean; noted?: boolean; deleteLabel: string;
   onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; onClick: () => ActionOutcome };
   onPreview?: { active: boolean; label: string; backLabel: string; onClick: () => void };
@@ -17,15 +17,8 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
   onPaste?: () => ActionOutcome;
   onUpdate: (action: 'favorite' | 'pin' | 'delete') => ActionOutcome;
   onTranslate?: () => ActionOutcome; translateActive?: boolean; onNote?: () => void; busy?: boolean; deleteBusy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; showBookmark?: boolean; bookmarkColor?: string; bookmarkOpensDialog?: boolean; detailMode?: boolean; tabIndex?: number; recordId?: string;
-  doneSignal?: { key: string; seq: number; announcement?: string } | null;
 }) {
-  const { doneKey, announcement, run, clear, markDone } = useActionDone(recordId);
-  const lastDoneSignal = useRef(0);
-  useEffect(() => {
-    if (!doneSignal || doneSignal.seq <= lastDoneSignal.current) return;
-    lastDoneSignal.current = doneSignal.seq;
-    markDone(doneSignal.key, doneSignal.announcement ? { announcement: doneSignal.announcement } : undefined);
-  }, [doneSignal, markDone]);
+  const { doneKey, announcement, run, clear } = useActionDone(recordId);
   const wasTranslateActive = useRef(translateActive);
   useEffect(() => {
     if (wasTranslateActive.current && !translateActive) clear('translate');
