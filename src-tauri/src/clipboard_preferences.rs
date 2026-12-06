@@ -406,11 +406,6 @@ impl ClipboardOptions {
         nami::clipboard::CaptureSizeLimits::from_mb(self.max_text_size_mb, self.max_image_size_mb)
     }
 
-    pub(crate) fn apply_capture_reset(&mut self) {
-        self.max_text_size_mb = nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB;
-        self.max_image_size_mb = nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB;
-    }
-
     pub(crate) fn apply_behavior_reset(&mut self, clipboard_write: bool, sound_feedback: bool) {
         self.records_open_focus = RecordsOpenFocus::List;
         self.image_height = DEFAULT_IMAGE_HEIGHT;
@@ -447,24 +442,6 @@ impl ClipboardOptions {
             self.history_policy = HistoryPolicy::default();
         }
     }
-}
-
-pub(crate) fn capture_reset_entries() -> Vec<(&'static str, String)> {
-    vec![
-        (
-            "clipboard_recording_types",
-            serde_json::to_string(&nami::clipboard::RecordingTypes::default())
-                .unwrap_or_else(|_| r#"{"text":true,"image":true,"files":true}"#.into()),
-        ),
-        (
-            "clipboard_max_text_size_mb",
-            nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB.to_string(),
-        ),
-        (
-            "clipboard_max_image_size_mb",
-            nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB.to_string(),
-        ),
-    ]
 }
 
 pub(crate) fn behavior_reset_entries(
@@ -3197,30 +3174,14 @@ mod tests {
         assert!(options.clear_on_quit);
         assert!(options.clear_system_clipboard_on_history_clear);
 
-        // 1. Capture reset without clipboard_write capability preserves clipboard_capture=true.
-        let capture_entries = capture_reset_entries();
-        db.preferences_set_batch(&capture_entries).unwrap();
-        options.apply_capture_reset();
-        assert!(db.clipboard_capture_enabled().unwrap());
-        assert_eq!(options.max_text_size_mb, 4);
-        assert_eq!(options.max_image_size_mb, 32);
-        assert_eq!(
-            serde_json::from_str::<RecordingTypes>(
-                &db.preference("clipboard_recording_types").unwrap().unwrap()
-            )
-            .unwrap(),
-            RecordingTypes::default()
-        );
-
-        // Capture reset with clipboard_write disables clipboard_capture.
-        db.clipboard_capture_set(false).unwrap();
-        assert!(!db.clipboard_capture_enabled().unwrap());
-
-        // 2. Behavior reset with capability gating (sound_feedback = false leaves sound_feedback_enabled untouched).
+        // 1. Behavior reset with capability gating (sound_feedback = false leaves sound_feedback_enabled untouched).
         let behavior_no_sound = behavior_reset_entries(true, false);
         db.preferences_set_batch(&behavior_no_sound).unwrap();
         options.apply_behavior_reset(true, false);
         let reloaded = ClipboardOptions::load(&db).unwrap();
+        assert!(db.clipboard_capture_enabled().unwrap());
+        assert_eq!(reloaded.max_text_size_mb, 12);
+        assert_eq!(reloaded.max_image_size_mb, 48);
         assert!(!reloaded.paste_as_plain_text);
         assert!(reloaded.sound_feedback_enabled);
         assert_eq!(reloaded.image_height, DEFAULT_IMAGE_HEIGHT);
@@ -3259,7 +3220,7 @@ mod tests {
         options.apply_behavior_reset(true, true);
         assert!(!options.sound_feedback_enabled);
 
-        // 3. Storage & retention reset resets quit toggles while protecting records & bookmarks.
+        // 2. Storage & retention reset resets quit toggles while protecting records & bookmarks.
         let storage_entries = storage_retention_toggle_entries(true);
         db.preferences_set_batch(&storage_entries).unwrap();
         options.apply_storage_retention_reset(true, true);

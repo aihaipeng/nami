@@ -782,155 +782,12 @@ pub async fn window_position_mode_set(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SettingsSectionId {
-    GeneralApp,
-    GeneralAppearance,
-    ClipboardCapture,
     ClipboardBehavior,
-    TranslationLanguages,
     StorageRetention,
-}
-
-fn general_app_reset_entries() -> Vec<(&'static str, String)> {
-    vec![
-        ("ui_locale", "system".into()),
-        (
-            "window_position_mode",
-            nami::model::WindowPositionMode::LastPosition
-                .as_str()
-                .to_owned(),
-        ),
-    ]
-}
-
-fn general_appearance_reset_entries() -> Vec<(&'static str, String)> {
-    vec![
-        ("theme", nami::theme::DEFAULT_THEME_ID.to_owned()),
-        (
-            "appearance",
-            nami::model::AppearanceMode::System.as_str().to_owned(),
-        ),
-    ]
-}
-
-fn translation_languages_reset_entries() -> Vec<(&'static str, String)> {
-    vec![
-        ("translation_engine", "edge".into()),
-        ("translation_source", "auto".into()),
-        ("translation_primary", "en".into()),
-        ("translation_secondary", "zh-CN".into()),
-    ]
-}
-
-fn apply_translation_languages_reset(preferences: &mut crate::translation::Preferences) -> bool {
-    let engine_changed = preferences.engine != "edge";
-    preferences.engine = "edge".into();
-    preferences.source_language = "auto".into();
-    preferences.primary_language = "en".into();
-    preferences.secondary_language = "zh-CN".into();
-    engine_changed
 }
 
 fn is_valid_cleanup_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-async fn reset_general_app(app: &AppHandle, state: &AppState) -> Result<(), String> {
-    let _write = state.shortcut_writes.lock().await;
-    let entries = general_app_reset_entries();
-    crate::clipboard_runtime::database(app, move |database| {
-        database.preferences_set_batch(&entries)
-    })
-    .await?;
-    let default_mode = nami::model::WindowPositionMode::LastPosition;
-    *nami::lock_or_recover(&state.locale) = "system".into();
-    *nami::lock_or_recover(&state.window_position_mode) = default_mode;
-    let launch_capable = platform::capabilities().launch_at_login;
-    on_main(app, move |app| {
-        crate::tray_menu::sync(&app);
-        windows::sync_settings_title(&app);
-        for label in ["translation", "clipboard", "settings"] {
-            if let Some(view) = app.get_webview(label) {
-                view.emit("locale_changed", "system")
-                    .map_err(|_| "event_emit")?;
-                view.emit("window_position_mode_changed", default_mode)
-                    .map_err(|_| "event_emit")?;
-            }
-        }
-        if launch_capable {
-            let actual = platform::set_launch_at_login(false)?;
-            let _ = app.emit("launch_at_login_changed", actual);
-        }
-        Ok::<(), String>(())
-    })
-    .await??;
-    Ok(())
-}
-
-async fn reset_general_appearance(app: &AppHandle, state: &AppState) -> Result<(), String> {
-    let _write = state.shortcut_writes.lock().await;
-    let entries = general_appearance_reset_entries();
-    crate::clipboard_runtime::database(app, move |database| {
-        database.preferences_set_batch(&entries)
-    })
-    .await?;
-    let default_theme = nami::theme::ThemeId::default();
-    let default_appearance = nami::model::AppearanceMode::System;
-    *nami::lock_or_recover(&state.theme) = default_theme;
-    *nami::lock_or_recover(&state.appearance) = default_appearance;
-    on_main(app, move |app| {
-        platform::apply_app_appearance(default_appearance);
-        platform::apply_app_theme(default_theme);
-        crate::windows::sync_theme(&app);
-    })
-    .await?;
-    for label in ["translation", "clipboard", "settings"] {
-        if let Some(view) = app.get_webview(label) {
-            view.emit("theme_changed", default_theme)
-                .map_err(|_| "event_emit")?;
-            view.emit("appearance_changed", default_appearance)
-                .map_err(|_| "event_emit")?;
-        }
-    }
-    Ok(())
-}
-
-async fn reset_clipboard_capture(app: &AppHandle, state: &AppState) -> Result<(), String> {
-    let _clipboard_write = state.clipboard_writes.lock().await;
-    let _shortcut_write = state.shortcut_writes.lock().await;
-    let caps = platform::capabilities();
-    let default_types = nami::clipboard::RecordingTypes::default();
-    let entries = crate::clipboard_preferences::capture_reset_entries();
-    crate::clipboard_runtime::database(app, move |database| {
-        database.preferences_set_batch(&entries)?;
-        if caps.clipboard_write {
-            database.clipboard_capture_set(false)?;
-        }
-        Ok(())
-    })
-    .await?;
-    nami::lock_or_recover(&state.clipboard_options).apply_capture_reset();
-    on_main(app, move |app| {
-        let state = app.state::<AppState>();
-        *nami::lock_or_recover(&state.clipboard_recording_types) = default_types;
-        if caps.clipboard_write {
-            state
-                .clipboard_version
-                .store(platform::clipboard_version(), Ordering::SeqCst);
-            state.clipboard_enabled.store(false, Ordering::SeqCst);
-            crate::tray_menu::sync(&app);
-        }
-    })
-    .await?;
-    for label in ["clipboard", "translation", "settings"] {
-        if let Some(view) = app.get_webview(label) {
-            let _ = view.emit("clipboard_recording_types_changed", default_types);
-            if caps.clipboard_write {
-                let _ = view.emit("clipboard_capture_changed", false);
-            }
-        }
-    }
-    crate::clipboard_preferences::publish_controls(app, state);
-    Ok(())
 }
 
 async fn reset_clipboard_behavior(app: &AppHandle, state: &AppState) -> Result<(), String> {
@@ -949,28 +806,6 @@ async fn reset_clipboard_behavior(app: &AppHandle, state: &AppState) -> Result<(
     state.link_preview.reset_favicon_state();
     crate::clipboard_preferences::publish_controls(app, state);
     Ok(())
-}
-
-async fn reset_translation_languages(app: &AppHandle, state: &AppState) -> Result<(), String> {
-    let _write = state.shortcut_writes.lock().await;
-    let mut preferences = nami::lock_or_recover(&state.translation_preferences).clone();
-    let engine_changed = apply_translation_languages_reset(&mut preferences);
-    let entries = translation_languages_reset_entries();
-    crate::clipboard_runtime::database(app, move |database| {
-        database.preferences_set_batch(&entries)
-    })
-    .await?;
-    on_main(app, move |app| {
-        let state = app.state::<AppState>();
-        *nami::lock_or_recover(&state.translation_engine) = preferences.engine.clone();
-        *nami::lock_or_recover(&state.translation_preferences) = preferences.clone();
-        if engine_changed {
-            state.standalone_translation.bump_revision();
-            state.clipboard_side_translation.bump_revision();
-        }
-        publish_preferences(&app, &preferences)
-    })
-    .await?
 }
 
 fn reset_storage_retention_without_token_db(
@@ -1066,11 +901,7 @@ pub async fn settings_section_reset(
     }
     let state = app.state::<AppState>();
     match section {
-        SettingsSectionId::GeneralApp => reset_general_app(&app, &state).await,
-        SettingsSectionId::GeneralAppearance => reset_general_appearance(&app, &state).await,
-        SettingsSectionId::ClipboardCapture => reset_clipboard_capture(&app, &state).await,
         SettingsSectionId::ClipboardBehavior => reset_clipboard_behavior(&app, &state).await,
-        SettingsSectionId::TranslationLanguages => reset_translation_languages(&app, &state).await,
         SettingsSectionId::StorageRetention => {
             reset_storage_retention(&app, &state, cleanup_token).await
         }
@@ -5022,22 +4853,9 @@ mod tests {
     #[test]
     fn settings_section_id_serializes_and_deserializes_in_camel_case() {
         for (variant, wire) in [
-            (super::SettingsSectionId::GeneralApp, "\"generalApp\""),
-            (
-                super::SettingsSectionId::GeneralAppearance,
-                "\"generalAppearance\"",
-            ),
-            (
-                super::SettingsSectionId::ClipboardCapture,
-                "\"clipboardCapture\"",
-            ),
             (
                 super::SettingsSectionId::ClipboardBehavior,
                 "\"clipboardBehavior\"",
-            ),
-            (
-                super::SettingsSectionId::TranslationLanguages,
-                "\"translationLanguages\"",
             ),
             (
                 super::SettingsSectionId::StorageRetention,
@@ -5050,100 +4868,21 @@ mod tests {
                 variant
             );
         }
-        assert!(serde_json::from_str::<super::SettingsSectionId>("\"shortcuts\"").is_err());
-        assert!(serde_json::from_str::<super::SettingsSectionId>("\"privacy\"").is_err());
-        assert!(serde_json::from_str::<super::SettingsSectionId>("\"network\"").is_err());
+        for rejected in [
+            "\"generalApp\"",
+            "\"generalAppearance\"",
+            "\"clipboardCapture\"",
+            "\"translationLanguages\"",
+            "\"shortcuts\"",
+            "\"privacy\"",
+            "\"network\"",
+        ] {
+            assert!(serde_json::from_str::<super::SettingsSectionId>(rejected).is_err());
+        }
     }
 
     #[test]
-    fn settings_section_reset_helpers_preserve_proxy_shortcuts_and_protected_user_data() {
-        let mut db =
-            nami::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
-        let proxy_url = "http://127.0.0.1:8080".to_string();
-        let proxy_scopes = r#"{"translation":true,"linkPreview":false}"#.to_string();
-        let custom_shortcuts =
-            r#"{"selection":{"code":"KeyK","modifiers":["control","shift"]}}"#.to_string();
-        db.preferences_set_batch(&[
-            ("ui_locale", "zh-CN".into()),
-            ("window_position_mode", "cursor".into()),
-            ("theme", "fjord".into()),
-            ("appearance", "dark".into()),
-            ("translation_engine", "google".into()),
-            ("translation_source", "ja".into()),
-            ("translation_primary", "fr".into()),
-            ("translation_secondary", "de".into()),
-            ("translation_proxy_url", proxy_url.clone()),
-            ("translation_proxy_enabled", "true".into()),
-            ("translation_proxy_scopes", proxy_scopes.clone()),
-            ("translation_selection_enabled", "false".into()),
-            ("translation_shortcuts", custom_shortcuts.clone()),
-        ])
-        .unwrap();
-
-        // GeneralApp reset
-        let app_entries = super::general_app_reset_entries();
-        db.preferences_set_batch(&app_entries).unwrap();
-        assert_eq!(
-            db.preference("ui_locale").unwrap().as_deref(),
-            Some("system")
-        );
-        assert_eq!(
-            db.preference("window_position_mode").unwrap().as_deref(),
-            Some("lastPosition")
-        );
-
-        // GeneralAppearance reset
-        let appearance_entries = super::general_appearance_reset_entries();
-        db.preferences_set_batch(&appearance_entries).unwrap();
-        assert_eq!(
-            db.preference("theme").unwrap().as_deref(),
-            Some(nami::theme::DEFAULT_THEME_ID)
-        );
-        assert_eq!(
-            db.preference("appearance").unwrap().as_deref(),
-            Some("system")
-        );
-
-        // TranslationLanguages reset preserves proxy & shortcuts in both DB and Preferences
-        let mut prefs = crate::translation::Preferences::from_store(
-            |key| db.preference(key).ok().flatten(),
-            "meta",
-        );
-        assert_eq!(prefs.engine, "google");
-        assert!(super::apply_translation_languages_reset(&mut prefs));
-        assert!(!super::apply_translation_languages_reset(&mut prefs));
-        db.preferences_set_batch(&super::translation_languages_reset_entries())
-            .unwrap();
-        assert_eq!(prefs.engine, "edge");
-        assert_eq!(prefs.source_language, "auto");
-        assert_eq!(prefs.primary_language, "en");
-        assert_eq!(prefs.secondary_language, "zh-CN");
-        assert_eq!(prefs.proxy_url, proxy_url);
-        assert!(prefs.proxy_enabled);
-        assert!(!prefs.proxy_scopes.link_preview);
-        assert!(!prefs.selection_enabled);
-        assert_eq!(
-            db.preference("translation_proxy_url").unwrap().as_deref(),
-            Some("http://127.0.0.1:8080")
-        );
-        assert_eq!(
-            db.preference("translation_proxy_enabled")
-                .unwrap()
-                .as_deref(),
-            Some("true")
-        );
-        assert_eq!(
-            db.preference("translation_proxy_scopes")
-                .unwrap()
-                .as_deref(),
-            Some(proxy_scopes.as_str())
-        );
-        assert_eq!(
-            db.preference("translation_shortcuts").unwrap().as_deref(),
-            Some(custom_shortcuts.as_str())
-        );
-
-        // Cleanup token validation
+    fn cleanup_token_validation_requires_64_hex_chars() {
         assert!(super::is_valid_cleanup_token(&"a".repeat(64)));
         assert!(!super::is_valid_cleanup_token("short"));
         assert!(!super::is_valid_cleanup_token(&"g".repeat(64)));

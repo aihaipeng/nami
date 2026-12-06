@@ -4,7 +4,7 @@ import type { ViewProps } from '../App';
 import { resolveLanguage } from '../shared/i18n';
 import { defaultClipboardSearch } from '../shared/clipboardSearch';
 import { normalizeClipboardImageHeight } from '../shared/clipboardShortcuts';
-import { ClipboardCaptureSizeLimits, ClipboardReuseSettings, SectionResetAction, useClipboardOptions } from './ClipboardOptions';
+import { ClipboardCaptureSizeLimits, ClipboardReuseSettings, useClipboardOptions } from './ClipboardOptions';
 import { SettingsField } from './SettingsField';
 
 const rows = [
@@ -17,7 +17,6 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
   const [savingKey, setSavingKey] = useState<'capture' | typeof rows[number]['kind'] | null>(null);
   const pendingCapture = useRef(false);
   const [saveError, setSaveError] = useState<'capture' | null>(null);
-  const [captureResetToken, setCaptureResetToken] = useState(0);
   const canManage = native && !snapshot.storageError;
   const options = useClipboardOptions(canManage, activity);
   const canCapture = canManage && snapshot.capabilities.clipboardWrite;
@@ -55,17 +54,6 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
     <section aria-labelledby="clipboard-capture-heading">
       <div className="settings-section-heading clipboard-section-heading">
         <h2 id="clipboard-capture-heading">{t('capture')}</h2>
-        <SectionResetAction
-          t={t}
-          section="clipboardCapture"
-          sectionTitle={t('capture')}
-          disabled={!canManage}
-          onAfterReset={() => {
-            setSaveError(null);
-            setCaptureResetToken((value) => value + 1);
-            options.refresh();
-          }}
-        />
       </div>
       <div className="settings-group">
         <div className="settings-search-row" data-setting-key="clipboard.captureEnabled">
@@ -105,7 +93,7 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
               </SettingsField>
             </div>)}
           </div>
-          <ClipboardCaptureSizeLimits t={t} state={options} available={canCapture} locale={resolveLanguage(snapshot.locale)} resetToken={captureResetToken} />
+          <ClipboardCaptureSizeLimits t={t} state={options} available={canCapture} locale={resolveLanguage(snapshot.locale)} />
         </div>
         {captureStatus && <p className="clipboard-setting-note" role="status">{t(captureStatus)}</p>}
         {saveError === 'capture' && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
