@@ -100,6 +100,7 @@ fn main() {
             "theme_set",
             "window_position_mode_set",
             "launch_at_login_set",
+            "settings_section_reset",
             "backup_export",
             "backup_import_pick",
             "backup_import_unlock",

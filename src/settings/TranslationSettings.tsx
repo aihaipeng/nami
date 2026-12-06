@@ -4,6 +4,7 @@ import { autoDetectOption, languageName, providerLanguages, supportsLanguage, su
 import { availableTranslationServices, translationServices } from '../shared/translationServices';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { type Translate } from '../shared/i18n';
+import { SectionResetAction } from './ClipboardOptions';
 import { SettingsField } from './SettingsField';
 
 export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewProps, 'activity'>) {
@@ -29,9 +30,17 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
     <section aria-labelledby="translation-languages-heading">
       <div className="settings-section-heading">
         <h2 id="translation-languages-heading">{t('settingsServiceAndLanguages')}</h2>
+        <SectionResetAction
+          t={t}
+          section="translationLanguages"
+          sectionTitle={t('settingsServiceAndLanguages')}
+          disabled={!native || storageUnavailable}
+          onAfterReset={() => setOpen(null)}
+        />
       </div>
       <div className="settings-group">
         <SettingsChoice
+          settingKey="translation.engine"
           label={t('settingsService')}
           subtitle={appleSelected && appleAvailable ? t('appleTranslateOnDevice') : undefined}
           value={preferences.engine}
@@ -46,6 +55,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           t={t}
         />
         <SettingsChoice
+          settingKey="translation.sourceLanguage"
           label={t('settingsSource')}
           value={preferences.sourceLanguage}
           open={open === 'source'}
@@ -57,6 +67,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           t={t}
         />
         <SettingsChoice
+          settingKey="translation.primaryLanguage"
           label={t('settingsPrimary')}
           value={preferences.primaryLanguage}
           open={open === 'primary'}
@@ -68,6 +79,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           t={t}
         />
         <SettingsChoice
+          settingKey="translation.secondaryLanguage"
           label={t('settingsSecondary')}
           value={preferences.secondaryLanguage}
           open={open === 'secondary'}
@@ -78,17 +90,19 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           onChange={(secondaryLanguage) => void command('translation_preferences_set', { secondaryLanguage })}
           t={t}
         />
-        {appleSelected && appleAvailable && <SettingsField
-          label={t('appleTranslateLanguages')}
-          subtitle={t('appleTranslateLanguagesSubtitle')}
-          t={t}
-        >
-          <div className="settings-field-actions">
-            <button type="button" className="settings-action" onClick={() => void command('translation_language_settings_open')}>
-              {t('openTranslationLanguages')}
-            </button>
-          </div>
-        </SettingsField>}
+        {appleSelected && appleAvailable && <div className="settings-search-row" data-setting-key="translation.appleLanguages">
+          <SettingsField
+            label={t('appleTranslateLanguages')}
+            subtitle={t('appleTranslateLanguagesSubtitle')}
+            t={t}
+          >
+            <div className="settings-field-actions">
+              <button type="button" className="settings-action" onClick={() => void command('translation_language_settings_open')}>
+                {t('openTranslationLanguages')}
+              </button>
+            </div>
+          </SettingsField>
+        </div>}
         {appleSelected && !appleAvailable && <p className="settings-field-note" role="status">{t('appleTranslateUnavailable')}</p>}
         {!languagesAvailable && <p className="settings-field-note" role="status">{t('languageNotSupported')}</p>}
       </div>
@@ -98,42 +112,47 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
         <h2 id="translation-selection-heading">{t('selectionTranslationHeading')}</h2>
       </div>
       <div className="settings-group">
-        <SettingsField
-          label={t('enableSelectionTranslation')}
-          subtitle={t('enableSelectionTranslationSubtitle')}
-          labelId={`${id}-selection-enabled-label`}
-          t={t}
-        >
-          {storageUnavailable || !selectionAvailable ? (
-            <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
-          ) : (
-            <input
-              id="translation-selection-enabled"
-              type="checkbox"
-              className="settings-checkbox"
-              aria-labelledby={`${id}-selection-enabled-label`}
-              checked={preferences.selectionEnabled}
-              onChange={(event) => void command('translation_preferences_set', { selectionEnabled: event.target.checked })}
-            />
-          )}
-        </SettingsField>
-        {needsAccessibilityPermission && <SettingsField
-          label={t('accessibility')}
-          subtitle={t('selectionTranslationPermissionNote')}
-          t={t}
-        >
-          <div className="settings-field-actions">
-            <button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request')}>
-              {t('requestPermission')}
-            </button>
-          </div>
-        </SettingsField>}
+        <div className="settings-search-row" data-setting-key="translation.selectionEnabled">
+          <SettingsField
+            label={t('enableSelectionTranslation')}
+            subtitle={t('enableSelectionTranslationSubtitle')}
+            labelId={`${id}-selection-enabled-label`}
+            t={t}
+          >
+            {storageUnavailable || !selectionAvailable ? (
+              <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
+            ) : (
+              <input
+                id="translation-selection-enabled"
+                type="checkbox"
+                className="settings-checkbox"
+                aria-labelledby={`${id}-selection-enabled-label`}
+                checked={preferences.selectionEnabled}
+                onChange={(event) => void command('translation_preferences_set', { selectionEnabled: event.target.checked })}
+              />
+            )}
+          </SettingsField>
+        </div>
+        {needsAccessibilityPermission && <div className="settings-search-row" data-setting-key="translation.accessibility">
+          <SettingsField
+            label={t('accessibility')}
+            subtitle={t('selectionTranslationPermissionNote')}
+            t={t}
+          >
+            <div className="settings-field-actions">
+              <button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request')}>
+                {t('requestPermission')}
+              </button>
+            </div>
+          </SettingsField>
+        </div>}
       </div>
     </section>
   </div>;
 }
 
-function SettingsChoice({ label, subtitle, value, items, open, onOpenChange, onChange, t, searchable = true, menuWidth = 200, valueLabel, unavailableLabel }: {
+function SettingsChoice({ settingKey, label, subtitle, value, items, open, onOpenChange, onChange, t, searchable = true, menuWidth = 200, valueLabel, unavailableLabel }: {
+  settingKey: string;
   label: string;
   subtitle?: string;
   value: string;
@@ -147,8 +166,10 @@ function SettingsChoice({ label, subtitle, value, items, open, onOpenChange, onC
   valueLabel?: string;
   unavailableLabel?: string;
 }) {
-  return <SettingsField label={label} subtitle={subtitle} t={t}>
-    {unavailableLabel ? <span className="settings-badge">{unavailableLabel}</span> :
-      <SearchableDropdown label={label} value={value} items={items} open={open} onOpenChange={onOpenChange} onChange={onChange} t={t} side="bottom" searchable={searchable} settings menuWidth={menuWidth} valueLabel={valueLabel} />}
-  </SettingsField>;
+  return <div className="settings-search-row" data-setting-key={settingKey}>
+    <SettingsField label={label} subtitle={subtitle} t={t}>
+      {unavailableLabel ? <span className="settings-badge">{unavailableLabel}</span> :
+        <SearchableDropdown label={label} value={value} items={items} open={open} onOpenChange={onOpenChange} onChange={onChange} t={t} side="bottom" searchable={searchable} settings menuWidth={menuWidth} valueLabel={valueLabel} />}
+    </SettingsField>
+  </div>;
 }

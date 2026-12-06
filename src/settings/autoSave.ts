@@ -55,6 +55,7 @@ export function useAutoSaveNumberSetting({
   min,
   max,
   enabled = true,
+  resetToken,
   onSave,
   onError,
 }: {
@@ -62,6 +63,7 @@ export function useAutoSaveNumberSetting({
   min: number;
   max: number;
   enabled?: boolean;
+  resetToken?: unknown;
   onSave: (value: number) => Promise<void>;
   onError: (failed: boolean) => void;
 }) {
@@ -75,6 +77,10 @@ export function useAutoSaveNumberSetting({
   const draftSeq = useRef(0);
   const savedRef = useRef(saved);
   savedRef.current = saved;
+  const prevSavedRef = useRef(saved);
+  const prevResetTokenRef = useRef(resetToken);
+  const activeSaveValueRef = useRef<number | null>(null);
+  const lastSelfSavedRef = useRef<number | null>(null);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
   const onErrorRef = useRef(onError);
@@ -108,6 +114,16 @@ export function useAutoSaveNumberSetting({
     }, RESTORED_NOTICE_MS);
   }
 
+  function reset() {
+    lastSelfSavedRef.current = null;
+    draftSeq.current += 1;
+    pending.current = null;
+    clearAutoSave();
+    clearRestored();
+    setDraft(null);
+    onErrorRef.current(false);
+  }
+
   useEffect(() => () => {
     clearAutoSave();
     if (restoreTimer.current !== null) {
@@ -115,6 +131,25 @@ export function useAutoSaveNumberSetting({
       restoreTimer.current = null;
     }
   }, []);
+
+  useEffect(() => {
+    if (prevSavedRef.current === saved) return;
+    prevSavedRef.current = saved;
+    if (activeSaveValueRef.current === saved) {
+      return;
+    }
+    if (lastSelfSavedRef.current === saved) {
+      lastSelfSavedRef.current = null;
+      return;
+    }
+    reset();
+  }, [saved]);
+
+  useEffect(() => {
+    if (prevResetTokenRef.current === resetToken) return;
+    prevResetTokenRef.current = resetToken;
+    reset();
+  }, [resetToken]);
 
   async function flush() {
     if (saving.current) {
@@ -131,15 +166,20 @@ export function useAutoSaveNumberSetting({
           pending.current = null;
           savedSeq = draftSeq.current;
           if (value === savedRef.current) continue;
+          activeSaveValueRef.current = value;
           await onSaveRef.current(value);
+          activeSaveValueRef.current = null;
+          lastSelfSavedRef.current = value;
           savedRef.current = value;
         }
         if (pending.current === null && autoSaveTimer.current === null && draftSeq.current === savedSeq) {
           setDraft(null);
         }
       } catch {
+        activeSaveValueRef.current = null;
         onErrorRef.current(true);
       } finally {
+        activeSaveValueRef.current = null;
         saving.current = false;
         if (inFlight.current === task) inFlight.current = null;
       }
@@ -176,12 +216,6 @@ export function useAutoSaveNumberSetting({
       pending.current = value;
       void flush();
     }, SETTINGS_AUTO_SAVE_DELAY_MS);
-  }
-
-  function reset() {
-    clearAutoSave();
-    clearRestored();
-    setDraft(null);
   }
 
   const inputProps = {

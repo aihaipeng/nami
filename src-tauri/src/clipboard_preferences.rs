@@ -405,6 +405,128 @@ impl ClipboardOptions {
     pub(crate) fn capture_size_limits(&self) -> nami::clipboard::CaptureSizeLimits {
         nami::clipboard::CaptureSizeLimits::from_mb(self.max_text_size_mb, self.max_image_size_mb)
     }
+
+    pub(crate) fn apply_capture_reset(&mut self) {
+        self.max_text_size_mb = nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB;
+        self.max_image_size_mb = nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB;
+    }
+
+    pub(crate) fn apply_behavior_reset(&mut self, clipboard_write: bool, sound_feedback: bool) {
+        self.records_open_focus = RecordsOpenFocus::List;
+        self.image_height = DEFAULT_IMAGE_HEIGHT;
+        self.search = ClipboardSearchOptions::default();
+        if clipboard_write {
+            self.paste_as_plain_text = false;
+        }
+        self.left_click_action = ClipboardLeftClickAction::ClickPaste;
+        self.middle_click_action = ClipboardMiddleClickAction::None;
+        self.hover_preview_enabled = false;
+        self.hover_preview_delay_ms = DEFAULT_HOVER_PREVIEW_DELAY_MS;
+        self.link_preview_enabled = true;
+        self.promote_on_paste = true;
+        self.delete_confirm_policy = DeleteConfirmPolicy::Marked;
+        self.keep_search_on_hide = false;
+        self.keep_filter_on_hide = false;
+        self.quick_paste_slot_count = DEFAULT_QUICK_PASTE_SLOT_COUNT;
+        if sound_feedback {
+            self.sound_feedback_enabled = false;
+        }
+        self.show_invisible_characters = false;
+    }
+
+    pub(crate) fn apply_storage_retention_reset(
+        &mut self,
+        clipboard_write: bool,
+        reset_policy: bool,
+    ) {
+        self.clear_on_quit = false;
+        if clipboard_write {
+            self.clear_system_clipboard_on_history_clear = false;
+        }
+        if reset_policy {
+            self.history_policy = HistoryPolicy::default();
+        }
+    }
+}
+
+pub(crate) fn capture_reset_entries() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "clipboard_recording_types",
+            serde_json::to_string(&nami::clipboard::RecordingTypes::default())
+                .unwrap_or_else(|_| r#"{"text":true,"image":true,"files":true}"#.into()),
+        ),
+        (
+            "clipboard_max_text_size_mb",
+            nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB.to_string(),
+        ),
+        (
+            "clipboard_max_image_size_mb",
+            nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB.to_string(),
+        ),
+    ]
+}
+
+pub(crate) fn behavior_reset_entries(
+    clipboard_write: bool,
+    sound_feedback: bool,
+) -> Vec<(&'static str, String)> {
+    let mut entries = vec![
+        (
+            "records_open_focus",
+            serde_json::to_string(&RecordsOpenFocus::List).unwrap_or_else(|_| r#""list""#.into()),
+        ),
+        ("clipboard_image_height", DEFAULT_IMAGE_HEIGHT.to_string()),
+        (
+            "clipboard_search_options",
+            serde_json::to_string(&ClipboardSearchOptions::default()).unwrap_or_else(|_| {
+                r#"{"mode":"exact","body":true,"note":true,"imageText":true}"#.into()
+            }),
+        ),
+        (
+            "clipboard_left_click_action",
+            ClipboardLeftClickAction::ClickPaste.as_str().to_owned(),
+        ),
+        (
+            "clipboard_middle_click_action",
+            ClipboardMiddleClickAction::None.as_str().to_owned(),
+        ),
+        ("clipboard_hover_preview_enabled", "false".into()),
+        (
+            "clipboard_hover_preview_delay_ms",
+            DEFAULT_HOVER_PREVIEW_DELAY_MS.to_string(),
+        ),
+        ("clipboard_link_preview_enabled", "true".into()),
+        ("clipboard_promote_on_paste", "true".into()),
+        (
+            "clipboard_delete_confirm_policy",
+            DeleteConfirmPolicy::Marked.as_str().to_owned(),
+        ),
+        ("clipboard_keep_search_on_hide", "false".into()),
+        ("clipboard_keep_filter_on_hide", "false".into()),
+        (
+            "clipboard_quick_paste_slot_count",
+            DEFAULT_QUICK_PASTE_SLOT_COUNT.to_string(),
+        ),
+        ("clipboard_show_invisible_characters", "false".into()),
+    ];
+    if clipboard_write {
+        entries.push(("clipboard_paste_as_plain_text", "false".into()));
+    }
+    if sound_feedback {
+        entries.push(("clipboard_sound_feedback_enabled", "false".into()));
+    }
+    entries
+}
+
+pub(crate) fn storage_retention_toggle_entries(
+    clipboard_write: bool,
+) -> Vec<(&'static str, String)> {
+    let mut entries = vec![("clipboard_clear_on_quit", "false".into())];
+    if clipboard_write {
+        entries.push(("clipboard_clear_system_clipboard", "false".into()));
+    }
+    entries
 }
 
 const MAX_IGNORE_REGEX_SCAN_BYTES: usize = 256 * 1024;
@@ -1660,7 +1782,7 @@ pub(crate) fn run_quit_history_cleanup(
     Ok(removed)
 }
 
-async fn cleanup_locked(
+pub(crate) async fn cleanup_locked(
     app: &AppHandle,
     policy: Option<HistoryPolicy>,
     categories: u8,
@@ -2990,5 +3112,183 @@ mod tests {
         drop(legacy_src);
         drop(dst);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn section_reset_helpers_reset_capture_behavior_storage_and_protect_user_data() {
+        use nami::clipboard::{ClipboardRecord, ClipboardSearchMode, RecordingTypes};
+
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let excluded_json =
+            r#"[{"bundleId":"com.example.Secret","name":"Secret App"}]"#.to_string();
+        let ignored_types_json = r#"["org.example.CustomSecret"]"#.to_string();
+        let ignored_regexps_json = r#"["^secret-.*$"]"#.to_string();
+        let custom_shortcuts_json =
+            r#"{"delete":{"binding":{"code":"KeyX","modifiers":["meta"]},"enabled":true}}"#
+                .to_string();
+        let custom_search_json = serde_json::to_string(&ClipboardSearchOptions {
+            mode: ClipboardSearchMode::Regex,
+            body: false,
+            note: true,
+            image_text: false,
+        })
+        .unwrap();
+        let custom_types_json = serde_json::to_string(&RecordingTypes {
+            text: false,
+            image: true,
+            files: false,
+        })
+        .unwrap();
+
+        db.clipboard_capture_set(true).unwrap();
+        db.preferences_set_batch(&[
+            ("clipboard_recording_types", custom_types_json),
+            ("clipboard_max_text_size_mb", "12".into()),
+            ("clipboard_max_image_size_mb", "48".into()),
+            ("records_open_focus", r#""search""#.into()),
+            ("clipboard_image_height", "128".into()),
+            ("clipboard_search_options", custom_search_json),
+            ("clipboard_paste_as_plain_text", "true".into()),
+            ("clipboard_left_click_action", "doubleClickCopy".into()),
+            ("clipboard_middle_click_action", "toggleDetail".into()),
+            ("clipboard_hover_preview_enabled", "true".into()),
+            ("clipboard_hover_preview_delay_ms", "2500".into()),
+            ("clipboard_link_preview_enabled", "false".into()),
+            ("clipboard_promote_on_paste", "false".into()),
+            ("clipboard_delete_confirm_policy", "never".into()),
+            ("clipboard_keep_search_on_hide", "true".into()),
+            ("clipboard_keep_filter_on_hide", "true".into()),
+            ("clipboard_quick_paste_slot_count", "3".into()),
+            ("clipboard_sound_feedback_enabled", "true".into()),
+            ("clipboard_show_invisible_characters", "true".into()),
+            ("clipboard_clear_on_quit", "true".into()),
+            ("clipboard_clear_system_clipboard", "true".into()),
+            ("clipboard_excluded_apps", excluded_json.clone()),
+            (
+                "clipboard_ignored_pasteboard_types",
+                ignored_types_json.clone(),
+            ),
+            ("clipboard_ignored_regexps", ignored_regexps_json.clone()),
+            ("clipboard_ignore_secrets", "true".into()),
+            ("clipboard_record_shortcuts", custom_shortcuts_json),
+        ])
+        .unwrap();
+
+        // Insert a protected record and bookmark group.
+        let group = db.bookmark_group_create("Work", "azure").unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "rec-1".into(),
+            kind: "text".into(),
+            text: "keep me".into(),
+            date: "2026-12-06T12:00:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+            fingerprint: nami::clipboard::fingerprint("text", b"keep me"),
+        })
+        .unwrap();
+
+        let mut options = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(options.max_text_size_mb, 12);
+        assert_eq!(options.max_image_size_mb, 48);
+        assert!(options.paste_as_plain_text);
+        assert!(options.sound_feedback_enabled);
+        assert!(options.clear_on_quit);
+        assert!(options.clear_system_clipboard_on_history_clear);
+
+        // 1. Capture reset without clipboard_write capability preserves clipboard_capture=true.
+        let capture_entries = capture_reset_entries();
+        db.preferences_set_batch(&capture_entries).unwrap();
+        options.apply_capture_reset();
+        assert!(db.clipboard_capture_enabled().unwrap());
+        assert_eq!(options.max_text_size_mb, 4);
+        assert_eq!(options.max_image_size_mb, 32);
+        assert_eq!(
+            serde_json::from_str::<RecordingTypes>(
+                &db.preference("clipboard_recording_types").unwrap().unwrap()
+            )
+            .unwrap(),
+            RecordingTypes::default()
+        );
+
+        // Capture reset with clipboard_write disables clipboard_capture.
+        db.clipboard_capture_set(false).unwrap();
+        assert!(!db.clipboard_capture_enabled().unwrap());
+
+        // 2. Behavior reset with capability gating (sound_feedback = false leaves sound_feedback_enabled untouched).
+        let behavior_no_sound = behavior_reset_entries(true, false);
+        db.preferences_set_batch(&behavior_no_sound).unwrap();
+        options.apply_behavior_reset(true, false);
+        let reloaded = ClipboardOptions::load(&db).unwrap();
+        assert!(!reloaded.paste_as_plain_text);
+        assert!(reloaded.sound_feedback_enabled);
+        assert_eq!(reloaded.image_height, DEFAULT_IMAGE_HEIGHT);
+        assert_eq!(reloaded.search, ClipboardSearchOptions::default());
+        assert_eq!(
+            reloaded.left_click_action,
+            ClipboardLeftClickAction::ClickPaste
+        );
+        assert_eq!(
+            reloaded.middle_click_action,
+            ClipboardMiddleClickAction::None
+        );
+        assert!(!reloaded.hover_preview_enabled);
+        assert_eq!(
+            reloaded.hover_preview_delay_ms,
+            DEFAULT_HOVER_PREVIEW_DELAY_MS
+        );
+        assert!(reloaded.link_preview_enabled);
+        assert!(reloaded.promote_on_paste);
+        assert_eq!(reloaded.delete_confirm_policy, DeleteConfirmPolicy::Marked);
+        assert!(!reloaded.keep_search_on_hide);
+        assert!(!reloaded.keep_filter_on_hide);
+        assert_eq!(
+            reloaded.quick_paste_slot_count,
+            DEFAULT_QUICK_PASTE_SLOT_COUNT
+        );
+        assert!(!reloaded.show_invisible_characters);
+        assert!(matches!(
+            reloaded.records_open_focus,
+            RecordsOpenFocus::List
+        ));
+
+        // Behavior reset with all capabilities enabled also resets sound_feedback_enabled.
+        let behavior_all = behavior_reset_entries(true, true);
+        db.preferences_set_batch(&behavior_all).unwrap();
+        options.apply_behavior_reset(true, true);
+        assert!(!options.sound_feedback_enabled);
+
+        // 3. Storage & retention reset resets quit toggles while protecting records & bookmarks.
+        let storage_entries = storage_retention_toggle_entries(true);
+        db.preferences_set_batch(&storage_entries).unwrap();
+        options.apply_storage_retention_reset(true, true);
+        let after_storage = ClipboardOptions::load(&db).unwrap();
+        assert!(!after_storage.clear_on_quit);
+        assert!(!after_storage.clear_system_clipboard_on_history_clear);
+        assert_eq!(after_storage.history_policy, HistoryPolicy::default());
+
+        // Verify strictly protected user data remained completely untouched.
+        assert_eq!(
+            db.preference("clipboard_excluded_apps").unwrap(),
+            Some(excluded_json)
+        );
+        assert_eq!(
+            db.preference("clipboard_ignored_pasteboard_types").unwrap(),
+            Some(ignored_types_json)
+        );
+        assert_eq!(
+            db.preference("clipboard_ignored_regexps").unwrap(),
+            Some(ignored_regexps_json)
+        );
+        assert_eq!(
+            db.preference("clipboard_ignore_secrets")
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+        assert!(db.clipboard_record("rec-1").is_ok());
+        assert_eq!(db.bookmark_groups().unwrap().len(), 1);
+        assert_eq!(db.bookmark_groups().unwrap()[0].id, group.id);
     }
 }

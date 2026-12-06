@@ -2581,6 +2581,7 @@ describe('clipboard privacy, retention and behavior', () => {
           },
           setOptions: vi.fn(),
           loadError: false,
+          refresh: vi.fn(),
           retry: vi.fn(),
         }}
         available
@@ -2639,5 +2640,290 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(behavior).queryByRole('checkbox', { name: 'Copy and paste sound feedback' })).toBeNull();
     expect(within(behavior).getByText('Not available on this platform yet')).toBeTruthy();
     expect(within(behavior).getByRole('checkbox', { name: 'Show invisible characters' })).toBeTruthy();
+  });
+
+  it('resets clipboardCapture and clipboardBehavior sections, clears dirty auto-save drafts, and refreshes useClipboardOptions', async () => {
+    bridge.snapshot.clipboardCaptureEnabled = true;
+    bridge.snapshot.clipboardRecordingTypes = { text: false, image: false, files: true };
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'search';
+    bridge.snapshot.clipboardControls.imageHeight = 140;
+    bridge.snapshot.clipboardControls.search = { mode: 'fuzzy', body: true, note: true, imageText: true };
+    bridge.snapshot.clipboardControls.leftClickAction = 'doubleClickCopy';
+    bridge.snapshot.clipboardControls.middleClickAction = 'toggleDetail';
+    bridge.snapshot.clipboardControls.hoverPreviewEnabled = true;
+    bridge.snapshot.clipboardControls.hoverPreviewDelayMs = 350;
+    bridge.snapshot.clipboardControls.linkPreviewEnabled = false;
+    bridge.snapshot.clipboardControls.promoteOnPaste = false;
+    bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'always';
+    bridge.snapshot.clipboardControls.keepSearchOnHide = true;
+    bridge.snapshot.clipboardControls.keepFilterOnHide = true;
+    bridge.snapshot.clipboardControls.quickPasteSlotCount = 2;
+    bridge.snapshot.clipboardControls.soundFeedbackEnabled = true;
+    bridge.snapshot.clipboardControls.showInvisibleCharacters = true;
+
+    let optionsState: {
+      excludedApps: { bundleId: string; name: string }[];
+      ignoredPasteboardTypes: string[];
+      ignoredRegexps: string[];
+      ignoreSecrets: boolean;
+      pasteAsPlainText: boolean;
+      leftClickAction: 'clickPaste' | 'doubleClickPaste' | 'clickCopy' | 'doubleClickCopy' | 'none';
+      middleClickAction: 'paste' | 'copy' | 'toggleDetail' | 'none';
+      hoverPreviewEnabled: boolean;
+      hoverPreviewDelayMs: number;
+      linkPreviewEnabled: boolean;
+      promoteOnPaste: boolean;
+      deleteConfirmPolicy: 'marked' | 'always' | 'never';
+      keepSearchOnHide: boolean;
+      keepFilterOnHide: boolean;
+      quickPasteSlotCount: number;
+      soundFeedbackEnabled: boolean;
+      showInvisibleCharacters: boolean;
+      maxTextSizeMb: number;
+      maxImageSizeMb: number;
+    } = {
+      excludedApps: [{ bundleId: 'com.apple.Passwords', name: 'Passwords' }],
+      ignoredPasteboardTypes: ['com.custom.rule'],
+      ignoredRegexps: ['^secret-'],
+      ignoreSecrets: true,
+      pasteAsPlainText: true,
+      leftClickAction: 'doubleClickCopy',
+      middleClickAction: 'toggleDetail',
+      hoverPreviewEnabled: true,
+      hoverPreviewDelayMs: 350,
+      linkPreviewEnabled: false,
+      promoteOnPaste: false,
+      deleteConfirmPolicy: 'always',
+      keepSearchOnHide: true,
+      keepFilterOnHide: true,
+      quickPasteSlotCount: 2,
+      soundFeedbackEnabled: true,
+      showInvisibleCharacters: true,
+      maxTextSizeMb: 12,
+      maxImageSizeMb: 48,
+    };
+
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_options_get') return structuredClone(optionsState);
+      if (name === 'settings_section_reset') {
+        const { section } = args as { section: string };
+        if (section === 'clipboardCapture') {
+          optionsState = { ...optionsState, maxTextSizeMb: 4, maxImageSizeMb: 32 };
+        } else if (section === 'clipboardBehavior') {
+          optionsState = {
+            ...optionsState,
+            pasteAsPlainText: false,
+            leftClickAction: 'clickPaste',
+            middleClickAction: 'none',
+            hoverPreviewEnabled: false,
+            hoverPreviewDelayMs: 1000,
+            linkPreviewEnabled: true,
+            promoteOnPaste: true,
+            deleteConfirmPolicy: 'marked',
+            keepSearchOnHide: false,
+            keepFilterOnHide: false,
+            quickPasteSlotCount: 9,
+            soundFeedbackEnabled: false,
+            showInvisibleCharacters: false,
+          };
+        }
+        return baseInvoke(name, args);
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+
+    const captureSection = screen.getByRole('region', { name: 'Clipboard Recording' });
+    const behaviorSection = screen.getByRole('region', { name: 'Display & Behavior' });
+    const maxTextInput = await within(captureSection).findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
+    const imageHeightInput = within(behaviorSection).getByRole<HTMLInputElement>('textbox', { name: 'Image Height' });
+    const delayInput = within(behaviorSection).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+    expect(maxTextInput.value).toBe('12');
+    expect(imageHeightInput.value).toBe('140');
+    expect(delayInput.value).toBe('350');
+
+    // Type a dirty draft with a pending 2s autoSaveTimer, then reset clipboardCapture via dialog.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.change(maxTextInput, { target: { value: '8' } });
+      const captureResetBtn = within(captureSection).getByRole('button', { name: 'Reset section to defaults' });
+      fireEvent.click(captureResetBtn);
+      const captureDialog = await screen.findByRole('alertdialog', { name: 'Reset Clipboard Recording to defaults?' });
+      fireEvent.click(within(captureDialog).getByRole('button', { name: 'Reset' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(calls('clipboard_capture_limits_set')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await waitFor(() => expect(maxTextInput.value).toBe('4'));
+    expect(within(captureSection).getByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' }).value).toBe('32');
+    expect(within(captureSection).getByRole<HTMLInputElement>('checkbox', { name: 'Record Clipboard History' }).checked).toBe(false);
+    expect(within(captureSection).getByRole<HTMLInputElement>('checkbox', { name: 'Text' }).checked).toBe(true);
+    expect(within(captureSection).getByRole<HTMLInputElement>('checkbox', { name: 'Images' }).checked).toBe(true);
+    expect(within(captureSection).getByRole<HTMLInputElement>('checkbox', { name: 'Files' }).checked).toBe(true);
+    expect(document.activeElement).toBe(within(captureSection).getByRole('button', { name: 'Reset section to defaults' }));
+
+    // Edit Image Height + Preview Delay drafts, then reset clipboardBehavior and confirm refresh of all fields outside ClipboardControls too.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.change(imageHeightInput, { target: { value: '180' } });
+      fireEvent.change(delayInput, { target: { value: '900' } });
+      const behaviorResetBtn = within(behaviorSection).getByRole('button', { name: 'Reset section to defaults' });
+      fireEvent.click(behaviorResetBtn);
+      const behaviorDialog = await screen.findByRole('alertdialog', { name: 'Reset Display & Behavior to defaults?' });
+      fireEvent.click(within(behaviorDialog).getByRole('button', { name: 'Reset' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(calls('records_image_height_set')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await waitFor(() => expect(imageHeightInput.value).toBe('64'));
+    expect(delayInput.value).toBe('1000');
+    expect(delayInput.disabled).toBe(true);
+    expect(within(behaviorSection).getByRole<HTMLInputElement>('textbox', { name: 'Quick-Paste Numeric Slots' }).value).toBe('9');
+    expect(within(behaviorSection).getByRole('button', { name: 'Automatic Paste Format: Keep Original Formatting' })).toBeTruthy();
+    expect(within(behaviorSection).getByRole('button', { name: 'Left Click: Click to paste' })).toBeTruthy();
+    expect(within(behaviorSection).getByRole('button', { name: 'Middle Click: None' })).toBeTruthy();
+    expect(within(behaviorSection).getByRole('button', { name: 'Delete Confirmation: Pinned and bookmarked only' })).toBeTruthy();
+    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Promote pasted item to top' }).checked).toBe(true);
+    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Keep search query on hide' }).checked).toBe(false);
+    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Keep active filter on hide' }).checked).toBe(false);
+    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Copy and paste sound feedback' }).checked).toBe(false);
+    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show invisible characters' }).checked).toBe(false);
+    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' }).checked).toBe(true);
+
+    // Privacy ignore lists remained completely untouched.
+    expect(optionsState.excludedApps).toHaveLength(1);
+    expect(optionsState.ignoredPasteboardTypes).toEqual(['com.custom.rule']);
+    expect(optionsState.ignoredRegexps).toEqual(['^secret-']);
+  });
+
+  it('implements single-dialog preview safety flow for storageRetention reset across default, count=0, and count>0 policies', async () => {
+    const user = userEvent.setup();
+    let policy: { limit: number; maxAgeDays?: number; maxStorageMb?: number; autoCleanupIntervalHours: number } = {
+      limit: 500,
+      autoCleanupIntervalHours: 1,
+    };
+    let previewCount = 0;
+
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'records_storage_info') {
+        return {
+          bytes: 4000,
+          ...policy,
+          breakdown: defaultBreakdown,
+        };
+      }
+      if (name === 'records_cleanup_preview') {
+        return { count: previewCount, token: 'e'.repeat(64) };
+      }
+      if (name === 'settings_section_reset') {
+        const { section } = args as { section: string; cleanupToken?: string };
+        if (section === 'storageRetention') {
+          policy = { limit: 500, autoCleanupIntervalHours: 1 };
+        }
+        return baseInvoke(name, args);
+      }
+      return baseInvoke(name, args);
+    });
+
+    bridge.snapshot.clipboardControls.clearOnQuit = true;
+    bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = true;
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const retentionSection = await screen.findByRole('region', { name: 'Retention & Cleanup' });
+    await within(retentionSection).findByDisplayValue('500');
+    const resetBtn = within(retentionSection).getByRole('button', { name: 'Reset section to defaults' });
+
+    // Non-eligible Storage sections never expose section reset.
+    expect(within(screen.getByRole('region', { name: 'Storage Usage' })).queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Backup & Migration' })).queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Locations & Logs' })).queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
+
+    // Case 1: Policy already matches defaults -> opens standard section reset dialog directly without preview.
+    resetBtn.focus();
+    fireEvent.click(resetBtn);
+    const defaultDialog = await screen.findByRole('alertdialog', { name: 'Reset Retention & Cleanup to defaults?' });
+    expect(calls('records_cleanup_preview')).toHaveLength(0);
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'storageRetention' });
+    expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(false);
+    expect(bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear).toBe(false);
+    expect(document.activeElement).toBe(resetBtn);
+
+    // Case 2: Policy differs from defaults and preview count === 0 -> single section-reset dialog resets both policy and quit toggles atomically.
+    policy = { limit: 200, maxAgeDays: 14, autoCleanupIntervalHours: 4 };
+    previewCount = 0;
+    bridge.snapshot.clipboardControls.clearOnQuit = true;
+    bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = true;
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const retention2 = await screen.findByRole('region', { name: 'Retention & Cleanup' });
+    await within(retention2).findByDisplayValue('200');
+    const resetBtn2 = within(retention2).getByRole('button', { name: 'Reset section to defaults' });
+    resetBtn2.focus();
+    fireEvent.click(resetBtn2);
+    const zeroCountDialog = await screen.findByRole('alertdialog', { name: 'Reset Retention & Cleanup to defaults?' });
+    expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({ policy: { limit: 500, autoCleanupIntervalHours: 1 } });
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+    fireEvent.click(within(zeroCountDialog).getByRole('button', { name: 'Reset' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'storageRetention' });
+    expect(policy).toEqual({ limit: 500, autoCleanupIntervalHours: 1 });
+    expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(false);
+    expect(bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear).toBe(false);
+    expect(within(retention2).getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' }).value).toBe('0');
+    expect(within(retention2).getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' }).value).toBe('500');
+
+    // Case 3: Policy differs from defaults and preview count > 0 -> single cleanup confirmation dialog; Cancel preserves all, Confirm resets all with cleanupToken.
+    policy = { limit: 100, maxAgeDays: 7, autoCleanupIntervalHours: 6 };
+    previewCount = 3;
+    bridge.snapshot.clipboardControls.clearOnQuit = true;
+    bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = true;
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const retention3 = await screen.findByRole('region', { name: 'Retention & Cleanup' });
+    await within(retention3).findByDisplayValue('100');
+    const resetBtn3 = within(retention3).getByRole('button', { name: 'Reset section to defaults' });
+
+    const resetsBeforeCancel = calls('settings_section_reset').length;
+    resetBtn3.focus();
+    fireEvent.click(resetBtn3);
+    const cleanupDialogCancel = await screen.findByRole('alertdialog', { name: 'Reset Retention & Cleanup to defaults?' });
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+    expect(cleanupDialogCancel.textContent).toContain('permanently removes 3 unprotected items');
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(document.activeElement).toBe(resetBtn3);
+    // Cancel leaves BOTH policy and quit toggles untouched.
+    expect(calls('settings_section_reset')).toHaveLength(resetsBeforeCancel);
+    expect(policy).toEqual({ limit: 100, maxAgeDays: 7, autoCleanupIntervalHours: 6 });
+    expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(true);
+    expect(bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear).toBe(true);
+
+    // Confirming passes cleanupToken and resets both policy and quit toggles atomically.
+    fireEvent.click(resetBtn3);
+    const cleanupDialogConfirm = await screen.findByRole('alertdialog', { name: 'Reset Retention & Cleanup to defaults?' });
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+    fireEvent.click(within(cleanupDialogConfirm).getByRole('button', { name: /Reset/ }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({
+      section: 'storageRetention',
+      cleanupToken: 'e'.repeat(64),
+    });
+    expect(policy).toEqual({ limit: 500, autoCleanupIntervalHours: 1 });
+    expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(false);
+    expect(bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear).toBe(false);
+    expect(document.activeElement).toBe(resetBtn3);
   });
 });

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount } from './harness';
 
 describe('Settings', () => {
@@ -579,5 +579,211 @@ describe('Settings', () => {
     const retentionErr = screen.getByRole('region', { name: 'Retention & Cleanup' });
     expect(within(retentionErr).queryByRole('checkbox')).toBeNull();
     expect(within(retentionErr).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('focuses sidebar search with Cmd/Ctrl+F, guards against IME/dialogs/ShortcutCapture, and jumps to and highlights settings across languages', async () => {
+    const user = userEvent.setup();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const view = await mount('settings');
+      const searchInput = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search settings (⌘F)' });
+
+      // IME composing or keyCode 229 must not hijack Cmd+F.
+      fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true, isComposing: true });
+      expect(document.activeElement).not.toBe(searchInput);
+      fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true, keyCode: 229 });
+      expect(document.activeElement).not.toBe(searchInput);
+
+      // Cmd+F focuses and selects the sidebar search input.
+      fireEvent.change(searchInput, { target: { value: 'theme' } });
+      searchInput.blur();
+      const cmdF = new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', metaKey: true, bubbles: true, cancelable: true });
+      window.dispatchEvent(cmdF);
+      expect(cmdF.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(searchInput);
+      expect(searchInput.selectionStart).toBe(0);
+      expect(searchInput.selectionEnd).toBe('theme'.length);
+
+      // Clear button clears query and returns focus to search input.
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+      expect(searchInput.value).toBe('');
+      expect(document.activeElement).toBe(searchInput);
+      expect(screen.queryByRole('listbox', { name: 'Search results' })).toBeNull();
+
+      // Empty match displays localized empty state.
+      fireEvent.change(searchInput, { target: { value: 'zzzznonexistent' } });
+      expect(screen.getByRole('status').textContent).toBe('No matching settings');
+
+      // Keyboard navigation (ArrowDown / ArrowUp / Enter) jumps across pages, focuses control, and highlights for 1800ms.
+      fireEvent.change(searchInput, { target: { value: 'sound feedback' } });
+      const resultsBox = screen.getByRole('listbox', { name: 'Search results' });
+      const options = within(resultsBox).getAllByRole('option');
+      expect(options[0].getAttribute('aria-selected')).toBe('true');
+      fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
+
+      expect(await screen.findByRole('heading', { level: 1, name: 'Clipboard' })).toBeTruthy();
+      const highlightedRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.soundFeedback"]')!;
+      expect(highlightedRow).toBeTruthy();
+      expect(highlightedRow.dataset.searchHighlight).toBe('true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
+      expect(highlightedRow.dataset.searchHighlight).toBeUndefined();
+
+      // Clicking a result in zh-CN switches page and focuses interactive control.
+      await emit('locale_changed', 'zh-CN');
+      fireEvent.change(searchInput, { target: { value: '自定义代理' } });
+      const zhOption = within(screen.getByRole('listbox', { name: '搜索结果' })).getByRole('option', { name: /启用自定义代理/ });
+      fireEvent.click(zhOption);
+      expect(await screen.findByRole('heading', { level: 1, name: '网络' })).toBeTruthy();
+      const proxyToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: '启用自定义代理' });
+      expect(document.activeElement).toBe(proxyToggle);
+      await emit('locale_changed', 'en');
+
+      // Escape inside search input clears query.
+      fireEvent.keyDown(searchInput, { key: 'Escape', code: 'Escape' });
+      expect(searchInput.value).toBe('');
+
+      // Open dialog blocks Cmd+F from stealing focus.
+      await user.click(screen.getByRole('button', { name: 'General' }));
+      const appSection = screen.getByRole('region', { name: 'App' });
+      fireEvent.click(within(appSection).getByRole('button', { name: 'Reset section to defaults' }));
+      await screen.findByRole('alertdialog');
+      const blockedByDialog = new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', metaKey: true, bubbles: true, cancelable: true });
+      window.dispatchEvent(blockedByDialog);
+      expect(document.activeElement).not.toBe(searchInput);
+      fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+
+      // Active ShortcutCapture blocks Cmd+F from stealing focus.
+      await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
+      const previewRecorder = screen.getByRole('button', { name: 'Preview shortcut' });
+      fireEvent.click(previewRecorder);
+      expect(document.querySelector('[data-recording]')).toBeTruthy();
+      fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true });
+      expect(document.activeElement).not.toBe(searchInput);
+      fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+      view.unmount();
+
+      // Non-macOS uses Ctrl+F instead of Cmd+F.
+      bridge.snapshot.capabilities.platform = 'windows';
+      await mount('settings');
+      const winSearch = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search settings (Ctrl+F)' });
+      fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true });
+      expect(document.activeElement).not.toBe(winSearch);
+      fireEvent.keyDown(window, { key: 'f', code: 'KeyF', ctrlKey: true });
+      expect(document.activeElement).toBe(winSearch);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resets generalApp, generalAppearance, and translationLanguages via SettingsDialog keyboard spec while protecting non-eligible sections', async () => {
+    const user = userEvent.setup();
+    bridge.snapshot.locale = 'zh-CN';
+    bridge.snapshot.windowPositionMode = 'center';
+    bridge.snapshot.launchAtLogin = true;
+    bridge.snapshot.theme = 'nebula';
+    bridge.snapshot.appearance = 'dark';
+    bridge.snapshot.translationEngine = 'google';
+    bridge.snapshot.translationPreferences.engine = 'google';
+    bridge.snapshot.translationPreferences.sourceLanguage = 'ja';
+    bridge.snapshot.translationPreferences.primaryLanguage = 'fr';
+    bridge.snapshot.translationPreferences.secondaryLanguage = 'de';
+    bridge.snapshot.translationPreferences.selectionEnabled = false;
+    bridge.snapshot.translationPreferences.proxyEnabled = true;
+    bridge.snapshot.translationPreferences.proxyUrl = 'http://127.0.0.1:8080';
+
+    await mount('settings');
+    await emit('locale_changed', 'en');
+    bridge.snapshot.locale = 'zh-CN';
+
+    // 1. generalApp reset: keyboard Tab trap, Enter on Cancel restores focus without resetting, then Enter confirms with ActivityBeam and resets only generalApp.
+    const appSection = screen.getByRole('region', { name: 'App' });
+    const appResetBtn = within(appSection).getByRole('button', { name: 'Reset section to defaults' });
+    appResetBtn.focus();
+    fireEvent.click(appResetBtn);
+    const appDialog = await screen.findByRole('alertdialog', { name: 'Reset App to defaults?' });
+    const resetConfirm = within(appDialog).getByRole('button', { name: 'Reset' });
+    const cancelBtn = within(appDialog).getByRole('button', { name: 'Cancel' });
+    expect(document.activeElement).toBe(resetConfirm);
+    await user.tab();
+    expect(document.activeElement).toBe(cancelBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(resetConfirm);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(cancelBtn);
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls('settings_section_reset')).toHaveLength(0);
+    expect(document.activeElement).toBe(appResetBtn);
+
+    // Confirm with loading beam in-flight.
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    let resolveReset!: () => void;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'settings_section_reset') {
+        return new Promise<void>((resolve) => {
+          resolveReset = () => { void Promise.resolve(baseInvoke(name, args)).then(() => resolve()); };
+        });
+      }
+      return baseInvoke(name, args);
+    });
+    fireEvent.click(appResetBtn);
+    const appDialog2 = await screen.findByRole('alertdialog', { name: 'Reset App to defaults?' });
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(1));
+    expect(within(appDialog2).getByRole('progressbar')).toBeTruthy();
+    // Escape must not dismiss while loading.
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    await act(async () => { resolveReset(); });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(document.activeElement).toBe(appResetBtn);
+    expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'generalApp' });
+    expect(bridge.snapshot.locale).toBe('system');
+    expect(bridge.snapshot.windowPositionMode).toBe('lastPosition');
+    expect(bridge.snapshot.launchAtLogin).toBe(false);
+    // generalAppearance remained untouched.
+    expect(bridge.snapshot.theme).toBe('nebula');
+    expect(bridge.snapshot.appearance).toBe('dark');
+    bridge.invoke.mockImplementation(baseInvoke);
+
+    // 2. generalAppearance reset.
+    const appearanceSection = screen.getByRole('region', { name: 'Appearance' });
+    fireEvent.click(within(appearanceSection).getByRole('button', { name: 'Reset section to defaults' }));
+    await screen.findByRole('alertdialog', { name: 'Reset Appearance to defaults?' });
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'generalAppearance' });
+    expect(bridge.snapshot.theme).toBe('lunar');
+    expect(bridge.snapshot.appearance).toBe('system');
+
+    // 3. translationLanguages reset preserves selectionEnabled and proxy settings.
+    fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
+    const langSection = screen.getByRole('region', { name: 'Service & Languages' });
+    const selSection = screen.getByRole('region', { name: 'Selection Translation' });
+    expect(within(selSection).queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
+    fireEvent.click(within(langSection).getByRole('button', { name: 'Reset section to defaults' }));
+    await screen.findByRole('alertdialog', { name: 'Reset Service & Languages to defaults?' });
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'translationLanguages' });
+    expect(bridge.snapshot.translationPreferences.engine).toBe('edge');
+    expect(bridge.snapshot.translationPreferences.sourceLanguage).toBe('auto');
+    expect(bridge.snapshot.translationPreferences.primaryLanguage).toBe('en');
+    expect(bridge.snapshot.translationPreferences.secondaryLanguage).toBe('zh-CN');
+    expect(bridge.snapshot.translationPreferences.selectionEnabled).toBe(false);
+    expect(bridge.snapshot.translationPreferences.proxyEnabled).toBe(true);
+    expect(bridge.snapshot.translationPreferences.proxyUrl).toBe('http://127.0.0.1:8080');
+
+    // 4. Protected pages keep their existing local reset buttons and never expose section reset buttons.
+    fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    expect(screen.queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Restore Default Shortcuts' })).toHaveLength(3);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
+    expect(screen.queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Network' }));
+    expect(screen.queryByRole('button', { name: 'Reset section to defaults' })).toBeNull();
   });
 });

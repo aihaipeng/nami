@@ -13,6 +13,18 @@ export type ClipboardDetailSide = 'right' | 'left';
 export type Region = 'translation' | 'clipboard' | 'settings';
 export type WindowTarget = Region;
 export type TranslationScope = 'standalone' | 'clipboard';
+export type SettingsSectionId =
+  | 'generalApp'
+  | 'generalAppearance'
+  | 'clipboardCapture'
+  | 'clipboardBehavior'
+  | 'translationLanguages'
+  | 'storageRetention';
+
+export interface SettingsSectionResetParams {
+  section: SettingsSectionId;
+  cleanupToken?: string;
+}
 
 export interface LanguageDetection {
   rawLanguage: string;

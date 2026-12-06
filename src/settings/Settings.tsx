@@ -1,13 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { ClipboardList, Contrast, Globe, HardDrive, Keyboard, Languages, Moon, Settings2, ShieldCheck, Sun } from 'lucide-react';
+import { ClipboardList, Contrast, Globe, HardDrive, Keyboard, Languages, Moon, Search, Settings2, ShieldCheck, Sun, X } from 'lucide-react';
 import type { ViewProps } from '../App';
 import type { AppearanceMode, Locale, ThemeId, WindowPositionMode } from '../shared/contracts';
-import { resolveLanguage, type MessageKey } from '../shared/i18n';
+import { resolveLanguage } from '../shared/i18n';
 import { normalizeThemeId, THEME_PRESETS, themeDisplayName } from '../themes';
 import './settings.css';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
+import { SectionResetAction } from './ClipboardOptions';
 import { ClipboardSettings } from './ClipboardSettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { HotKeySettings } from './HotKeySettings';
@@ -20,6 +21,12 @@ import {
   flushSettingsBeforeClose,
   registerSettingsFlush,
 } from './autoSave';
+import {
+  searchSettingsIndex,
+  settingsPageTitleKey,
+  type SettingsPageId,
+  type SettingsSearchResult,
+} from './settingsSearchIndex';
 import { StorageTaskContext, StorageTaskStore } from './storageTaskState';
 
 const pages = [
@@ -32,27 +39,12 @@ const pages = [
   { value: 'storage', icon: HardDrive },
 ] as const;
 
-type SettingsPage = typeof pages[number]['value'];
+type SettingsPage = SettingsPageId;
 
 function resolveSettingsPage(candidate?: string): SettingsPage {
   if (candidate === 'translationPage') return 'translation';
   if (candidate === 'hotkey' || candidate === 'hotKey') return 'shortcuts';
   return pages.some(({ value }) => value === candidate) ? (candidate as SettingsPage) : 'general';
-}
-
-function pageTitleKey(page: SettingsPage): MessageKey {
-  switch (page) {
-    case 'translation':
-      return 'translationPage';
-    case 'shortcuts':
-      return 'shortcutsPage';
-    case 'network':
-      return 'networkPage';
-    case 'storage':
-      return 'storagePage';
-    default:
-      return page;
-  }
 }
 
 function nextThemeSwatchIndex(key: string, index: number, count: number): number | null {
@@ -110,13 +102,20 @@ function ThemeSwatches({ activeTheme, locale, label, onSelect }: {
 }
 
 export function Settings({ t, snapshot, command, native, activity, suppressActivityBeam }: ViewProps) {
+  const searchListId = useId();
   const [page, setPage] = useState<SettingsPage>(() => resolveSettingsPage(snapshot.initialSettingsPage));
   const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | 'windowPosition' | null>(null);
   const [savingLaunch, setSavingLaunch] = useState(false);
   const [launchError, setLaunchError] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeResultIndex, setActiveResultIndex] = useState(0);
   const switchingPage = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const pendingHeadingFocus = useRef(false);
+  const pendingSearchTarget = useRef<string | null>(null);
+  const highlightTimer = useRef<number | null>(null);
+  const highlightedNode = useRef<HTMLElement | null>(null);
   const storageTasksRef = useRef<StorageTaskStore | null>(null);
   if (!storageTasksRef.current) storageTasksRef.current = new StorageTaskStore();
   const storageTasks = storageTasksRef.current;
@@ -124,6 +123,57 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
   pageRef.current = page;
   const canManageRecords = native && !snapshot.storageError;
   const activeTheme = normalizeThemeId(snapshot.theme);
+  const isMac = snapshot.capabilities.platform === 'macos';
+  const searchResults = useMemo(() => searchSettingsIndex(searchQuery, t), [searchQuery, t]);
+
+  function clearSearchHighlight() {
+    if (highlightTimer.current !== null) {
+      window.clearTimeout(highlightTimer.current);
+      highlightTimer.current = null;
+    }
+    if (highlightedNode.current) {
+      delete highlightedNode.current.dataset.searchHighlight;
+      highlightedNode.current = null;
+    }
+  }
+
+  function revealSettingKey(key: string) {
+    const target = Array.from(document.querySelectorAll<HTMLElement>('[data-setting-key]'))
+      .find((node) => node.dataset.settingKey === key);
+    if (!target) return;
+    clearSearchHighlight();
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    const control = target.querySelector<HTMLElement>(
+      'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled):not(.settings-shortcut-tip), [tabindex]:not([tabindex="-1"])',
+    ) ?? target.querySelector<HTMLElement>('button:not(:disabled)');
+    control?.focus({ preventScroll: true });
+    target.dataset.searchHighlight = 'true';
+    highlightedNode.current = target;
+    highlightTimer.current = window.setTimeout(clearSearchHighlight, 1800);
+  }
+
+  useEffect(() => () => clearSearchHighlight(), []);
+
+  useEffect(() => {
+    setActiveResultIndex(0);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.altKey || event.shiftKey) return;
+      const primary = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!primary) return;
+      if (event.code !== 'KeyF' && event.key.toLowerCase() !== 'f') return;
+      if (document.querySelector('dialog[open]') || document.querySelector('[data-recording]')) return;
+      event.preventDefault();
+      searchInputRef.current?.focus({ preventScroll: true });
+      searchInputRef.current?.select();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMac]);
 
   function selectTheme(next: ThemeId) {
     if (next === activeTheme) return;
@@ -137,16 +187,28 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     return 'ok';
   }), [storageTasks]);
 
-  function switchPage(next: SettingsPage, focusHeading = false) {
-    if (next === pageRef.current || switchingPage.current) return;
-    pendingHeadingFocus.current = focusHeading;
+  function switchPage(next: SettingsPage, focusHeading = false, searchTargetKey: string | null = null) {
+    if (next === pageRef.current) {
+      if (searchTargetKey) revealSettingKey(searchTargetKey);
+      return;
+    }
+    if (switchingPage.current) return;
+    const clearPendingTarget = () => {
+      pendingHeadingFocus.current = false;
+      pendingSearchTarget.current = null;
+    };
+    pendingHeadingFocus.current = searchTargetKey ? false : focusHeading;
+    pendingSearchTarget.current = searchTargetKey;
     const result = flushSettingsBeforeClose('navigate');
     if (result === 'ok') { setPage(next); return; }
-    if (result === 'blocked') { pendingHeadingFocus.current = false; return; }
+    if (result === 'blocked') {
+      clearPendingTarget();
+      return;
+    }
     switchingPage.current = true;
     void result.then((outcome) => {
       if (outcome === 'ok') setPage(next);
-      else pendingHeadingFocus.current = false;
+      else clearPendingTarget();
     }).finally(() => {
       switchingPage.current = false;
     });
@@ -156,10 +218,21 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
   switchPageRef.current = switchPage;
 
   useLayoutEffect(() => {
+    const targetKey = pendingSearchTarget.current;
+    if (targetKey) {
+      pendingSearchTarget.current = null;
+      pendingHeadingFocus.current = false;
+      revealSettingKey(targetKey);
+      return;
+    }
     if (!pendingHeadingFocus.current) return;
     pendingHeadingFocus.current = false;
     headingRef.current?.focus({ preventScroll: true });
   }, [page]);
+
+  function selectSearchResult(item: SettingsSearchResult) {
+    switchPage(item.page, false, item.key);
+  }
 
   useEffect(() => { setOpenDropdown(null); setLaunchError(false); }, [page, snapshot.locale]);
 
@@ -189,12 +262,82 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     finally { setSavingLaunch(false); }
   }
 
+  const hasSearchQuery = searchQuery.trim().length > 0;
+  const hasSearchResults = hasSearchQuery && searchResults.length > 0;
+  const clampedActiveResult = searchResults.length > 0 ? Math.min(activeResultIndex, searchResults.length - 1) : 0;
+  const searchShortcut = isMac ? '⌘F' : 'Ctrl+F';
+  const searchLabel = t('settingsSearchShortcutHint').replace('{shortcut}', searchShortcut);
+
   return <SettingsModalBeamContext.Provider value={suppressActivityBeam}><StorageTaskContext.Provider value={storageTasks}><div className="settings-shell">
     <aside className="settings-sidebar">
       <div className="settings-brand" data-tauri-drag-region>{t('settings')}</div>
+      <div className="settings-search-box">
+        <Search className="settings-search-icon" aria-hidden="true" />
+        <input
+          ref={searchInputRef}
+          type="search"
+          className="settings-search-input"
+          value={searchQuery}
+          placeholder={t('settingsSearchPlaceholder')}
+          aria-label={searchLabel}
+          aria-controls={hasSearchResults ? searchListId : undefined}
+          aria-activedescendant={hasSearchResults ? `${searchListId}-${clampedActiveResult}` : undefined}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(event) => setSearchQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === 'Escape' && searchQuery) {
+              event.preventDefault();
+              event.stopPropagation();
+              setSearchQuery('');
+              return;
+            }
+            if (searchResults.length === 0) return;
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              setActiveResultIndex((prev) => (prev + 1) % searchResults.length);
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault();
+              setActiveResultIndex((prev) => (prev - 1 + searchResults.length) % searchResults.length);
+            } else if (event.key === 'Enter') {
+              event.preventDefault();
+              selectSearchResult(searchResults[clampedActiveResult] ?? searchResults[0]);
+            }
+          }}
+        />
+        {searchQuery && <button
+          type="button"
+          className="settings-search-clear"
+          aria-label={t('clearSearch')}
+          onClick={() => {
+            setSearchQuery('');
+            searchInputRef.current?.focus({ preventScroll: true });
+          }}
+        >
+          <X aria-hidden="true" />
+        </button>}
+      </div>
+      {hasSearchQuery && (hasSearchResults
+        ? <div id={searchListId} className="settings-search-results" role="listbox" aria-label={t('settingsSearchResults')}>
+            {searchResults.map((item, index) => <button
+              key={item.key}
+              id={`${searchListId}-${index}`}
+              type="button"
+              role="option"
+              className="settings-search-result"
+              aria-selected={index === clampedActiveResult}
+              onMouseEnter={() => setActiveResultIndex(index)}
+              onClick={() => selectSearchResult(item)}
+            >
+              <span className="settings-search-result-title">{item.title}</span>
+              <span className="settings-search-result-meta">{item.pageTitle} · {item.sectionTitle}</span>
+            </button>)}
+          </div>
+        : <p className="settings-search-empty" role="status">{t('settingsSearchEmpty')}</p>)}
       <nav aria-label={t('settings')}>
         {pages.map(({ value, icon: Icon }) => {
-          const label = t(pageTitleKey(value));
+          const label = t(settingsPageTitleKey(value));
           return <button type="button" key={value} aria-label={label} aria-current={page === value ? 'page' : undefined} onClick={() => void switchPage(value, true)}>
             <Icon aria-hidden="true" />
             <span>{label}</span>
@@ -206,62 +349,87 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     <section key={page} className="settings-content" aria-labelledby="settings-page-title">
       <div className="settings-page">
         <header className="settings-page-heading">
-          <h1 id="settings-page-title" ref={headingRef} tabIndex={-1}>{t(pageTitleKey(page))}</h1>
+          <h1 id="settings-page-title" ref={headingRef} tabIndex={-1}>{t(settingsPageTitleKey(page))}</h1>
         </header>
 
         {page === 'general' && <div className="settings-sections">
           <section aria-labelledby="settings-app-heading">
             <div className="settings-section-heading">
               <h2 id="settings-app-heading">{t('settingsAppHeading')}</h2>
+              <SectionResetAction
+                t={t}
+                section="generalApp"
+                sectionTitle={t('settingsAppHeading')}
+                disabled={!native || Boolean(snapshot.storageError)}
+                onAfterReset={() => {
+                  setOpenDropdown(null);
+                  setLaunchError(false);
+                }}
+              />
             </div>
             <div className="settings-group">
-              <SettingsField htmlFor="interface-language" label={t('interfaceLanguage')} t={t}>
-                {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                  <SearchableDropdown id="interface-language" value={snapshot.locale} onChange={(locale) => void command('locale_set', { locale: locale as Locale })}
-                    label={t('interfaceLanguage')} items={[{ code: 'system', name: t('followSystem') }, { code: 'zh-CN', name: '简体中文' }, { code: 'en', name: 'English' }]}
-                    open={openDropdown === 'language'} onOpenChange={(open) => setOpenDropdown(open ? 'language' : null)} t={t} side="bottom" searchable={false} settings />}
-              </SettingsField>
-              <SettingsField label={t('launchAtLogin')} labelId="launch-at-login-label" t={t}>
-                {native && snapshot.capabilities.launchAtLogin
-                  ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" aria-labelledby="launch-at-login-label" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
-                  : <span className="settings-badge">{t('platformUnavailable')}</span>}
-              </SettingsField>
+              <div className="settings-search-row" data-setting-key="general.locale">
+                <SettingsField htmlFor="interface-language" label={t('interfaceLanguage')} t={t}>
+                  {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+                    <SearchableDropdown id="interface-language" value={snapshot.locale} onChange={(locale) => void command('locale_set', { locale: locale as Locale })}
+                      label={t('interfaceLanguage')} items={[{ code: 'system', name: t('followSystem') }, { code: 'zh-CN', name: '简体中文' }, { code: 'en', name: 'English' }]}
+                      open={openDropdown === 'language'} onOpenChange={(open) => setOpenDropdown(open ? 'language' : null)} t={t} side="bottom" searchable={false} settings />}
+                </SettingsField>
+              </div>
+              <div className="settings-search-row" data-setting-key="general.launchAtLogin">
+                <SettingsField label={t('launchAtLogin')} labelId="launch-at-login-label" t={t}>
+                  {native && snapshot.capabilities.launchAtLogin
+                    ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" aria-labelledby="launch-at-login-label" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
+                    : <span className="settings-badge">{t('platformUnavailable')}</span>}
+                </SettingsField>
+              </div>
               {launchError && <p className="settings-field-note" role="alert">{t('launchAtLoginFailed')}</p>}
-              <SettingsField htmlFor="window-position-mode" label={t('windowPosition')} t={t}>
-                {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                  <SearchableDropdown id="window-position-mode" value={snapshot.windowPositionMode ?? 'lastPosition'}
-                    onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
-                    label={t('windowPosition')} items={[
-                      { code: 'lastPosition', name: t('windowPositionLast') },
-                      { code: 'center', name: t('windowPositionCenter') },
-                      { code: 'mouse', name: t('windowPositionMouse') },
-                      { code: 'cursor', name: t('windowPositionCursor') },
-                    ]}
-                    open={openDropdown === 'windowPosition'} onOpenChange={(open) => setOpenDropdown(open ? 'windowPosition' : null)} t={t} side="bottom" searchable={false} settings />}
-              </SettingsField>
+              <div className="settings-search-row" data-setting-key="general.windowPosition">
+                <SettingsField htmlFor="window-position-mode" label={t('windowPosition')} t={t}>
+                  {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+                    <SearchableDropdown id="window-position-mode" value={snapshot.windowPositionMode ?? 'lastPosition'}
+                      onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
+                      label={t('windowPosition')} items={[
+                        { code: 'lastPosition', name: t('windowPositionLast') },
+                        { code: 'center', name: t('windowPositionCenter') },
+                        { code: 'mouse', name: t('windowPositionMouse') },
+                        { code: 'cursor', name: t('windowPositionCursor') },
+                      ]}
+                      open={openDropdown === 'windowPosition'} onOpenChange={(open) => setOpenDropdown(open ? 'windowPosition' : null)} t={t} side="bottom" searchable={false} settings />}
+                </SettingsField>
+              </div>
             </div>
           </section>
 
           <section aria-labelledby="settings-appearance-heading">
             <div className="settings-section-heading">
               <h2 id="settings-appearance-heading">{t('appearance')}</h2>
+              <SectionResetAction
+                t={t}
+                section="generalAppearance"
+                sectionTitle={t('appearance')}
+                disabled={!native || Boolean(snapshot.storageError)}
+                onAfterReset={() => setOpenDropdown(null)}
+              />
             </div>
             <div className="settings-group">
-              <SettingsField htmlFor="interface-appearance" label={t('theme')} t={t}>
-                {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                  <div className="settings-theme-controls">
-                    <ThemeSwatches activeTheme={activeTheme} locale={snapshot.locale} label={t('themePalette')} onSelect={selectTheme} />
-                    <span className="settings-theme-divider" aria-hidden="true" />
-                    <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
-                      onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
-                      label={t('appearance')} items={[
-                        { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
-                        { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
-                        { code: 'dark', name: t('appearanceDark'), leading: <Moon aria-hidden="true" /> },
-                      ]}
-                      open={openDropdown === 'appearance'} onOpenChange={(open) => setOpenDropdown(open ? 'appearance' : null)} t={t} side="bottom" searchable={false} settings />
-                  </div>}
-              </SettingsField>
+              <div className="settings-search-row" data-setting-key="general.theme">
+                <SettingsField htmlFor="interface-appearance" label={t('theme')} t={t}>
+                  {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+                    <div className="settings-theme-controls">
+                      <ThemeSwatches activeTheme={activeTheme} locale={snapshot.locale} label={t('themePalette')} onSelect={selectTheme} />
+                      <span className="settings-theme-divider" aria-hidden="true" />
+                      <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
+                        onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
+                        label={t('appearance')} items={[
+                          { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
+                          { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
+                          { code: 'dark', name: t('appearanceDark'), leading: <Moon aria-hidden="true" /> },
+                        ]}
+                        open={openDropdown === 'appearance'} onOpenChange={(open) => setOpenDropdown(open ? 'appearance' : null)} t={t} side="bottom" searchable={false} settings />
+                    </div>}
+                </SettingsField>
+              </div>
             </div>
           </section>
         </div>}
