@@ -46,6 +46,17 @@ describe('settingsSearchIndex', () => {
 
     const enShortcutHint = searchSettingsIndex('OCR', en);
     expect(enShortcutHint.some((item) => item.key === 'shortcuts.pastePlain' && item.page === 'shortcuts')).toBe(true);
+
+    const enMenuBar = searchSettingsIndex('menu bar', en);
+    expect(enMenuBar[0]?.key).toBe('general.showInMenuBar');
+    expect(enMenuBar[0]?.page).toBe('general');
+
+    const zhTray = searchSettingsIndex('托盘', zh);
+    expect(zhTray[0]?.key).toBe('general.showInMenuBar');
+    expect(zhTray[0]?.title).toBe('在菜单栏显示');
+
+    expect(searchSettingsIndex('follow system', en).some((item) => item.key === 'general.locale')).toBe(false);
+    expect(searchSettingsIndex('跟随系统', zh).some((item) => item.key === 'general.locale')).toBe(false);
   });
 
   it('ranks exact title matches ahead of subtitle and section matches', () => {

@@ -269,7 +269,6 @@ export const messages = {
   selectionTranslationPermissionNote: ['需要辅助功能权限才能读取其他应用的选中文本', 'Accessibility permission is required to read selected text'],
   settingsAppHeading: ['应用', 'App'],
   interfaceLanguage: ['界面语言', 'Interface language'],
-  followSystem: ['跟随系统', 'Follow system'],
   theme: ['主题', 'Theme'],
   appearance: ['外观', 'Appearance'],
   themePalette: ['配色方案', 'Color theme'],
@@ -289,6 +288,8 @@ export const messages = {
   platformUnavailable: ['此平台尚不可用', 'Not available on this platform yet'],
   launchAtLogin: ['登录时自动启动', 'Launch at Login'],
   launchAtLoginFailed: ['无法更新开机启动设置，请重试。', 'Could not update Launch at Login. Try again.'],
+  showInMenuBar: ['在菜单栏显示', 'Show in Menu Bar'],
+  showInMenuBarFailed: ['无法更新菜单栏显示设置，请重试。', 'Could not update Show in Menu Bar. Try again.'],
   clipboardRecordingEnabled: ['开启剪贴板记录', 'Record Clipboard History'],
   clipboardResumeRecording: ['开启记录', 'Resume Recording'],
   capture: ['剪贴板记录', 'Clipboard Recording'],
@@ -663,9 +664,8 @@ export type MessageKey = keyof typeof messages;
 export type ResolvedLocale = 'zh-CN' | 'en';
 export type Translate = ((key: MessageKey) => string) & { readonly locale?: ResolvedLocale };
 
-export function resolveLanguage(locale: Locale, systemLanguage = navigator.language): ResolvedLocale {
-  if (locale !== 'system') return locale;
-  return /^(zh-CN|zh-SG|zh-Hans)(-|$)/i.test(systemLanguage) ? 'zh-CN' : 'en';
+export function resolveLanguage(locale: Locale): ResolvedLocale {
+  return locale === 'zh-CN' ? 'zh-CN' : 'en';
 }
 
 const translators: Record<ResolvedLocale, Translate> = {

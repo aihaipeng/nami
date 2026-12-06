@@ -23,11 +23,7 @@ pub(crate) struct TrayMenu {
 }
 
 pub(crate) fn is_zh_locale(locale: &str) -> bool {
-    match locale {
-        "zh-CN" => true,
-        "en" => false,
-        _ => platform::system_prefers_zh(),
-    }
+    locale == "zh-CN"
 }
 
 pub(crate) fn recording_label(enabled: bool, is_zh: bool) -> &'static str {
@@ -401,11 +397,34 @@ pub(crate) fn sync(app: &AppHandle) {
     let _ = menu.quit.set_accelerator(Some(quit_accelerator()));
 }
 
+fn needs_disk_usage_refresh(state: &AppState) -> bool {
+    let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
+    state.tray_disk_revision.load(Ordering::SeqCst) != current_rev
+        || nami::lock_or_recover(&state.tray_storage_snapshot).is_none()
+}
+
+pub(crate) fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        tray.set_visible(visible)
+            .map_err(|_| "tray_visibility_failed".to_owned())?;
+    }
+    if visible {
+        sync(app);
+        if needs_disk_usage_refresh(&app.state::<AppState>()) {
+            refresh_disk_usage(app, 0);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn start_disk_usage_loop(app: &AppHandle) {
-    if nami::lock_or_recover(&app.state::<AppState>().storage_error).is_some() {
+    let state = app.state::<AppState>();
+    if nami::lock_or_recover(&state.storage_error).is_some() {
         return;
     }
-    refresh_disk_usage(app, 0);
+    if state.show_in_menu_bar.load(Ordering::SeqCst) {
+        refresh_disk_usage(app, 0);
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         crate::clipboard_runtime::supervise_loop("tray-disk-usage", || {
@@ -414,9 +433,8 @@ pub(crate) fn start_disk_usage_loop(app: &AppHandle) {
                 loop {
                     tokio::time::sleep(DISK_USAGE_REFRESH_INTERVAL).await;
                     let state = app.state::<AppState>();
-                    let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
-                    if state.tray_disk_revision.load(Ordering::SeqCst) == current_rev
-                        && nami::lock_or_recover(&state.tray_storage_snapshot).is_some()
+                    if !state.show_in_menu_bar.load(Ordering::SeqCst)
+                        || !needs_disk_usage_refresh(&state)
                     {
                         continue;
                     }
@@ -431,6 +449,9 @@ pub(crate) fn start_disk_usage_loop(app: &AppHandle) {
 pub(crate) fn refresh_disk_usage(app: &AppHandle, debounce_ms: u64) {
     let state = app.state::<AppState>();
     if nami::lock_or_recover(&state.storage_error).is_some() {
+        return;
+    }
+    if !state.show_in_menu_bar.load(Ordering::SeqCst) && app.get_webview("settings").is_none() {
         return;
     }
     let generation = state
@@ -499,10 +520,7 @@ pub(crate) fn finish_open_storage_settings(app: &AppHandle) -> Result<(), String
             let _ = view.emit("settings_page_requested", "storage");
         }
     }
-    let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
-    if state.tray_disk_revision.load(Ordering::SeqCst) != current_rev
-        || nami::lock_or_recover(&state.tray_storage_snapshot).is_none()
-    {
+    if needs_disk_usage_refresh(&state) {
         refresh_disk_usage(app, 0);
     }
     Ok(())
@@ -563,5 +581,9 @@ mod tests {
         assert_eq!(recording_label(false, true), "恢复监听");
         assert_eq!(recording_label(true, false), "Pause Recording");
         assert_eq!(recording_label(false, false), "Resume Recording");
+        assert!(is_zh_locale("zh-CN"));
+        assert!(!is_zh_locale("en"));
+        assert!(!is_zh_locale("system"));
+        assert!(!is_zh_locale(""));
     }
 }

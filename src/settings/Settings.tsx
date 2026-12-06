@@ -106,6 +106,8 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
   const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | 'windowPosition' | null>(null);
   const [savingLaunch, setSavingLaunch] = useState(false);
   const [launchError, setLaunchError] = useState(false);
+  const [savingMenuBar, setSavingMenuBar] = useState(false);
+  const [menuBarError, setMenuBarError] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeResultIndex, setActiveResultIndex] = useState(0);
   const switchingPage = useRef(false);
@@ -233,7 +235,7 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     switchPage(item.page, false, item.key);
   }
 
-  useEffect(() => { setOpenDropdown(null); setLaunchError(false); }, [page, snapshot.locale]);
+  useEffect(() => { setOpenDropdown(null); setLaunchError(false); setMenuBarError(false); }, [page, snapshot.locale]);
 
   useEffect(() => {
     if (!native) return;
@@ -259,6 +261,33 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     try { await invoke('launch_at_login_set', { enabled }); }
     catch { setLaunchError(true); }
     finally { setSavingLaunch(false); }
+  }
+
+  async function saveShowInMenuBar(visible: boolean) {
+    if (!native || !snapshot.capabilities.menuBarToggle || snapshot.storageError || savingMenuBar) return;
+    setSavingMenuBar(true);
+    setMenuBarError(false);
+    try { await invoke('show_in_menu_bar_set', { visible }); }
+    catch { setMenuBarError(true); }
+    finally { setSavingMenuBar(false); }
+  }
+
+  function renderShowInMenuBarControl() {
+    if (!native || !snapshot.capabilities.menuBarToggle) {
+      return <span className="settings-badge">{t('platformUnavailable')}</span>;
+    }
+    if (snapshot.storageError) {
+      return <span className="settings-badge">{t('storageUnavailable')}</span>;
+    }
+    return <input
+      id="show-in-menu-bar"
+      type="checkbox"
+      className="settings-checkbox"
+      aria-labelledby="show-in-menu-bar-label"
+      checked={snapshot.showInMenuBar}
+      aria-disabled={savingMenuBar || undefined}
+      onChange={(event) => void saveShowInMenuBar(event.target.checked)}
+    />;
   }
 
   const hasSearchQuery = searchQuery.trim().length > 0;
@@ -361,7 +390,7 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
                 <SettingsField htmlFor="interface-language" label={t('interfaceLanguage')} t={t}>
                   {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
                     <SearchableDropdown id="interface-language" value={snapshot.locale} onChange={(locale) => void command('locale_set', { locale: locale as Locale })}
-                      label={t('interfaceLanguage')} items={[{ code: 'system', name: t('followSystem') }, { code: 'zh-CN', name: '简体中文' }, { code: 'en', name: 'English' }]}
+                      label={t('interfaceLanguage')} items={[{ code: 'en', name: 'English' }, { code: 'zh-CN', name: '简体中文' }]}
                       open={openDropdown === 'language'} onOpenChange={(open) => setOpenDropdown(open ? 'language' : null)} t={t} side="bottom" searchable={false} settings />}
                 </SettingsField>
               </div>
@@ -373,6 +402,12 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
                 </SettingsField>
               </div>
               {launchError && <p className="settings-field-note" role="alert">{t('launchAtLoginFailed')}</p>}
+              <div className="settings-search-row" data-setting-key="general.showInMenuBar">
+                <SettingsField label={t('showInMenuBar')} labelId="show-in-menu-bar-label" t={t}>
+                  {renderShowInMenuBarControl()}
+                </SettingsField>
+              </div>
+              {menuBarError && <p className="settings-field-note" role="alert">{t('showInMenuBarFailed')}</p>}
               <div className="settings-search-row" data-setting-key="general.windowPosition">
                 <SettingsField htmlFor="window-position-mode" label={t('windowPosition')} t={t}>
                   {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :

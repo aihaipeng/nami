@@ -60,26 +60,6 @@ pub fn activation_epoch() -> u64 {
     0
 }
 
-pub fn system_prefers_zh() -> bool {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(value) = std::env::var(key) {
-            let tag = value.to_ascii_lowercase();
-            if tag.starts_with("zh_cn")
-                || tag.starts_with("zh-cn")
-                || tag.starts_with("zh_sg")
-                || tag.starts_with("zh-sg")
-                || tag.starts_with("zh_hans")
-                || tag.starts_with("zh-hans")
-            {
-                return true;
-            }
-            if !tag.is_empty() {
-                return false;
-            }
-        }
-    }
-    false
-}
 #[allow(dead_code)]
 pub fn is_main_thread() -> bool {
     true

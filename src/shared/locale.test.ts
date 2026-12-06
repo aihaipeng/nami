@@ -8,11 +8,10 @@ describe('P0 synthetic samples and locale', () => {
     expect(clipboardSamples[2].text).toContain('🌊 — 100%_literal');
   });
 
-  it('follows Simplified Chinese systems and falls back to English', () => {
-    expect(resolveLanguage('system', 'zh-Hans-CN')).toBe('zh-CN');
-    expect(resolveLanguage('system', 'zh-TW')).toBe('en');
-    expect(resolveLanguage('system', 'fr-FR')).toBe('en');
-    expect(resolveLanguage('en', 'zh-CN')).toBe('en');
+  it('resolves explicit zh-CN and defaults all other locales to English', () => {
+    expect(resolveLanguage('zh-CN')).toBe('zh-CN');
+    expect(resolveLanguage('en')).toBe('en');
+    expect(resolveLanguage('system' as never)).toBe('en');
   });
 
   it('returns cached translator references for the same resolved language', () => {

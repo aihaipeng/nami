@@ -66,6 +66,7 @@ export default function App() {
     let latestBookmarkGroups: BookmarkGroup[] | undefined;
     let latestClipboardBinding: ClipboardBindingChange | undefined;
     let latestLaunchAtLogin: boolean | undefined;
+    let latestShowInMenuBar: boolean | undefined;
     async function connect() {
       const viewChunk = preloadTarget(currentTarget());
       viewChunk.catch(() => undefined);
@@ -99,6 +100,7 @@ export default function App() {
         }),
         () => listen<boolean>('clipboard_capture_changed', ({ payload }) => { latestCapture = payload; if (!disposed) setSnapshot((current) => ({ ...current, clipboardCaptureEnabled: payload })); }),
         () => listen<boolean>('launch_at_login_changed', ({ payload }) => { latestLaunchAtLogin = payload; if (!disposed) setSnapshot((current) => ({ ...current, launchAtLogin: payload })); }),
+        () => listen<boolean>('show_in_menu_bar_changed', ({ payload }) => { latestShowInMenuBar = payload; if (!disposed) setSnapshot((current) => ({ ...current, showInMenuBar: payload })); }),
         () => listen<AppSnapshot['clipboardRecordingTypes']>('clipboard_recording_types_changed', ({ payload }) => {
           latestRecordingTypes = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, clipboardRecordingTypes: payload }));
@@ -159,7 +161,7 @@ export default function App() {
           setRuntimeProviderLanguages('apple', data.appleLanguages);
           document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
           document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
-          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, appearance: latestAppearance ?? data.appearance, theme: latestTheme ?? data.theme, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: latestShowInMenuBar ?? data.showInMenuBar, appearance: latestAppearance ?? data.appearance, theme: latestTheme ?? data.theme, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
           setConnected(true);
         }
       } catch (err) {
@@ -287,7 +289,7 @@ export default function App() {
         ? await invoke<AppSnapshot>('app_snapshot')
         : (await invoke(name, args), refreshesSnapshot ? await invoke<AppSnapshot>('app_snapshot') : null);
       if (refreshed) {
-        setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, appearance: refreshed.appearance, theme: refreshed.theme, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
+        setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, appearance: refreshed.appearance, theme: refreshed.theme, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
       }
     } catch {
       setError(true);

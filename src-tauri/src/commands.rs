@@ -96,6 +96,7 @@ pub struct Snapshot {
     theme: nami::theme::ThemeId,
     window_position_mode: nami::model::WindowPositionMode,
     launch_at_login: bool,
+    show_in_menu_bar: bool,
     accessibility: bool,
     shortcut_errors: Vec<String>,
     translation_engine: String,
@@ -135,6 +136,7 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         theme: *nami::lock_or_recover(&state.theme),
         window_position_mode: *nami::lock_or_recover(&state.window_position_mode),
         launch_at_login: platform::launch_at_login_enabled(),
+        show_in_menu_bar: state.show_in_menu_bar.load(Ordering::SeqCst),
         accessibility: platform::accessibility(),
         shortcut_errors: nami::lock_or_recover(&state.shortcut_errors).clone(),
         translation_engine: nami::lock_or_recover(&state.translation_engine).clone(),
@@ -151,6 +153,48 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         window: nami::lock_or_recover(&state.windows).clone(),
     };
     Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn show_in_menu_bar_set(
+    window: Webview,
+    app: AppHandle,
+    visible: bool,
+) -> Result<bool, String> {
+    authorize(&window, &["settings"])?;
+    if !platform::capabilities().menu_bar_toggle {
+        return Err("platform_unavailable".into());
+    }
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    let previous = state.show_in_menu_bar.load(Ordering::SeqCst);
+    let stored = visible.to_string();
+    crate::clipboard_runtime::database(&app, move |database| {
+        database.preference_set("show_in_menu_bar", &stored)
+    })
+    .await?;
+    state.show_in_menu_bar.store(visible, Ordering::SeqCst);
+    let applied = on_main(&app, move |app| {
+        crate::tray_menu::set_visible(&app, visible)
+    })
+    .await
+    .and_then(|result| result);
+    if let Err(error) = applied {
+        state.show_in_menu_bar.store(previous, Ordering::SeqCst);
+        let rollback = previous.to_string();
+        let _ = crate::clipboard_runtime::database(&app, move |database| {
+            database.preference_set("show_in_menu_bar", &rollback)
+        })
+        .await;
+        return Err(error);
+    }
+    for label in ["translation", "clipboard", "settings"] {
+        if let Some(view) = app.get_webview(label) {
+            view.emit("show_in_menu_bar_changed", visible)
+                .map_err(|_| "event_emit")?;
+        }
+    }
+    Ok(visible)
 }
 
 #[tauri::command]
@@ -212,7 +256,7 @@ pub fn window_hide(
     windows::hide(&app, &region)?;
     if show_hud {
         let locale = nami::lock_or_recover(&state.locale).clone();
-        let label = platform::copy_hud_label(&locale, platform::system_prefers_zh());
+        let label = platform::copy_hud_label(&locale);
         platform::show_copy_hud(&app, label, hud_screen_frame);
     }
     Ok(())
@@ -668,7 +712,7 @@ pub fn clipboard_width_set(
 #[tauri::command]
 pub async fn locale_set(window: Webview, app: AppHandle, locale: String) -> Result<(), String> {
     authorize(&window, &["settings"])?;
-    if !["system", "zh-CN", "en"].contains(&locale.as_str()) {
+    if !["zh-CN", "en"].contains(&locale.as_str()) {
         return Err("invalid_argument".into());
     }
     let state = app.state::<AppState>();

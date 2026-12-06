@@ -17,6 +17,7 @@ export interface SettingsSearchEntry {
   subtitleKey?: MessageKey;
   hintKey?: MessageKey;
   extraKeys?: readonly MessageKey[];
+  keywords?: readonly string[];
 }
 
 export interface SettingsSearchResult {
@@ -50,13 +51,19 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'general',
     sectionTitleKey: 'settingsAppHeading',
     titleKey: 'interfaceLanguage',
-    extraKeys: ['followSystem'],
   },
   {
     key: 'general.launchAtLogin',
     page: 'general',
     sectionTitleKey: 'settingsAppHeading',
     titleKey: 'launchAtLogin',
+  },
+  {
+    key: 'general.showInMenuBar',
+    page: 'general',
+    sectionTitleKey: 'settingsAppHeading',
+    titleKey: 'showInMenuBar',
+    keywords: ['menu bar', 'menubar', 'tray', 'status bar', 'icon', '菜单栏', '托盘', '状态栏', '图标'],
   },
   {
     key: 'general.windowPosition',
@@ -576,7 +583,8 @@ export function searchSettingsIndex(query: string, t: Translate): SettingsSearch
     const sectionTitle = t(entry.sectionTitleKey);
     const pageTitle = t(settingsPageTitleKey(entry.page));
     const extras = (entry.extraKeys ?? []).map((key) => t(key)).join('\n');
-    const extraText = [hint, extras].filter(Boolean).join('\n');
+    const keywords = (entry.keywords ?? []).join('\n');
+    const extraText = [hint, extras, keywords].filter(Boolean).join('\n');
 
     const score = scoreMatch(tokens, title, subtitle ?? '', extraText, sectionTitle, pageTitle);
     if (score === null) continue;

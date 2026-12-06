@@ -29,21 +29,6 @@ pub fn activation_epoch() -> u64 {
     ACTIVATION_EPOCH.load(Ordering::SeqCst)
 }
 
-pub fn system_prefers_zh() -> bool {
-    unsafe {
-        let langs: Retained<NSArray<NSString>> = msg_send![class!(NSLocale), preferredLanguages];
-        langs.firstObject().is_some_and(|first| {
-            let tag = first.to_string().to_ascii_lowercase();
-            tag == "zh-cn"
-                || tag.starts_with("zh-cn-")
-                || tag == "zh-sg"
-                || tag.starts_with("zh-sg-")
-                || tag == "zh-hans"
-                || tag.starts_with("zh-hans-")
-        })
-    }
-}
-
 pub fn is_main_thread() -> bool {
     unsafe { msg_send![class!(NSThread), isMainThread] }
 }
