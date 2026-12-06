@@ -40,6 +40,7 @@ fn main() {
             "clipboard_detail_mode_forget",
             "clipboard_width_set",
             "clipboard_record_use",
+            "clipboard_record_copy",
             "clipboard_query",
             "clipboard_record_detail",
             "clipboard_file_text_preview",

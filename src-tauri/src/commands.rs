@@ -988,6 +988,87 @@ pub async fn clipboard_record_use(
     .await
 }
 
+#[tauri::command]
+pub async fn clipboard_record_copy(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+) -> Result<OperationResult, String> {
+    authorize(&window, &["clipboard", "translation"])?;
+    if !platform::capabilities().clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    use crate::clipboard_runtime::PayloadMode;
+    let operation = on_main(&app, |app| {
+        let state = app.state::<AppState>();
+        let operation = state.operation.fetch_add(1, Ordering::SeqCst) + 1;
+        state.image_text_operation.fetch_add(1, Ordering::SeqCst);
+        operation
+    })
+    .await?;
+    let state = app.state::<AppState>();
+    let copied_id = record_id.clone();
+    let write = state.clipboard_writes.lock().await;
+    let payload = match crate::clipboard_runtime::payload(
+        &app,
+        record_id,
+        PayloadMode::Restore { plain_text: false },
+    )
+    .await
+    {
+        Ok(payload) => payload,
+        Err(code) if code == "clipboard_file_missing" => {
+            return Ok(OperationResult::failed("clipboard_file_missing", None, 0))
+        }
+        Err(code) if code == "clipboard_image_missing" => {
+            return Ok(OperationResult::failed("clipboard_image_missing", None, 0))
+        }
+        Err(error) => return Err(error),
+    };
+    let payload =
+        tauri::async_runtime::spawn_blocking(move || platform::prepare_image_paste(payload))
+            .await
+            .map_err(|_| "storage_worker".to_string())?;
+    let written = on_main(&app, move |app| {
+        let state = app.state::<AppState>();
+        if state.operation.load(Ordering::SeqCst) != operation {
+            return Err(OperationResult::failed(
+                "cancelled",
+                None,
+                platform::clipboard_version(),
+            ));
+        }
+        let version = match platform::write_clipboard(&payload) {
+            Ok(version) => version,
+            Err((code, version)) => {
+                return Err(OperationResult::failed(
+                    code,
+                    version,
+                    platform::clipboard_version(),
+                ))
+            }
+        };
+        state.clipboard_version.store(version, Ordering::SeqCst);
+        Ok(())
+    })
+    .await?;
+    let result = match written {
+        Ok(()) => {
+            if let Some(view) = app.get_webview("translation") {
+                let _ = view.emit("clipboard_record_copied", &copied_id);
+            }
+            OperationResult {
+                status: "dispatched",
+                copy_status: "current",
+                code: None,
+            }
+        }
+        Err(result) => result,
+    };
+    drop(write);
+    Ok(result)
+}
+
 type PreparedClipboardUse<T> = (T, i64, std::time::Instant, Option<PinnedPasteSession>, bool);
 
 async fn finalize_clipboard_use<

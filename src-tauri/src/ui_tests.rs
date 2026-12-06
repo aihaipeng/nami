@@ -3578,7 +3578,8 @@ fn verify_clipboard_action_feedback(
         fingerprint: "action-feedback".into(),
     };
     let action_feedback_bookmark_groups = {
-        let mut database = app.state::<AppState>().database.lock().unwrap();
+        let state = app.state::<AppState>();
+        let mut database = state.database.lock().unwrap();
         let db = database.as_mut().ok_or("test database")?;
         db.clipboard_insert(&record)?;
         let _group = db.bookmark_group_create("Tag 1", "amber")?;
@@ -3623,9 +3624,9 @@ return {ready:true,keyboardTarget:row.dataset.recordId};
     samples.push(evaluate_view_dom(app, "clipboard", r#"
 const row=document.querySelector('[data-record-id=action-feedback] .history-row-select');
 row.focus();
-const unhandled=row.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyC',key:'c',metaKey:true,bubbles:true,cancelable:true}));
-if(!unhandled)throw Error('list must not handle the retired record copy shortcut');
-return {copyShortcutUnhandled:true};
+const handled=!row.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyC',key:'c',metaKey:true,bubbles:true,cancelable:true}));
+if(!handled)throw Error('list must handle the built-in record copy shortcut');
+return {copyShortcutHandled:true};
 "#)?);
     verify_record_beam_motion(app, samples)?;
     for (label, active) in [("Bookmark", true), ("Remove bookmark", false)] {
@@ -6185,9 +6186,16 @@ return {ready:window.__focusShortcutSaved===true};
         let operation = app.state::<AppState>().operation.load(Ordering::SeqCst);
         press(8, CMD, "c", "c")?;
         samples.push(check(
-            "Command-C does not use the focused record",
+            "Command-C copies the focused record",
             "keys.slice(-2).some(key=>key.trusted&&(key.code==='KeyC'||key.key==='Copy'))&&document.activeElement===row?.querySelector('.history-row-select')",
         )?);
+        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? == version
+            || app.state::<AppState>().operation.load(Ordering::SeqCst) == operation
+        {
+            return Err("Command-C did not copy the focused clipboard record".into());
+        }
+        let version = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        let operation = app.state::<AppState>().operation.load(Ordering::SeqCst);
         press(36, 1 << 19, "\r", "\r")?;
         samples.push(check(
             "Option-Return does not use the focused record",
@@ -6200,15 +6208,6 @@ return {ready:window.__focusShortcutSaved===true};
         }
         press(3, CMD | SHIFT, "F", "F")?;
         check("Focus search before native copy", "focused")?;
-        let version = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
-        press(8, CMD, "c", "c")?;
-        samples.push(check(
-            "System text copy preserved",
-            "keys.at(-1)?.key==='Copy'&&keys.at(-1)?.trusted",
-        )?);
-        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version {
-            return Err("system copy shortcut unexpectedly used a record".into());
-        }
         evaluate_view_dom(
             app,
             "clipboard",
@@ -6220,8 +6219,14 @@ window.addEventListener('copy',event=>{if(event.target!==input)return;window.__n
 return true;
 "#,
         )?;
+        let version = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
         press(8, CMD, "c", "c")?;
         samples.push(check("Command-C preserves search selection", "window.__nativeSearchCopy?.text==='Synt'&&window.__nativeSearchCopy?.trusted&&!window.__nativeSearchCopy?.handled")?);
+        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version {
+            return Err(
+                "selected search copy unexpectedly overwrote the clipboard via record copy".into(),
+            );
+        }
         evaluate_view_dom(
             app,
             "clipboard",
@@ -9005,9 +9010,9 @@ return {{ready:text==={expected}&&!!scrollbar&&actions.includes('note'),length:t
             || first["metadata"]
                 != serde_json::json!(["Application", "Type", "Characters", "Copied"])
             || first["actions"]
-                != serde_json::json!(["translate", "note", "favorite", "pin", "delete"])
+                != serde_json::json!(["translate", "copy", "note", "favorite", "pin", "delete"])
             || first["icons"].as_array().is_none_or(|icons| {
-                icons.len() != 5
+                icons.len() != 6
                     || icons
                         .iter()
                         .any(|icon| icon["width"] != 14 || icon["height"] != 14)
@@ -9018,16 +9023,60 @@ return {{ready:text==={expected}&&!!scrollbar&&actions.includes('note'),length:t
         samples.push(first);
         samples.push(evaluate_dom(app, r#"
 const detail=document.querySelector('.clipboard-detail'),text=detail.querySelector('.clipboard-detail-text');
-if(detail.querySelector('[data-action=copy], button[aria-label^="Copy"]'))throw Error('clipboard detail contains a Copy button');
+const toolbarActions=[...detail.querySelectorAll('.clipboard-detail-toolbar [data-action]')].map(el=>el.dataset.action);
+if(toolbarActions.indexOf('copy')===-1||toolbarActions.indexOf('note')!==toolbarActions.indexOf('copy')+1)throw Error('clipboard detail toolbar must keep Copy directly left of Note');
 const range=document.createRange(),selection=document.getSelection();
 range.selectNodeContents(text);selection.removeAllRanges();selection.addRange(range);
 const style=getComputedStyle(text),selectable=(style.userSelect==='text'||style.webkitUserSelect==='text')&&selection.toString().startsWith('Synthetic complete clipboard text');
 const key=new KeyboardEvent('keydown',{code:'KeyC',key:'c',metaKey:true,bubbles:true,cancelable:true});
 const nativeCopyAllowed=text.dispatchEvent(key);
+const nativeCopyEventAllowed=text.dispatchEvent(new Event('copy',{bubbles:true,cancelable:true}));
 selection.removeAllRanges();
-if(!selectable||!nativeCopyAllowed)throw Error('clipboard detail must support native text selection and copy');
-return {selectable,nativeCopyAllowed};
+if(!selectable||!nativeCopyAllowed||!nativeCopyEventAllowed)throw Error('clipboard detail must support native text selection and copy');
+return {selectable,nativeCopyAllowed,nativeCopyEventAllowed};
 "#)?);
+        let version_before_detail_copy =
+            on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        evaluate_dom(
+            app,
+            "document.querySelector('.clipboard-detail [data-action=copy] button').click();return true;",
+        )?;
+        samples.push(wait_dom(
+            app,
+            r#"const btn=document.querySelector('.clipboard-detail [data-action=copy] button');return {ready:!!btn?.classList.contains('record-copied')&&!!btn?.querySelector('.copy-success'),detailCopyDone:true};"#,
+        )?);
+        if on_main(app, |_| Ok(crate::platform::clipboard_version()))? == version_before_detail_copy
+        {
+            return Err("detail toolbar Copy button did not write the isolated pasteboard".into());
+        }
+        // Real macOS Command-C in the list (dispatched via WKWebView copy event) copies the focused record and lights up the detail Copy button.
+        let version_before_cmd_c = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            "document.querySelector('[data-record-id=\"detail-first\"] .history-row-select')?.focus();return true;",
+        )?;
+        on_main(app, |app| {
+            crate::windows::focus_records_view(app, Some("clipboard"))?;
+            Ok(())
+        })?;
+        post_records_key(app, 8, 1 << 20, "c", "c", false)?;
+        let mut cmd_c_copied = false;
+        let cmd_c_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < cmd_c_deadline {
+            if on_main(app, |_| Ok(crate::platform::clipboard_version()))? != version_before_cmd_c {
+                cmd_c_copied = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        if !cmd_c_copied {
+            return Err("real macOS Command-C in list did not copy the focused record".into());
+        }
+        samples.push(wait_dom(
+            app,
+            r#"const btn=document.querySelector('.clipboard-detail [data-action=copy] button');return {ready:!!btn?.classList.contains('record-copied')&&!!btn?.querySelector('.copy-success'),listCmdCSyncedDetailDone:true};"#,
+        )?);
 
         for (action, pressed) in [("favorite", "Remove bookmark"), ("pin", "Unpin record")] {
             evaluate_dom(app, &format!("document.querySelector('.clipboard-detail [data-action={action}] button').click();return true;"))?;
@@ -10617,7 +10666,7 @@ const copy=pane?.querySelector('[data-action=copy] button');
 const paste=pane?.querySelector('[data-action=paste] button');
 const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action);
 const meta=pane?.querySelector('.clipboard-detail-metadata')?.textContent??'';
-const leadOk=actions.slice(0,3).join(',')==='copy,paste,translate';
+const leadOk=actions.slice(0,3).join(',')==='paste,translate,copy';
 return {ready:text==='HELLO NAMI'&&!preview&&!!copy&&!!paste&&leadOk&&meta.includes('Characters')&&!meta.includes('Dimensions'),text,actions};
 "#,
         )?;

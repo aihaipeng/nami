@@ -605,6 +605,7 @@ fn main() {
             commands::clipboard_detail_mode_forget,
             commands::clipboard_width_set,
             commands::clipboard_record_use,
+            commands::clipboard_record_copy,
             commands::clipboard_query,
             commands::clipboard_record_detail,
             commands::clipboard_file_text_preview,
