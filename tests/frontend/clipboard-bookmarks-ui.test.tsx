@@ -4,7 +4,17 @@ import { readFileSync } from 'node:fs';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { bridge, calls, emit, mount } from './harness';
-import { BOOKMARK_COLORS, MAX_BOOKMARK_GROUPS, type BookmarkColorId, type BookmarkGroup } from '../../src/shared/bookmarks';
+import {
+  BOOKMARK_COLORS,
+  DEFAULT_BOOKMARK_COLOR_ORDER,
+  MAX_BOOKMARK_GROUPS,
+  bookmarkCheckVar,
+  bookmarkColorVar,
+  nextDefaultBookmarkColor,
+  normalizeBookmarkColorId,
+  type BookmarkColorId,
+  type BookmarkGroup,
+} from '../../src/shared/bookmarks';
 import type { ClipboardKind, ClipboardPage, ClipboardRecord } from '../../src/clipboard/useClipboard';
 import { recordFilterKind } from '../../src/clipboard/useClipboard';
 
@@ -316,7 +326,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     // Add second group: ⌘D opens Manage Bookmark dialog focusing current bookmark (Work), with trailing Remove bookmark option and 2 buttons (Cancel Esc, Select ↵).
     groups = [
       ...groups,
-      { id: 'bm-2', name: 'Read', color: 'indigo', position: 1, createdAt: 2 },
+      { id: 'bm-2', name: 'Read', color: 'brown', position: 1, createdAt: 2 },
     ];
     bridge.snapshot.bookmarkGroups = groups;
     await emit('bookmark_groups_changed', groups);
@@ -346,7 +356,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(calls('clipboard_record_update')).toHaveLength(updatesBeforeConfirmSame);
     expect(row('rec-1').style.getPropertyValue('--row-bookmark-color')).toBe('var(--bookmark-color-emerald)');
 
-    // Reopen dialog: ArrowDown moves single highlight to Read (button stays Select ↵), ↵ assigns indigo and auto-closes.
+    // Reopen dialog: ArrowDown moves single highlight to Read (button stays Select ↵), ↵ assigns brown and auto-closes.
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
     const picker2 = await screen.findByRole('dialog', { name: 'Manage Bookmark' });
     fireEvent.keyDown(window, { key: 'ArrowDown', code: 'ArrowDown' });
@@ -356,9 +366,9 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(within(picker2).getByRole('button', { name: 'Select' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await waitFor(() => expect(row('rec-1').style.getPropertyValue('--row-bookmark-color')).toBe('var(--bookmark-color-indigo)'));
+    await waitFor(() => expect(row('rec-1').style.getPropertyValue('--row-bookmark-color')).toBe('var(--bookmark-color-brown)'));
 
-    // Reopen dialog on rec-1 (now indigo / Read) in zh-CN: title is 书签管理, trailing option is 移除书签, context menu is 书签.
+    // Reopen dialog on rec-1 (now brown / Read) in zh-CN: title is 书签管理, trailing option is 移除书签, context menu is 书签.
     await emit('locale_changed', 'zh-CN');
     fireEvent.contextMenu(row('rec-1'));
     expect(screen.getByRole('menuitem', { name: '书签' })).toBeTruthy();
@@ -394,10 +404,10 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
         expect(badge.textContent).toBe('Work');
         expect(badge.querySelector<HTMLElement>('.history-footer-bookmark-icon')?.style.color).toBe('var(--bookmark-color-emerald)');
       } else if (expected === 'bookmark:bm-2') {
-        expect(filterTrigger().style.getPropertyValue('--action-bookmark-color')).toBe('var(--bookmark-color-indigo)');
+        expect(filterTrigger().style.getPropertyValue('--action-bookmark-color')).toBe('var(--bookmark-color-brown)');
         const badge = document.querySelector<HTMLElement>('.history-footer-bookmark')!;
         expect(badge.textContent).toBe('Read');
-        expect(badge.querySelector<HTMLElement>('.history-footer-bookmark-icon')?.style.color).toBe('var(--bookmark-color-indigo)');
+        expect(badge.querySelector<HTMLElement>('.history-footer-bookmark-icon')?.style.color).toBe('var(--bookmark-color-brown)');
       } else {
         expect(document.querySelector('.history-footer-bookmark')).toBeNull();
       }
@@ -430,10 +440,10 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(within(dialog).queryByRole('alert')).toBeNull();
 
     const swatches = within(dialog).getAllByRole('radio');
-    swatches[4].focus(); // emerald
-    fireEvent.click(swatches[4]);
+    swatches[3].focus(); // emerald
+    fireEvent.click(swatches[3]);
     await act(async () => {
-      fireEvent.keyDown(swatches[4], { key: 'Enter', code: 'Enter' });
+      fireEvent.keyDown(swatches[3], { key: 'Enter', code: 'Enter' });
     });
     await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(1));
     expect(calls('bookmark_group_create').at(-1)?.[1]).toEqual({ name: '📌Work', color: 'emerald' });
@@ -463,10 +473,45 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     // Visual & contrast CSS invariants from UI/UX review.
     const stylesCss = readFileSync('/Users/apple/Work/Nami/src/styles.css', 'utf8');
     const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
-    expect(stylesCss).toMatch(/--bookmark-color-amber:\s*#C67A00;/);
+    expect(stylesCss).toMatch(/--bookmark-color-amber:\s*#B28500;/);
+    expect(stylesCss).toMatch(/--bookmark-color-brown:\s*#8A4F24;/);
+    expect(stylesCss).toMatch(/--bookmark-color-slate:\s*#686D76;/);
     expect(stylesCss).toMatch(/\.history-footer-bookmark\s*\{[^}]*max-width:\s*calc\(100% - 196px\);/);
     expect(stylesCss).not.toMatch(/\.history-filter-bookmark-row:hover\s*>\s*button\[role=option\]\s*\{[^}]*padding-right:\s*46px/);
-    expect(clipboardCss).toMatch(/:root\[data-appearance="dark"\]\s*\.bookmark-swatch-check\s*\{\s*color:\s*#141518;\s*\}/);
+    expect(clipboardCss).toMatch(/\.bookmark-swatch-check\s*\{[^}]*color:\s*var\(--swatch-check,\s*#fff\);/);
     expect(clipboardCss).toMatch(/\.clipboard-panel\.history-panel\[inert\]\s*\{\s*opacity:\s*0\.55;\s*\}/);
+  });
+
+  it('uses high-contrast default color jump order, maps legacy olive/indigo semantically, and maintains distinct non-pastel tokens', () => {
+    expect(BOOKMARK_COLORS.map((c) => c.id)).toEqual([
+      'crimson', 'coral', 'amber', 'emerald', 'teal', 'azure', 'violet', 'magenta', 'brown', 'slate',
+    ]);
+    // Auto-assigned defaults jump across maximally distinct hues instead of adjacent red -> orange -> yellow.
+    const assigned: BookmarkColorId[] = [];
+    let current: BookmarkGroup[] = [];
+    for (let i = 0; i < DEFAULT_BOOKMARK_COLOR_ORDER.length; i += 1) {
+      const picked = nextDefaultBookmarkColor(current);
+      assigned.push(picked);
+      current = [...current, { id: `g-${i}`, name: `G${i}`, color: picked, position: i, createdAt: i }];
+    }
+    expect(assigned).toEqual([...DEFAULT_BOOKMARK_COLOR_ORDER]);
+    expect(assigned.slice(0, 4)).toEqual(['azure', 'crimson', 'emerald', 'amber']);
+
+    // Legacy olive/indigo map semantically to emerald/azure rather than amber fallback.
+    expect(normalizeBookmarkColorId('olive')).toBe('emerald');
+    expect(normalizeBookmarkColorId('indigo')).toBe('azure');
+    expect(normalizeBookmarkColorId('unknown')).toBe('amber');
+    expect(bookmarkColorVar('olive')).toBe('var(--bookmark-color-emerald)');
+    expect(bookmarkColorVar('indigo')).toBe('var(--bookmark-color-azure)');
+    expect(bookmarkCheckVar('violet')).toBe('var(--bookmark-check-violet)');
+
+    // Every swatch has explicit light & dark color and check tokens defined in styles.css.
+    const stylesCss = readFileSync('/Users/apple/Work/Nami/src/styles.css', 'utf8');
+    for (const option of BOOKMARK_COLORS) {
+      const colorMatches = stylesCss.match(new RegExp(`--bookmark-color-${option.id}:\\s*#[0-9A-Fa-f]{6};`, 'g')) ?? [];
+      const checkMatches = stylesCss.match(new RegExp(`--bookmark-check-${option.id}:\\s*#[0-9A-Fa-f]{6};`, 'g')) ?? [];
+      expect(colorMatches).toHaveLength(3); // :root, [data-appearance="dark"], prefers-color-scheme: dark
+      expect(checkMatches).toHaveLength(3);
+    }
   });
 });

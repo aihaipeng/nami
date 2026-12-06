@@ -5,9 +5,11 @@ import { listen } from '@tauri-apps/api/event';
 import { Bookmark, Check } from 'lucide-react';
 import {
   BOOKMARK_COLORS,
+  bookmarkCheckVar,
   bookmarkColorVar,
   nextDefaultBookmarkColor,
   nextDefaultBookmarkName,
+  normalizeBookmarkColorId,
   sanitizeBookmarkNameInput,
   validateBookmarkName,
   type BookmarkColorId,
@@ -44,7 +46,7 @@ export function BookmarkGroupDialog({
   );
   const [color, setColor] = useState<BookmarkColorId>(() =>
     mode === 'edit' && initialGroup
-      ? initialGroup.color
+      ? normalizeBookmarkColorId(initialGroup.color)
       : nextDefaultBookmarkColor(groups),
   );
   const [serverError, setServerError] = useState<string | null>(null);
@@ -257,7 +259,10 @@ export function BookmarkGroupDialog({
                 tabIndex={selected ? 0 : -1}
                 disabled={saving}
                 className="bookmark-swatch-button"
-                style={{ '--swatch-color': bookmarkColorVar(option.id) } as CSSProperties}
+                style={{
+                  '--swatch-color': bookmarkColorVar(option.id),
+                  '--swatch-check': bookmarkCheckVar(option.id),
+                } as CSSProperties}
                 onClick={() => setColor(option.id)}
               >
                 {selected && <Check className="bookmark-swatch-check" aria-hidden="true" />}
