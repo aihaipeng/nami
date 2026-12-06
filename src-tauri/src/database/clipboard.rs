@@ -319,7 +319,7 @@ pub(super) fn migrate(connection: &mut rusqlite::Connection) -> Result<(), Strin
         INSERT INTO clipboard_search(clipboard_search,rowid,search_folded) VALUES('delete',old.sequence,old.search_folded);
     END;
     CREATE TABLE preferences(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-    INSERT INTO preferences(key,value) VALUES('clipboard_capture','false');
+    INSERT INTO preferences(key,value) VALUES('clipboard_capture','true');
     PRAGMA user_version=2;")
     .map_err(storage_error)?;
     transaction.commit().map_err(storage_error)
@@ -3357,6 +3357,7 @@ impl HistoryDatabase {
             "theme",
             "window_position_mode",
             "show_in_menu_bar",
+            "launch_at_login_initialized",
             "clipboard_recording_types",
             "clipboard_max_text_size_mb",
             "clipboard_max_image_size_mb",
@@ -3382,7 +3383,6 @@ impl HistoryDatabase {
             "clipboard_delete_confirm_policy",
             "clipboard_keep_search_on_hide",
             "clipboard_keep_filter_on_hide",
-            "clipboard_quick_paste_slot_count",
             "clipboard_clear_on_quit",
             "clipboard_clear_system_clipboard",
             "clipboard_sound_feedback_enabled",
@@ -3420,6 +3420,7 @@ impl HistoryDatabase {
                 "theme",
                 "window_position_mode",
                 "show_in_menu_bar",
+                "launch_at_login_initialized",
                 "clipboard_recording_types",
                 "clipboard_max_text_size_mb",
                 "clipboard_max_image_size_mb",
@@ -3445,7 +3446,6 @@ impl HistoryDatabase {
                 "clipboard_delete_confirm_policy",
                 "clipboard_keep_search_on_hide",
                 "clipboard_keep_filter_on_hide",
-                "clipboard_quick_paste_slot_count",
                 "clipboard_clear_on_quit",
                 "clipboard_clear_system_clipboard",
                 "clipboard_sound_feedback_enabled",
@@ -3612,7 +3612,10 @@ mod tests {
         db.clipboard_insert(&image).unwrap();
         db.clipboard_index_image(&image.id, &image.fingerprint, "Notebook 99")
             .unwrap();
-        let all = ClipboardSearchOptions::default();
+        let all = ClipboardSearchOptions {
+            mode: ClipboardSearchMode::Exact,
+            ..ClipboardSearchOptions::default()
+        };
         let query = |query, search| {
             db.clipboard_page_with_search(query, false, None, None, 10, search)
                 .unwrap()
@@ -4092,9 +4095,13 @@ mod tests {
                 .total_records,
             0
         );
+        let exact_search = ClipboardSearchOptions {
+            mode: ClipboardSearchMode::Exact,
+            ..ClipboardSearchOptions::default()
+        };
         db.clipboard_edit("title-0", "Replacement", None).unwrap();
         assert_eq!(
-            db.clipboard_page("plan", true, None, 100)
+            db.clipboard_page_with_search("plan", true, None, None, 100, exact_search)
                 .unwrap()
                 .total_records,
             0
@@ -6030,8 +6037,12 @@ mod tests {
             }
         }
         assert_eq!(ids.len(), 367);
+        let exact_search = ClipboardSearchOptions {
+            mode: ClipboardSearchMode::Exact,
+            ..ClipboardSearchOptions::default()
+        };
         assert!(db
-            .clipboard_page("common%", false, None, 100)
+            .clipboard_page_with_search("common%", false, None, None, 100, exact_search)
             .unwrap()
             .records
             .is_empty());
@@ -6225,7 +6236,7 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("test.sqlite3");
         let mut database = HistoryDatabase::open(&path).unwrap();
-        assert!(!database.clipboard_capture_enabled().unwrap());
+        assert!(database.clipboard_capture_enabled().unwrap());
         assert!(database
             .clipboard_page("", false, None, 100)
             .unwrap()
@@ -6240,10 +6251,10 @@ mod tests {
         assert_eq!(saved.id, "first");
         assert!(saved.is_favorite);
         assert_eq!(saved.date, duplicate.date);
-        database.clipboard_capture_set(true).unwrap();
+        database.clipboard_capture_set(false).unwrap();
         drop(database);
         let mut database = HistoryDatabase::open(&path).unwrap();
-        assert!(database.clipboard_capture_enabled().unwrap());
+        assert!(!database.clipboard_capture_enabled().unwrap());
         assert_eq!(database.clipboard_record("first").unwrap().text, item.text);
         for (favorite, pinned) in [(true, false), (false, true), (true, true), (false, false)] {
             let mut item = item.clone();
@@ -6571,7 +6582,7 @@ mod tests {
                 .as_deref(),
             Some("edge")
         );
-        assert!(!database.clipboard_capture_enabled().unwrap());
+        assert!(database.clipboard_capture_enabled().unwrap());
         database
             .preference_set("translation_primary", "ja")
             .unwrap();
@@ -6599,9 +6610,9 @@ mod tests {
             Some("http://127.0.0.1:7890")
         );
         assert!(database
-            .preference_set("clipboard_capture", "true")
+            .preference_set("clipboard_capture", "false")
             .is_err());
-        assert!(!database.clipboard_capture_enabled().unwrap());
+        assert!(database.clipboard_capture_enabled().unwrap());
     }
 
     #[test]
@@ -7452,6 +7463,10 @@ mod tests {
         // Shrink memory should be safe and preserve all subsequent queries.
         db.shrink_memory();
 
+        let exact_search = ClipboardSearchOptions {
+            mode: ClipboardSearchMode::Exact,
+            ..ClipboardSearchOptions::default()
+        };
         for (query, favorites_only, expected_total) in [
             ("a", false, 12),
             ("海浪", false, 12),
@@ -7467,13 +7482,22 @@ mod tests {
             ("zx", false, 0),
             ("nonexistent-xyz", false, 0),
         ] {
-            let first = db.clipboard_page(query, favorites_only, None, 5).unwrap();
+            let first = db
+                .clipboard_page_with_search(query, favorites_only, None, None, 5, exact_search)
+                .unwrap();
             assert_eq!(first.total_records, expected_total, "query={query}");
             if expected_total > 5 {
                 assert_eq!(first.records.len(), 5);
                 assert!(first.has_more);
                 let second = db
-                    .clipboard_page(query, favorites_only, first.cursor.as_ref(), 5)
+                    .clipboard_page_with_search(
+                        query,
+                        favorites_only,
+                        None,
+                        first.cursor.as_ref(),
+                        5,
+                        exact_search,
+                    )
                     .unwrap();
                 assert_eq!(second.total_records, expected_total, "page2 query={query}");
                 assert_eq!(
@@ -7503,11 +7527,20 @@ mod tests {
         let mut long_item = record("rec-long", &format!("prefix-{long_needle}-suffix"));
         long_item.date = "2026-11-15T12:01:00Z".into();
         db.clipboard_insert(&long_item).unwrap();
-        let long_hit = db.clipboard_page(&long_needle, false, None, 5).unwrap();
+        let long_hit = db
+            .clipboard_page_with_search(&long_needle, false, None, None, 5, exact_search)
+            .unwrap();
         assert_eq!(long_hit.total_records, 1);
         assert_eq!(long_hit.records[0].id, "rec-long");
         let long_miss = db
-            .clipboard_page(&format!("{}x", &long_needle[..4095]), false, None, 5)
+            .clipboard_page_with_search(
+                &format!("{}x", &long_needle[..4095]),
+                false,
+                None,
+                None,
+                5,
+                exact_search,
+            )
             .unwrap();
         assert_eq!(long_miss.total_records, 0);
         assert!(long_miss.records.is_empty());

@@ -69,9 +69,9 @@ impl AppearanceMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WindowPositionMode {
-    #[default]
     LastPosition,
     Center,
+    #[default]
     Mouse,
     Cursor,
 }
@@ -88,10 +88,11 @@ impl WindowPositionMode {
 
     pub fn parse(value: Option<&str>) -> Self {
         match value {
+            Some("lastPosition") => Self::LastPosition,
             Some("center") => Self::Center,
             Some("mouse") => Self::Mouse,
             Some("cursor") => Self::Cursor,
-            _ => Self::LastPosition,
+            _ => Self::Mouse,
         }
     }
 }

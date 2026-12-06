@@ -357,6 +357,31 @@ pub(crate) fn parse_show_in_menu_bar(stored: Option<&str>) -> bool {
     !matches!(stored, Some("false"))
 }
 
+pub(crate) fn ensure_default_launch_at_login<F, G>(
+    database: &mut database::HistoryDatabase,
+    supported: bool,
+    is_enabled: F,
+    set_enabled: G,
+) where
+    F: FnOnce() -> bool,
+    G: FnOnce(bool) -> Result<bool, String>,
+{
+    if !supported {
+        return;
+    }
+    if database
+        .preference("launch_at_login_initialized")
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+    if is_enabled() || set_enabled(true).is_ok() {
+        let _ = database.preference_set("launch_at_login_initialized", "true");
+    }
+}
+
 pub(crate) fn load_clipboard_binding(
     stored: Option<&str>,
     translation: &shortcuts::TranslationShortcuts,
@@ -853,7 +878,7 @@ fn main() {
             .and_then(|loaded| loaded);
             match loaded {
                 Ok((
-                    database,
+                    mut database,
                     ui_locale,
                     show_in_menu_bar,
                     appearance,
@@ -866,6 +891,12 @@ fn main() {
                     clipboard_options,
                     bookmark_groups,
                 )) => {
+                    ensure_default_launch_at_login(
+                        &mut database,
+                        platform::capabilities().launch_at_login,
+                        platform::launch_at_login_enabled,
+                        platform::set_launch_at_login,
+                    );
                     let state = app.state::<AppState>();
                     *nami::lock_or_recover(&state.locale) = ui_locale;
                     state.show_in_menu_bar.store(
@@ -1086,7 +1117,7 @@ mod shortcut_tests {
             ),
             None
         );
-        assert!(!database.clipboard_capture_enabled().unwrap());
+        assert!(database.clipboard_capture_enabled().unwrap());
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -1120,7 +1151,7 @@ mod shortcut_tests {
             parse_ui_locale(database.preference("ui_locale").unwrap().as_deref()),
             "zh-CN"
         );
-        assert!(!database.clipboard_capture_enabled().unwrap());
+        assert!(database.clipboard_capture_enabled().unwrap());
 
         database.preference_set("ui_locale", "system").unwrap();
         drop(database);
@@ -1184,6 +1215,21 @@ mod shortcut_tests {
                     .unwrap()
                     .as_deref()
             ),
+            model::WindowPositionMode::Mouse
+        );
+        database
+            .preference_set(
+                "window_position_mode",
+                model::WindowPositionMode::LastPosition.as_str(),
+            )
+            .unwrap();
+        assert_eq!(
+            model::WindowPositionMode::parse(
+                database
+                    .preference("window_position_mode")
+                    .unwrap()
+                    .as_deref()
+            ),
             model::WindowPositionMode::LastPosition
         );
         database
@@ -1206,6 +1252,43 @@ mod shortcut_tests {
         );
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn launch_at_login_defaults_enabled_once_without_overriding_user_opt_out() {
+        let mut database =
+            database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        let mut calls = 0;
+        // First run enables launch at login and records the one-time initialization flag.
+        ensure_default_launch_at_login(
+            &mut database,
+            true,
+            || false,
+            |enabled| {
+                calls += 1;
+                assert!(enabled);
+                Ok(true)
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(
+            database
+                .preference("launch_at_login_initialized")
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+        // Subsequent launches never re-enable after the user disables Launch at Login.
+        ensure_default_launch_at_login(
+            &mut database,
+            true,
+            || false,
+            |_| {
+                calls += 1;
+                Ok(true)
+            },
+        );
+        assert_eq!(calls, 1);
     }
 
     #[test]

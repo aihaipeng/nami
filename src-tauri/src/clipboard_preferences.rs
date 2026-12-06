@@ -26,8 +26,8 @@ pub(crate) struct ExcludedApp {
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RecordsOpenFocus {
-    Search,
     #[default]
+    Search,
     List,
 }
 
@@ -148,10 +148,8 @@ impl RecordPreviewLines {
 pub(crate) const DEFAULT_HOVER_PREVIEW_DELAY_MS: u32 = 1000;
 pub(crate) const MAX_HOVER_PREVIEW_DELAY_MS: u32 = 5000;
 pub(crate) const MIN_IMAGE_HEIGHT: u16 = 32;
-pub(crate) const DEFAULT_IMAGE_HEIGHT: u16 = 64;
+pub(crate) const DEFAULT_IMAGE_HEIGHT: u16 = 50;
 pub(crate) const MAX_IMAGE_HEIGHT: u16 = 200;
-pub(crate) const DEFAULT_QUICK_PASTE_SLOT_COUNT: u8 = 9;
-pub(crate) const MAX_QUICK_PASTE_SLOT_COUNT: u8 = 9;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,7 +171,6 @@ pub(crate) struct ClipboardOptions {
     pub delete_confirm_policy: DeleteConfirmPolicy,
     pub keep_search_on_hide: bool,
     pub keep_filter_on_hide: bool,
-    pub quick_paste_slot_count: u8,
     pub clear_on_quit: bool,
     pub clear_system_clipboard_on_history_clear: bool,
     pub sound_feedback_enabled: bool,
@@ -212,14 +209,13 @@ impl Default for ClipboardOptions {
             paste_as_plain_text: false,
             left_click_action: ClipboardLeftClickAction::ClickPaste,
             middle_click_action: ClipboardMiddleClickAction::None,
-            hover_preview_enabled: false,
+            hover_preview_enabled: true,
             hover_preview_delay_ms: DEFAULT_HOVER_PREVIEW_DELAY_MS,
             link_preview_enabled: true,
             promote_on_paste: true,
             delete_confirm_policy: DeleteConfirmPolicy::Marked,
-            keep_search_on_hide: false,
-            keep_filter_on_hide: false,
-            quick_paste_slot_count: DEFAULT_QUICK_PASTE_SLOT_COUNT,
+            keep_search_on_hide: true,
+            keep_filter_on_hide: true,
             clear_on_quit: false,
             clear_system_clipboard_on_history_clear: false,
             sound_feedback_enabled: false,
@@ -290,9 +286,8 @@ impl ClipboardOptions {
             .as_deref()
             .and_then(ClipboardMiddleClickAction::parse)
             .unwrap_or(ClipboardMiddleClickAction::None);
-        options.hover_preview_enabled = db
-            .preference("clipboard_hover_preview_enabled")?
-            .is_some_and(|value| value == "true");
+        options.hover_preview_enabled =
+            db.preference("clipboard_hover_preview_enabled")?.as_deref() != Some("false");
         options.hover_preview_delay_ms = db
             .preference("clipboard_hover_preview_delay_ms")?
             .and_then(|value| value.parse::<u32>().ok())
@@ -307,17 +302,10 @@ impl ClipboardOptions {
             .as_deref()
             .and_then(DeleteConfirmPolicy::parse)
             .unwrap_or(DeleteConfirmPolicy::Marked);
-        options.keep_search_on_hide = db
-            .preference("clipboard_keep_search_on_hide")?
-            .is_some_and(|value| value == "true");
-        options.keep_filter_on_hide = db
-            .preference("clipboard_keep_filter_on_hide")?
-            .is_some_and(|value| value == "true");
-        options.quick_paste_slot_count = db
-            .preference("clipboard_quick_paste_slot_count")?
-            .and_then(|value| value.parse::<u8>().ok())
-            .filter(|count| *count <= MAX_QUICK_PASTE_SLOT_COUNT)
-            .unwrap_or(DEFAULT_QUICK_PASTE_SLOT_COUNT);
+        options.keep_search_on_hide =
+            db.preference("clipboard_keep_search_on_hide")?.as_deref() != Some("false");
+        options.keep_filter_on_hide =
+            db.preference("clipboard_keep_filter_on_hide")?.as_deref() != Some("false");
         options.clear_on_quit = db
             .preference("clipboard_clear_on_quit")?
             .is_some_and(|value| value == "true");
@@ -406,27 +394,36 @@ impl ClipboardOptions {
         nami::clipboard::CaptureSizeLimits::from_mb(self.max_text_size_mb, self.max_image_size_mb)
     }
 
-    pub(crate) fn apply_behavior_reset(&mut self, clipboard_write: bool, sound_feedback: bool) {
-        self.records_open_focus = RecordsOpenFocus::List;
-        self.image_height = DEFAULT_IMAGE_HEIGHT;
-        self.search = ClipboardSearchOptions::default();
+    pub(crate) fn apply_paste_actions_reset(
+        &mut self,
+        clipboard_write: bool,
+        sound_feedback: bool,
+    ) {
         if clipboard_write {
             self.paste_as_plain_text = false;
         }
         self.left_click_action = ClipboardLeftClickAction::ClickPaste;
         self.middle_click_action = ClipboardMiddleClickAction::None;
-        self.hover_preview_enabled = false;
-        self.hover_preview_delay_ms = DEFAULT_HOVER_PREVIEW_DELAY_MS;
-        self.link_preview_enabled = true;
         self.promote_on_paste = true;
         self.delete_confirm_policy = DeleteConfirmPolicy::Marked;
-        self.keep_search_on_hide = false;
-        self.keep_filter_on_hide = false;
-        self.quick_paste_slot_count = DEFAULT_QUICK_PASTE_SLOT_COUNT;
         if sound_feedback {
             self.sound_feedback_enabled = false;
         }
+    }
+
+    pub(crate) fn apply_display_preview_reset(&mut self) {
+        self.image_height = DEFAULT_IMAGE_HEIGHT;
         self.show_invisible_characters = false;
+        self.hover_preview_enabled = true;
+        self.hover_preview_delay_ms = DEFAULT_HOVER_PREVIEW_DELAY_MS;
+        self.link_preview_enabled = true;
+    }
+
+    pub(crate) fn apply_window_search_reset(&mut self) {
+        self.records_open_focus = RecordsOpenFocus::default();
+        self.search = ClipboardSearchOptions::default();
+        self.keep_search_on_hide = true;
+        self.keep_filter_on_hide = true;
     }
 
     pub(crate) fn apply_storage_retention_reset(
@@ -444,22 +441,11 @@ impl ClipboardOptions {
     }
 }
 
-pub(crate) fn behavior_reset_entries(
+pub(crate) fn paste_actions_reset_entries(
     clipboard_write: bool,
     sound_feedback: bool,
 ) -> Vec<(&'static str, String)> {
     let mut entries = vec![
-        (
-            "records_open_focus",
-            serde_json::to_string(&RecordsOpenFocus::List).unwrap_or_else(|_| r#""list""#.into()),
-        ),
-        ("clipboard_image_height", DEFAULT_IMAGE_HEIGHT.to_string()),
-        (
-            "clipboard_search_options",
-            serde_json::to_string(&ClipboardSearchOptions::default()).unwrap_or_else(|_| {
-                r#"{"mode":"exact","body":true,"note":true,"imageText":true}"#.into()
-            }),
-        ),
         (
             "clipboard_left_click_action",
             ClipboardLeftClickAction::ClickPaste.as_str().to_owned(),
@@ -468,24 +454,11 @@ pub(crate) fn behavior_reset_entries(
             "clipboard_middle_click_action",
             ClipboardMiddleClickAction::None.as_str().to_owned(),
         ),
-        ("clipboard_hover_preview_enabled", "false".into()),
-        (
-            "clipboard_hover_preview_delay_ms",
-            DEFAULT_HOVER_PREVIEW_DELAY_MS.to_string(),
-        ),
-        ("clipboard_link_preview_enabled", "true".into()),
         ("clipboard_promote_on_paste", "true".into()),
         (
             "clipboard_delete_confirm_policy",
             DeleteConfirmPolicy::Marked.as_str().to_owned(),
         ),
-        ("clipboard_keep_search_on_hide", "false".into()),
-        ("clipboard_keep_filter_on_hide", "false".into()),
-        (
-            "clipboard_quick_paste_slot_count",
-            DEFAULT_QUICK_PASTE_SLOT_COUNT.to_string(),
-        ),
-        ("clipboard_show_invisible_characters", "false".into()),
     ];
     if clipboard_write {
         entries.push(("clipboard_paste_as_plain_text", "false".into()));
@@ -494,6 +467,37 @@ pub(crate) fn behavior_reset_entries(
         entries.push(("clipboard_sound_feedback_enabled", "false".into()));
     }
     entries
+}
+
+pub(crate) fn display_preview_reset_entries() -> Vec<(&'static str, String)> {
+    vec![
+        ("clipboard_image_height", DEFAULT_IMAGE_HEIGHT.to_string()),
+        ("clipboard_show_invisible_characters", "false".into()),
+        ("clipboard_hover_preview_enabled", "true".into()),
+        (
+            "clipboard_hover_preview_delay_ms",
+            DEFAULT_HOVER_PREVIEW_DELAY_MS.to_string(),
+        ),
+        ("clipboard_link_preview_enabled", "true".into()),
+    ]
+}
+
+pub(crate) fn window_search_reset_entries() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "records_open_focus",
+            serde_json::to_string(&RecordsOpenFocus::default())
+                .unwrap_or_else(|_| "\"search\"".into()),
+        ),
+        (
+            "clipboard_search_options",
+            serde_json::to_string(&ClipboardSearchOptions::default()).unwrap_or_else(|_| {
+                "{\"mode\":\"mixed\",\"body\":true,\"note\":true,\"imageText\":true}".into()
+            }),
+        ),
+        ("clipboard_keep_search_on_hide", "true".into()),
+        ("clipboard_keep_filter_on_hide", "true".into()),
+    ]
 }
 
 pub(crate) fn storage_retention_toggle_entries(
@@ -965,7 +969,6 @@ pub(crate) struct ClipboardControls {
     delete_confirm_policy: DeleteConfirmPolicy,
     keep_search_on_hide: bool,
     keep_filter_on_hide: bool,
-    quick_paste_slot_count: u8,
     clear_on_quit: bool,
     clear_system_clipboard_on_history_clear: bool,
     sound_feedback_enabled: bool,
@@ -989,7 +992,6 @@ impl ClipboardOptions {
             delete_confirm_policy: self.delete_confirm_policy,
             keep_search_on_hide: self.keep_search_on_hide,
             keep_filter_on_hide: self.keep_filter_on_hide,
-            quick_paste_slot_count: self.quick_paste_slot_count,
             clear_on_quit: self.clear_on_quit,
             clear_system_clipboard_on_history_clear: self.clear_system_clipboard_on_history_clear,
             sound_feedback_enabled: self.sound_feedback_enabled,
@@ -1024,14 +1026,10 @@ pub async fn clipboard_record_shortcut_set(
     let reserved = std::iter::once(clipboard.as_ref())
         .chain(preferences.bindings_for_record(action).map(Some))
         .collect::<Vec<_>>();
-    let (mut shortcuts, slot_count) = {
-        let options = nami::lock_or_recover(&state.clipboard_options);
-        (
-            options.record_shortcuts.clone(),
-            options.quick_paste_slot_count,
-        )
-    };
-    shortcuts.set_for_slots(action, binding, enabled, &reserved, slot_count)?;
+    let mut shortcuts = nami::lock_or_recover(&state.clipboard_options)
+        .record_shortcuts
+        .clone();
+    shortcuts.set(action, binding, enabled, &reserved)?;
     let value = serde_json::to_string(&shortcuts).map_err(|_| "storage_record")?;
     let letters_changed = database(&app, move |db| {
         db.preference_set("clipboard_record_shortcuts", &value)?;
@@ -1057,7 +1055,6 @@ enum BehaviorUpdate {
     DeleteConfirmPolicy(DeleteConfirmPolicy),
     KeepSearchOnHide(bool),
     KeepFilterOnHide(bool),
-    QuickPasteSlotCount(u8),
     ClearOnQuit(bool),
     ClearSystemClipboardOnHistoryClear(bool),
     SoundFeedbackEnabled(bool),
@@ -1075,7 +1072,6 @@ fn resolve_behavior_update(
     delete_confirm_policy: Option<DeleteConfirmPolicy>,
     keep_search_on_hide: Option<bool>,
     keep_filter_on_hide: Option<bool>,
-    quick_paste_slot_count: Option<u8>,
     clear_on_quit: Option<bool>,
     clear_system_clipboard_on_history_clear: Option<bool>,
     sound_feedback_enabled: Option<bool>,
@@ -1165,17 +1161,6 @@ fn resolve_behavior_update(
             BehaviorUpdate::KeepFilterOnHide(keep_filter),
         ))?;
     }
-    if let Some(slot_count) = quick_paste_slot_count {
-        if slot_count > MAX_QUICK_PASTE_SLOT_COUNT {
-            return Err("invalid_argument".into());
-        }
-        push((
-            "clipboard_quick_paste_slot_count",
-            slot_count.to_string(),
-            true,
-            BehaviorUpdate::QuickPasteSlotCount(slot_count),
-        ))?;
-    }
     if let Some(clear_quit) = clear_on_quit {
         push((
             "clipboard_clear_on_quit",
@@ -1226,7 +1211,6 @@ pub async fn clipboard_behavior_set(
     delete_confirm_policy: Option<DeleteConfirmPolicy>,
     keep_search_on_hide: Option<bool>,
     keep_filter_on_hide: Option<bool>,
-    quick_paste_slot_count: Option<u8>,
     clear_on_quit: Option<bool>,
     clear_system_clipboard_on_history_clear: Option<bool>,
     sound_feedback_enabled: Option<bool>,
@@ -1252,7 +1236,6 @@ pub async fn clipboard_behavior_set(
         delete_confirm_policy,
         keep_search_on_hide,
         keep_filter_on_hide,
-        quick_paste_slot_count,
         clear_on_quit,
         clear_system_clipboard_on_history_clear,
         sound_feedback_enabled,
@@ -1278,9 +1261,6 @@ pub async fn clipboard_behavior_set(
             }
             BehaviorUpdate::KeepFilterOnHide(keep_filter) => {
                 options.keep_filter_on_hide = keep_filter
-            }
-            BehaviorUpdate::QuickPasteSlotCount(slot_count) => {
-                options.quick_paste_slot_count = slot_count
             }
             BehaviorUpdate::ClearOnQuit(clear_quit) => options.clear_on_quit = clear_quit,
             BehaviorUpdate::ClearSystemClipboardOnHistoryClear(clear_sys) => {
@@ -2066,11 +2046,11 @@ mod tests {
             RecordsOpenFocus::Search => "search",
             RecordsOpenFocus::List => "list",
         };
-        assert_eq!(focus(&db), "list");
+        assert_eq!(focus(&db), "search");
         for (stored, expected) in [
             ("\"search\"", "search"),
             ("\"list\"", "list"),
-            ("\"unknown\"", "list"),
+            ("\"unknown\"", "search"),
         ] {
             db.preference_set("records_open_focus", stored).unwrap();
             assert_eq!(focus(&db), expected, "stored {stored}");
@@ -2157,10 +2137,10 @@ mod tests {
         let mut db =
             crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
         let fresh = ClipboardOptions::load(&db).unwrap();
-        assert!(!fresh.hover_preview_enabled);
+        assert!(fresh.hover_preview_enabled);
         assert_eq!(fresh.hover_preview_delay_ms, DEFAULT_HOVER_PREVIEW_DELAY_MS);
         let controls = fresh.controls();
-        assert!(!controls.hover_preview_enabled);
+        assert!(controls.hover_preview_enabled);
         assert_eq!(controls.hover_preview_delay_ms, 1000);
 
         for (stored, expected) in [
@@ -2177,15 +2157,15 @@ mod tests {
             assert_eq!(loaded.hover_preview_delay_ms, expected, "stored {stored}");
         }
 
-        db.preference_set("clipboard_hover_preview_enabled", "true")
-            .unwrap();
-        assert!(ClipboardOptions::load(&db).unwrap().hover_preview_enabled);
         db.preference_set("clipboard_hover_preview_enabled", "false")
             .unwrap();
         assert!(!ClipboardOptions::load(&db).unwrap().hover_preview_enabled);
+        db.preference_set("clipboard_hover_preview_enabled", "true")
+            .unwrap();
+        assert!(ClipboardOptions::load(&db).unwrap().hover_preview_enabled);
         db.preference_set("clipboard_hover_preview_enabled", "yes")
             .unwrap();
-        assert!(!ClipboardOptions::load(&db).unwrap().hover_preview_enabled);
+        assert!(ClipboardOptions::load(&db).unwrap().hover_preview_enabled);
     }
 
     #[test]
@@ -2212,7 +2192,7 @@ mod tests {
             crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
         let fresh = ClipboardOptions::load(&db).unwrap();
         assert_eq!(fresh.image_height, DEFAULT_IMAGE_HEIGHT);
-        assert_eq!(fresh.controls().image_height, 64);
+        assert_eq!(fresh.controls().image_height, 50);
 
         for (stored, expected) in [
             ("32", 32),
@@ -2251,7 +2231,7 @@ mod tests {
         );
         assert_eq!(
             fresh.capture_size_limits(),
-            nami::clipboard::CaptureSizeLimits::from_mb(4, 32)
+            nami::clipboard::CaptureSizeLimits::from_mb(16, 64)
         );
 
         for (stored, expected) in [
@@ -2394,16 +2374,14 @@ mod tests {
         let fresh = ClipboardOptions::load(&db).unwrap();
         assert!(fresh.promote_on_paste);
         assert_eq!(fresh.delete_confirm_policy, DeleteConfirmPolicy::Marked);
-        assert!(!fresh.keep_search_on_hide);
-        assert!(!fresh.keep_filter_on_hide);
-        assert_eq!(fresh.quick_paste_slot_count, 9);
+        assert!(fresh.keep_search_on_hide);
+        assert!(fresh.keep_filter_on_hide);
 
         let controls = serde_json::to_value(fresh.controls()).unwrap();
         assert_eq!(controls["promoteOnPaste"], true);
         assert_eq!(controls["deleteConfirmPolicy"], "marked");
-        assert_eq!(controls["keepSearchOnHide"], false);
-        assert_eq!(controls["keepFilterOnHide"], false);
-        assert_eq!(controls["quickPasteSlotCount"], 9);
+        assert_eq!(controls["keepSearchOnHide"], true);
+        assert_eq!(controls["keepFilterOnHide"], true);
 
         // Invalid DB values fall back cleanly to documented defaults.
         db.preference_set("clipboard_promote_on_paste", "invalid")
@@ -2414,39 +2392,20 @@ mod tests {
             .unwrap();
         db.preference_set("clipboard_keep_filter_on_hide", "1")
             .unwrap();
-        db.preference_set("clipboard_quick_paste_slot_count", "10")
-            .unwrap();
         let fallback = ClipboardOptions::load(&db).unwrap();
         assert!(fallback.promote_on_paste);
         assert_eq!(fallback.delete_confirm_policy, DeleteConfirmPolicy::Marked);
-        assert!(!fallback.keep_search_on_hide);
-        assert!(!fallback.keep_filter_on_hide);
-        assert_eq!(fallback.quick_paste_slot_count, 9);
-
-        // Negative / non-numeric quick-paste slot count also falls back to 9.
-        db.preference_set("clipboard_quick_paste_slot_count", "-1")
-            .unwrap();
-        assert_eq!(
-            ClipboardOptions::load(&db).unwrap().quick_paste_slot_count,
-            9
-        );
-        db.preference_set("clipboard_quick_paste_slot_count", "abc")
-            .unwrap();
-        assert_eq!(
-            ClipboardOptions::load(&db).unwrap().quick_paste_slot_count,
-            9
-        );
+        assert!(fallback.keep_search_on_hide);
+        assert!(fallback.keep_filter_on_hide);
 
         // Valid configured values persist and serialize into controls.
         db.preference_set("clipboard_promote_on_paste", "false")
             .unwrap();
         db.preference_set("clipboard_delete_confirm_policy", "always")
             .unwrap();
-        db.preference_set("clipboard_keep_search_on_hide", "true")
+        db.preference_set("clipboard_keep_search_on_hide", "false")
             .unwrap();
-        db.preference_set("clipboard_keep_filter_on_hide", "true")
-            .unwrap();
-        db.preference_set("clipboard_quick_paste_slot_count", "0")
+        db.preference_set("clipboard_keep_filter_on_hide", "false")
             .unwrap();
         let configured = ClipboardOptions::load(&db).unwrap();
         assert!(!configured.promote_on_paste);
@@ -2454,34 +2413,29 @@ mod tests {
             configured.delete_confirm_policy,
             DeleteConfirmPolicy::Always
         );
-        assert!(configured.keep_search_on_hide);
-        assert!(configured.keep_filter_on_hide);
-        assert_eq!(configured.quick_paste_slot_count, 0);
+        assert!(!configured.keep_search_on_hide);
+        assert!(!configured.keep_filter_on_hide);
         let controls = serde_json::to_value(configured.controls()).unwrap();
         assert_eq!(controls["promoteOnPaste"], false);
         assert_eq!(controls["deleteConfirmPolicy"], "always");
-        assert_eq!(controls["keepSearchOnHide"], true);
-        assert_eq!(controls["keepFilterOnHide"], true);
-        assert_eq!(controls["quickPasteSlotCount"], 0);
+        assert_eq!(controls["keepSearchOnHide"], false);
+        assert_eq!(controls["keepFilterOnHide"], false);
 
         db.preference_set("clipboard_delete_confirm_policy", "never")
             .unwrap();
-        db.preference_set("clipboard_quick_paste_slot_count", "3")
-            .unwrap();
-        let configured_three = ClipboardOptions::load(&db).unwrap();
+        let configured_never = ClipboardOptions::load(&db).unwrap();
         assert_eq!(
-            configured_three.delete_confirm_policy,
+            configured_never.delete_confirm_policy,
             DeleteConfirmPolicy::Never
         );
-        assert_eq!(configured_three.quick_paste_slot_count, 3);
     }
 
     #[test]
-    fn behavior_update_validates_single_field_and_quick_paste_bounds() {
+    fn behavior_update_validates_single_field() {
         // 0 fields -> invalid_argument
         assert_eq!(
             resolve_behavior_update(
-                None, None, None, None, None, None, None, None, None, None, None, None, None, None
+                None, None, None, None, None, None, None, None, None, None, None, None, None
             ),
             Err("invalid_argument".into())
         );
@@ -2501,7 +2455,6 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
                 None
             ),
             Err("invalid_argument".into())
@@ -2517,30 +2470,8 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
                 Some(true),
                 Some(true),
-                None,
-                None
-            ),
-            Err("invalid_argument".into())
-        );
-
-        // Out-of-range quick_paste_slot_count (> 9) -> invalid_argument
-        assert_eq!(
-            resolve_behavior_update(
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(10),
-                None,
-                None,
                 None,
                 None
             ),
@@ -2556,7 +2487,6 @@ mod tests {
                 None,
                 None,
                 Some(false),
-                None,
                 None,
                 None,
                 None,
@@ -2586,7 +2516,6 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
                 None
             ),
             Ok((
@@ -2606,7 +2535,6 @@ mod tests {
                 None,
                 None,
                 Some(true),
-                None,
                 None,
                 None,
                 None,
@@ -2634,7 +2562,6 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
                 None
             ),
             Ok((
@@ -2644,37 +2571,10 @@ mod tests {
                 BehaviorUpdate::KeepFilterOnHide(true)
             ))
         );
-        for count in 0..=9 {
-            assert_eq!(
-                resolve_behavior_update(
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(count),
-                    None,
-                    None,
-                    None,
-                    None
-                ),
-                Ok((
-                    "clipboard_quick_paste_slot_count",
-                    count.to_string(),
-                    true,
-                    BehaviorUpdate::QuickPasteSlotCount(count)
-                ))
-            );
-        }
 
         // Valid Batch 2 updates resolve to exact DB keys, values, and broadcast=true
         assert_eq!(
             resolve_behavior_update(
-                None,
                 None,
                 None,
                 None,
@@ -2698,7 +2598,6 @@ mod tests {
         );
         assert_eq!(
             resolve_behavior_update(
-                None,
                 None,
                 None,
                 None,
@@ -2733,7 +2632,6 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
                 Some(true),
                 None
             ),
@@ -2746,7 +2644,6 @@ mod tests {
         );
         assert_eq!(
             resolve_behavior_update(
-                None,
                 None,
                 None,
                 None,
@@ -3033,7 +2930,6 @@ mod tests {
             ("clipboard_delete_confirm_policy", "never".into()),
             ("clipboard_keep_search_on_hide", "true".into()),
             ("clipboard_keep_filter_on_hide", "true".into()),
-            ("clipboard_quick_paste_slot_count", "3".into()),
             ("clipboard_clear_on_quit", "true".into()),
             ("clipboard_clear_system_clipboard", "true".into()),
             ("clipboard_sound_feedback_enabled", "true".into()),
@@ -3055,7 +2951,6 @@ mod tests {
         assert_eq!(restored.delete_confirm_policy, DeleteConfirmPolicy::Never);
         assert!(restored.keep_search_on_hide);
         assert!(restored.keep_filter_on_hide);
-        assert_eq!(restored.quick_paste_slot_count, 3);
         assert!(restored.clear_on_quit);
         assert!(restored.clear_system_clipboard_on_history_clear);
         assert!(restored.sound_feedback_enabled);
@@ -3077,9 +2972,8 @@ mod tests {
             legacy_loaded.delete_confirm_policy,
             DeleteConfirmPolicy::Marked
         );
-        assert!(!legacy_loaded.keep_search_on_hide);
-        assert!(!legacy_loaded.keep_filter_on_hide);
-        assert_eq!(legacy_loaded.quick_paste_slot_count, 9);
+        assert!(legacy_loaded.keep_search_on_hide);
+        assert!(legacy_loaded.keep_filter_on_hide);
         assert!(!legacy_loaded.clear_on_quit);
         assert!(!legacy_loaded.clear_system_clipboard_on_history_clear);
         assert!(!legacy_loaded.sound_feedback_enabled);
@@ -3122,20 +3016,19 @@ mod tests {
             ("clipboard_recording_types", custom_types_json),
             ("clipboard_max_text_size_mb", "12".into()),
             ("clipboard_max_image_size_mb", "48".into()),
-            ("records_open_focus", r#""search""#.into()),
+            ("records_open_focus", r#""list""#.into()),
             ("clipboard_image_height", "128".into()),
             ("clipboard_search_options", custom_search_json),
             ("clipboard_paste_as_plain_text", "true".into()),
             ("clipboard_left_click_action", "doubleClickCopy".into()),
             ("clipboard_middle_click_action", "toggleDetail".into()),
-            ("clipboard_hover_preview_enabled", "true".into()),
+            ("clipboard_hover_preview_enabled", "false".into()),
             ("clipboard_hover_preview_delay_ms", "2500".into()),
             ("clipboard_link_preview_enabled", "false".into()),
             ("clipboard_promote_on_paste", "false".into()),
             ("clipboard_delete_confirm_policy", "never".into()),
-            ("clipboard_keep_search_on_hide", "true".into()),
-            ("clipboard_keep_filter_on_hide", "true".into()),
-            ("clipboard_quick_paste_slot_count", "3".into()),
+            ("clipboard_keep_search_on_hide", "false".into()),
+            ("clipboard_keep_filter_on_hide", "false".into()),
             ("clipboard_sound_feedback_enabled", "true".into()),
             ("clipboard_show_invisible_characters", "true".into()),
             ("clipboard_clear_on_quit", "true".into()),
@@ -3174,18 +3067,17 @@ mod tests {
         assert!(options.clear_on_quit);
         assert!(options.clear_system_clipboard_on_history_clear);
 
-        // 1. Behavior reset with capability gating (sound_feedback = false leaves sound_feedback_enabled untouched).
-        let behavior_no_sound = behavior_reset_entries(true, false);
-        db.preferences_set_batch(&behavior_no_sound).unwrap();
-        options.apply_behavior_reset(true, false);
+        // 1. Paste & Actions reset with capability gating (sound_feedback = false leaves sound_feedback_enabled untouched),
+        //    and leaves Display & Preview and Window & Search untouched.
+        let paste_no_sound = paste_actions_reset_entries(true, false);
+        db.preferences_set_batch(&paste_no_sound).unwrap();
+        options.apply_paste_actions_reset(true, false);
         let reloaded = ClipboardOptions::load(&db).unwrap();
         assert!(db.clipboard_capture_enabled().unwrap());
         assert_eq!(reloaded.max_text_size_mb, 12);
         assert_eq!(reloaded.max_image_size_mb, 48);
         assert!(!reloaded.paste_as_plain_text);
         assert!(reloaded.sound_feedback_enabled);
-        assert_eq!(reloaded.image_height, DEFAULT_IMAGE_HEIGHT);
-        assert_eq!(reloaded.search, ClipboardSearchOptions::default());
         assert_eq!(
             reloaded.left_click_action,
             ClipboardLeftClickAction::ClickPaste
@@ -3194,33 +3086,69 @@ mod tests {
             reloaded.middle_click_action,
             ClipboardMiddleClickAction::None
         );
+        assert!(reloaded.promote_on_paste);
+        assert_eq!(reloaded.delete_confirm_policy, DeleteConfirmPolicy::Marked);
+        // Display & Preview and Window & Search remain untouched.
+        assert_ne!(reloaded.image_height, DEFAULT_IMAGE_HEIGHT);
+        assert!(reloaded.show_invisible_characters);
         assert!(!reloaded.hover_preview_enabled);
-        assert_eq!(
+        assert_ne!(
             reloaded.hover_preview_delay_ms,
             DEFAULT_HOVER_PREVIEW_DELAY_MS
         );
-        assert!(reloaded.link_preview_enabled);
-        assert!(reloaded.promote_on_paste);
-        assert_eq!(reloaded.delete_confirm_policy, DeleteConfirmPolicy::Marked);
-        assert!(!reloaded.keep_search_on_hide);
-        assert!(!reloaded.keep_filter_on_hide);
-        assert_eq!(
-            reloaded.quick_paste_slot_count,
-            DEFAULT_QUICK_PASTE_SLOT_COUNT
-        );
-        assert!(!reloaded.show_invisible_characters);
+        assert!(!reloaded.link_preview_enabled);
         assert!(matches!(
             reloaded.records_open_focus,
             RecordsOpenFocus::List
         ));
+        assert_ne!(reloaded.search, ClipboardSearchOptions::default());
+        assert!(!reloaded.keep_search_on_hide);
+        assert!(!reloaded.keep_filter_on_hide);
 
-        // Behavior reset with all capabilities enabled also resets sound_feedback_enabled.
-        let behavior_all = behavior_reset_entries(true, true);
-        db.preferences_set_batch(&behavior_all).unwrap();
-        options.apply_behavior_reset(true, true);
+        // Paste & Actions reset with all capabilities enabled also resets sound_feedback_enabled.
+        let paste_all = paste_actions_reset_entries(true, true);
+        db.preferences_set_batch(&paste_all).unwrap();
+        options.apply_paste_actions_reset(true, true);
         assert!(!options.sound_feedback_enabled);
 
-        // 2. Storage & retention reset resets quit toggles while protecting records & bookmarks.
+        // 2. Display & Preview reset resets display/preview fields while keeping Window & Search untouched.
+        let display_entries = display_preview_reset_entries();
+        db.preferences_set_batch(&display_entries).unwrap();
+        options.apply_display_preview_reset();
+        let after_display = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(after_display.image_height, DEFAULT_IMAGE_HEIGHT);
+        assert!(!after_display.show_invisible_characters);
+        assert!(after_display.hover_preview_enabled);
+        assert_eq!(
+            after_display.hover_preview_delay_ms,
+            DEFAULT_HOVER_PREVIEW_DELAY_MS
+        );
+        assert!(after_display.link_preview_enabled);
+        assert!(matches!(
+            after_display.records_open_focus,
+            RecordsOpenFocus::List
+        ));
+        assert_ne!(after_display.search, ClipboardSearchOptions::default());
+        assert!(!after_display.keep_search_on_hide);
+        assert!(!after_display.keep_filter_on_hide);
+
+        // 3. Window & Search reset restores focus, search mode, and hide retention toggles.
+        let window_search_entries = window_search_reset_entries();
+        db.preferences_set_batch(&window_search_entries).unwrap();
+        options.apply_window_search_reset();
+        let after_window_search = ClipboardOptions::load(&db).unwrap();
+        assert!(matches!(
+            after_window_search.records_open_focus,
+            RecordsOpenFocus::Search
+        ));
+        assert_eq!(
+            after_window_search.search,
+            ClipboardSearchOptions::default()
+        );
+        assert!(after_window_search.keep_search_on_hide);
+        assert!(after_window_search.keep_filter_on_hide);
+
+        // 3. Storage & retention reset resets quit toggles while protecting records & bookmarks.
         let storage_entries = storage_retention_toggle_entries(true);
         db.preferences_set_batch(&storage_entries).unwrap();
         options.apply_storage_retention_reset(true, true);

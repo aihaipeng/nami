@@ -435,17 +435,6 @@ impl ClipboardRecordShortcuts {
         enabled: Option<bool>,
         globals: &[Option<&KeyBinding>],
     ) -> Result<(), String> {
-        self.set_for_slots(action, binding, enabled, globals, 9)
-    }
-
-    pub fn set_for_slots(
-        &mut self,
-        action: ClipboardRecordAction,
-        binding: Option<KeyBinding>,
-        enabled: Option<bool>,
-        globals: &[Option<&KeyBinding>],
-        quick_paste_slot_count: u8,
-    ) -> Result<(), String> {
         if binding.is_some() && enabled.is_some() {
             return Err("invalid_argument".into());
         }
@@ -462,7 +451,7 @@ impl ClipboardRecordShortcuts {
             .or_else(|| enabled.filter(|value| *value).and_then(|_| current()))
         {
             validate_window_reservation(value)?;
-            validate_quick_paste_reservation_for_slots(value, quick_paste_slot_count)?;
+            validate_quick_paste_reservation(value)?;
             if action == ClipboardRecordAction::PastePlain
                 && (matches!(value.code.as_str(), "Escape" | "Tab")
                     || value.modifiers.is_empty()
@@ -685,31 +674,15 @@ fn validate_window_reservation(binding: &KeyBinding) -> Result<(), String> {
     Ok(())
 }
 
-pub fn validate_quick_paste_reservation_for_slots(
-    binding: &KeyBinding,
-    slot_count: u8,
-) -> Result<(), String> {
-    let slot_count = slot_count.min(9);
-    if cfg!(target_os = "macos") && slot_count > 0 && binding.modifiers == ["meta"] {
-        if let Some(digit) =
-            binding
-                .code
-                .strip_prefix("Digit")
-                .and_then(|rest| match rest.as_bytes() {
-                    [b @ b'1'..=b'9'] => Some(b - b'0'),
-                    _ => None,
-                })
-        {
-            if digit <= slot_count {
+pub fn validate_quick_paste_reservation(binding: &KeyBinding) -> Result<(), String> {
+    if cfg!(target_os = "macos") && binding.modifiers == ["meta"] {
+        if let Some(rest) = binding.code.strip_prefix("Digit") {
+            if matches!(rest.as_bytes(), [b'0'..=b'9']) {
                 return Err("shortcut_reserved_quick_paste".into());
             }
         }
     }
     Ok(())
-}
-
-pub fn validate_quick_paste_reservation(binding: &KeyBinding) -> Result<(), String> {
-    validate_quick_paste_reservation_for_slots(binding, 9)
 }
 
 /// Letters a pinned clipboard record may keep for Command-paste.
@@ -820,16 +793,6 @@ pub fn assign_shortcut(
     binding: Option<KeyBinding>,
     clipboard: Option<&KeyBinding>,
 ) -> Result<TranslationShortcuts, String> {
-    assign_shortcut_for_slots(shortcuts, action, binding, clipboard, 9)
-}
-
-pub fn assign_shortcut_for_slots(
-    shortcuts: &TranslationShortcuts,
-    action: ShortcutAction,
-    binding: Option<KeyBinding>,
-    clipboard: Option<&KeyBinding>,
-    quick_paste_slot_count: u8,
-) -> Result<TranslationShortcuts, String> {
     let binding = binding.map(normalize_binding).transpose()?;
     if let Some(binding) = &binding {
         if action.is_global() {
@@ -837,7 +800,7 @@ pub fn assign_shortcut_for_slots(
         }
         validate_window_reservation(binding)?;
         if action.is_global() || is_general_window_action(action) {
-            validate_quick_paste_reservation_for_slots(binding, quick_paste_slot_count)?;
+            validate_quick_paste_reservation(binding)?;
         }
         if clipboard.is_some_and(|clipboard| same_binding(binding, clipboard)) {
             return Err("shortcut_clipboard".into());
@@ -1064,7 +1027,7 @@ mod tests {
     #[test]
     fn fixed_clipboard_digits_reserve_the_panel_across_global_and_window_actions() {
         let shortcuts = TranslationShortcuts::defaults("meta");
-        for digit_code in ["Digit1", "Digit4", "Digit5", "Digit9"] {
+        for digit_code in ["Digit1", "Digit4", "Digit5", "Digit9", "Digit0"] {
             let digit = KeyBinding::new(digit_code, &["meta"]);
             assert_eq!(
                 assign_shortcut(
@@ -1084,78 +1047,6 @@ mod tests {
             validate_quick_paste_reservation(&KeyBinding::new("Digit5", &["meta", "shift"]))
                 .is_ok()
         );
-        assert!(validate_quick_paste_reservation(&KeyBinding::new("Digit0", &["meta"])).is_ok());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn quick_paste_reservation_respects_slot_count() {
-        let shortcuts = TranslationShortcuts::defaults("meta");
-        let mut records = ClipboardRecordShortcuts::default();
-
-        // 0 disables numeric quick-paste reservation entirely.
-        for digit in 1..=9 {
-            let binding = KeyBinding::new(&format!("Digit{digit}"), &["meta"]);
-            assert!(validate_quick_paste_reservation_for_slots(&binding, 0).is_ok());
-            assert!(assign_shortcut_for_slots(
-                &shortcuts,
-                ShortcutAction::Pin,
-                Some(binding.clone()),
-                None,
-                0
-            )
-            .is_ok());
-            assert!(records
-                .set_for_slots(ClipboardRecordAction::Preview, Some(binding), None, &[], 0)
-                .is_ok());
-        }
-
-        // 3 reserves Digit1..=Digit3 and frees Digit4..=Digit9.
-        for digit in 1..=3 {
-            let binding = KeyBinding::new(&format!("Digit{digit}"), &["meta"]);
-            assert_eq!(
-                validate_quick_paste_reservation_for_slots(&binding, 3),
-                Err("shortcut_reserved_quick_paste".into())
-            );
-            assert_eq!(
-                assign_shortcut_for_slots(
-                    &shortcuts,
-                    ShortcutAction::OpenTranslation,
-                    Some(binding.clone()),
-                    None,
-                    3
-                ),
-                Err("shortcut_reserved_quick_paste".into())
-            );
-            assert_eq!(
-                records.set_for_slots(ClipboardRecordAction::Preview, Some(binding), None, &[], 3),
-                Err("shortcut_reserved_quick_paste".into())
-            );
-        }
-        for digit in 4..=9 {
-            let binding = KeyBinding::new(&format!("Digit{digit}"), &["meta"]);
-            assert!(validate_quick_paste_reservation_for_slots(&binding, 3).is_ok());
-            assert!(assign_shortcut_for_slots(
-                &shortcuts,
-                ShortcutAction::Pin,
-                Some(binding.clone()),
-                None,
-                3
-            )
-            .is_ok());
-            assert!(records
-                .set_for_slots(ClipboardRecordAction::Preview, Some(binding), None, &[], 3)
-                .is_ok());
-        }
-
-        // 9 reserves Digit1..=Digit9.
-        for digit in 1..=9 {
-            let binding = KeyBinding::new(&format!("Digit{digit}"), &["meta"]);
-            assert_eq!(
-                validate_quick_paste_reservation_for_slots(&binding, 9),
-                Err("shortcut_reserved_quick_paste".into())
-            );
-        }
     }
 
     #[test]
