@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { Bookmark, Check } from 'lucide-react';
 import { bookmarkColorVar, type BookmarkGroup } from '../shared/bookmarks';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
+import { handleDialogEscape, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
 import { HistoryIcon } from '../translation/HistoryIcon';
 
@@ -100,12 +101,7 @@ export function BookmarkPickerDialog({
       if (event.isComposing || event.keyCode === 229) return;
       const total = optionCountRef.current;
       const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat && !modified) cancelRef.current();
-        return;
-      }
+      if (handleDialogEscape(event, () => cancelRef.current())) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
         if (modified || total === 0) return;
         event.preventDefault();
@@ -123,30 +119,18 @@ export function BookmarkPickerDialog({
         listRef.current?.querySelectorAll<HTMLButtonElement>('button[role=option]')[nextIndex]?.focus({ preventScroll: true });
         return;
       }
-      if (event.key === 'Tab') {
-        const focusables = [...element.querySelectorAll<HTMLElement>('button:not(:disabled)')];
-        if (focusables.length > 0) {
-          const first = focusables[0];
-          const last = focusables[focusables.length - 1];
-          const activeEl = document.activeElement;
-          if (event.shiftKey) {
-            if (activeEl === first || activeEl === element || !element.contains(activeEl)) {
-              event.preventDefault();
-              last.focus({ preventScroll: true });
-            }
-          } else if (activeEl === last || !element.contains(activeEl)) {
-            event.preventDefault();
-            first.focus({ preventScroll: true });
-          }
-        } else {
-          event.preventDefault();
-        }
-        return;
-      }
+      if (trapDialogTab(event, element)) return;
       if (event.key === 'Enter' || event.key === ' ') {
         if (modified) return;
         const activeEl = document.activeElement;
         if (activeEl instanceof HTMLButtonElement && activeEl.dataset.pickerAction) {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.repeat) return;
+            if (activeEl.dataset.pickerAction === 'cancel') cancelRef.current();
+            else confirmActive();
+          }
           return;
         }
         event.preventDefault();
@@ -158,7 +142,7 @@ export function BookmarkPickerDialog({
     return () => {
       window.removeEventListener('keydown', onKey, true);
       if (!scoped && element instanceof HTMLDialogElement) element.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected && !trigger.closest('[inert]')) trigger.focus({ preventScroll: true });
+      restoreDialogFocus(trigger);
     };
   }, [scoped]);
 

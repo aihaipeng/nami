@@ -16,6 +16,7 @@ import {
   type BookmarkGroup,
 } from '../shared/bookmarks';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
+import { handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
 
 const groupDialogOutsideSwallower = createOutsideInteractionSwallower();
@@ -62,6 +63,7 @@ export function BookmarkGroupDialog({
   const savingRef = useRef(false);
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
+  const submitRef = useRef<() => void>(() => {});
   const scoped = Boolean(portalTarget);
 
   useEffect(() => {
@@ -94,38 +96,25 @@ export function BookmarkGroupDialog({
 
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Tab') {
-        const focusables = [...element.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input:not(:disabled), [tabindex="0"]')];
-        if (focusables.length > 0) {
-          const first = focusables[0];
-          const last = focusables[focusables.length - 1];
-          const activeEl = document.activeElement;
-          if (event.shiftKey) {
-            if (activeEl === first || activeEl === element || !element.contains(activeEl)) {
-              event.preventDefault();
-              last.focus({ preventScroll: true });
-            }
-          } else if (activeEl === last || !element.contains(activeEl)) {
-            event.preventDefault();
-            first.focus({ preventScroll: true });
-          }
+      if (trapDialogTab(event, element)) return;
+      if (handleDialogEscape(event, () => { if (!savingRef.current) cancelRef.current(); })) return;
+      if (isPlainDialogKey(event, 'Enter')) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        const activeEl = document.activeElement;
+        if (activeEl instanceof HTMLButtonElement && activeEl.dataset.groupAction === 'cancel') {
+          if (!savingRef.current) cancelRef.current();
         } else {
-          event.preventDefault();
+          submitRef.current();
         }
-        return;
       }
-      if (event.key !== 'Escape') return;
-      const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.repeat || modified || savingRef.current) return;
-      cancelRef.current();
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('keydown', onKey, true);
       if (!scoped && element instanceof HTMLDialogElement) element.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected && !trigger.closest('[inert]')) trigger.focus({ preventScroll: true });
+      restoreDialogFocus(trigger);
     };
   }, [scoped]);
 
@@ -172,6 +161,7 @@ export function BookmarkGroupDialog({
       }
     }
   }
+  submitRef.current = () => { void handleSubmit(); };
 
   function dismissFromBackdrop(event: ReactPointerEvent) {
     event.preventDefault();
@@ -209,13 +199,6 @@ export function BookmarkGroupDialog({
                 setName(sanitizeBookmarkNameInput(event.target.value));
                 if (serverError) setServerError(null);
               }}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  void handleSubmit();
-                }
-              }}
             />
             {errorText && <p id={errorId} className="bookmark-dialog-error" role="alert">{errorText}</p>}
           </div>
@@ -226,12 +209,6 @@ export function BookmarkGroupDialog({
             aria-labelledby={`${titleId}-colors`}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
-                event.preventDefault();
-                event.stopPropagation();
-                if (!event.repeat) void handleSubmit();
-                return;
-              }
               const currentIndex = BOOKMARK_COLORS.findIndex((item) => item.id === color);
               let nextIndex = -1;
               if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % BOOKMARK_COLORS.length;
@@ -270,7 +247,7 @@ export function BookmarkGroupDialog({
             })}
           </div>
           <div className="clipboard-delete-confirm-actions bookmark-dialog-actions">
-            <button type="button" disabled={saving} aria-keyshortcuts="Escape" onClick={onCancel}>
+            <button type="button" data-group-action="cancel" disabled={saving} aria-keyshortcuts="Escape" onClick={onCancel}>
               {t('clipboardCancel')}
               <span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
             </button>

@@ -866,17 +866,7 @@ export function HistoryStorageSettings({
     </section>
 
     {cleanup && <SettingsDialog role="alertdialog" className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')} title={t(cleanup.policy ? 'clipboardHistoryPolicyHeading' : 'clipboardManualCleanup')}
-      description={cleanup.policy ? t(cleanup.count === 1 ? 'clipboardCleanupMessageOne' : 'clipboardCleanupMessage').replace('{count}', number.format(cleanup.count)) : undefined} onClose={close} onKeyDown={(event) => {
-        if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          if (!event.repeat) close();
-        } else if (event.key === 'Enter' && !cleanup.policy) {
-          if (event.target instanceof HTMLButtonElement) return;
-          event.preventDefault();
-          if (!event.repeat) confirm();
-        }
-      }}>
+      description={cleanup.policy ? t(cleanup.count === 1 ? 'clipboardCleanupMessageOne' : 'clipboardCleanupMessage').replace('{count}', number.format(cleanup.count)) : undefined} onClose={close} onConfirm={confirm}>
       <form onSubmit={(event) => { event.preventDefault(); confirm(); }}>
         {cleanup.categories && <fieldset className="clipboard-cleanup-categories" aria-label={t('clipboardCleanupCategories')} disabled={busy}>
           {cleanup.categories.map((count, index) => <label className="clipboard-cleanup-category" key={categories[index]}>
@@ -891,11 +881,11 @@ export function HistoryStorageSettings({
           </label>
         </fieldset>}
         <div className="settings-dialog-actions">
-          <button type="button" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy || undefined} onClick={close}>
+          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy || undefined} onClick={close}>
             {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
           </button>
-          <button type="submit" className="settings-action clipboard-confirm-action" aria-keyshortcuts={!cleanup.policy ? 'Enter' : undefined} disabled={!cleanup.policy && !mask && !clearCache} aria-disabled={busy || undefined}>
-            {t(cleanup.policy ? 'clipboardCleanupApply' : 'clipboardCleanupClear')}{!cleanup.policy && <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>}
+          <button type="submit" data-initial-focus={cleanup.policy ? true : undefined} className="settings-action clipboard-confirm-action" aria-keyshortcuts="Enter" disabled={!cleanup.policy && !mask && !clearCache} aria-disabled={busy || undefined}>
+            {t(cleanup.policy ? 'clipboardCleanupApply' : 'clipboardCleanupClear')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
           </button>
         </div>
       </form>

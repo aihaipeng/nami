@@ -164,8 +164,8 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
         {recordActionOrder.map(localRow)}
       </div>
     </section>
-    {shortcutError && <SettingsDialog role="alertdialog" title={t('shortcutUnavailable')} description={shortcutError} onClose={() => setShortcutError(null)}>
-      <div className="settings-dialog-actions"><button type="button" className="settings-action" data-initial-focus onClick={() => setShortcutError(null)}>{t('alertOk')}</button></div>
+    {shortcutError && <SettingsDialog role="alertdialog" title={t('shortcutUnavailable')} description={shortcutError} onClose={() => setShortcutError(null)} onConfirm={() => setShortcutError(null)}>
+      <div className="settings-dialog-actions"><button type="button" className="settings-action" data-initial-focus aria-keyshortcuts="Enter" onClick={() => setShortcutError(null)}>{t('alertOk')}</button></div>
     </SettingsDialog>}
     {recording && canCapture && <ShortcutCapture onCancel={() => setRecording(null)} onCommit={commitRecording} />}
   </div>;
