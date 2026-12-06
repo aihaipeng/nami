@@ -497,12 +497,12 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
     {clipboard && bookmarkGroup && <span className="history-footer-bookmark" data-bookmark-id={bookmarkGroup.id}>
       <span className="history-footer-bookmark-icon" style={{ color: bookmarkColorVar(bookmarkGroup.color) } as CSSProperties}>
-        <HistoryIcon name="bookmark" />
+        <HistoryIcon name="bookmark.fill" />
       </span>
       <span className="history-footer-bookmark-name">{bookmarkGroup.name}</span>
     </span>}
     {!clipboard && onFavorites && <div className="history-filters" role="group" aria-label={t('filterRecordsAria')}>
-      <button type="button" className={`icon-button history-favorites${favoritesOnly ? ' record-favorite' : ''}`} aria-label={t('favoriteHistoryAria')} data-tooltip={t('clipboardCleanupFavorites')} aria-pressed={favoritesOnly} onClick={onFavorites}><HistoryIcon name="bookmark" /></button>
+      <button type="button" className={`icon-button history-favorites${favoritesOnly ? ' record-favorite' : ''}`} aria-label={t('favoriteHistoryAria')} data-tooltip={t('clipboardCleanupFavorites')} aria-pressed={favoritesOnly} onClick={onFavorites}><HistoryIcon name={favoritesOnly ? 'bookmark.fill' : 'bookmark'} /></button>
     </div>}
     <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={clipboard || open ? undefined : t('hotKey')} aria-expanded={open} aria-keyshortcuts={shortcutsHint ? `${primaryAriaModifier}+${shortcutsHint}` : undefined} onClick={() => { previousFocus.current = null; if (open) closePopover(); else openPopover(); }}>{shortcutsHint ? <span className="history-command-hint" aria-hidden="true">{shortcutsHint}</span> : <HistoryIcon name="keyboard" />}</button>
     {!clipboard && <ActionTooltipHost />}
@@ -522,8 +522,10 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
           title: t(clipboard ? 'hotkeyGroupBrowsePaste' : 'hotkeyGroupBrowse'),
           items: [
             { key: 'activate', label: t(clipboard ? 'clipboardPasteSelection' : 'clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] },
+            ...(clipboard && native && !snapshot.storageError && capabilities.clipboardWrite
+              ? [{ key: 'copy-selection', label: t('clipboardCopySelection'), chords: [[primaryModSymbol, 'C']] }] : []),
             ...(clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste
-              ? [{ key: 'quick-paste', label: t('clipboardQuickPaste'), chords: [[primaryModSymbol, '1～5']] }] : []),
+              ? [{ key: 'quick-paste', label: t('clipboardQuickPaste'), chords: [[primaryModSymbol, '1-5']] }] : []),
             { key: 'navigate', label: t('navigateRecords'), chords: [['↑'], ['↓']] },
             ...localShortcuts
               .filter(({ action, binding }) => action === 'preview' && Boolean(binding))

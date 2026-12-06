@@ -291,6 +291,7 @@ export const messages = {
   clipboardMenuUnpin: ['取消置顶', 'Unpin'],
   clipboardMenuDelete: ['删除', 'Delete'],
   clipboardPasteSelection: ['粘贴选中项', 'Paste selection'],
+  clipboardCopySelection: ['复制选中项', 'Copy selection'],
   clipboardOpenSelection: ['打开选中项', 'Open selection'],
   hideWindow: ['隐藏窗口', 'Hide Window'],
   recordCountOne: ['1 条记录', '1 record'],

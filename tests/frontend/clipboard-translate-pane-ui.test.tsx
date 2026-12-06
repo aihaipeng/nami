@@ -57,6 +57,7 @@ beforeEach(() => {
     }
     if (name === 'clipboard_record_detail') return structuredClone(records.find((r) => r.id === id)!);
     if (name === 'clipboard_record_use') return { status: 'dispatched', copyStatus: 'current', code: null };
+    if (name === 'clipboard_record_copy') return { status: 'dispatched', copyStatus: 'current', code: null };
     if (name === 'clipboard_text_copy') return null;
     if (name === 'clipboard_text_paste') return pasteOutcome;
     if (name === 'clipboard_translation_take') {
@@ -133,7 +134,7 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     expect(within(detailPane()).getByText('Hello world')).toBeTruthy();
     expect(listRow('first').dataset.translating).toBeUndefined();
-    expect(within(detailPane()).queryByRole('button', { name: 'Copy' })).toBeNull();
+    expect(within(detailPane()).getByRole('button', { name: 'Copy' })).toBeTruthy();
     expect(within(detailPane()).queryByRole('button', { name: 'Paste' })).toBeNull();
 
     // Re-enter translate from detail toolbar, then trigger second record's Translate -> switches cleanly

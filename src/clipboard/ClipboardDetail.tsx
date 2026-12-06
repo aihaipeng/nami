@@ -249,7 +249,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const retainedActionsRef = useRef<{
     openTargetKind: 'file' | 'link' | 'email' | null;
     showPreview: boolean;
-    showCopy: boolean;
     showPaste: boolean;
     showTranslate: boolean;
   } | null>(null);
@@ -631,6 +630,22 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       return false;
     }
   }
+  const [copyDoneSignal, setCopyDoneSignal] = useState<{ key: string; seq: number; announcement?: string } | null>(null);
+  const localRecordCopyingRef = useRef<string | null>(null);
+  async function copyCurrentRecord(): Promise<boolean> {
+    if (!native || !current || snapshot.storageError || !snapshot.capabilities.clipboardWrite) return false;
+    const revision = operation.current;
+    const recordId = current.id;
+    localRecordCopyingRef.current = recordId;
+    try {
+      const result = await invoke<ClipboardResult>('clipboard_record_copy', { recordId });
+      return operation.current === revision && result.copyStatus === 'current';
+    } catch {
+      return false;
+    } finally {
+      if (localRecordCopyingRef.current === recordId) localRecordCopyingRef.current = null;
+    }
+  }
   async function pasteDerivedText(text: string, sourceRecordId?: string): Promise<boolean> {
     if (!native || !current || !snapshot.capabilities.autoPaste || !snapshot.capabilities.clipboardWrite) return false;
     const revision = operation.current;
@@ -774,11 +789,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   }
   const handleDetailAction = useEffectEvent((event: Event) => {
     if (!active) return;
-    const actionType = (event as CustomEvent<'note' | 'delete' | 'favorite'>).detail;
-    if (actionType !== 'note' && actionType !== 'delete' && actionType !== 'favorite') return;
+    const actionType = (event as CustomEvent<'note' | 'delete' | 'favorite' | 'copy'>).detail;
+    if (actionType !== 'note' && actionType !== 'delete' && actionType !== 'favorite' && actionType !== 'copy') return;
     event.preventDefault();
     if (!current || loading || editing !== null || confirmDelete || pickingBookmark || creatingBookmark || snapshot.window.recordsEditorOpen) return;
-    if (actionType === 'note') {
+    if (actionType === 'copy') {
+      panel.current?.querySelector<HTMLButtonElement>('[data-action=copy] button:not(:disabled)')?.click();
+    } else if (actionType === 'note') {
       setConfirmDelete(false);
       setEditing({ id: current.id });
     } else if (actionType === 'favorite') {
@@ -788,6 +805,22 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       requestDelete();
     }
   });
+  const handleExternalRecordCopied = useEffectEvent((recordId: string) => {
+    if (!active || !current || showingImageText || recordId !== current.id) return;
+    if (localRecordCopyingRef.current === recordId) return;
+    setCopyDoneSignal((prev) => ({ key: 'copy', seq: (prev?.seq ?? 0) + 1, announcement: t('copiedToClipboard') }));
+  });
+  useEffect(() => {
+    if (!active || !native) return;
+    let disposed = false;
+    const subscription = listen<string>('clipboard_record_copied', ({ payload }) => {
+      if (!disposed && typeof payload === 'string') handleExternalRecordCopied(payload);
+    });
+    return () => {
+      disposed = true;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [active, native]);
   useEffect(() => {
     if (!active) return;
     const listener = (event: Event) => handleDetailAction(event);
@@ -854,7 +887,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     retainedActionsRef.current = {
       openTargetKind: effectiveOpenTarget,
       showPreview: canPreviewDetail,
-      showCopy: Boolean(derivedActionText !== null && canCopyDerived),
       showPaste: Boolean(derivedActionText !== null && canPasteDerived),
       showTranslate: Boolean(canTranslate),
     };
@@ -928,7 +960,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     backLabel: t('back'),
     onClick: toggleDetailPreview,
   } : undefined;
-  const showToolbarCopy = switchingCold ? Boolean(retainedActions?.showCopy) : Boolean(derivedActionText !== null && canCopyDerived);
+  const showToolbarCopy = Boolean(snapshot.capabilities.clipboardWrite && !snapshot.storageError);
   const showToolbarPaste = switchingCold ? Boolean(retainedActions?.showPaste) : Boolean(derivedActionText !== null && canPasteDerived);
   const showToolbarTranslate = switchingCold ? Boolean(retainedActions?.showTranslate) : Boolean(canTranslate);
   const linkPreviewKey = active && native && linkPreviewEnabled && isHttpLinkRecord && current && !translateActive
@@ -1178,10 +1210,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
-        {shown && <RecordActions detailMode recordId={shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shownBookmarked} pinned={shown.isPinned} noted={Boolean(shown.title)} bookmarkColor={shownBookmarkColor} bookmarkOpensDialog={snapshot.bookmarkGroups.length !== 1} deleteLabel={t('deleteClipboard')}
+        {shown && <RecordActions detailMode recordId={showingImageText ? `${shown.id}:text` : shown.id} doneSignal={copyDoneSignal} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shownBookmarked} pinned={shown.isPinned} noted={Boolean(shown.title)} bookmarkColor={shownBookmarkColor} bookmarkOpensDialog={snapshot.bookmarkGroups.length !== 1} deleteLabel={t('deleteClipboard')}
           onOpenTarget={openTargetAction}
           onPreview={previewAction}
-          onCopy={showToolbarCopy ? () => (derivedActionText !== null ? copyDerivedText(derivedActionText, derivedCopySourceId) : false) : undefined}
+          onCopy={showToolbarCopy ? () => (derivedActionText !== null ? copyDerivedText(derivedActionText, derivedCopySourceId) : copyCurrentRecord()) : undefined}
           onPaste={showToolbarPaste ? () => (derivedActionText !== null && current ? pasteDerivedText(derivedActionText, current.id) : false) : undefined}
           translateActive={false}
           onTranslate={showToolbarTranslate ? () => action('translate') : undefined}

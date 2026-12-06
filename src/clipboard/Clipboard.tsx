@@ -17,10 +17,11 @@ import { useClipboardReorder } from './useClipboardReorder';
 import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
-import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey, normalizeClipboardImageHeight } from '../shared/clipboardShortcuts';
+import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardCopyBindingTaken, isClipboardCopyKey, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey, normalizeClipboardImageHeight } from '../shared/clipboardShortcuts';
 import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
+import { HistoryIcon } from '../translation/HistoryIcon';
 import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS } from './ClipboardMedia';
 import { ClipboardNotePreview, NOTE_REVEAL_DELAY_MS } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
@@ -174,6 +175,7 @@ const ClipboardRow = memo(function ClipboardRow({
         : record.kind !== 'text'
           ? <ClipboardMedia record={record} native={native} active={active} maxDisplayHeight={imageHeight} t={t} />
           : <ClipboardTextPreview layout="list" text={record.text} textSubtype={record.textSubtype} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} className="history-preview history-text-preview" />}
+      {bookmarked && <span className="clipboard-row-bookmark" aria-hidden="true"><HistoryIcon name="bookmark.fill" /></span>}
     </button>
     {quickHint !== undefined && <span className="clipboard-quick-paste-hint" aria-hidden="true">{quickHint}</span>}
   </article>;
@@ -205,6 +207,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const [pickerTarget, setPickerTarget] = useState<{ record: ClipboardRecord; returnToSearch: boolean } | null>(null);
   const deletingGroupRef = useRef<string | null>(null);
   const operation = useRef(0);
+  const copyKeydownHandled = useRef(false);
   const processingRevision = useRef(0);
   const mounted = useRef(true);
   const refocus = useRef<{ id: string; previous: HTMLElement; neighbor?: string } | null>(null);
@@ -602,6 +605,18 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       // Paste failures stay silent without floating bottom feedback captions.
     } finally {
       if (mounted.current && operation.current === current) setPastingOcr(false);
+    }
+  }
+
+  async function copyRecord(recordId: string) {
+    if (!native || snapshot.storageError || !snapshot.capabilities.clipboardWrite) return;
+    ++operation.current;
+    setSelected(recordId);
+    setPastingOcr(false);
+    try {
+      await invoke<ClipboardResult>('clipboard_record_copy', { recordId });
+    } catch {
+      // Copy failures stay silent without floating bottom feedback captions.
     }
   }
 
@@ -1038,6 +1053,17 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       return;
     }
 
+    if (!action && isClipboardCopyKey(key, snapshot.capabilities.primaryModifier)) {
+      if (hasActiveTextSelection(target)) return;
+      if (record && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite) {
+        key.preventDefault();
+        copyKeydownHandled.current = true;
+        queueMicrotask(() => { copyKeydownHandled.current = false; });
+        if (!key.repeat) void copyRecord(record.id);
+      }
+      return;
+    }
+
     if (action && action !== 'preview'
       && !(fromSearch && key.key === 'Backspace' && input?.value && action !== 'delete')) {
       if (!record) {
@@ -1067,11 +1093,38 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       key.preventDefault();
     }
   });
+  const handleClipboardCopy = useEffectEvent((event: ClipboardEvent) => {
+    if (!active || menuOpen || editorBlocked || pendingDelete || event.defaultPrevented || composing.current) return;
+    if (copyKeydownHandled.current) return;
+    if (document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) return;
+    const rawTarget = event.target;
+    const targetElement = eventTargetElement(rawTarget);
+    const fromPage = rawTarget === document.body || rawTarget === document.documentElement || rawTarget === document || rawTarget === window;
+    if (!fromPage && !(rawTarget instanceof Node && panel.current?.contains(rawTarget))) return;
+    const input = search.current;
+    const fromSearch = rawTarget === input;
+    if (!fromSearch && targetElement?.closest('input, textarea, [contenteditable=true]')) return;
+    if (hasActiveTextSelection(rawTarget)) return;
+    if (isClipboardCopyBindingTaken(shortcuts, snapshot)) return;
+    const inRow = targetElement?.closest<HTMLElement>('[data-record-id]') ?? null;
+    const id = inRow?.dataset.recordId ?? keyboardId;
+    const index = ordered.findIndex((record) => record.id === id);
+    const record = clipboard.displayReady ? ordered[index] : undefined;
+    if (record && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite) {
+      event.preventDefault();
+      void copyRecord(record.id);
+    }
+  });
   useEffect(() => {
     if (!active) return;
     const keydown = (event: KeyboardEvent) => handleClipboardKeyDown(event);
+    const copy = (event: ClipboardEvent) => handleClipboardCopy(event);
     window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
+    window.addEventListener('copy', copy);
+    return () => {
+      window.removeEventListener('keydown', keydown);
+      window.removeEventListener('copy', copy);
+    };
   }, [active]);
   const translateFromLaunchKey = useEffectEvent(() => {
     if (!active || !document.hasFocus() || editorBlocked || pendingDelete || composing.current || !clipboard.displayReady || clipboard.error) return;
@@ -1372,9 +1425,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       </div>}
     </HistoryList>
     <HistoryFooter resetSignal={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={Boolean(bookmarkId)} bookmarkGroup={activeBookmarkGroup} kind={kindFilter} total={clipboard.page.totalRecords} clipboard shortcutsHint={windowShortcut('showShortcuts')} primaryModifier={primaryModifier} onShortcutsOpen={() => { setFilterDismiss((value) => value + 1); }} />
-    {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} openTargetKind={menu.openTargetKind} canPaste={native && snapshot.capabilities.autoPaste} canTranslate={canTranslateRecord(menuRecord)} translateDisabled={processing !== null || !usableShortcut('translate')} canOpenTarget={usableShortcut('openTarget')} t={t} deleteBusy={processing === menuRecord.id} onClose={closeMenu} onReturnFocus={(action) => focusRow(menuRecord.id, action !== 'translate')} onAction={(action) => {
+    {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} openTargetKind={menu.openTargetKind} canPaste={native && snapshot.capabilities.autoPaste} canCopy={native && !snapshot.storageError && snapshot.capabilities.clipboardWrite} canTranslate={canTranslateRecord(menuRecord)} translateDisabled={processing !== null || !usableShortcut('translate')} canOpenTarget={usableShortcut('openTarget')} t={t} deleteBusy={processing === menuRecord.id} onClose={closeMenu} onReturnFocus={(action) => focusRow(menuRecord.id, action !== 'translate')} onAction={(action) => {
       closeMenu();
       if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths' || action === 'pasteOcr') void useRecord(menuRecord.id, action);
+      else if (action === 'copy') void copyRecord(menuRecord.id);
       else if (action === 'translate') void processRecord(menuRecord.id, 'translate');
       else if (action === 'openTarget') void openRecordTarget(menuRecord.id);
       else if (action === 'note') setEditing({ id: menuRecord.id });

@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { bridge, calls, emit, mount, windowState } from './harness';
 import { createRef, useRef, useState } from 'react';
 import { HistoryList, type HistoryListHandle } from '../../src/shared/HistoryList';
+import { DEFAULT_ROW_HEIGHT } from '../../src/shared/virtualList';
 import { FloatingPanel } from '../../src/shared/FloatingPanel';
 import { ActivityBeam } from '../../src/shared/ActivityBeam';
 import { RecordActions } from '../../src/shared/RecordActions';
@@ -72,6 +73,7 @@ beforeEach(() => {
         files: [],
       };
     }
+    if (name === 'clipboard_record_copy') return { status: 'dispatched', copyStatus: 'current', code: null };
     if (name === 'clipboard_record_update') { if (failSave) throw new Error('save_failed'); savedText = (args as { text: string }).text; }
     return original(name, args);
   });
@@ -157,20 +159,22 @@ describe('unified records workspace', () => {
     expect(onUpdate).toHaveBeenCalledExactlyOnceWith('delete');
   });
 
-  it('keeps one outline favorite icon and changes only its color state', () => {
+  it('keeps one favorite icon element and switches between outline and filled states with color', () => {
     const props = { t: translator('en'), native: true, pinned: false, deleteLabel: 'Delete', onUpdate: vi.fn(), onNote: vi.fn() };
     const view = render(<RecordActions {...props} favorite={false} noted={false} />);
     const icon = screen.getByRole('button', { name: 'Bookmark' }).firstElementChild;
+    expect(icon?.getAttribute('data-symbol')).toBe('bookmark');
     expect(screen.getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
     view.rerender(<RecordActions {...props} favorite noted />);
     const favorite = screen.getByRole('button', { name: 'Bookmark', pressed: true });
     expect(favorite.firstElementChild).toBe(icon);
     expect(favorite.classList.contains('record-favorite')).toBe(true);
-    expect(icon?.getAttribute('data-symbol')).toBe('bookmark');
+    expect(icon?.getAttribute('data-symbol')).toBe('bookmark.fill');
     expect(screen.getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(true);
     view.rerender(<RecordActions {...props} favorite={false} noted={false} />);
     expect(screen.getByRole('button', { name: 'Bookmark' }).firstElementChild).toBe(icon);
     expect(screen.getByRole('button', { name: 'Bookmark' }).classList.contains('record-favorite')).toBe(false);
+    expect(icon?.getAttribute('data-symbol')).toBe('bookmark');
     expect(screen.getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
   });
 
@@ -183,21 +187,21 @@ describe('unified records workspace', () => {
     fireEvent.click(option);
   }
 
-  it('uses the same outline favorite and active color in the clipboard footer and menu', async () => {
+  it('uses the filled favorite icon and active color in the clipboard footer and menu', async () => {
     await mount('clipboard');
     const pane = panel();
     const trigger = filterTrigger(pane);
     selectFilter('bookmark:bm-1', pane);
     expect(trigger.dataset.filter).toBe('bookmark:bm-1');
     expect(trigger.classList.contains('record-favorite')).toBe(true);
-    expect(trigger.querySelector('[data-symbol="bookmark"]')).toBeTruthy();
+    expect(trigger.querySelector('[data-symbol="bookmark.fill"]')).toBeTruthy();
     const row = await waitFor(() => {
       const element = pane.querySelector<HTMLElement>('[data-record-id="clip-favorite"]');
       expect(element).toBeTruthy(); return element!;
     });
     fireEvent.contextMenu(row);
     const favorite = screen.getByRole('menuitem', { name: 'Bookmark' });
-    expect(favorite.querySelector('[data-symbol="bookmark"]')).toBeTruthy();
+    expect(favorite.querySelector('[data-symbol="bookmark.fill"]')).toBeTruthy();
     expect(favorite.classList.contains('record-favorite')).toBe(true);
     expect(screen.getByRole('menuitem', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
@@ -803,11 +807,13 @@ describe('unified records workspace', () => {
     expect(list.scrollTop).toBe(0);
   });
 
-  it('does not turn macOS Copy into an app command when a record row is focused', async () => {
+  it('handles macOS Copy event to copy the focused record without invoking paste', async () => {
     await mount('clipboard');
     const selected = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
     selected.focus();
-    expect(fireEvent.copy(selected)).toBe(true);
+    expect(fireEvent.copy(selected)).toBe(false);
+    await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(1));
+    expect(calls('clipboard_record_copy').at(-1)?.[1]).toEqual({ recordId: 'clip-first' });
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
@@ -891,7 +897,7 @@ describe('unified records workspace', () => {
 
     Object.defineProperties(scroller, {
       clientHeight: { configurable: true, value: 400 },
-      scrollHeight: { configurable: true, value: 240 * 72 },
+      scrollHeight: { configurable: true, value: 240 * DEFAULT_ROW_HEIGHT },
     });
     fireEvent.scroll(scroller);
 
@@ -904,9 +910,9 @@ describe('unified records workspace', () => {
     expect(view.container.querySelector('[data-record-id="row-200"]')).toBeNull();
     expect(itemsBox.querySelector('button[tabindex="0"]')?.closest('article')?.dataset.recordId).toBe('row-0');
     expect(parseFloat(itemsBox.style.paddingTop)).toBe(0);
-    expect(parseFloat(itemsBox.style.paddingBottom)).toBeGreaterThan(10000);
+    expect(parseFloat(itemsBox.style.paddingBottom)).toBeGreaterThan(180 * DEFAULT_ROW_HEIGHT);
 
-    scroller.scrollTop = 180 * 72;
+    scroller.scrollTop = 180 * DEFAULT_ROW_HEIGHT;
     fireEvent.scroll(scroller);
     expect(itemsBox.querySelectorAll('.history-row').length).toBeLessThan(60);
     expect(view.container.querySelector('[data-record-id="row-180"]')).not.toBeNull();
@@ -914,7 +920,7 @@ describe('unified records workspace', () => {
     const tabStops = itemsBox.querySelectorAll('button[tabindex="0"]');
     expect(tabStops).toHaveLength(1);
     expect(tabStops[0].closest('article')?.dataset.recordId).toBe('row-180');
-    expect(parseFloat(itemsBox.style.paddingTop)).toBeGreaterThan(10000);
+    expect(parseFloat(itemsBox.style.paddingTop)).toBeGreaterThan(140 * DEFAULT_ROW_HEIGHT);
 
     const deepRows = [...itemsBox.querySelectorAll('.history-row')];
     Object.defineProperties(scroller, { clientHeight: { configurable: true, value: 0 }, scrollHeight: { configurable: true, value: 0 } });
@@ -922,9 +928,9 @@ describe('unified records workspace', () => {
     const hiddenRows = [...itemsBox.querySelectorAll('.history-row')];
     expect(hiddenRows).toHaveLength(deepRows.length);
     expect(hiddenRows.every((row, index) => row === deepRows[index])).toBe(true);
-    Object.defineProperties(scroller, { clientHeight: { configurable: true, value: 400 }, scrollHeight: { configurable: true, value: 240 * 72 } });
+    Object.defineProperties(scroller, { clientHeight: { configurable: true, value: 400 }, scrollHeight: { configurable: true, value: 240 * DEFAULT_ROW_HEIGHT } });
     fireEvent.scroll(scroller);
-    expect(scroller.scrollTop).toBe(180 * 72);
+    expect(scroller.scrollTop).toBe(180 * DEFAULT_ROW_HEIGHT);
     expect(view.container.querySelector('[data-record-id="row-180"]')).toBe(deepRows.find((row) => row.getAttribute('data-record-id') === 'row-180'));
 
     act(() => {
@@ -989,13 +995,13 @@ describe('unified records workspace', () => {
     const clipItems = panel().querySelector<HTMLElement>('.history-items')!;
     Object.defineProperties(clipList, {
       clientHeight: { configurable: true, value: 400 },
-      scrollHeight: { configurable: true, value: 220 * 72 },
+      scrollHeight: { configurable: true, value: 220 * DEFAULT_ROW_HEIGHT },
     });
     fireEvent.scroll(clipList);
     expect(clipItems.dataset.virtualized).toBe('true');
     expect(clipItems.querySelectorAll('.history-row').length).toBeLessThan(60);
     expect(panel().querySelector('[data-record-id="clip-pin"]')).not.toBeNull();
-    clipList.scrollTop = 160 * 72;
+    clipList.scrollTop = 160 * DEFAULT_ROW_HEIGHT;
     fireEvent.scroll(clipList);
     expect(panel().querySelector('[data-record-id="clip-160"]')).not.toBeNull();
     expect(panel().querySelector('[data-record-id="clip-0"]')).toBeNull();
@@ -1113,9 +1119,9 @@ describe('unified records workspace', () => {
     const list = panel().querySelector<HTMLElement>('.history-list')!;
     Object.defineProperties(list, {
       clientHeight: { configurable: true, value: 360 },
-      scrollHeight: { configurable: true, value: 220 * 72 },
+      scrollHeight: { configurable: true, value: 220 * DEFAULT_ROW_HEIGHT },
     });
-    list.scrollTop = 160 * 72;
+    list.scrollTop = 160 * DEFAULT_ROW_HEIGHT;
     fireEvent.scroll(list);
     await waitFor(() => expect(panel().querySelector('[data-record-id="clip-0"]')).toBeNull());
     expect(panel().querySelector('[data-record-id="clip-160"]')).toBeTruthy();

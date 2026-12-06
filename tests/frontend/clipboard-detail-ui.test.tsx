@@ -17,7 +17,7 @@ let fetchDetail: ((id: string) => Promise<ClipboardDetailData>) | undefined;
 const pane = () => screen.getByRole('region', { name: 'Clipboard details' });
 const row = (id: string) => document.querySelector<HTMLElement>(`.clipboard-panel [data-record-id="${id}"]`)!;
 const first = () => records.find(({ id }) => id === 'first')!;
-const expectNoCopyButtons = () => expect(within(pane()).queryAllByRole('button', { name: /^Copy\b/ })).toHaveLength(0);
+const expectNoCopyButtons = () => expect(within(pane().querySelector<HTMLElement>('.clipboard-detail-content')!).queryAllByRole('button', { name: /^Copy\b/ })).toHaveLength(0);
 beforeEach(() => {
   bridge.snapshot.bookmarkGroups = [
     { id: 'bm-1', name: 'Tag 1', color: 'amber', position: 0, createdAt: 1 },
@@ -44,6 +44,7 @@ beforeEach(() => {
     }
     if (name === 'clipboard_record_detail') return fetchDetail ? fetchDetail(id!) : structuredClone(records.find((record) => record.id === id)!);
     if (name === 'clipboard_record_use') return { status: 'dispatched', copyStatus: 'current', code: null };
+    if (name === 'clipboard_record_copy') return { status: 'dispatched', copyStatus: 'current', code: null };
     if (name === 'bookmark_group_create') {
       const payload = args as { name: string; color: string };
       const created = {
@@ -251,6 +252,7 @@ describe('clipboard details', () => {
       expect(fireEvent.keyDown(rowButton, { key: 'c', code: 'KeyC', metaKey: true })).toBe(true);
       expect(fireEvent.copy(text)).toBe(true);
       expect(calls('clipboard_record_use')).toHaveLength(0);
+      expect(calls('clipboard_record_copy')).toHaveLength(0);
       expect(calls('clipboard_text_copy')).toHaveLength(0);
     } finally {
       selection.removeAllRanges();
@@ -272,7 +274,7 @@ describe('clipboard details', () => {
     expect(row('first').querySelector('.history-row-heading')).toBeNull();
     expect(row('first').querySelector('.history-row-actions')).toBeNull();
     expect(row('first').querySelector('time')).toBeNull();
-    await waitFor(() => expect([...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((button) => (button as HTMLElement).dataset.action)).toEqual(['translate', 'note', 'favorite', 'pin', 'delete']));
+    await waitFor(() => expect([...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((button) => (button as HTMLElement).dataset.action)).toEqual(['translate', 'copy', 'note', 'favorite', 'pin', 'delete']));
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
     expect(within(pane()).getByRole('button', { name: 'Note' }).querySelector('.history-symbol')).toBeTruthy();
   });
@@ -304,8 +306,8 @@ describe('clipboard details', () => {
     expect(within(pane()).queryByRole('button', { name: 'Show in Finder' })).toBeNull();
     expect(within(pane()).getByRole('button', { name: 'Show in Finder: a.txt' })).toBeTruthy();
     expect(pane().querySelectorAll('[data-action="delete"]')).toHaveLength(1);
-    expect(pane().querySelectorAll('.history-action:not([aria-hidden="true"])')).toHaveLength(4);
-    await waitFor(() => expect(pane().querySelectorAll('.history-action')).toHaveLength(4));
+    expect(pane().querySelectorAll('.history-action:not([aria-hidden="true"])')).toHaveLength(5);
+    await waitFor(() => expect(pane().querySelectorAll('.history-action')).toHaveLength(5));
   });
 
   it('disables every retained detail action while a new record loads and delays the shared activity beam', async () => {
@@ -416,7 +418,8 @@ describe('clipboard details', () => {
       fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
       expect(await within(pane()).findByRole('button', { name: 'Translate' })).toBeTruthy();
       const actions = [...pane().querySelectorAll('[data-action]')].map((element) => (element as HTMLElement).dataset.action);
-      expect(actions.indexOf('note')).toBe(actions.indexOf('translate') + 1);
+      expect(actions.indexOf('copy')).toBe(actions.indexOf('translate') + 1);
+      expect(actions.indexOf('note')).toBe(actions.indexOf('copy') + 1);
     } else {
       expect(within(pane()).queryByRole('tablist', { name: 'Image view' })).toBeNull();
     }
@@ -913,7 +916,7 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   expect(within(pane()).queryByText('Decoded')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-params')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-decoded')).toBeNull();
-  expect(within(pane()).getAllByRole('button', { name: /^Copy\b/ }).map((button) => button.getAttribute('aria-label')))
+  expect(within(pane().querySelector<HTMLElement>('.clipboard-detail-content')!).getAllByRole('button', { name: /^Copy\b/ }).map((button) => button.getAttribute('aria-label')))
     .toEqual(['Copy Clean URL']);
   fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Clean URL' }));
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: cleanUrl }));
@@ -1397,9 +1400,17 @@ it('extracts an offscreen image palette below single images and copies clicked s
     const swatches = within(paletteGroup).getAllByRole('button');
     expect(swatches.map((button) => button.querySelector('.clipboard-palette-hex')?.textContent).sort()).toEqual(['#1E293B', '#38BDF8', '#818CF8', '#F472B6', '#FACC15']);
     const skyButton = within(paletteGroup).getByRole('button', { name: 'Copy #38BDF8' });
+    const slateButton = within(paletteGroup).getByRole('button', { name: 'Copy #1E293B' });
+    const skyChip = skyButton.querySelector<HTMLElement>('.clipboard-palette-chip')!;
+    const slateChip = slateButton.querySelector<HTMLElement>('.clipboard-palette-chip')!;
+    expect(skyChip.style.getPropertyValue('--swatch-check')).toBe('#141518');
+    expect(slateChip.style.getPropertyValue('--swatch-check')).toBe('#FFFFFF');
+    expect(skyChip.dataset.swatchTone).toBeUndefined();
+    expect(slateChip.dataset.swatchTone).toBe('dark');
     fireEvent.click(skyButton);
     await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '#38BDF8' }));
     expect(skyButton.classList.contains('record-copied')).toBe(true);
+    expect(skyButton.querySelector('svg.clipboard-palette-check.copy-success')).toBeTruthy();
 
     // Ordering under single image: ImagePreview -> Color Palette -> QR -> Compact Path card
     await within(pane()).findByText('https://example.test/img-qr');
@@ -1697,7 +1708,7 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   expect(textTab.tabIndex).toBe(-1);
   expect(imageTab.dataset.tooltip).toBeUndefined();
   expect(textTab.dataset.tooltip).toBeUndefined();
-  expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
+  expect(within(pane()).getByRole('button', { name: 'Copy' })).toBeTruthy();
   expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
   expect(within(pane()).queryByText('Dimensions')).toBeNull();
   expect(within(pane()).getByText('Size')).toBeTruthy();
@@ -1714,7 +1725,7 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   expect(textTab.tabIndex).toBe(0);
   expect(within(pane()).queryByRole('button', { name: 'Back' })).toBeNull();
   const actions = [...pane().querySelectorAll('[data-action]')].map((el) => (el as HTMLElement).dataset.action);
-  expect(actions.slice(0, 3)).toEqual(['copy', 'paste', 'translate']);
+  expect(actions).toEqual(['paste', 'translate', 'copy', 'note', 'favorite', 'pin', 'delete']);
   expect(within(pane()).queryByText('Dimensions')).toBeNull();
   expect(within(pane()).queryByText('640 × 480')).toBeNull();
   expect(within(pane()).queryByText('Size')).toBeNull();
@@ -1764,7 +1775,7 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   expect(within(pane()).getByText('Size')).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toContain('640 × 480 ·');
   expect(within(pane()).queryByText('Characters')).toBeNull();
-  expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
+  expect(within(pane()).getByRole('button', { name: 'Copy' })).toBeTruthy();
   expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
 
   // Switching to another record and returning resets image view back to default Image tab.
@@ -4420,7 +4431,7 @@ it('renders record title in detail metadata with decorative app icon, dims inert
 it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped BookmarkPickerDialog with color sync when 2+ groups exist', async () => {
   bridge.snapshot.bookmarkGroups = [];
   await open();
-  expect([...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((el) => (el as HTMLElement).dataset.action)).toEqual(['translate', 'note', 'favorite', 'pin', 'delete']);
+  expect([...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((el) => (el as HTMLElement).dataset.action)).toEqual(['translate', 'copy', 'note', 'favorite', 'pin', 'delete']);
 
   // 0 groups: clicking detail Bookmark button OR pressing ⌘D in the detail pane opens scoped Add bookmark dialog and creating auto-assigns the record.
   const zeroBtn = within(pane()).getByRole('button', { name: 'Bookmark' });
@@ -4478,4 +4489,83 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
     expect(activeBtn.classList.contains('record-favorite')).toBe(true);
     expect(activeBtn.style.getPropertyValue('--action-bookmark-color')).toBe('var(--bookmark-color-azure)');
   });
+});
+
+it('pins detail Copy directly left of Note for all record types, supports Command-C without selection, and stays silent on missing files', async () => {
+  records = [
+    { id: 'first', kind: 'text', title: '', text: 'Hello detail copy', date: '2026-11-16T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: 17, files: [] },
+    { id: 'img', kind: 'image', title: '', text: '', date: '2026-11-16T09:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: 640, height: 480, size: 12_000, characterCount: null, files: [], imageIndexStatus: 'indexed', ocrText: 'Image OCR line' },
+    { id: 'files', kind: 'files', title: '', text: '["/tmp/missing.txt"]', date: '2026-11-16T08:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: null, files: [{ path: '/tmp/missing.txt', name: 'missing.txt', exists: false, isDir: false, isImage: false, iconDataUrl: null }] },
+  ];
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_record_copy') {
+      const targetId = (args as { recordId?: string })?.recordId;
+      return targetId === 'files'
+        ? { status: 'failed', copyStatus: 'not_written', code: 'clipboard_file_missing' }
+        : { status: 'dispatched', copyStatus: 'current', code: null };
+    }
+    return baseInvoke(name, args);
+  });
+  await open();
+
+  // Text record: Copy sits directly left of Note (non-animated trailing group) and copies via clipboard_record_copy.
+  const actionIds = () => [...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((el) => (el as HTMLElement).dataset.action);
+  expect(actionIds()).toEqual(['translate', 'copy', 'note', 'favorite', 'pin', 'delete']);
+  expect(pane().querySelector('[data-action="copy"]')?.hasAttribute('data-animated')).toBe(false);
+
+  // Command-C in detail pane with no selection triggers toolbar Copy and shows done state without hiding window.
+  pane().focus();
+  expect(fireEvent.keyDown(pane(), { key: 'c', code: 'KeyC', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(1));
+  expect(calls('clipboard_record_copy').at(-1)?.[1]).toEqual({ recordId: 'first' });
+  const copyBtn = within(pane()).getByRole('button', { name: 'Copy' });
+  await waitFor(() => expect(copyBtn.classList.contains('record-copied')).toBe(true));
+  expect(copyBtn.querySelector('.copy-success')).toBeTruthy();
+  expect(calls('window_hide')).toHaveLength(0);
+
+  // Switch to image record: Image tab copies record payload; Text tab copies OCR text.
+  fireEvent.focus(row('img').querySelector('button')!);
+  await waitFor(() => expect(within(pane()).getByRole('tablist', { name: 'Image view' })).toBeTruthy());
+  expect(actionIds()).toEqual(['copy', 'note', 'favorite', 'pin', 'delete']);
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy' }));
+  await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(2));
+  expect(calls('clipboard_record_copy').at(-1)?.[1]).toEqual({ recordId: 'img' });
+
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Image OCR line'));
+  expect(actionIds()).toEqual(['paste', 'translate', 'copy', 'note', 'favorite', 'pin', 'delete']);
+  fireEvent.keyDown(pane(), { key: 'c', code: 'KeyC', metaKey: true });
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'Image OCR line', sourceRecordId: 'img' }));
+  expect(calls('clipboard_record_copy')).toHaveLength(2);
+
+  // Switch to missing-file record: Copy fails silently without green checkmark.
+  fireEvent.focus(row('files').querySelector('button')!);
+  await waitFor(() => expect(within(pane()).getByText('missing.txt')).toBeTruthy());
+  expect(actionIds()).toEqual(['copy', 'note', 'favorite', 'pin', 'delete']);
+  const fileCopyBtn = within(pane()).getByRole('button', { name: 'Copy' });
+  fireEvent.click(fileCopyBtn);
+  await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(3));
+  expect(calls('clipboard_record_copy').at(-1)?.[1]).toEqual({ recordId: 'files' });
+  expect(fileCopyBtn.classList.contains('record-copied')).toBe(false);
+  expect(calls('window_hide')).toHaveLength(0);
+
+  // Switch back to text record: macOS DOM copy event in detail triggers Copy when unselected, and external clipboard_record_copied flashes done state.
+  fireEvent.focus(row('first').querySelector('button')!);
+  await waitFor(() => expect(actionIds()).toEqual(['translate', 'copy', 'note', 'favorite', 'pin', 'delete']));
+  pane().focus();
+  const detailCopyEvent = new Event('copy', { bubbles: true, cancelable: true });
+  expect(pane().dispatchEvent(detailCopyEvent)).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(4));
+  const detailCopyBtn = within(pane()).getByRole('button', { name: 'Copy' });
+  await waitFor(() => expect(detailCopyBtn.classList.contains('record-copied')).toBe(true));
+
+  // External copy event (e.g. from list Cmd+C / context menu) lights up detail Copy button on the matching record.
+  fireEvent.focus(row('img').querySelector('button')!);
+  await waitFor(() => expect(actionIds()).toEqual(['copy', 'note', 'favorite', 'pin', 'delete']));
+  const imgCopyBtn = within(pane()).getByRole('button', { name: 'Copy' });
+  expect(imgCopyBtn.classList.contains('record-copied')).toBe(false);
+  await emit('clipboard_record_copied', 'img');
+  await waitFor(() => expect(imgCopyBtn.classList.contains('record-copied')).toBe(true));
+  expect(imgCopyBtn.querySelector('.copy-success')).toBeTruthy();
 });
