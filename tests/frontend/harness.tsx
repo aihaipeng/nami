@@ -1,7 +1,7 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { initialSnapshot, type AppSnapshot, type TranslationOutput, type TranslationPreferences, type TranslationScope, type WindowState } from '../../src/shared/contracts';
-import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, sameClipboardBinding, sharedRecordActions, type ClipboardRecordAction } from '../../src/shared/clipboardShortcuts';
+import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction } from '../../src/shared/clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
 import { resetWindowMoveGuard } from '../../src/shared/windowMoveGuard';
 import { clearDetailLinkPreviewCache, resetFaviconSessionCache } from '../../src/clipboard/linkPreview';
@@ -330,10 +330,35 @@ beforeEach(() => {
       return;
     }
     if (name === 'clipboard_behavior_set') {
-      const { hoverPreviewEnabled, hoverPreviewDelayMs } = args as { hoverPreviewEnabled?: boolean; hoverPreviewDelayMs?: number };
-      if (hoverPreviewEnabled !== undefined) bridge.snapshot.clipboardControls.hoverPreviewEnabled = hoverPreviewEnabled;
-      if (hoverPreviewDelayMs !== undefined) bridge.snapshot.clipboardControls.hoverPreviewDelayMs = hoverPreviewDelayMs;
-      if (hoverPreviewEnabled !== undefined || hoverPreviewDelayMs !== undefined) {
+      const {
+        hoverPreviewEnabled,
+        hoverPreviewDelayMs,
+        leftClickAction,
+        middleClickAction,
+      } = args as {
+        hoverPreviewEnabled?: boolean;
+        hoverPreviewDelayMs?: number;
+        leftClickAction?: ClipboardLeftClickAction;
+        middleClickAction?: ClipboardMiddleClickAction;
+      };
+      let changed = false;
+      if (hoverPreviewEnabled !== undefined) {
+        bridge.snapshot.clipboardControls.hoverPreviewEnabled = hoverPreviewEnabled;
+        changed = true;
+      }
+      if (hoverPreviewDelayMs !== undefined) {
+        bridge.snapshot.clipboardControls.hoverPreviewDelayMs = hoverPreviewDelayMs;
+        changed = true;
+      }
+      if (leftClickAction !== undefined) {
+        bridge.snapshot.clipboardControls.leftClickAction = normalizeClipboardLeftClickAction(leftClickAction);
+        changed = true;
+      }
+      if (middleClickAction !== undefined) {
+        bridge.snapshot.clipboardControls.middleClickAction = normalizeClipboardMiddleClickAction(middleClickAction);
+        changed = true;
+      }
+      if (changed) {
         deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
       }
       return;

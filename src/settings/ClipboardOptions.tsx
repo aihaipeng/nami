@@ -16,6 +16,10 @@ import {
   MIN_CLIPBOARD_IMAGE_HEIGHT,
   MIN_IMAGE_CAPTURE_MB,
   MIN_TEXT_CAPTURE_MB,
+  normalizeClipboardLeftClickAction,
+  normalizeClipboardMiddleClickAction,
+  type ClipboardLeftClickAction,
+  type ClipboardMiddleClickAction,
   type RecordsOpenFocus,
 } from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
@@ -37,6 +41,8 @@ export type ClipboardOptionsData = {
   ignoredRegexps?: string[];
   ignoreSecrets?: boolean;
   pasteAsPlainText: boolean;
+  leftClickAction?: ClipboardLeftClickAction;
+  middleClickAction?: ClipboardMiddleClickAction;
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
   linkPreviewEnabled?: boolean;
@@ -820,18 +826,19 @@ export function ClipboardReuseSettings({
   search: ClipboardSearchOptions;
   command: ViewProps['command'];
 }) {
-  const [focusOpen, setFocusOpen] = useState(false);
-  const [pasteFormatOpen, setPasteFormatOpen] = useState(false);
-  const [savingField, setSavingField] = useState<'pasteFormat' | 'autoPreview' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'focus' | 'pasteFormat' | 'leftClick' | 'middleClick' | null>(null);
+  const [savingField, setSavingField] = useState<'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | null>(null);
   const [behaviorError, setBehaviorError] = useState(false);
   const behaviorPending = useRef(false);
   const id = useId();
   const options = state.options;
   const canConfigurePreview = available ?? platformAvailable;
+  const leftClickAction = normalizeClipboardLeftClickAction(options?.leftClickAction);
+  const middleClickAction = normalizeClipboardMiddleClickAction(options?.middleClickAction);
   const hoverPreviewEnabled = Boolean(options?.hoverPreviewEnabled);
   const savedDelay = options?.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
 
-  useEffect(() => { setFocusOpen(false); setPasteFormatOpen(false); }, [locale]);
+  useEffect(() => { setOpenMenu(null); }, [locale]);
 
   const {
     invalid: delayInvalid,
@@ -851,12 +858,18 @@ export function ClipboardReuseSettings({
   });
 
   async function changeBehavior(
-    field: 'pasteFormat' | 'autoPreview',
-    next: { pasteAsPlainText: boolean } | { hoverPreviewEnabled: boolean },
+    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview',
+    next:
+      | { pasteAsPlainText: boolean }
+      | { leftClickAction: ClipboardLeftClickAction }
+      | { middleClickAction: ClipboardMiddleClickAction }
+      | { hoverPreviewEnabled: boolean },
   ) {
     if (!options || behaviorPending.current) return;
     if ('pasteAsPlainText' in next && next.pasteAsPlainText === options.pasteAsPlainText) return;
-    if ('hoverPreviewEnabled' in next && next.hoverPreviewEnabled === Boolean(options.hoverPreviewEnabled)) return;
+    if ('leftClickAction' in next && next.leftClickAction === leftClickAction) return;
+    if ('middleClickAction' in next && next.middleClickAction === middleClickAction) return;
+    if ('hoverPreviewEnabled' in next && next.hoverPreviewEnabled === hoverPreviewEnabled) return;
     behaviorPending.current = true;
     setSavingField(field);
     setBehaviorError(false);
@@ -871,8 +884,25 @@ export function ClipboardReuseSettings({
   }
 
   const pasteFormats = [{ code: 'original', name: t('clipboardPasteOriginal') }, { code: 'plain', name: t('clipboardPastePlain') }];
+  const leftClickActionItems: { code: ClipboardLeftClickAction; name: string }[] = [
+    { code: 'clickPaste', name: t('clipboardLeftClickPaste') },
+    { code: 'doubleClickPaste', name: t('clipboardLeftDoubleClickPaste') },
+    { code: 'clickCopy', name: t('clipboardLeftClickCopy') },
+    { code: 'doubleClickCopy', name: t('clipboardLeftDoubleClickCopy') },
+    { code: 'none', name: t('clipboardMouseActionNone') },
+  ];
+  const middleClickActionItems: { code: ClipboardMiddleClickAction; name: string }[] = [
+    { code: 'none', name: t('clipboardMouseActionNone') },
+    { code: 'paste', name: t('clipboardMouseActionPaste') },
+    { code: 'copy', name: t('clipboardMouseActionCopy') },
+    { code: 'toggleDetail', name: t('clipboardMouseActionToggleDetail') },
+  ];
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
   const unavailable = <span className="settings-badge">{platformAvailable ? '—' : unavailableLabel}</span>;
+  const previewUnavailable = <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>;
+  const toggleBehaviorMenu = (menu: 'pasteFormat' | 'leftClick' | 'middleClick') => (next: boolean) => {
+    if (!next || !behaviorPending.current) setOpenMenu(next ? menu : null);
+  };
 
   return <section aria-labelledby="clipboard-behavior-heading">
     <h2 id="clipboard-behavior-heading">{t('clipboardDisplayBehavior')}</h2>
@@ -885,8 +915,8 @@ export function ClipboardReuseSettings({
             onChange={(focus) => void command('records_open_focus_set', { focus: focus as RecordsOpenFocus })}
             label={t('recordsOpenFocus')}
             items={[{ code: 'search', name: t('recordsFocusSearch') }, { code: 'list', name: t('recordsFocusList') }]}
-            open={focusOpen}
-            onOpenChange={setFocusOpen}
+            open={openMenu === 'focus'}
+            onOpenChange={(next) => setOpenMenu(next ? 'focus' : null)}
             t={t}
             side="bottom"
             searchable={false}
@@ -909,11 +939,47 @@ export function ClipboardReuseSettings({
             searchable={false}
             side="top"
             menuWidth={218}
-            open={pasteFormatOpen}
-            onOpenChange={(next) => { if (!next || !behaviorPending.current) setPasteFormatOpen(next); }}
+            open={openMenu === 'pasteFormat'}
+            onOpenChange={toggleBehaviorMenu('pasteFormat')}
             onChange={(value) => void changeBehavior('pasteFormat', { pasteAsPlainText: value === 'plain' })}
           />
         </div> : unavailable}
+      </SettingsField>
+
+      <SettingsField label={t('clipboardLeftClickAction')} t={t} className="clipboard-option-row">
+        {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'leftClick' || undefined}>
+          <SearchableDropdown
+            value={leftClickAction}
+            label={t('clipboardLeftClickAction')}
+            items={leftClickActionItems}
+            t={t}
+            settings
+            searchable={false}
+            side="top"
+            menuWidth={218}
+            open={openMenu === 'leftClick'}
+            onOpenChange={toggleBehaviorMenu('leftClick')}
+            onChange={(value) => void changeBehavior('leftClick', { leftClickAction: value as ClipboardLeftClickAction })}
+          />
+        </div> : previewUnavailable}
+      </SettingsField>
+
+      <SettingsField label={t('clipboardMiddleClickAction')} t={t} className="clipboard-option-row">
+        {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'middleClick' || undefined}>
+          <SearchableDropdown
+            value={middleClickAction}
+            label={t('clipboardMiddleClickAction')}
+            items={middleClickActionItems}
+            t={t}
+            settings
+            searchable={false}
+            side="top"
+            menuWidth={200}
+            open={openMenu === 'middleClick'}
+            onOpenChange={toggleBehaviorMenu('middleClick')}
+            onChange={(value) => void changeBehavior('middleClick', { middleClickAction: value as ClipboardMiddleClickAction })}
+          />
+        </div> : previewUnavailable}
       </SettingsField>
 
       <SettingsField
@@ -931,7 +997,7 @@ export function ClipboardReuseSettings({
               aria-disabled={savingField === 'autoPreview' || undefined}
               onChange={(event) => { if (!behaviorPending.current) void changeBehavior('autoPreview', { hoverPreviewEnabled: event.target.checked }); }}
             />
-          : <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>}
+          : previewUnavailable}
       </SettingsField>
 
       <SettingsField
