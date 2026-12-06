@@ -1,9 +1,9 @@
-import { Fragment, useRef, type ReactNode } from 'react';
-import { keycapLabels, matchesBinding, modifierKey, type KeyBinding } from './shortcuts';
+import { Fragment, useEffect, useEffectEvent, useRef, type ReactNode } from 'react';
+import { keycapLabels, matchesBinding, modifierKey, sameBinding, type KeyBinding } from './shortcuts';
 import type { Translate } from './i18n';
 import { FloatingPanel } from './FloatingPanel';
 import { RecordShortcutHint } from './RecordShortcutHint';
-import { isRecordBrowserDefaultNavigation } from './clipboardShortcuts';
+import { clipboardCopyBinding, hasActiveTextSelection, isRecordBrowserDefaultNavigation } from './clipboardShortcuts';
 
 export interface RecordMenuItem { action: string; label: string; icon: ReactNode; description?: string; disabled?: boolean; destructive?: boolean; active?: boolean; separatorBefore?: boolean; keyHint?: string; shortcut?: { binding: KeyBinding; keys: readonly string[]; aria?: string } | null }
 
@@ -32,7 +32,23 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
   const pointer = useRef({ x, y });
+  const copyKeydownHandled = useRef(false);
   const showKeys = items.some((item) => item.shortcut !== undefined);
+  const handleMenuCopy = useEffectEvent((event: ClipboardEvent) => {
+    if (event.defaultPrevented || copyKeydownHandled.current || hasActiveTextSelection(event.target)) return;
+    const copyBinding = clipboardCopyBinding(mac ? 'meta' : 'control');
+    const item = items.find((candidate) => !candidate.disabled && candidate.shortcut && sameBinding(candidate.shortcut.binding, copyBinding));
+    if (!item) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onReturnFocus(item.action);
+    onAction(item.action);
+  });
+  useEffect(() => {
+    const onCopy = (event: ClipboardEvent) => handleMenuCopy(event);
+    window.addEventListener('copy', onCopy);
+    return () => window.removeEventListener('copy', onCopy);
+  }, []);
   return <>
     <span ref={anchor} className="record-menu-anchor" style={{ left: x, top: y }} />
     <FloatingPanel anchor={anchor} onRestoreFocus={() => onReturnFocus()} onClose={onClose} label={label} role="menu" width={showKeys ? 220 : 176} side="bottom" swallowOutside className={`record-context-menu clipboard-context-menu${showKeys ? ' record-context-menu-keys' : ''}`}>
@@ -41,6 +57,10 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
         const item = items.find((item) => !item.disabled && item.shortcut && matchesBinding(item.shortcut.binding, event));
         if (item) {
           event.preventDefault(); event.stopPropagation();
+          if (item.shortcut?.binding.code === 'KeyC') {
+            copyKeydownHandled.current = true;
+            queueMicrotask(() => { copyKeydownHandled.current = false; });
+          }
           if (!event.repeat) { onReturnFocus(item.action); onAction(item.action); }
           return;
         }

@@ -145,6 +145,49 @@ export function clipboardShortcutAvailable(snapshot: AppSnapshot, native: boolea
     && (action !== 'pastePlain' || snapshot.capabilities.autoPaste));
 }
 
+export function clipboardCopyBinding(primaryModifier: 'meta' | 'control'): KeyBinding {
+  return { code: 'KeyC', modifiers: [primaryModifier] };
+}
+
+export function isClipboardCopyKey(event: KeyboardEvent, primaryModifier: 'meta' | 'control') {
+  const primary = primaryModifier === 'meta' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return primary && !event.altKey && !event.shiftKey
+    && (event.code === 'KeyC' || event.key.toLowerCase() === 'c' || event.key === 'Copy');
+}
+
+export function isClipboardCopyBindingTaken(
+  shortcuts: ReturnType<typeof clipboardPanelShortcuts>,
+  snapshot: AppSnapshot,
+) {
+  const copyBinding = clipboardCopyBinding(snapshot.capabilities.primaryModifier);
+  return shortcuts.some(({ enabled, globalConflict, binding }) =>
+    enabled && !globalConflict && binding && sameClipboardBinding(binding, copyBinding))
+    || clipboardGlobalBindings(snapshot).some((binding) => Boolean(binding && sameClipboardBinding(binding, copyBinding)));
+}
+
+export function eventTargetElement(target: EventTarget | null): Element | null {
+  if (target instanceof Element) return target;
+  if (target instanceof Node) return target.parentElement;
+  return null;
+}
+
+function textInputTarget(target?: EventTarget | null) {
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return target;
+  if (document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement) {
+    return document.activeElement;
+  }
+  return null;
+}
+
+export function hasActiveTextSelection(target?: EventTarget | null) {
+  const active = textInputTarget(target);
+  if (active) {
+    return (active.selectionStart ?? 0) !== (active.selectionEnd ?? 0);
+  }
+  const selection = window.getSelection();
+  return Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
+}
+
 export function clipboardKeyAction(shortcuts: ReturnType<typeof clipboardPanelShortcuts>, event: KeyboardEvent) {
   const key = bindingFromEvent(event);
   const action = key && shortcuts.find(({ binding, enabled, globalConflict }) => enabled && !globalConflict && binding && sameClipboardBinding(binding, key))?.action;

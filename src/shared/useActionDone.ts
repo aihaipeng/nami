@@ -4,6 +4,7 @@ function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
   return typeof value === 'object' && value !== null && 'then' in value && typeof (value as PromiseLike<T>).then === 'function';
 }
 
+const DONE_DURATION_MS = 1000;
 const ANNOUNCEMENT_CLEAR_MS = 1600;
 
 export function useActionDone(resetKey?: string) {
@@ -87,15 +88,19 @@ export function useActionDone(resetKey?: string) {
     commitAnnouncement();
   }, [clearAnnounceHandles]);
 
+  const armDone = useCallback((key: string) => {
+    setDoneKey(key);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      setDoneKey((value) => (value === key ? null : value));
+    }, DONE_DURATION_MS);
+  }, []);
+
   function finish(key: string, current: number, result: boolean | void, animate: boolean, announcementText?: string) {
     if (current !== generation.current) return;
     if (result !== false && announcementText) announce(announcementText);
     if (animate && result !== false) {
-      setDoneKey(key);
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => {
-        setDoneKey((value) => (value === key ? null : value));
-      }, 1000);
+      armDone(key);
     } else if (!animate) {
       clear(key);
     }
@@ -126,5 +131,10 @@ export function useActionDone(resetKey?: string) {
     });
   }
 
-  return { doneKey, announcement, announce, run, clear };
+  const markDone = useCallback((key: string, options?: { announcement?: string }) => {
+    if (options?.announcement) announce(options.announcement);
+    armDone(key);
+  }, [announce, armDone]);
+
+  return { doneKey, announcement, announce, run, clear, markDone };
 }

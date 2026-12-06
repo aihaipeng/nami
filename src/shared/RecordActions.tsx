@@ -9,7 +9,7 @@ import { useReducedMotion } from './useReducedMotion';
 type ActionOutcome = boolean | void | Promise<boolean | void>;
 const DELETE_EXIT_MS = 160;
 
-export function RecordActions({ t, favorite, pinned, noted = false, native, deleteLabel, onOpenTarget, onPreview, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, showBookmark = true, bookmarkColor, bookmarkOpensDialog = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
+export function RecordActions({ t, favorite, pinned, noted = false, native, deleteLabel, onOpenTarget, onPreview, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, showBookmark = true, bookmarkColor, bookmarkOpensDialog = false, detailMode = false, tabIndex, recordId, doneSignal = null }: Pick<ViewProps, 't' | 'native'> & {
   favorite: boolean; pinned: boolean; noted?: boolean; deleteLabel: string;
   onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; onClick: () => ActionOutcome };
   onPreview?: { active: boolean; label: string; backLabel: string; onClick: () => void };
@@ -17,8 +17,15 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
   onPaste?: () => ActionOutcome;
   onUpdate: (action: 'favorite' | 'pin' | 'delete') => ActionOutcome;
   onTranslate?: () => ActionOutcome; translateActive?: boolean; onNote?: () => void; busy?: boolean; deleteBusy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; showBookmark?: boolean; bookmarkColor?: string; bookmarkOpensDialog?: boolean; detailMode?: boolean; tabIndex?: number; recordId?: string;
+  doneSignal?: { key: string; seq: number; announcement?: string } | null;
 }) {
-  const { doneKey, announcement, run, clear } = useActionDone(recordId);
+  const { doneKey, announcement, run, clear, markDone } = useActionDone(recordId);
+  const lastDoneSignal = useRef(0);
+  useEffect(() => {
+    if (!doneSignal || doneSignal.seq <= lastDoneSignal.current) return;
+    lastDoneSignal.current = doneSignal.seq;
+    markDone(doneSignal.key, doneSignal.announcement ? { announcement: doneSignal.announcement } : undefined);
+  }, [doneSignal, markDone]);
   const wasTranslateActive = useRef(translateActive);
   useEffect(() => {
     if (wasTranslateActive.current && !translateActive) clear('translate');
@@ -98,14 +105,14 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
       pressed: onPreview.active,
       onClick: onPreview.onClick,
     }] : []),
-    ...(onCopy ? [{ id: 'copy', label: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true, announcement: t('copiedToClipboard') }); } }] : []),
     ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true, announcement: t('pastedToApp') }); } }] : []),
     ...(detailMode ? translateAction : []),
   ];
   const trailingActions = [
     ...(!detailMode ? translateAction : []),
+    ...(onCopy ? [{ id: 'copy', label: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true, announcement: t('copiedToClipboard') }); } }] : []),
     ...(onNote ? [{ id: 'note', label: t('noteActionAria'), icon: 'note' as const, onClick: onNote }] : []),
-    ...(showBookmark ? [{ id: 'favorite', label: t('bookmarkMenuManage'), icon: 'bookmark' as const, ...(bookmarkOpensDialog ? { haspopup: 'dialog' as const } : { pressed: favorite }), onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite, announcement: favorite ? t('unfavorite') : t('favorite') }); } }] : []),
+    ...(showBookmark ? [{ id: 'favorite', label: t('bookmarkMenuManage'), icon: favorite ? 'bookmark.fill' as const : 'bookmark' as const, ...(bookmarkOpensDialog ? { haspopup: 'dialog' as const } : { pressed: favorite }), onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite, announcement: favorite ? t('unfavorite') : t('favorite') }); } }] : []),
     { id: 'pin', label: pinned ? t('unpinRecord') : t('pinRecord'), icon: pinned ? 'pin.fill' as const : 'pin' as const, pressed: pinned, onClick: () => { void run('pin', () => onUpdate('pin'), { animate: !pinned, announcement: pinned ? t('unpinRecord') : t('pinRecord') }); } },
     ...(!animatedDelete && (!protectedRecord || retainDelete) ? [{ id: 'delete', label: deleteLabel, icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } }] : []),
   ];
@@ -127,7 +134,7 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
       tabIndex={tabIndex} aria-pressed={'pressed' in action ? action.pressed : undefined} aria-haspopup={'haspopup' in action ? action.haspopup : undefined} disabled={!native || ('disabled' in action && action.disabled)} onClick={action.onClick}>{done ? <CircleCheck className="copy-success" aria-hidden="true" /> : 'customIcon' in action ? action.customIcon : <HistoryIcon name={action.icon} />}</ActionButton>;
   };
   const trailingButtons = trailingActions.map((action) => <span key={'key' in action ? action.key : action.id} className="history-action" data-action={action.id}>{renderButton(action)}</span>);
-  return <div className="history-row-actions" role="group" aria-label={t('actions')} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => {
+  return <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => {
     event.stopPropagation();
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();
   }}>

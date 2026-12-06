@@ -8,6 +8,10 @@ import {
   clipboardKeyAction,
   clipboardPanelShortcuts,
   clipboardShortcutAvailable,
+  eventTargetElement,
+  hasActiveTextSelection,
+  isClipboardCopyBindingTaken,
+  isClipboardCopyKey,
   isClipboardTranslateLaunchKey,
 } from './clipboardShortcuts';
 import { editsText, matchesBinding, recordWindowActions, sameBinding, shortcutActions } from './shortcuts';
@@ -31,7 +35,7 @@ export interface ForwardedClipboardKey {
 export interface ClipboardRightKeyDecision {
   focusClipboard: boolean;
   repeatable: boolean;
-  localAction?: 'note' | 'delete' | 'favorite';
+  localAction?: 'note' | 'delete' | 'favorite' | 'copy';
 }
 
 function isQuickPasteModifier(event: KeyboardEvent) {
@@ -40,10 +44,11 @@ function isQuickPasteModifier(event: KeyboardEvent) {
 
 function isBlockedTarget(target: EventTarget | null, nativeHistory: boolean) {
   if (document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) return true;
-  if (target instanceof Element) {
-    if (target.closest('input, textarea, [contenteditable=true], [role=dialog], [role=menu], [role=listbox]')) return true;
-    if (target.closest(EXCLUDED_CONTAINERS)) return true;
-    if (!nativeHistory && !target.closest('.clipboard-right-panes')) return true;
+  const element = eventTargetElement(target);
+  if (element) {
+    if (element.closest('input, textarea, [contenteditable=true], [role=dialog], [role=menu], [role=listbox]')) return true;
+    if (element.closest(EXCLUDED_CONTAINERS)) return true;
+    if (!nativeHistory && !element.closest('.clipboard-right-panes')) return true;
     return false;
   }
   if (!nativeHistory) return true;
@@ -90,6 +95,13 @@ export function classifyClipboardRightKey(
   if (action === 'preview') return null;
   const globalBinding = clipboardGlobalBindings(snapshot).some((binding) => matchesBinding(binding, event));
   if (!action && globalBinding) return null;
+
+  if (!inTranslateView && !action
+    && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite
+    && isClipboardCopyKey(event, snapshot.capabilities.primaryModifier)) {
+    if (hasActiveTextSelection(target)) return null;
+    return { focusClipboard: false, repeatable: false, localAction: 'copy' };
+  }
 
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
   if (!inTranslateView && quickPaste && isQuickPasteModifier(event)) {
@@ -166,6 +178,7 @@ export function useClipboardRightKeyBridge({
 }) {
   const composing = useRef(false);
   const commandHeld = useRef(false);
+  const copyKeydownHandled = useRef(false);
   const dualWebview = native && snapshot.capabilities.nativeHistory;
   const macCommandHints = snapshot.capabilities.platform === 'macos';
 
@@ -215,6 +228,10 @@ export function useClipboardRightKeyBridge({
     if (!dualWebview) event.stopPropagation();
     if (event.repeat && !decision.repeatable) return;
     if (decision.localAction) {
+      if (decision.localAction === 'copy') {
+        copyKeydownHandled.current = true;
+        queueMicrotask(() => { copyKeydownHandled.current = false; });
+      }
       const detailEvent = new CustomEvent(CLIPBOARD_DETAIL_ACTION_EVENT, {
         detail: decision.localAction,
         cancelable: true,
@@ -234,6 +251,28 @@ export function useClipboardRightKeyBridge({
       repeat: event.repeat,
       focusClipboard: decision.focusClipboard,
     });
+  });
+
+  const onCopy = useEffectEvent((event: ClipboardEvent) => {
+    if (!active || composing.current || event.defaultPrevented) return;
+    if (copyKeydownHandled.current) return;
+    if (!snapshot.window.clipboardVisible
+      || !snapshot.window.clipboardDetailVisible
+      || snapshot.window.standaloneTranslationVisible
+      || snapshot.window.recordsEditorOpen
+      || snapshot.window.clipboardDetailTranslate) return;
+    if (!native || snapshot.storageError || !snapshot.capabilities.clipboardWrite) return;
+    if (isBlockedTarget(event.target, snapshot.capabilities.nativeHistory)) return;
+    if (hasActiveTextSelection(event.target)) return;
+    const shortcuts = clipboardPanelShortcuts(snapshot);
+    if (isClipboardCopyBindingTaken(shortcuts, snapshot)) return;
+    event.preventDefault();
+    if (!dualWebview) event.stopPropagation();
+    const detailEvent = new CustomEvent(CLIPBOARD_DETAIL_ACTION_EVENT, {
+      detail: 'copy',
+      cancelable: true,
+    });
+    window.dispatchEvent(detailEvent);
   });
 
   const onKeyUp = useEffectEvent((event: KeyboardEvent) => {
@@ -272,6 +311,7 @@ export function useClipboardRightKeyBridge({
       return;
     }
     const handleDown = (event: KeyboardEvent) => onKeyDown(event);
+    const handleCopy = (event: ClipboardEvent) => onCopy(event);
     const handleUp = (event: KeyboardEvent) => onKeyUp(event);
     const handleBlur = () => {
       composing.current = false;
@@ -280,6 +320,7 @@ export function useClipboardRightKeyBridge({
     const handleCompStart = () => { composing.current = true; };
     const handleCompEnd = () => { composing.current = false; };
     window.addEventListener('keydown', handleDown);
+    window.addEventListener('copy', handleCopy);
     window.addEventListener('keyup', handleUp, true);
     window.addEventListener('blur', handleBlur);
     window.addEventListener('compositionstart', handleCompStart, true);
@@ -293,6 +334,7 @@ export function useClipboardRightKeyBridge({
       composing.current = false;
       syncCommandHeld(false);
       window.removeEventListener('keydown', handleDown);
+      window.removeEventListener('copy', handleCopy);
       window.removeEventListener('keyup', handleUp, true);
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('compositionstart', handleCompStart, true);
