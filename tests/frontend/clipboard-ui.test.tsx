@@ -6627,4 +6627,94 @@ describe('clipboard open target', () => {
     await emit('window_state', { ...bridge.snapshot.window, recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     await waitFor(() => expect(toast()).toBeNull());
   });
+
+  it('supports unified left click and middle click actions with zero delay', async () => {
+    records = [
+      { id: 'first', kind: 'text', text: 'First item', date: '2026-11-16T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'second', kind: 'text', text: 'Second item', date: '2026-11-16T09:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_record_copy') return { status: 'dispatched', copyStatus: 'current', code: null };
+      return baseInvoke(name, args);
+    });
+    bridge.snapshot.clipboardControls.leftClickAction = 'clickCopy';
+    bridge.snapshot.clipboardControls.middleClickAction = 'toggleDetail';
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+
+    const firstButton = () => row('first').querySelector('button')!;
+    const secondButton = () => row('second').querySelector('button')!;
+
+    // Left click = clickCopy copies immediately without waiting; double-click does not trigger extra actions.
+    fireEvent.click(firstButton(), { detail: 1 });
+    await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(1));
+    expect(calls('clipboard_record_copy')[0]?.[1]).toEqual({ recordId: 'first' });
+    expect(calls('clipboard_record_use')).toHaveLength(0);
+    await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copied'));
+    fireEvent.doubleClick(firstButton(), { detail: 2 });
+    expect(calls('clipboard_record_copy')).toHaveLength(1);
+    expect(calls('clipboard_record_use')).toHaveLength(0);
+
+    // Keyboard Enter still pastes independently of mouse configuration.
+    fireEvent.keyDown(firstButton(), { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(1));
+    expect(calls('clipboard_record_use')[0]?.[1]).toEqual({ recordId: 'first', action: 'activate' });
+
+    // Middle click down+up on the same row toggles details immediately; moving off before mouseup cancels it.
+    fireEvent.mouseDown(secondButton(), { button: 1 });
+    fireEvent.mouseLeave(row('second'));
+    fireEvent.mouseUp(secondButton(), { button: 1 });
+    expect(calls('records_details_toggle')).toHaveLength(0);
+
+    fireEvent.mouseDown(secondButton(), { button: 1 });
+    fireEvent.mouseUp(secondButton(), { button: 1 });
+    await waitFor(() => expect(calls('records_details_toggle')).toHaveLength(1));
+    expect(calls('records_details_toggle')[0]?.[1]).toEqual({ recordId: 'second' });
+    expect(bridge.snapshot.window.clipboardDetailVisible).toBe(true);
+
+    // Left click = doubleClickPaste -> single click selects and updates open detail only; double-click pastes immediately.
+    await emit('clipboard_controls_changed', {
+      ...bridge.snapshot.clipboardControls,
+      leftClickAction: 'doubleClickPaste',
+      middleClickAction: 'copy',
+    });
+    fireEvent.click(firstButton(), { detail: 1 });
+    expect(calls('clipboard_record_use')).toHaveLength(1);
+    expect(bridge.snapshot.window.clipboardDetailId).toBe('first');
+
+    fireEvent.doubleClick(secondButton(), { detail: 2 });
+    await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(2));
+    expect(calls('clipboard_record_use')[1]?.[1]).toEqual({ recordId: 'second', action: 'activate' });
+
+    // Left click = doubleClickCopy -> double-click copies directly.
+    await emit('clipboard_controls_changed', {
+      ...bridge.snapshot.clipboardControls,
+      leftClickAction: 'doubleClickCopy',
+      middleClickAction: 'paste',
+    });
+    fireEvent.click(firstButton(), { detail: 1 });
+    expect(calls('clipboard_record_copy')).toHaveLength(1);
+    fireEvent.doubleClick(firstButton(), { detail: 2 });
+    await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(2));
+    expect(calls('clipboard_record_copy')[1]?.[1]).toEqual({ recordId: 'first' });
+
+    // Middle click = paste pastes directly.
+    fireEvent.mouseDown(secondButton(), { button: 1 });
+    fireEvent.mouseUp(secondButton(), { button: 1 });
+    await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(3));
+    expect(calls('clipboard_record_use')[2]?.[1]).toEqual({ recordId: 'second', action: 'activate' });
+
+    // Left click = none -> neither single nor double click pastes or copies.
+    await emit('clipboard_controls_changed', {
+      ...bridge.snapshot.clipboardControls,
+      leftClickAction: 'none',
+      middleClickAction: 'none',
+    });
+    fireEvent.click(secondButton(), { detail: 1 });
+    fireEvent.doubleClick(secondButton(), { detail: 2 });
+    expect(calls('clipboard_record_use')).toHaveLength(3);
+    expect(calls('clipboard_record_copy')).toHaveLength(2);
+  });
+
 });

@@ -9,7 +9,27 @@ export const clipboardRecordActions = [...sharedRecordActions, ...clipboardOnlyA
 export type ClipboardRecordAction = typeof clipboardRecordActions[number];
 type RecordShortcut = { binding: KeyBinding | null; enabled: boolean };
 export type RecordsOpenFocus = 'search' | 'list';
+export const clipboardLeftClickActions = ['clickPaste', 'doubleClickPaste', 'clickCopy', 'doubleClickCopy', 'none'] as const;
+export type ClipboardLeftClickAction = typeof clipboardLeftClickActions[number];
+export const DEFAULT_LEFT_CLICK_ACTION: ClipboardLeftClickAction = 'clickPaste';
+export const clipboardMiddleClickActions = ['paste', 'copy', 'toggleDetail', 'none'] as const;
+export type ClipboardMiddleClickAction = typeof clipboardMiddleClickActions[number];
+export const DEFAULT_MIDDLE_CLICK_ACTION: ClipboardMiddleClickAction = 'none';
 export const DEFAULT_HOVER_PREVIEW_DELAY_MS = 1000;
+
+export function normalizeClipboardLeftClickAction(value: unknown): ClipboardLeftClickAction {
+  if (value === 'paste') return 'clickPaste';
+  if (value === 'copy') return 'clickCopy';
+  return typeof value === 'string' && (clipboardLeftClickActions as readonly string[]).includes(value)
+    ? (value as ClipboardLeftClickAction)
+    : DEFAULT_LEFT_CLICK_ACTION;
+}
+
+export function normalizeClipboardMiddleClickAction(value: unknown): ClipboardMiddleClickAction {
+  return typeof value === 'string' && (clipboardMiddleClickActions as readonly string[]).includes(value)
+    ? (value as ClipboardMiddleClickAction)
+    : DEFAULT_MIDDLE_CLICK_ACTION;
+}
 export const MAX_HOVER_PREVIEW_DELAY_MS = 5000;
 export const MIN_TEXT_CAPTURE_MB = 1;
 export const DEFAULT_MAX_TEXT_CAPTURE_MB = 4;
@@ -33,6 +53,8 @@ export type ClipboardControls = {
   recordsOpenFocus?: RecordsOpenFocus;
   previewLines?: { clipboard: number };
   imageHeight?: number;
+  leftClickAction?: ClipboardLeftClickAction;
+  middleClickAction?: ClipboardMiddleClickAction;
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
   linkPreviewEnabled?: boolean;

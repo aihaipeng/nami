@@ -17,7 +17,7 @@ import { useClipboardReorder } from './useClipboardReorder';
 import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
-import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardCopyBindingTaken, isClipboardCopyKey, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey, normalizeClipboardImageHeight } from '../shared/clipboardShortcuts';
+import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardCopyBindingTaken, isClipboardCopyKey, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
 import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
@@ -65,7 +65,9 @@ function resolveClipboardErrorKey(clipboard: ReturnType<typeof useClipboard>): M
 interface ClipboardRowHandlers {
   onFocusRow: (id: string) => void;
   onMouseEnterRow: (event: ReactMouseEvent<HTMLElement>, record: ClipboardRecord) => void;
-  onMouseDownRow: (id: string) => void;
+  onMouseDownRow: (event: ReactMouseEvent<HTMLElement>, id: string) => void;
+  onMouseUpRow: (event: ReactMouseEvent<HTMLButtonElement>, id: string) => void;
+  onAuxClickRow: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onMouseMoveRow: (event: ReactMouseEvent<HTMLElement>, record: ClipboardRecord) => void;
   onPointerLeaveRow: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
   onMouseLeaveRow: (id: string) => void;
@@ -74,6 +76,7 @@ interface ClipboardRowHandlers {
   onDragStartRow: (event: ReactDragEvent<HTMLButtonElement>, id: string) => void;
   onPointerDownRow: (event: ReactPointerEvent<HTMLButtonElement>, record: ClipboardRecord) => void;
   onClickRow: (id: string) => void;
+  onDoubleClickRow: (event: ReactMouseEvent<HTMLButtonElement>, id: string) => void;
 }
 
 const ClipboardRow = memo(function ClipboardRow({
@@ -142,7 +145,7 @@ const ClipboardRow = memo(function ClipboardRow({
     onFocus={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) handlersRef.current.onFocusRow(record.id); }}
     data-note-revealed={record.title ? revealed : undefined}
     onMouseEnter={(event) => handlersRef.current.onMouseEnterRow(event, record)}
-    onMouseDown={() => handlersRef.current.onMouseDownRow(record.id)}
+    onMouseDown={(event) => handlersRef.current.onMouseDownRow(event, record.id)}
     onMouseMove={(event) => handlersRef.current.onMouseMoveRow(event, record)}
     onPointerLeave={(event) => handlersRef.current.onPointerLeaveRow(event, record.id)}
     onMouseLeave={() => handlersRef.current.onMouseLeaveRow(record.id)}
@@ -171,6 +174,9 @@ const ClipboardRow = memo(function ClipboardRow({
       aria-current={keyboardCurrent || undefined}
       aria-pressed={isSelected}
       onClick={() => handlersRef.current.onClickRow(record.id)}
+      onDoubleClick={(event) => handlersRef.current.onDoubleClickRow(event, record.id)}
+      onMouseUp={(event) => handlersRef.current.onMouseUpRow(event, record.id)}
+      onAuxClick={(event) => handlersRef.current.onAuxClickRow(event)}
     >
       {record.title
         ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} mediaActive={active} linkPreviewEnabled={linkPreviewEnabled} imageHeight={imageHeight} t={t} />
@@ -245,8 +251,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const pendingDetailSelect = useRef<string | null>(null);
   const pendingHoverSelectFrame = useRef<number | null>(null);
   const pendingHoverSelectId = useRef<string | null>(null);
+  const middlePressId = useRef<string | null>(null);
   const suppressFocusPreview = useRef<string | null>(null);
   const wasDetailVisible = useRef(snapshot.window.clipboardDetailVisible);
+  const leftClickAction = normalizeClipboardLeftClickAction(snapshot.clipboardControls.leftClickAction);
+  const middleClickAction = normalizeClipboardMiddleClickAction(snapshot.clipboardControls.middleClickAction);
   const hoverPreviewEnabled = Boolean(snapshot.clipboardControls.hoverPreviewEnabled);
   const hoverPreviewDelayMs = snapshot.clipboardControls.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
   const linkPreviewEnabled = snapshot.clipboardControls.linkPreviewEnabled !== false;
@@ -429,6 +438,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   useEffect(() => () => { cancelHoverPreview(); cancelHoverSelect(); cancelNoteReveal(); }, [cancelHoverPreview, cancelHoverSelect, cancelNoteReveal]);
   useEffect(() => {
     const visible = snapshot.window.clipboardDetailVisible;
+    cancelHoverSelect();
     if (visible) {
       hoverPreviewOpening.current = false;
       cancelHoverPreview();
@@ -437,7 +447,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       cancelHoverPreview();
     }
     wasDetailVisible.current = visible;
-  }, [snapshot.window.clipboardDetailVisible, active, snapshot.window.clipboardVisible, cancelHoverPreview]);
+  }, [snapshot.window.clipboardDetailVisible, active, snapshot.window.clipboardVisible, cancelHoverPreview, cancelHoverSelect]);
   useEffect(() => {
     const visible = active && snapshot.window.clipboardVisible;
     if (!visible) {
@@ -455,6 +465,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       cancelHoverPreview();
       cancelHoverSelect();
       clearNoteReveal();
+      middlePressId.current = null;
       hoveredRow.current = null;
       suppressedHoverRow.current = null;
     };
@@ -479,6 +490,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       cancelHoverPreview();
       cancelHoverSelect();
       clearNoteReveal();
+      middlePressId.current = null;
     }
   }, [editorBlocked, menuOpen, pendingDelete, cancelHoverPreview, cancelHoverSelect, clearNoteReveal]);
   useEffect(() => {
@@ -506,6 +518,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     ++feedbackEpoch.current;
     ++processingRevision.current;
     pendingCategoryFocus.current = null;
+    middlePressId.current = null;
     setEditing(null);
     setGroupDialog(null);
     setDeleteGroupDialog(null);
@@ -534,7 +547,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     return () => { disposed = true; remove?.(); };
   }, [native, snapshot.window.recordsSession, resetTransientState]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; ++operation.current; }; }, []);
-  useEffect(() => { cancelHoverPreview(); cancelHoverSelect(); closeMenu(); clearNoteReveal(); }, [query, bookmarkId, kindFilter, cancelHoverPreview, cancelHoverSelect, closeMenu, clearNoteReveal]);
+  useEffect(() => { cancelHoverPreview(); cancelHoverSelect(); closeMenu(); clearNoteReveal(); middlePressId.current = null; }, [query, bookmarkId, kindFilter, cancelHoverPreview, cancelHoverSelect, closeMenu, clearNoteReveal]);
   useEffect(() => {
     const dismiss = (event: Event) => {
       if (!(event.target instanceof Element && event.target.closest('.record-context-menu-keys'))) closeMenu();
@@ -624,6 +637,20 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (mounted.current && operation.current === current) setPastingOcr(false);
     }
   }
+
+  const executeMouseAction = useEffectEvent((recordId: string, action: Exclude<ClipboardMiddleClickAction, 'none'>) => {
+    if (action === 'paste') {
+      if (snapshot.window.clipboardPinned) previewRecord(recordId, true);
+      void useRecord(recordId, 'activate');
+      return;
+    }
+    if (action === 'copy') {
+      void copyRecord(recordId);
+      return;
+    }
+    setSelected(recordId);
+    void command('records_details_toggle', { recordId });
+  });
 
   async function copyRecord(recordId: string) {
     if (!native || snapshot.storageError || !snapshot.capabilities.clipboardWrite) return;
@@ -1289,6 +1316,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const rowHandlersRef = useRef<ClipboardRowHandlers>(null!);
   rowHandlersRef.current = {
     onFocusRow: (id) => {
+      cancelHoverSelect();
       setSelected(id);
       if (suppressFocusPreview.current === id) return;
       previewRecord(id);
@@ -1296,14 +1324,36 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     onMouseEnterRow: (event, record) => {
       scheduleNoteReveal(event, record);
     },
-    onMouseDownRow: (id) => { cancelHoverPreview(); cancelHoverSelect(); clearNoteReveal(); suppressedHoverRow.current = id; },
+    onMouseDownRow: (event, id) => {
+      cancelHoverPreview();
+      cancelHoverSelect();
+      clearNoteReveal();
+      suppressedHoverRow.current = id;
+      if (event.button === 1) {
+        event.preventDefault();
+        middlePressId.current = id;
+      } else {
+        middlePressId.current = null;
+      }
+    },
+    onMouseUpRow: (event, id) => {
+      if (event.button !== 1) return;
+      const pressedId = middlePressId.current;
+      middlePressId.current = null;
+      if (pressedId !== id || middleClickAction === 'none' || editorBlocked || menuOpen || pendingDelete) return;
+      event.preventDefault();
+      executeMouseAction(id, middleClickAction);
+    },
+    onAuxClickRow: (event) => {
+      if (event.button === 1) event.preventDefault();
+    },
     onMouseMoveRow: (event, record) => {
       if (reorder.isReordering()) return;
       if (isWindowHoverSuppressed(event.nativeEvent) || !active || editorBlocked || menuOpen || !clipboard.displayReady || !visibleIds.has(record.id)) return;
       if (targetOnMouseMove(event, () => {
         if (detailLocked) return;
         setSelected(record.id);
-        scheduleHoverSelect(record.id);
+        if (snapshot.window.clipboardDetailVisible) scheduleHoverSelect(record.id);
       })) {
         hoveredRow.current = record.id;
         if (suppressedHoverRow.current && suppressedHoverRow.current !== record.id) suppressedHoverRow.current = null;
@@ -1313,11 +1363,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     },
     onPointerLeaveRow: pointerLeftRow,
     onMouseLeaveRow: (id) => {
+      if (middlePressId.current === id) middlePressId.current = null;
       if (noteRevealTarget.current === id) cancelNoteReveal();
       setRevealed((current) => current === id ? null : current);
     },
     onContextMenuRow: (event, id) => {
       event.preventDefault();
+      middlePressId.current = null;
       const record = records.find((item) => item.id === id);
       if (record) openContextMenu(record, event.clientX, event.clientY);
     },
@@ -1345,8 +1397,20 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     },
     onClickRow: (id) => {
       if (reorder.consumeSuppressedClick()) return;
-      if (snapshot.window.clipboardPinned) previewRecord(id, true);
-      void useRecord(id, 'activate');
+      if (leftClickAction === 'clickPaste') {
+        executeMouseAction(id, 'paste');
+      } else if (leftClickAction === 'clickCopy') {
+        executeMouseAction(id, 'copy');
+      } else {
+        setSelected(id);
+        previewRecord(id, true);
+      }
+    },
+    onDoubleClickRow: (event, id) => {
+      if (leftClickAction !== 'doubleClickPaste' && leftClickAction !== 'doubleClickCopy') return;
+      event.preventDefault();
+      if (reorder.consumeSuppressedClick() || editorBlocked || menuOpen || pendingDelete) return;
+      executeMouseAction(id, leftClickAction === 'doubleClickPaste' ? 'paste' : 'copy');
     },
   };
 

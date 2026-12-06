@@ -1275,6 +1275,48 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(delay.disabled).toBe(true);
   });
 
+  it('configures left click and middle click actions independently without locking hover preview', async () => {
+    await openSettings();
+    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
+    const leftClickTrigger = () => within(behavior).getByRole<HTMLButtonElement>('button', { name: /^Left Click:/ });
+    const middleClickTrigger = () => within(behavior).getByRole<HTMLButtonElement>('button', { name: /^Middle Click:/ });
+    const autoPreview = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' });
+
+    // Defaults: Left Click = Click to paste, Middle Click = None, no separate Left Double-Click dropdown.
+    expect(leftClickTrigger().getAttribute('aria-label')).toBe('Left Click: Click to paste');
+    expect(within(behavior).queryByRole('button', { name: /^Left Double-Click:/ })).toBeNull();
+    expect(middleClickTrigger().getAttribute('aria-label')).toBe('Middle Click: None');
+
+    // Left Click exposes the 5 unified single/double-click options.
+    fireEvent.click(leftClickTrigger());
+    expect(screen.getAllByRole('option').map((el) => el.textContent)).toEqual([
+      'Click to paste',
+      'Double-click to paste',
+      'Click to copy',
+      'Double-click to copy',
+      'None',
+    ]);
+    fireEvent.click(screen.getByRole('option', { name: 'Double-click to paste' }));
+    await waitFor(() => expect(leftClickTrigger().getAttribute('aria-label')).toBe('Left Click: Double-click to paste'));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ leftClickAction: 'doubleClickPaste' });
+
+    // Middle Click exposes 4 options independently and does not lock Auto-open Preview.
+    fireEvent.click(middleClickTrigger());
+    expect(screen.getAllByRole('option').map((el) => el.textContent)).toEqual([
+      'None',
+      'Paste',
+      'Copy',
+      'Toggle details',
+    ]);
+    fireEvent.click(screen.getByRole('option', { name: 'Toggle details' }));
+    await waitFor(() => expect(middleClickTrigger().getAttribute('aria-label')).toBe('Middle Click: Toggle details'));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ middleClickAction: 'toggleDetail' });
+
+    expect(autoPreview.disabled).toBe(false);
+    fireEvent.click(autoPreview);
+    await waitFor(() => expect(autoPreview.checked).toBe(true));
+  });
+
   it('uses consistent hover tips across settings pages and never toggles checkboxes from row text clicks', async () => {
     await openSettings();
     // Clicking row text in Clipboard settings does not toggle checkboxes.
