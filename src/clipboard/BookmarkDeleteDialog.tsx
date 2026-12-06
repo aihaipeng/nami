@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { BookmarkOff } from 'lucide-react';
 import type { BookmarkGroup } from '../shared/bookmarks';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
+import { focusDialogInitial, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
 
 const deleteDialogOutsideSwallower = createOutsideInteractionSwallower();
@@ -52,52 +53,29 @@ export function BookmarkDeleteDialog({
     deleteDialogOutsideSwallower.clear();
     const trigger = document.activeElement;
     if (element instanceof HTMLDialogElement) element.showModal();
-    (element.querySelector<HTMLElement>('[data-initial-focus]') ?? element).focus({ preventScroll: true });
+    focusDialogInitial(element);
 
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Tab') {
-        const focusables = [...element.querySelectorAll<HTMLElement>('button:not(:disabled)')];
-        if (focusables.length > 0) {
-          const first = focusables[0];
-          const last = focusables[focusables.length - 1];
-          const activeEl = document.activeElement;
-          if (event.shiftKey) {
-            if (activeEl === first || activeEl === element || !element.contains(activeEl)) {
-              event.preventDefault();
-              last.focus({ preventScroll: true });
-            }
-          } else if (activeEl === last || !element.contains(activeEl)) {
-            event.preventDefault();
-            first.focus({ preventScroll: true });
-          }
-        } else {
-          event.preventDefault();
-        }
-        return;
-      }
-      if (event.key === 'Escape') {
-        const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
+      if (trapDialogTab(event, element)) return;
+      if (handleDialogEscape(event, () => cancelRef.current())) return;
+      if (isPlainDialogKey(event, 'Enter')) {
         event.preventDefault();
         event.stopPropagation();
-        if (!event.repeat && !modified) cancelRef.current();
-        return;
-      }
-      if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (event.repeat) return;
         const activeEl = document.activeElement;
         if (activeEl instanceof HTMLButtonElement && activeEl.dataset.deleteAction === 'cancel') {
-          return;
+          cancelRef.current();
+        } else {
+          confirmRef.current();
         }
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat) confirmRef.current();
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('keydown', onKey, true);
       if (element instanceof HTMLDialogElement) element.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected && !trigger.closest('[inert]')) trigger.focus({ preventScroll: true });
+      restoreDialogFocus(trigger);
     };
   }, []);
 
@@ -138,12 +116,13 @@ export function BookmarkDeleteDialog({
       </strong>
       <p id={descriptionId}>{description}</p>
       <div className="clipboard-delete-confirm-actions bookmark-delete-actions">
-        <button type="button" data-initial-focus data-delete-action="cancel" aria-keyshortcuts="Escape" onClick={onCancel}>
+        <button type="button" data-delete-action="cancel" aria-keyshortcuts="Escape" onClick={onCancel}>
           {t('clipboardCancel')}
           <span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
         </button>
         <button
           type="button"
+          data-initial-focus
           data-delete-action="confirm"
           className="clipboard-delete-confirm-action"
           aria-keyshortcuts="Enter"

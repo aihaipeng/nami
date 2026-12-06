@@ -1187,18 +1187,19 @@ describe('database clipboard history', () => {
     fireEvent.click(remove);
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
     expect(row('pinned')).toBeTruthy();
-    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Delete' }));
     fireEvent.keyDown(dialog, { key: 'Enter', code: 'Enter', metaKey: true });
     expect(screen.getByRole('alertdialog', { name: 'Delete this record?' })).toBe(dialog);
     expect(calls('clipboard_record_update').filter(([, args]) => (args as { action?: string }).action === 'delete')).toHaveLength(0);
     const user = userEvent.setup();
+    await user.tab();
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }));
     await user.keyboard('{Enter}');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(row('pinned')).toBeTruthy();
     fireEvent.contextMenu(row('pinned'));
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Delete' }));
     const reopened = await screen.findByRole('alertdialog');
-    await user.tab();
     expect(document.activeElement).toBe(within(reopened).getByRole('button', { name: 'Delete' }));
     await user.keyboard('{Enter}');
     await waitFor(() => expect(row('pinned')).toBeNull());
@@ -2494,10 +2495,8 @@ describe('database clipboard history', () => {
     remove(search);
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
     expect(calls('clipboard_record_update')).toHaveLength(0);
-    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }));
-    const user = userEvent.setup();
-    await user.tab();
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Delete' }));
+    const user = userEvent.setup();
     await user.keyboard('{Enter}');
     await waitFor(() => expect(row('pinned')).toBeNull());
     expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'delete' });
@@ -2521,7 +2520,7 @@ describe('database clipboard history', () => {
     expect(confirm.querySelector('kbd')?.textContent).toBe('↵');
     expect(cancel.getAttribute('aria-keyshortcuts')).toBe('Escape');
     expect(confirm.getAttribute('aria-keyshortcuts')).toBe('Enter');
-    expect(document.activeElement).toBe(cancel);
+    expect(document.activeElement).toBe(confirm);
     fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls('clipboard_record_update')).toHaveLength(0);
@@ -2531,15 +2530,14 @@ describe('database clipboard history', () => {
     const user = userEvent.setup();
     fireEvent.keyDown(row(id).querySelector('.history-row-select')!, { key: 'Backspace', code: 'Backspace', metaKey: true });
     const confirmDialog = await screen.findByRole('alertdialog');
+    expect(document.activeElement).toBe(within(confirmDialog).getByRole('button', { name: 'Delete' }));
+    await user.tab();
     expect(document.activeElement).toBe(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
-    fireEvent.keyDown(confirmDialog, { key: 'Enter', code: 'Enter' });
-    expect(calls('clipboard_record_update')).toHaveLength(0);
     await user.keyboard('{Enter}');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls('clipboard_record_update')).toHaveLength(0);
     fireEvent.keyDown(row(id).querySelector('.history-row-select')!, { key: 'Backspace', code: 'Backspace', metaKey: true });
     const reopenedDialog = await screen.findByRole('alertdialog');
-    await user.tab();
     expect(document.activeElement).toBe(within(reopenedDialog).getByRole('button', { name: 'Delete' }));
     await user.keyboard('{Enter}');
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: id, action: 'delete' }));
@@ -4387,11 +4385,9 @@ describe('clipboard open target', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Bookmark' }));
     await waitFor(() => expect(document.activeElement).toBe(within(row('first-text')).getByRole('button', { name: 'Clipboard: First entry' })));
 
-    // Context-menu delete activation restores focus cleanly to the neighboring record.
+    // Context-menu delete activation focuses Delete for immediate Enter and restores focus cleanly to the neighboring record.
     clickRowMenu('first-text', 'Delete');
     const deleteConfirmDialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
-    expect(document.activeElement).toBe(within(deleteConfirmDialog).getByRole('button', { name: 'Cancel' }));
-    await user.tab();
     expect(document.activeElement).toBe(within(deleteConfirmDialog).getByRole('button', { name: 'Delete' }));
     await user.keyboard('{Enter}');
     await waitFor(() => expect(listRows()).toHaveLength(2));
@@ -6717,4 +6713,70 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_record_copy')).toHaveLength(2);
   });
 
+  it('supports pure keyboard flow in ClipboardEditor unsaved-changes confirm (focus Save, Tab trap, Cancel/Discard/Save on Enter)', async () => {
+    const user = userEvent.setup();
+    records = [{ ...records[0], id: 'kb-note', text: 'Original body' }];
+    await mount('clipboard');
+    await waitFor(() => expect(row('kb-note')).toBeTruthy());
+
+    // Open Note editor, modify title, press Escape -> Save changes? focuses Save ↵ directly.
+    fireEvent.contextMenu(row('kb-note'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const editor = await screen.findByRole('dialog', { name: 'Note' });
+    const titleInput = within(editor).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
+    fireEvent.change(titleInput, { target: { value: 'Draft title' } });
+    fireEvent.keyDown(titleInput, { key: 'Escape', code: 'Escape' });
+
+    const confirm = await screen.findByRole('alertdialog', { name: 'Save changes?' });
+    const cancelBtn = within(confirm).getByRole('button', { name: 'Cancel' });
+    const discardBtn = within(confirm).getByRole('button', { name: 'Discard' });
+    const saveBtn = within(confirm).getByRole('button', { name: 'Save' });
+    expect(document.activeElement).toBe(saveBtn);
+    expect(cancelBtn.querySelector('kbd')?.textContent).toBe('Esc');
+    expect(saveBtn.querySelector('kbd')?.textContent).toBe('↵');
+
+    // Tab wraps Save -> Cancel -> Discard -> Save; Shift+Tab wraps backwards.
+    await user.tab();
+    expect(document.activeElement).toBe(cancelBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(discardBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(saveBtn);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(discardBtn);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(cancelBtn);
+
+    // Pressing Enter on Cancel returns to the editor preserving the draft.
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(document.activeElement).toBe(titleInput);
+    expect(titleInput.value).toBe('Draft title');
+
+    // Reopen guard, move to Discard and press Enter -> closes without saving.
+    fireEvent.keyDown(titleInput, { key: 'Escape', code: 'Escape' });
+    const confirmDiscard = await screen.findByRole('alertdialog', { name: 'Save changes?' });
+    within(confirmDiscard).getByRole('button', { name: 'Discard' }).focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('clipboard_record_update')).toHaveLength(0);
+
+    // Reopen editor, modify title, press Escape, then immediate Enter saves without Tab.
+    fireEvent.contextMenu(row('kb-note'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const editor2 = await screen.findByRole('dialog', { name: 'Note' });
+    const titleInput2 = within(editor2).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
+    fireEvent.change(titleInput2, { target: { value: 'Saved by keyboard' } });
+    fireEvent.keyDown(titleInput2, { key: 'Escape', code: 'Escape' });
+    const confirmSave = await screen.findByRole('alertdialog', { name: 'Save changes?' });
+    expect(document.activeElement).toBe(within(confirmSave).getByRole('button', { name: 'Save' }));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({
+      recordId: 'kb-note',
+      action: 'edit',
+      title: 'Saved by keyboard',
+      text: 'Original body',
+    });
+  });
 });

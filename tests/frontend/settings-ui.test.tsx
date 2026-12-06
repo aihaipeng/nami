@@ -442,4 +442,94 @@ describe('Settings', () => {
     fireEvent.click(within(cleanupAlert).getByRole('button', { name: /Cancel/ }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
+
+  it('supports end-to-end keyboard flows across backup, cleanup, and alert SettingsDialogs', async () => {
+    const user = userEvent.setup();
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'records_storage_info') {
+        return { bytes: 4000, limit: 500, autoCleanupIntervalHours: 1 };
+      }
+      if (name === 'records_cleanup_preview') {
+        return { count: 2, token: 'tok-kb-clean', categories: [2, 0, 0], cacheBytes: 0 };
+      }
+      if (name === 'records_cleanup_apply') {
+        return { removed: 2, reclaimedBytes: 2048, mediaCleanupFailed: false };
+      }
+      if (name === 'backup_export') {
+        return { exportedAt: '2026-11-24T10:00:00Z', clipboardCount: 5, imageCount: 0, fileSize: 1024 };
+      }
+      if (name === 'backup_import_pick') {
+        return {
+          token: 'tok-kb-import',
+          fileName: 'KB_Backup.namibak',
+          encrypted: false,
+          summary: { exportedAt: '2026-11-24T10:00:00Z', clipboardCount: 5, imageCount: 0, fileSize: 1024 },
+        };
+      }
+      if (name === 'backup_import_apply') {
+        const { mode } = args as { mode: 'merge' | 'replace' };
+        return { mode, importedClipboard: 5, skippedClipboard: 0, restoredImages: 0 };
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+
+    // 1) Manual Cleanup: focuses first enabled checkbox -> Space selects -> Enter cleans up directly.
+    fireEvent.click(await screen.findByRole('button', { name: 'Manual Cleanup' }));
+    const manualDialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
+    const ordinaryBox = within(manualDialog).getByRole<HTMLInputElement>('checkbox', { name: /Ordinary records/ });
+    expect(document.activeElement).toBe(ordinaryBox);
+    await user.keyboard(' ');
+    expect(ordinaryBox.checked).toBe(true);
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    // 2) Export Backup: focuses password input, mismatch refocuses confirm input, Escape closes, direct Enter exports.
+    const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export Backup' }));
+    const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
+    const passwordInput = within(exportDialog).getByLabelText('Backup Password');
+    expect(document.activeElement).toBe(passwordInput);
+    fireEvent.change(passwordInput, { target: { value: 'abc' } });
+    const confirmInput = within(exportDialog).getByLabelText('Confirm Password');
+    fireEvent.change(confirmInput, { target: { value: 'xyz' } });
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    expect(await within(exportDialog).findByRole('alert')).toBeTruthy();
+    expect(document.activeElement).toBe(confirmInput);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export Backup' }));
+    await screen.findByRole('dialog', { name: 'Export Backup' });
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(calls('backup_export')).toHaveLength(1));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // 3) Import Backup: focuses Merge, Tab wraps to Cancel (Enter cancels), reopen + Shift+Tab to Replace + Enter replaces, reopen + direct Enter merges.
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
+    const importDialog1 = await screen.findByRole('dialog', { name: 'Import Backup' });
+    expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: 'Merge' }));
+    await user.tab();
+    expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: 'Cancel' }));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('backup_import_apply')).toHaveLength(0);
+
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
+    const importDialog2 = await screen.findByRole('dialog', { name: 'Import Backup' });
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(within(importDialog2).getByRole('button', { name: 'Replace' }));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-kb-import', mode: 'replace' }));
+
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
+    const importDialog3 = await screen.findByRole('dialog', { name: 'Import Backup' });
+    expect(document.activeElement).toBe(within(importDialog3).getByRole('button', { name: 'Merge' }));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-kb-import', mode: 'merge' }));
+  });
 });

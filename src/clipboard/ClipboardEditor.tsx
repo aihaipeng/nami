@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ActivityBeam } from '../shared/ActivityBeam';
+import { focusDialogInitial, isPlainDialogKey, trapDialogTab } from '../shared/dialogFocus';
 import { translator, type Translate } from '../shared/i18n';
 
 const fallbackTranslate = translator('en');
@@ -75,7 +76,13 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
       void invoke('records_editor_set', { dirty: false, open: false }).catch(() => {});
     };
   }, []);
-  useEffect(() => { (navigation ? confirmation.current?.querySelector('button') : card.current?.querySelector('input'))?.focus({ preventScroll: true }); }, [navigation]);
+  useEffect(() => {
+    if (navigation && confirmation.current) {
+      focusDialogInitial(confirmation.current);
+      return;
+    }
+    card.current?.querySelector('input')?.focus({ preventScroll: true });
+  }, [navigation]);
   function finishNavigation() {
     onClose();
     void invoke('records_navigation_resolve', { proceed: true });
@@ -144,30 +151,26 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
       if (!event.repeat) handleEscapeRef.current();
       return;
     }
-    if (event.key === 'Enter' && !navigation && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (isPlainDialogKey(event, 'Enter')) {
+      if (navigation) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat || savingRef.current || closingRef.current) return;
+        const activeEl = document.activeElement;
+        const action = activeEl instanceof HTMLButtonElement ? activeEl.dataset.confirmAction : undefined;
+        if (action === 'cancel') cancelNavigation();
+        else if (action === 'discard') close(confirmMode === 'navigation');
+        else void save(confirmMode === 'navigation');
+        return;
+      }
       if (event.target instanceof HTMLButtonElement && event.target.type !== 'submit') return;
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) void save();
       return;
     }
-    if (event.key === 'Tab') {
-      const scope = navigation ? confirmation.current : card.current;
-      if (!scope) return;
-      const controls = [...scope.querySelectorAll<HTMLElement>('input:not(:disabled),textarea:not(:disabled),button:not(:disabled)')];
-      if (!controls.length) { event.preventDefault(); return; }
-      const first = controls[0], last = controls.at(-1);
-      const activeEl = document.activeElement;
-      if (event.shiftKey) {
-        if (activeEl === first || activeEl === card.current || !scope.contains(activeEl)) {
-          event.preventDefault();
-          last?.focus({ preventScroll: true });
-        }
-      } else if (activeEl === last || !scope.contains(activeEl)) {
-        event.preventDefault();
-        first?.focus({ preventScroll: true });
-      }
-    }
+    const scope = navigation ? confirmation.current : card.current;
+    if (scope) trapDialogTab(event, scope);
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => handleKeyRef.current(event);
@@ -194,9 +197,13 @@ export function ClipboardEditor({ recordId, t = fallbackTranslate, onClose, onRe
       </div>
       {error && !navigation && <p role="alert" className="clipboard-editor-error">{detail ? t('editorSaveFailed') : t('editorLoadFailed')}{!detail && <button type="button" onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</p>}
       <div className="clipboard-editor-actions" inert={navigation}><button type="button" onClick={() => close()} disabled={saving || closing} aria-keyshortcuts="Escape">{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button><button type="submit" disabled={!detail || saving || closing} aria-keyshortcuts="Enter">{t('editorSave')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span></button></div>
-      {navigation && <div ref={confirmation} className="clipboard-navigation-confirm" role="alertdialog" aria-modal="true" aria-label={t('editorUnsavedHeading')}>
+      {navigation && <div ref={confirmation} tabIndex={-1} className="clipboard-navigation-confirm" role="alertdialog" aria-modal="true" aria-label={t('editorUnsavedHeading')}>
         <strong>{t('editorUnsavedHeading')}</strong><p>{t('editorUnsavedMessage')}</p>{error && <p role="alert" className="clipboard-editor-error">{t('editorSaveFailed')}</p>}
-        <div className="clipboard-editor-actions"><button type="button" disabled={saving || closing} onClick={cancelNavigation}>{t('clipboardCancel')}</button><button type="button" disabled={saving || closing} onClick={() => close(confirmMode === 'navigation')}>{t('editorDiscard')}</button><button type="button" disabled={saving || closing} onClick={() => void save(confirmMode === 'navigation')}>{t('editorSave')}</button></div>
+        <div className="clipboard-editor-actions">
+          <button type="button" data-confirm-action="cancel" aria-keyshortcuts="Escape" disabled={saving || closing} onClick={cancelNavigation}>{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button>
+          <button type="button" data-confirm-action="discard" disabled={saving || closing} onClick={() => close(confirmMode === 'navigation')}>{t('editorDiscard')}</button>
+          <button type="button" data-initial-focus data-confirm-action="save" aria-keyshortcuts="Enter" disabled={saving || closing} onClick={() => void save(confirmMode === 'navigation')}>{t('editorSave')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span></button>
+        </div>
       </div>}
     </form>
   </div>, target);

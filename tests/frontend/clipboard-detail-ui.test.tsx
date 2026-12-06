@@ -458,7 +458,7 @@ describe('clipboard details', () => {
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
   });
 
-  it('asks before deleting a pinned detail record, focuses Cancel first, and only confirms deletion when Delete is activated', async () => {
+  it('asks before deleting a pinned detail record, focuses Delete for direct Enter, and respects Tab to Cancel or Escape', async () => {
     const user = (await import('@testing-library/user-event')).default.setup();
     first().isFavorite = true;
     first().bookmarkId = 'bm-1';
@@ -468,13 +468,15 @@ describe('clipboard details', () => {
     expect(dialog.textContent).toContain('This record is bookmarked and cannot be recovered.');
     const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
     const deleteBtn = within(dialog).getByRole('button', { name: 'Delete' });
-    expect(document.activeElement).toBe(cancelBtn);
+    expect(document.activeElement).toBe(deleteBtn);
     expect(cancelBtn.querySelector('kbd')?.textContent).toBe('Esc');
     expect(deleteBtn.querySelector('kbd')?.textContent).toBe('↵');
 
-    // Dispatching Enter on the dialog container or pressing Enter on initial Cancel focus must NOT delete.
-    fireEvent.keyDown(dialog, { key: 'Enter', code: 'Enter' });
+    // Modified Enter (⌘↵) must NOT confirm deletion; Tab wraps to Cancel where Enter dismisses cleanly.
+    fireEvent.keyDown(dialog, { key: 'Enter', code: 'Enter', metaKey: true });
     expect(calls('clipboard_record_update')).toHaveLength(0);
+    await user.tab();
+    expect(document.activeElement).toBe(cancelBtn);
     await user.keyboard('{Enter}');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls('clipboard_record_update')).toHaveLength(0);
@@ -485,10 +487,9 @@ describe('clipboard details', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls('clipboard_record_update')).toHaveLength(0);
 
-    // Moving focus to Delete and pressing Enter confirms deletion.
+    // Reopening focuses Delete directly so pressing Enter immediately confirms deletion.
     fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
     const reopened = await screen.findByRole('alertdialog');
-    await user.tab();
     expect(document.activeElement).toBe(within(reopened).getByRole('button', { name: 'Delete' }));
     await user.keyboard('{Enter}');
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'delete' }));

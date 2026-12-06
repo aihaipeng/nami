@@ -767,9 +767,11 @@ describe('clipboard privacy, retention and behavior', () => {
       expect(dialog.textContent).toContain('permanently removes 4 unprotected items');
       expect(calls('records_cleanup_preview')[0][1]).toEqual({ policy: { limit: 137, autoCleanupIntervalHours: 1 } });
       const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
-      expect(cancel).toBe(document.activeElement);
+      const applyBtn = within(dialog).getByRole('button', { name: 'Apply & Remove' });
+      expect(applyBtn).toBe(document.activeElement);
       expect(cancel.textContent).toBe('CancelEsc');
-      fireEvent.keyDown(cancel, { key: 'Escape' });
+      expect(applyBtn.textContent).toBe('Apply & Remove↵');
+      fireEvent.keyDown(applyBtn, { key: 'Escape' });
       expect(limit.value).toBe('500');
       expect(calls('records_cleanup_apply')).toHaveLength(0);
     } finally {
@@ -1523,11 +1525,12 @@ describe('clipboard privacy, retention and behavior', () => {
       policy: { limit: 200, maxAgeDays: 30, autoCleanupIntervalHours: 1 },
     });
     const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
-    expect(document.activeElement).toBe(cancel);
-    // Pressing Enter while Cancel has focus must never call records_cleanup_apply.
+    const applyBtn = within(dialog).getByRole('button', { name: 'Apply & Remove' });
+    expect(document.activeElement).toBe(applyBtn);
+    // Moving focus to Cancel and pressing Enter cancels cleanly without calling records_cleanup_apply.
+    cancel.focus();
     fireEvent.keyDown(cancel, { key: 'Enter', code: 'Enter' });
     expect(calls('records_cleanup_apply')).toHaveLength(0);
-    fireEvent.click(cancel);
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
     // Switching to Clipboard settings and editing hover preview delay flushes immediately on blur.
@@ -1553,10 +1556,11 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
       policy: { limit: 500, maxAgeDays: 45, autoCleanupIntervalHours: 1 },
     });
-    // Policy-change confirm button omits the misleading Enter keycap (Cancel holds initial focus).
+    // Policy-change confirm button holds initial focus and matches its Enter keycap.
     const applyBtn = within(dialog).getByRole('button', { name: 'Apply & Remove' });
-    expect(applyBtn.textContent).toBe('Apply & Remove');
-    expect(applyBtn.getAttribute('aria-keyshortcuts')).toBeNull();
+    expect(document.activeElement).toBe(applyBtn);
+    expect(applyBtn.textContent).toBe('Apply & Remove↵');
+    expect(applyBtn.getAttribute('aria-keyshortcuts')).toBe('Enter');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
@@ -1624,6 +1628,8 @@ describe('clipboard privacy, retention and behavior', () => {
     const manualDialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
     expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({ policy: null });
     const ordinaryBox = within(manualDialog).getByRole<HTMLInputElement>('checkbox', { name: /Ordinary records/ });
+    // Manual Cleanup focuses the first enabled category checkbox so keyboard users can Space -> Enter directly.
+    expect(document.activeElement).toBe(ordinaryBox);
     fireEvent.click(ordinaryBox);
     expect(document.activeElement).toBe(ordinaryBox);
     fireEvent.click(within(manualDialog).getByRole('button', { name: 'Cancel' }));
@@ -1632,10 +1638,11 @@ describe('clipboard privacy, retention and behavior', () => {
     await emit('settings_before_close', undefined);
     const retentionDialog = await screen.findByRole('alertdialog', { name: 'Change history retention?' });
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: false }));
-    // Pressing Enter on the policy-change dialog container itself must NEVER trigger permanent deletion.
-    fireEvent.keyDown(retentionDialog, { key: 'Enter', code: 'Enter' });
+    // Modified Enter must not apply; Escape cancels cleanly.
+    fireEvent.keyDown(retentionDialog, { key: 'Enter', code: 'Enter', metaKey: true });
     expect(calls('records_cleanup_apply')).toHaveLength(0);
-    fireEvent.click(within(retentionDialog).getByRole('button', { name: 'Cancel' }));
+    fireEvent.keyDown(retentionDialog, { key: 'Escape', code: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
 
     // Switching sidebar page while a destructive retention draft is pending stays on Storage and opens confirmation.
     fireEvent.change(age, { target: { value: '14' } });

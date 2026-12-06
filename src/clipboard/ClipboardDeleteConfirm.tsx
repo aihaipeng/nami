@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
+import { focusDialogInitial, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
 
 // Module-scoped so the gesture swallower survives dialog unmount on scrim pointerdown.
@@ -52,41 +53,28 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
     deleteConfirmOutsideSwallower.clear();
     const trigger = document.activeElement;
     if (!scoped && element instanceof HTMLDialogElement) element.showModal();
-    (element.querySelector<HTMLElement>('[data-initial-focus]') ?? element).focus({ preventScroll: true });
+    focusDialogInitial(element);
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Tab') {
-        const focusables = [...element.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])')];
-        if (focusables.length > 0) {
-          const first = focusables[0];
-          const last = focusables[focusables.length - 1];
-          const activeEl = document.activeElement;
-          if (event.shiftKey) {
-            if (activeEl === first || activeEl === element || !element.contains(activeEl)) {
-              event.preventDefault();
-              last.focus({ preventScroll: true });
-            }
-          } else if (activeEl === last || !element.contains(activeEl)) {
-            event.preventDefault();
-            first.focus({ preventScroll: true });
-          }
+      if (trapDialogTab(event, element)) return;
+      if (handleDialogEscape(event, () => cancelRef.current())) return;
+      if (isPlainDialogKey(event, 'Enter')) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        const activeEl = document.activeElement;
+        if (activeEl instanceof HTMLButtonElement && activeEl.dataset.deleteAction === 'cancel') {
+          cancelRef.current();
         } else {
-          event.preventDefault();
+          confirmRef.current();
         }
-        return;
       }
-      if (event.key !== 'Escape') return;
-      const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.repeat || modified) return;
-      cancelRef.current();
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('keydown', onKey, true);
       if (!scoped && element instanceof HTMLDialogElement) element.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected && !trigger.closest('[inert]')) trigger.focus({ preventScroll: true });
+      restoreDialogFocus(trigger);
     };
   }, [scoped]);
 
@@ -101,8 +89,8 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
     <strong id={titleId}>{t('clipboardDeleteMarkedTitle')}</strong>
     <p id={descriptionId}>{description}</p>
     <div className="clipboard-delete-confirm-actions">
-      <button type="button" data-initial-focus aria-keyshortcuts="Escape" onClick={onCancel}>{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button>
-      <button type="button" className="clipboard-delete-confirm-action" aria-keyshortcuts="Enter" onClick={onConfirm}>{t('clipboardDeleteConfirm')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span></button>
+      <button type="button" data-delete-action="cancel" aria-keyshortcuts="Escape" onClick={onCancel}>{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button>
+      <button type="button" data-initial-focus data-delete-action="confirm" className="clipboard-delete-confirm-action" aria-keyshortcuts="Enter" onClick={onConfirm}>{t('clipboardDeleteConfirm')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span></button>
     </div>
   </>;
 

@@ -287,7 +287,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(confirm1.textContent).toContain('keep the record');
     const deleteButtons = confirm1.querySelectorAll('.bookmark-delete-actions button');
     expect(deleteButtons).toHaveLength(2);
-    expect(document.activeElement).toBe(within(confirm1).getByRole('button', { name: /Cancel/i }));
+    expect(document.activeElement).toBe(within(confirm1).getByRole('button', { name: /Delete/i }));
     const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
     expect(clipboardCss).toMatch(/\.bookmark-delete-actions\s*\{[^}]*flex-wrap:\s*nowrap;/);
     const delCalls = calls('bookmark_group_delete').length;
@@ -297,13 +297,17 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
     expect(document.activeElement).toBe(document.querySelector('.history-filter-popover [data-filter-option="bookmark:bm-full"]'));
 
-    // Safe default: ← opens alertdialog focused on Cancel (Enter does NOT destructively delete); moving focus to Delete + ↵ confirms and keeps menu open on + Add bookmark.
+    // Smooth keyboard flow: ← opens alertdialog focused on Delete ↵; moving focus to Cancel + ↵ cancels without deleting, while direct ↵ confirms and keeps menu open on + Add bookmark.
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft', code: 'ArrowLeft' });
     const confirm2 = await screen.findByRole('alertdialog', { name: 'Delete bookmark' });
-    expect(document.activeElement).toBe(within(confirm2).getByRole('button', { name: /Cancel/i }));
+    expect(document.activeElement).toBe(within(confirm2).getByRole('button', { name: /Delete/i }));
+    within(confirm2).getByRole('button', { name: /Cancel/i }).focus();
     fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(calls('bookmark_group_delete')).toHaveLength(delCalls);
-    within(confirm2).getByRole('button', { name: /Delete/i }).focus();
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft', code: 'ArrowLeft' });
+    const confirm3 = await screen.findByRole('alertdialog', { name: 'Delete bookmark' });
+    expect(document.activeElement).toBe(within(confirm3).getByRole('button', { name: /Delete/i }));
     fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
     await waitFor(() => expect(calls('bookmark_group_delete').at(-1)?.[1]).toEqual({ id: 'bm-full', deleteRecords: false }));
     await waitFor(() => expect(row('rec-1').getAttribute('data-bookmarked')).toBeNull());
@@ -513,5 +517,30 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
       expect(colorMatches).toHaveLength(3); // :root, [data-appearance="dark"], prefers-color-scheme: dark
       expect(checkMatches).toHaveLength(3);
     }
+  });
+
+  it('supports container Enter submit and Cancel Enter dismiss in BookmarkGroupDialog', async () => {
+    await mount('clipboard');
+    await waitFor(() => expect(row('rec-1')).toBeTruthy());
+
+    // Open Add bookmark via ⌘D (0 groups).
+    rowButton('rec-1').focus();
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
+    const dialog = await screen.findByRole('dialog', { name: 'Add bookmark' });
+    const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
+
+    // Focusing Cancel and pressing Enter dismisses without creating.
+    cancelBtn.focus();
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('bookmark_group_create')).toHaveLength(0);
+
+    // Reopen and move focus to dialog container itself: pressing Enter submits cleanly.
+    rowButton('rec-1').focus();
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
+    const dialog2 = await screen.findByRole('dialog', { name: 'Add bookmark' });
+    dialog2.focus();
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(1));
   });
 });
