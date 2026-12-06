@@ -31,6 +31,71 @@ pub enum RecordsOpenFocus {
     List,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClipboardLeftClickAction {
+    #[default]
+    ClickPaste,
+    DoubleClickPaste,
+    ClickCopy,
+    DoubleClickCopy,
+    None,
+}
+
+impl ClipboardLeftClickAction {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::ClickPaste => "clickPaste",
+            Self::DoubleClickPaste => "doubleClickPaste",
+            Self::ClickCopy => "clickCopy",
+            Self::DoubleClickCopy => "doubleClickCopy",
+            Self::None => "none",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "clickPaste" | "paste" => Some(Self::ClickPaste),
+            "doubleClickPaste" => Some(Self::DoubleClickPaste),
+            "clickCopy" | "copy" => Some(Self::ClickCopy),
+            "doubleClickCopy" => Some(Self::DoubleClickCopy),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClipboardMiddleClickAction {
+    Paste,
+    Copy,
+    ToggleDetail,
+    #[default]
+    None,
+}
+
+impl ClipboardMiddleClickAction {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Paste => "paste",
+            Self::Copy => "copy",
+            Self::ToggleDetail => "toggleDetail",
+            Self::None => "none",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "paste" => Some(Self::Paste),
+            "copy" => Some(Self::Copy),
+            "toggleDetail" => Some(Self::ToggleDetail),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct RecordPreviewLines {
     clipboard: u8,
@@ -69,6 +134,8 @@ pub(crate) struct ClipboardOptions {
     compiled_regexps: Vec<regex::Regex>,
     pub history_policy: HistoryPolicy,
     pub paste_as_plain_text: bool,
+    pub left_click_action: ClipboardLeftClickAction,
+    pub middle_click_action: ClipboardMiddleClickAction,
     pub hover_preview_enabled: bool,
     pub hover_preview_delay_ms: u32,
     pub link_preview_enabled: bool,
@@ -104,6 +171,8 @@ impl Default for ClipboardOptions {
             compiled_regexps: Vec::new(),
             history_policy: HistoryPolicy::default(),
             paste_as_plain_text: false,
+            left_click_action: ClipboardLeftClickAction::ClickPaste,
+            middle_click_action: ClipboardMiddleClickAction::None,
             hover_preview_enabled: false,
             hover_preview_delay_ms: DEFAULT_HOVER_PREVIEW_DELAY_MS,
             link_preview_enabled: true,
@@ -163,6 +232,16 @@ impl ClipboardOptions {
         options.paste_as_plain_text = db
             .preference("clipboard_paste_as_plain_text")?
             .is_some_and(|value| value == "true");
+        options.left_click_action = db
+            .preference("clipboard_left_click_action")?
+            .as_deref()
+            .and_then(ClipboardLeftClickAction::parse)
+            .unwrap_or(ClipboardLeftClickAction::ClickPaste);
+        options.middle_click_action = db
+            .preference("clipboard_middle_click_action")?
+            .as_deref()
+            .and_then(ClipboardMiddleClickAction::parse)
+            .unwrap_or(ClipboardMiddleClickAction::None);
         options.hover_preview_enabled = db
             .preference("clipboard_hover_preview_enabled")?
             .is_some_and(|value| value == "true");
@@ -700,6 +779,8 @@ pub(crate) struct ClipboardControls {
     records_open_focus: RecordsOpenFocus,
     preview_lines: RecordPreviewLines,
     image_height: u16,
+    left_click_action: ClipboardLeftClickAction,
+    middle_click_action: ClipboardMiddleClickAction,
     hover_preview_enabled: bool,
     hover_preview_delay_ms: u32,
     link_preview_enabled: bool,
@@ -713,6 +794,8 @@ impl ClipboardOptions {
             records_open_focus: self.records_open_focus,
             preview_lines: self.preview_lines.clone(),
             image_height: self.image_height,
+            left_click_action: self.left_click_action,
+            middle_click_action: self.middle_click_action,
             hover_preview_enabled: self.hover_preview_enabled,
             hover_preview_delay_ms: self.hover_preview_delay_ms,
             link_preview_enabled: self.link_preview_enabled,
@@ -771,6 +854,8 @@ pub async fn clipboard_behavior_set(
     paste_as_plain_text: Option<bool>,
     hover_preview_enabled: Option<bool>,
     hover_preview_delay_ms: Option<u32>,
+    left_click_action: Option<ClipboardLeftClickAction>,
+    middle_click_action: Option<ClipboardMiddleClickAction>,
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
     if paste_as_plain_text.is_some() && !platform::capabilities().clipboard_write {
@@ -780,12 +865,16 @@ pub async fn clipboard_behavior_set(
         paste_as_plain_text,
         hover_preview_enabled,
         hover_preview_delay_ms,
+        left_click_action,
+        middle_click_action,
     ) {
-        (Some(plain), None, None) => ("clipboard_paste_as_plain_text", plain.to_string(), false),
-        (None, Some(enabled), None) => {
+        (Some(plain), None, None, None, None) => {
+            ("clipboard_paste_as_plain_text", plain.to_string(), false)
+        }
+        (None, Some(enabled), None, None, None) => {
             ("clipboard_hover_preview_enabled", enabled.to_string(), true)
         }
-        (None, None, Some(delay_ms)) => {
+        (None, None, Some(delay_ms), None, None) => {
             if delay_ms > MAX_HOVER_PREVIEW_DELAY_MS {
                 return Err("invalid_argument".into());
             }
@@ -795,6 +884,16 @@ pub async fn clipboard_behavior_set(
                 true,
             )
         }
+        (None, None, None, Some(action), None) => (
+            "clipboard_left_click_action",
+            action.as_str().to_owned(),
+            true,
+        ),
+        (None, None, None, None, Some(action)) => (
+            "clipboard_middle_click_action",
+            action.as_str().to_owned(),
+            true,
+        ),
         _ => return Err("invalid_argument".into()),
     };
     let state = app.state::<AppState>();
@@ -804,12 +903,14 @@ pub async fn clipboard_behavior_set(
         let mut options = nami::lock_or_recover(&state.clipboard_options);
         if let Some(plain) = paste_as_plain_text {
             options.paste_as_plain_text = plain;
-        }
-        if let Some(enabled) = hover_preview_enabled {
+        } else if let Some(enabled) = hover_preview_enabled {
             options.hover_preview_enabled = enabled;
-        }
-        if let Some(delay_ms) = hover_preview_delay_ms {
+        } else if let Some(delay_ms) = hover_preview_delay_ms {
             options.hover_preview_delay_ms = delay_ms;
+        } else if let Some(action) = left_click_action {
+            options.left_click_action = action;
+        } else if let Some(action) = middle_click_action {
+            options.middle_click_action = action;
         }
     }
     if broadcast {
@@ -1729,5 +1830,74 @@ mod tests {
             .await;
         assert!(published);
         assert_eq!(explicit_reclaimed, 400);
+    }
+
+    #[test]
+    fn loads_mouse_action_preferences_and_falls_back_cleanly() {
+        let mut db =
+            crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        let fresh = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            fresh.left_click_action,
+            ClipboardLeftClickAction::ClickPaste
+        );
+        assert_eq!(fresh.middle_click_action, ClipboardMiddleClickAction::None);
+        let controls = fresh.controls();
+        assert_eq!(
+            controls.left_click_action,
+            ClipboardLeftClickAction::ClickPaste
+        );
+        assert_eq!(
+            controls.middle_click_action,
+            ClipboardMiddleClickAction::None
+        );
+
+        db.preference_set("clipboard_left_click_action", "invalid")
+            .unwrap();
+        db.preference_set("clipboard_middle_click_action", "invalid")
+            .unwrap();
+        let invalid = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            invalid.left_click_action,
+            ClipboardLeftClickAction::ClickPaste
+        );
+        assert_eq!(
+            invalid.middle_click_action,
+            ClipboardMiddleClickAction::None
+        );
+
+        // Legacy values map cleanly or fall back to ClickPaste.
+        db.preference_set("clipboard_left_click_action", "copy")
+            .unwrap();
+        let legacy_copy = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            legacy_copy.left_click_action,
+            ClipboardLeftClickAction::ClickCopy
+        );
+
+        db.preference_set("clipboard_left_click_action", "toggleDetail")
+            .unwrap();
+        let legacy_toggle = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            legacy_toggle.left_click_action,
+            ClipboardLeftClickAction::ClickPaste
+        );
+
+        db.preference_set("clipboard_left_click_action", "doubleClickPaste")
+            .unwrap();
+        db.preference_set("clipboard_middle_click_action", "toggleDetail")
+            .unwrap();
+        db.preference_set("clipboard_hover_preview_enabled", "true")
+            .unwrap();
+        let configured = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            configured.left_click_action,
+            ClipboardLeftClickAction::DoubleClickPaste
+        );
+        assert_eq!(
+            configured.middle_click_action,
+            ClipboardMiddleClickAction::ToggleDetail
+        );
+        assert!(configured.hover_preview_enabled);
     }
 }
