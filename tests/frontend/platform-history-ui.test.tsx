@@ -96,7 +96,7 @@ describe('shared clipboard host and platform capabilities', () => {
 
   it('shows platform capability information instead of macOS permission actions', async () => {
     const user = userEvent.setup(); portable('linux'); await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'Privacy & data' }));
+    await user.click(screen.getByRole('button', { name: 'Privacy' }));
     expect(screen.queryByRole('button', { name: 'Request permission' })).toBeNull();
     expect(screen.getByText(/Selected text capture and automatic paste aren’t available/)).toBeTruthy();
     expect(calls('permission_request')).toHaveLength(0);
@@ -104,7 +104,7 @@ describe('shared clipboard host and platform capabilities', () => {
 
   it('updates material and permission UI when a refreshed capability snapshot changes', async () => {
     const user = userEvent.setup(); await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'Privacy & data' }));
+    await user.click(screen.getByRole('button', { name: 'Privacy' }));
     expect(screen.getByRole('button', { name: 'Request permission' })).toBeTruthy();
     portable();
     await user.click(screen.getByRole('button', { name: 'Refresh permission status' }));
