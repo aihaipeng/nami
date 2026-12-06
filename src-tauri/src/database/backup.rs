@@ -2441,7 +2441,6 @@ mod tests {
             ("clipboard_delete_confirm_policy", "always".into()),
             ("clipboard_keep_search_on_hide", "true".into()),
             ("clipboard_keep_filter_on_hide", "true".into()),
-            ("clipboard_quick_paste_slot_count", "3".into()),
         ])
         .unwrap();
         let batch1_backup = root.join("batch1.namibak");
@@ -2474,12 +2473,6 @@ mod tests {
                 .as_deref(),
             Some("true")
         );
-        assert_eq!(
-            dst.preference("clipboard_quick_paste_slot_count")
-                .unwrap()
-                .as_deref(),
-            Some("3")
-        );
 
         // Legacy backup without Batch 1 keys clears local overrides on Replace so loader defaults apply.
         let legacy_src = HistoryDatabase::open(&root.join("legacy.sqlite3")).unwrap();
@@ -2492,7 +2485,6 @@ mod tests {
             "clipboard_delete_confirm_policy",
             "clipboard_keep_search_on_hide",
             "clipboard_keep_filter_on_hide",
-            "clipboard_quick_paste_slot_count",
         ] {
             assert_eq!(dst.preference(key).unwrap(), None, "key {key}");
         }

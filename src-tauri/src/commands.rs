@@ -208,6 +208,10 @@ pub async fn launch_at_login_set(
         return Err("platform_unavailable".into());
     }
     let actual = on_main(&app, move |_| platform::set_launch_at_login(enabled)).await??;
+    let _ = crate::clipboard_runtime::database(&app, |database| {
+        database.preference_set("launch_at_login_initialized", "true")
+    })
+    .await;
     let _ = app.emit("launch_at_login_changed", actual);
     Ok(actual)
 }
@@ -826,7 +830,9 @@ pub async fn window_position_mode_set(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SettingsSectionId {
-    ClipboardBehavior,
+    ClipboardPasteActions,
+    ClipboardDisplayPreview,
+    ClipboardWindowSearch,
     StorageRetention,
 }
 
@@ -834,10 +840,10 @@ fn is_valid_cleanup_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-async fn reset_clipboard_behavior(app: &AppHandle, state: &AppState) -> Result<(), String> {
+async fn reset_clipboard_paste_actions(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let _write = state.shortcut_writes.lock().await;
     let caps = platform::capabilities();
-    let entries = crate::clipboard_preferences::behavior_reset_entries(
+    let entries = crate::clipboard_preferences::paste_actions_reset_entries(
         caps.clipboard_write,
         caps.sound_feedback,
     );
@@ -846,8 +852,32 @@ async fn reset_clipboard_behavior(app: &AppHandle, state: &AppState) -> Result<(
     })
     .await?;
     nami::lock_or_recover(&state.clipboard_options)
-        .apply_behavior_reset(caps.clipboard_write, caps.sound_feedback);
+        .apply_paste_actions_reset(caps.clipboard_write, caps.sound_feedback);
+    crate::clipboard_preferences::publish_controls(app, state);
+    Ok(())
+}
+
+async fn reset_clipboard_display_preview(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let _write = state.shortcut_writes.lock().await;
+    let entries = crate::clipboard_preferences::display_preview_reset_entries();
+    crate::clipboard_runtime::database(app, move |database| {
+        database.preferences_set_batch(&entries)
+    })
+    .await?;
+    nami::lock_or_recover(&state.clipboard_options).apply_display_preview_reset();
     state.link_preview.reset_favicon_state();
+    crate::clipboard_preferences::publish_controls(app, state);
+    Ok(())
+}
+
+async fn reset_clipboard_window_search(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let _write = state.shortcut_writes.lock().await;
+    let entries = crate::clipboard_preferences::window_search_reset_entries();
+    crate::clipboard_runtime::database(app, move |database| {
+        database.preferences_set_batch(&entries)
+    })
+    .await?;
+    nami::lock_or_recover(&state.clipboard_options).apply_window_search_reset();
     crate::clipboard_preferences::publish_controls(app, state);
     Ok(())
 }
@@ -945,7 +975,15 @@ pub async fn settings_section_reset(
     }
     let state = app.state::<AppState>();
     match section {
-        SettingsSectionId::ClipboardBehavior => reset_clipboard_behavior(&app, &state).await,
+        SettingsSectionId::ClipboardPasteActions => {
+            reset_clipboard_paste_actions(&app, &state).await
+        }
+        SettingsSectionId::ClipboardDisplayPreview => {
+            reset_clipboard_display_preview(&app, &state).await
+        }
+        SettingsSectionId::ClipboardWindowSearch => {
+            reset_clipboard_window_search(&app, &state).await
+        }
         SettingsSectionId::StorageRetention => {
             reset_storage_retention(&app, &state, cleanup_token).await
         }
@@ -1697,13 +1735,11 @@ pub async fn translation_shortcut_set(
         let clipboard = nami::lock_or_recover(&state.clipboard_shortcut)
             .binding
             .clone();
-        let slot_count = nami::lock_or_recover(&state.clipboard_options).quick_paste_slot_count;
-        preferences.shortcuts = crate::shortcuts::assign_shortcut_for_slots(
+        preferences.shortcuts = crate::shortcuts::assign_shortcut(
             &preferences.shortcuts,
             shortcut_action,
             binding,
             clipboard.as_ref(),
-            slot_count,
         )?;
     }
     if let Some(enabled) = enabled {
@@ -1750,20 +1786,16 @@ pub async fn translation_shortcuts_restore(
 ) -> Result<(), String> {
     use crate::shortcuts::{
         clipboard_binding, is_general_window_action, validate_clipboard_binding,
-        validate_quick_paste_reservation_for_slots, ShortcutAction, ShortcutRestoreGroup,
+        validate_quick_paste_reservation, ShortcutAction, ShortcutRestoreGroup,
     };
     authorize(&window, &["settings"])?;
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
     let primary = platform::capabilities().primary_modifier;
     let current_preferences = nami::lock_or_recover(&state.translation_preferences).clone();
-    let (current_records, slot_count) = {
-        let options = nami::lock_or_recover(&state.clipboard_options);
-        (
-            options.record_shortcuts.clone(),
-            options.quick_paste_slot_count,
-        )
-    };
+    let current_records = nami::lock_or_recover(&state.clipboard_options)
+        .record_shortcuts
+        .clone();
     let current_clipboard = nami::lock_or_recover(&state.clipboard_shortcut).clone();
 
     let mut next_preferences: Option<crate::translation::Preferences> = None;
@@ -1786,7 +1818,7 @@ pub async fn translation_shortcuts_restore(
                 Some(&default_clipboard),
             )?;
             validate_clipboard_binding(default_clipboard.clone(), &preferences.shortcuts)?;
-            validate_quick_paste_reservation_for_slots(&default_clipboard, slot_count)?;
+            validate_quick_paste_reservation(&default_clipboard)?;
             preferences
                 .disabled_shortcuts
                 .retain(|action| !action.is_global_translation());
@@ -3751,10 +3783,7 @@ pub async fn clipboard_shortcut_set(
             let preferences = nami::lock_or_recover(&state.translation_preferences);
             let options = nami::lock_or_recover(&state.clipboard_options);
             validate_clipboard_binding(binding.clone(), &preferences.shortcuts)?;
-            crate::shortcuts::validate_quick_paste_reservation_for_slots(
-                binding,
-                options.quick_paste_slot_count,
-            )?;
+            crate::shortcuts::validate_quick_paste_reservation(binding)?;
             if options.record_shortcuts.conflicts(binding, None) {
                 return Err("shortcut_clipboard_panel".into());
             }
@@ -3770,10 +3799,7 @@ pub async fn clipboard_shortcut_set(
             .or(binding)
             .map(|binding| {
                 let binding = validate_clipboard_binding(binding, &preferences.shortcuts)?;
-                crate::shortcuts::validate_quick_paste_reservation_for_slots(
-                    &binding,
-                    options.quick_paste_slot_count,
-                )?;
+                crate::shortcuts::validate_quick_paste_reservation(&binding)?;
                 Ok::<_, String>(binding)
             })
             .transpose()?;
@@ -4898,8 +4924,16 @@ mod tests {
     fn settings_section_id_serializes_and_deserializes_in_camel_case() {
         for (variant, wire) in [
             (
-                super::SettingsSectionId::ClipboardBehavior,
-                "\"clipboardBehavior\"",
+                super::SettingsSectionId::ClipboardPasteActions,
+                "\"clipboardPasteActions\"",
+            ),
+            (
+                super::SettingsSectionId::ClipboardDisplayPreview,
+                "\"clipboardDisplayPreview\"",
+            ),
+            (
+                super::SettingsSectionId::ClipboardWindowSearch,
+                "\"clipboardWindowSearch\"",
             ),
             (
                 super::SettingsSectionId::StorageRetention,
@@ -4916,6 +4950,7 @@ mod tests {
             "\"generalApp\"",
             "\"generalAppearance\"",
             "\"clipboardCapture\"",
+            "\"clipboardBehavior\"",
             "\"translationLanguages\"",
             "\"shortcuts\"",
             "\"privacy\"",

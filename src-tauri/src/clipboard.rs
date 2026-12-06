@@ -17,10 +17,10 @@ pub const FILE_TEXT_PROBE_BYTES: usize = 4 * 1024;
 pub const MAX_LOCAL_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 pub const BYTES_PER_MIB: usize = 1024 * 1024;
 pub const MIN_TEXT_CAPTURE_MB: u32 = 1;
-pub const DEFAULT_MAX_TEXT_CAPTURE_MB: u32 = 4;
+pub const DEFAULT_MAX_TEXT_CAPTURE_MB: u32 = 16;
 pub const MAX_TEXT_CAPTURE_MB: u32 = (MAX_TEXT_BYTES / BYTES_PER_MIB) as u32;
 pub const MIN_IMAGE_CAPTURE_MB: u32 = 1;
-pub const DEFAULT_MAX_IMAGE_CAPTURE_MB: u32 = 32;
+pub const DEFAULT_MAX_IMAGE_CAPTURE_MB: u32 = 64;
 pub const MAX_IMAGE_CAPTURE_MB: u32 = (MAX_IMAGE_BYTES / BYTES_PER_MIB) as u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -441,10 +441,10 @@ impl ClipboardReorderScope {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ClipboardSearchMode {
-    #[default]
     Exact,
     Fuzzy,
     Regex,
+    #[default]
     Mixed,
 }
 
@@ -460,7 +460,7 @@ pub struct ClipboardSearchOptions {
 impl Default for ClipboardSearchOptions {
     fn default() -> Self {
         Self {
-            mode: ClipboardSearchMode::Exact,
+            mode: ClipboardSearchMode::Mixed,
             body: true,
             note: true,
             image_text: true,
@@ -2343,13 +2343,13 @@ mod file_display_tests {
     fn capture_size_limits_handle_zero_unlimited_and_exact_boundaries() {
         let defaults =
             CaptureSizeLimits::from_mb(DEFAULT_MAX_TEXT_CAPTURE_MB, DEFAULT_MAX_IMAGE_CAPTURE_MB);
-        assert_eq!(defaults.max_text_bytes, Some(4 * BYTES_PER_MIB));
-        assert_eq!(defaults.max_image_bytes, Some(32 * BYTES_PER_MIB));
+        assert_eq!(defaults.max_text_bytes, Some(16 * BYTES_PER_MIB));
+        assert_eq!(defaults.max_image_bytes, Some(64 * BYTES_PER_MIB));
         assert!(defaults.skip_over_hard_limit);
-        assert!(!defaults.exceeds_text(4 * BYTES_PER_MIB));
-        assert!(defaults.exceeds_text(4 * BYTES_PER_MIB + 1));
-        assert!(!defaults.exceeds_image(32 * BYTES_PER_MIB));
-        assert!(defaults.exceeds_image(32 * BYTES_PER_MIB + 1));
+        assert!(!defaults.exceeds_text(16 * BYTES_PER_MIB));
+        assert!(defaults.exceeds_text(16 * BYTES_PER_MIB + 1));
+        assert!(!defaults.exceeds_image(64 * BYTES_PER_MIB));
+        assert!(defaults.exceeds_image(64 * BYTES_PER_MIB + 1));
 
         let unlimited = CaptureSizeLimits::from_mb(0, 0);
         assert_eq!(unlimited.max_text_bytes, None);
