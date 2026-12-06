@@ -497,43 +497,48 @@ export function NetworkSettings({ t, preferences, native, command, storageUnavai
         <h2 id="network-proxy-heading">{t('networkProxyHeading')}</h2>
       </div>
       {storageUnavailable ? <div className="settings-group">
-        <SettingsField label={t('useCustomProxy')} subtitle={t('useCustomProxySubtitle')} t={t}>
-          <span className="settings-badge">{t('storageUnavailable')}</span>
-        </SettingsField>
+        <div className="settings-search-row" data-setting-key="network.proxyEnabled">
+          <SettingsField label={t('useCustomProxy')} subtitle={t('useCustomProxySubtitle')} t={t}>
+            <span className="settings-badge">{t('storageUnavailable')}</span>
+          </SettingsField>
+        </div>
       </div> : <form className="settings-group" onSubmit={(event) => {
         event.preventDefault();
         void save();
       }}>
-        <SettingsField
-          label={t('useCustomProxy')}
-          subtitle={t('useCustomProxySubtitle')}
-          labelId={`${id}-proxy-enabled-label`}
-          t={t}
-        >
-          <input
-            ref={checkbox}
-            id="network-proxy-enabled"
-            className="settings-checkbox"
-            type="checkbox"
-            aria-labelledby={`${id}-proxy-enabled-label`}
-            aria-disabled={saving || undefined}
-            aria-describedby={feedback ? 'network-proxy-error' : undefined}
-            checked={isCustomOpen}
-            onMouseDown={() => {
-              clickingCheckbox.current = true;
-              requestAnimationFrame(() => { clickingCheckbox.current = false; });
-            }}
-            onChange={(event) => handleToggleCustom(event.target.checked)}
-          />
-        </SettingsField>
-
-        {isCustomOpen && <>
+        <div className="settings-search-row" data-setting-key="network.proxyEnabled">
           <SettingsField
-            label={t('proxyServer')}
-            htmlFor="network-proxy-host"
-            className="settings-proxy-server-field"
+            label={t('useCustomProxy')}
+            subtitle={t('useCustomProxySubtitle')}
+            labelId={`${id}-proxy-enabled-label`}
             t={t}
           >
+            <input
+              ref={checkbox}
+              id="network-proxy-enabled"
+              className="settings-checkbox"
+              type="checkbox"
+              aria-labelledby={`${id}-proxy-enabled-label`}
+              aria-disabled={saving || undefined}
+              aria-describedby={feedback ? 'network-proxy-error' : undefined}
+              checked={isCustomOpen}
+              onMouseDown={() => {
+                clickingCheckbox.current = true;
+                requestAnimationFrame(() => { clickingCheckbox.current = false; });
+              }}
+              onChange={(event) => handleToggleCustom(event.target.checked)}
+            />
+          </SettingsField>
+        </div>
+
+        {isCustomOpen && <>
+          <div className="settings-search-row" data-setting-key="network.proxyServer">
+            <SettingsField
+              label={t('proxyServer')}
+              htmlFor="network-proxy-host"
+              className="settings-proxy-server-field"
+              t={t}
+            >
             <div
               ref={serverBar}
               className="settings-proxy-bar"
@@ -596,6 +601,7 @@ export function NetworkSettings({ t, preferences, native, command, storageUnavai
               />
             </div>
           </SettingsField>
+          </div>
 
           {feedback && <p id="network-proxy-error" className="settings-field-note settings-error" role="alert">{t(feedback)}</p>}
           {showPendingHint && <p className="settings-field-note" role="status">{t('proxyPendingServer')}</p>}
@@ -608,34 +614,38 @@ export function NetworkSettings({ t, preferences, native, command, storageUnavai
         <h2 id="network-proxy-scope-heading">{t('proxyScope')}</h2>
       </div>
       <div className="settings-group">
-        <SettingsField
-          label={t('proxyScopeTranslation')}
-          labelId={`${id}-scope-translation-label`}
-          t={t}
-        >
-          <input
-            id="network-proxy-scope-translation"
-            className="settings-checkbox"
-            type="checkbox"
-            aria-labelledby={`${id}-scope-translation-label`}
-            checked={activeScopes.translation}
-            onChange={(event) => void toggleScope('translation', event.target.checked)}
-          />
-        </SettingsField>
-        <SettingsField
-          label={t('proxyScopeLinkPreview')}
-          labelId={`${id}-scope-link-preview-label`}
-          t={t}
-        >
-          <input
-            id="network-proxy-scope-link-preview"
-            className="settings-checkbox"
-            type="checkbox"
-            aria-labelledby={`${id}-scope-link-preview-label`}
-            checked={activeScopes.linkPreview}
-            onChange={(event) => void toggleScope('linkPreview', event.target.checked)}
-          />
-        </SettingsField>
+        <div className="settings-search-row" data-setting-key="network.proxyScopeTranslation">
+          <SettingsField
+            label={t('proxyScopeTranslation')}
+            labelId={`${id}-scope-translation-label`}
+            t={t}
+          >
+            <input
+              id="network-proxy-scope-translation"
+              className="settings-checkbox"
+              type="checkbox"
+              aria-labelledby={`${id}-scope-translation-label`}
+              checked={activeScopes.translation}
+              onChange={(event) => void toggleScope('translation', event.target.checked)}
+            />
+          </SettingsField>
+        </div>
+        <div className="settings-search-row" data-setting-key="network.proxyScopeLinkPreview">
+          <SettingsField
+            label={t('proxyScopeLinkPreview')}
+            labelId={`${id}-scope-link-preview-label`}
+            t={t}
+          >
+            <input
+              id="network-proxy-scope-link-preview"
+              className="settings-checkbox"
+              type="checkbox"
+              aria-labelledby={`${id}-scope-link-preview-label`}
+              checked={activeScopes.linkPreview}
+              onChange={(event) => void toggleScope('linkPreview', event.target.checked)}
+            />
+          </SettingsField>
+        </div>
         {allScopesDisabled && !scopeError && <p className="settings-field-note" role="status">{t('proxyScopeAllSystem')}</p>}
         {scopeError && <p className="settings-field-note settings-error" role="alert">{t('proxySaveFailed')}</p>}
       </div>

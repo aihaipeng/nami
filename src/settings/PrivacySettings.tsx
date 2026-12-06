@@ -20,27 +20,29 @@ export function PrivacySettings({ t, snapshot, command, native, activity }: Pick
         <h2 id="settings-permission">{t('systemPermission')}</h2>
       </div>
       {snapshot.capabilities.accessibilityPermission ? <div className="settings-group">
-        <SettingsField label={t('accessibility')} subtitle={t('required')} t={t}>
-          <div className="settings-field-actions">
-            <span className="settings-badge">
-              {snapshot.accessibility ? <><Check aria-hidden="true" />{t('granted')}</> : t('notGranted')}
-            </span>
-            <button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request')}>
-              {t('requestPermission')}
-            </button>
-            <button
-              type="button"
-              className="settings-action clipboard-icon-button"
-              disabled={!native}
-              title={t('refreshPermission')}
-              aria-label={t('refreshPermission')}
-              onClick={() => void command('app_snapshot')}
-            >
-              <RefreshCw aria-hidden="true" />
-            </button>
-          </div>
-        </SettingsField>
-      </div> : <p className="settings-callout">{t('settingsPermissionUnavailable')}</p>}
+        <div className="settings-search-row" data-setting-key="privacy.accessibility">
+          <SettingsField label={t('accessibility')} subtitle={t('required')} t={t}>
+            <div className="settings-field-actions">
+              <span className="settings-badge">
+                {snapshot.accessibility ? <><Check aria-hidden="true" />{t('granted')}</> : t('notGranted')}
+              </span>
+              <button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request')}>
+                {t('requestPermission')}
+              </button>
+              <button
+                type="button"
+                className="settings-action clipboard-icon-button"
+                disabled={!native}
+                title={t('refreshPermission')}
+                aria-label={t('refreshPermission')}
+                onClick={() => void command('app_snapshot')}
+              >
+                <RefreshCw aria-hidden="true" />
+              </button>
+            </div>
+          </SettingsField>
+        </div>
+      </div> : <p className="settings-callout" data-setting-key="privacy.accessibility">{t('settingsPermissionUnavailable')}</p>}
     </section>
 
     <ClipboardIgnoreRules t={t} state={options} available={canCapture} storageUnavailable={storageUnavailable} />

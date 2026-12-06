@@ -88,6 +88,26 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
     setRecording((current) => current?.domain === next.domain && current.action === next.action ? null : next);
   }
 
+const recordSettingKeys: Record<ClipboardRecordAction, string> = {
+  preview: 'shortcuts.preview',
+  pastePlain: 'shortcuts.pastePlain',
+  favorite: 'shortcuts.favorite',
+  pin: 'shortcuts.pinRecord',
+  note: 'shortcuts.note',
+  translate: 'shortcuts.translate',
+  openTarget: 'shortcuts.openTarget',
+  delete: 'shortcuts.delete',
+};
+
+const translationSettingKeys: Record<ShortcutAction, string> = {
+  openTranslation: 'shortcuts.openTranslation',
+  selection: 'shortcuts.selection',
+  focusSearch: 'shortcuts.focusSearch',
+  pin: 'shortcuts.pin',
+  showShortcuts: 'shortcuts.showShortcuts',
+  openSettings: 'shortcuts.openSettings',
+};
+
   function translationRow(action: ShortcutAction) {
     const title = t(shortcutTitles[action]);
     const hintKey = translationHints[action];
@@ -96,20 +116,25 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
       : (action === 'selection' || action === 'openTranslation') && !canUseSelection
         ? t('platformUnavailable')
         : undefined;
-    return <ShortcutRow key={action} title={title} label={`${title} ${t('clipboardShortcutLabel')}`}
-      hint={hintKey ? t(hintKey) : undefined} binding={preferences.shortcuts[action]} macos={macos}
-      unavailable={unavailable}
-      recording={recording?.domain === 'translation' && recording.action === action} saving={savingTranslation === action}
-      enabled={translationShortcutEnabled(preferences, action)}
-      onEnabled={(enabled) => void saveTranslation(action, { enabled })} onToggle={() => toggleRecorder({ domain: 'translation', action })}
-      onClear={() => void saveTranslation(action, { binding: null })} t={t} />;
+    return <div className="settings-search-row" key={action} data-setting-key={translationSettingKeys[action]}>
+      <ShortcutRow title={title} label={`${title} ${t('clipboardShortcutLabel')}`}
+        hint={hintKey ? t(hintKey) : undefined} binding={preferences.shortcuts[action]} macos={macos}
+        unavailable={unavailable}
+        recording={recording?.domain === 'translation' && recording.action === action} saving={savingTranslation === action}
+        enabled={translationShortcutEnabled(preferences, action)}
+        onEnabled={(enabled) => void saveTranslation(action, { enabled })} onToggle={() => toggleRecorder({ domain: 'translation', action })}
+        onClear={() => void saveTranslation(action, { binding: null })} t={t} />
+    </div>;
   }
 
   function clipboardRow(action: ClipboardAction, title: string, binding: KeyBinding | null, enabled: boolean, unavailable?: string, hint?: string, hintConflict?: boolean) {
-    return <ShortcutRow key={action} title={title} label={`${title} ${t('clipboardShortcutLabel')}`} hint={hint} hintConflict={hintConflict} unavailable={unavailable}
-      binding={binding} macos={macos} recording={recording?.domain === 'clipboard' && recording.action === action} saving={savingAction === action}
-      enabled={enabled} onEnabled={(enabled) => void saveClipboard(action, { enabled })} onToggle={() => toggleRecorder({ domain: 'clipboard', action })}
-      onClear={() => void saveClipboard(action, { binding: null })} t={t} />;
+    const settingKey = action === 'global' ? 'shortcuts.globalClipboard' : recordSettingKeys[action];
+    return <div className="settings-search-row" key={action} data-setting-key={settingKey}>
+      <ShortcutRow title={title} label={`${title} ${t('clipboardShortcutLabel')}`} hint={hint} hintConflict={hintConflict} unavailable={unavailable}
+        binding={binding} macos={macos} recording={recording?.domain === 'clipboard' && recording.action === action} saving={savingAction === action}
+        enabled={enabled} onEnabled={(enabled) => void saveClipboard(action, { enabled })} onToggle={() => toggleRecorder({ domain: 'clipboard', action })}
+        onClear={() => void saveClipboard(action, { binding: null })} t={t} />
+    </div>;
   }
 
   function localRow(action: ClipboardRecordAction) {

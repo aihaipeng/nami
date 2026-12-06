@@ -713,6 +713,7 @@ fn main() {
             commands::theme_set,
             commands::window_position_mode_set,
             commands::launch_at_login_set,
+            commands::settings_section_reset,
             backup_runtime::backup_export,
             backup_runtime::backup_import_pick,
             backup_runtime::backup_import_unlock,
