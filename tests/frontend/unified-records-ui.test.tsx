@@ -639,12 +639,14 @@ describe('unified records workspace', () => {
     await waitFor(() => expect(document.activeElement).toBe(search()));
   });
 
-  it('opens clipboard on the first unpinned record by default and moves between it and search', async () => {
-    expect(bridge.snapshot.clipboardControls.recordsOpenFocus).toBe('list');
+  it('opens clipboard on search by default and moves between search and the first unpinned record', async () => {
+    expect(bridge.snapshot.clipboardControls.recordsOpenFocus).toBe('search');
     await mount('clipboard');
     const row = () => panel().querySelector<HTMLButtonElement>('[data-keyboard-current] .history-row-select');
-    await waitFor(() => expect(document.activeElement).toBe(row()));
+    await waitFor(() => expect(document.activeElement).toBe(search()));
     expect(row()).toBe(panel().querySelector('.history-row:not([hidden]) .history-row-select'));
+    fireEvent.keyDown(search(), { key: 'ArrowDown', code: 'ArrowDown' });
+    expect(document.activeElement).toBe(row());
     fireEvent.keyDown(document.activeElement!, { key: 'f', code: 'KeyF', metaKey: true });
     expect(document.activeElement).toBe(search());
     fireEvent.keyDown(search(), { key: 'ArrowDown', code: 'ArrowDown' });
@@ -654,6 +656,7 @@ describe('unified records workspace', () => {
   });
 
   it('opens clipboard on the first unpinned record when pinned records exist', async () => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     const pinned = clipboardRecords[1];
     pinned.isPinned = true;
     try {
@@ -684,6 +687,7 @@ describe('unified records workspace', () => {
   });
 
   it('waits for an in-flight refresh before focusing the first record on open', async () => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     await mount('clipboard');
     const focused = (id: string) => panel().querySelector(`[data-record-id="${id}"] .history-row-select`);
     await waitFor(() => expect(document.activeElement).toBe(focused('clip-first')));
@@ -710,6 +714,7 @@ describe('unified records workspace', () => {
   });
 
   it('opens on the first pinned record when only pinned records exist', async () => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     clipboardRecords.forEach((record) => { record.isPinned = true; });
     try {
       await mount('clipboard');
@@ -722,6 +727,7 @@ describe('unified records workspace', () => {
   });
 
   it('cycles clipboard categories with left and right arrows without stealing focus to search', async () => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     await mount('clipboard');
     const input = search();
     const firstRow = await waitFor(() => {
@@ -783,19 +789,24 @@ describe('unified records workspace', () => {
     await waitFor(() => expect(within(panel()).getByText('1 record')).toBeTruthy());
   });
 
-  it('clears clipboard search and active filter by default on session change and retains the filter when keepFilterOnHide is enabled', async () => {
+  it('retains clipboard search and active filter by default on session change and clears them when disabled', async () => {
     await mount('translation');
     fireEvent.change(search(), { target: { value: 'text' } });
     selectFilter('bookmark:bm-1');
     expect(search().value).toBe('text');
     await windowState({ recordsSession: 1 });
+    expect(search().value).toBe('text');
+    expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
+
+    await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, keepSearchOnHide: false, keepFilterOnHide: false });
+    await windowState({ recordsSession: 2 });
     expect(search().value).toBe('');
     expect(filterTrigger().dataset.filter).toBe('all');
 
-    await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, keepFilterOnHide: true });
+    await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, keepSearchOnHide: false, keepFilterOnHide: true });
     fireEvent.change(search(), { target: { value: 'text' } });
     selectFilter('bookmark:bm-1');
-    await windowState({ recordsSession: 2 });
+    await windowState({ recordsSession: 3 });
     expect(search().value).toBe('');
     expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
   });
@@ -1015,6 +1026,7 @@ describe('unified records workspace', () => {
   });
 
   it('focuses the first unpinned record (or first pinned when only pinned exist) and resets scroll immediately on arrow category switch', async () => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     const grouped = [
       { id: 'pin-text-fav', kind: 'text', title: '', text: 'Pinned favorite text', date: '2026-11-15T12:00:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: true, sourceAppId: null },
       { id: 'pin-img-only', kind: 'image', title: '', text: '', date: '2026-11-15T11:50:00Z', isFavorite: false, bookmarkId: null, isPinned: true, sourceAppId: null },

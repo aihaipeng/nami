@@ -226,7 +226,7 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('HotKey')).toBeTruthy();
     const entries = (name = 'HotKey') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Copy selection': '⌘ C', 'Navigate Records': '↑ / ↓', 'Open Group Menu': 'Tab', 'Switch Type': '← / →', 'Paste one of first 9 items': '⌘ 1-9', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Hide Window': 'Esc' });
+    expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Copy selection': '⌘ C', 'Navigate Records': '↑ / ↓', 'Open Group Menu': 'Tab', 'Switch Type': '← / →', 'Paste one of first 10 items': '⌘ 1-0', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'HotKey' });
@@ -236,28 +236,21 @@ describe('clipboard type filters', () => {
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Browse & Paste', 'Record Actions', 'Bookmarks & Groups', 'Window & Global']);
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
-      ['Paste selection', 'Copy selection', 'Paste one of first 9 items', 'Navigate Records', 'Preview', 'Open Group Menu', 'Switch Type'],
+      ['Paste selection', 'Copy selection', 'Paste one of first 10 items', 'Navigate Records', 'Preview', 'Open Group Menu', 'Switch Type'],
       ['Paste as Plain Text', 'Translate', 'Open Link, Send Email or Locate File', 'Pin/Unpin', 'Bookmark/Remove bookmark', 'Add/Remove Note', 'Delete'],
       ['Delete Bookmark in Menu', 'Edit Bookmark in Menu'],
       ['Open Clipboard History', 'Focus Input', 'Hide Window', 'Pin / Unpin Window', 'Open Settings'],
     ]);
-    const quickPaste = within(dialog).getByText('Paste one of first 9 items').nextElementSibling!;
+    const quickPaste = within(dialog).getByText('Paste one of first 10 items').nextElementSibling!;
     const quickCaps = Array.from(quickPaste.querySelectorAll<HTMLElement>('.history-shortcut-keycap'));
-    expect(quickCaps.map((node) => node.textContent)).toEqual(['⌘', '1-9']);
+    expect(quickCaps.map((node) => node.textContent)).toEqual(['⌘', '1-0']);
     expect(quickCaps.map((node) => node.dataset.single)).toEqual(['true', undefined]);
     const navKeys = within(dialog).getByText('Navigate Records').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '复制选中项': '⌘ C', '打开分组菜单': 'Tab', '切换类型': '← / →', '粘贴前 9 条之一': '⌘ 1-9', '打开链接、发送邮件或定位文件': '⌘ O', '隐藏窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '复制选中项': '⌘ C', '打开分组菜单': 'Tab', '切换类型': '← / →', '粘贴前 10 条之一': '⌘ 1-0', '打开链接、发送邮件或定位文件': '⌘ O', '隐藏窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['浏览与粘贴', '记录操作', '书签与分组', '窗口与全局']);
-    view.rerender(<HistoryFooter {...props} snapshot={{ ...props.snapshot, clipboardControls: { ...props.snapshot.clipboardControls, quickPasteSlotCount: 1 } }} clipboard />);
-    expect(entries()).toMatchObject({ 'Paste first item': '⌘ 1' });
-    const oneCaps = Array.from(within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('Paste first item').nextElementSibling!.querySelectorAll<HTMLElement>('.history-shortcut-keycap'));
-    expect(oneCaps.map((node) => [node.textContent, node.dataset.single])).toEqual([['⌘', 'true'], ['1', 'true']]);
-    view.rerender(<HistoryFooter {...props} snapshot={{ ...props.snapshot, clipboardControls: { ...props.snapshot.clipboardControls, quickPasteSlotCount: 0 } }} clipboard />);
-    expect(entries()).not.toHaveProperty('Paste first item');
-    expect(entries()).not.toHaveProperty('Paste one of first 9 items');
     view.rerender(<HistoryFooter {...props} clipboard />);
     expect(entries()).not.toHaveProperty('Save Image');
     expect(entries()).not.toHaveProperty('Open Translation');
@@ -596,7 +589,7 @@ describe('clipboard type filters', () => {
     expect(hook.result.current.bookmarkId).toBeNull();
   });
 
-  it('resets both query and active filter by default across hide/reopen and legacy window://visibility', async () => {
+  it('retains both query and active filter by default across hide/reopen and resets them when disabled', async () => {
     records.push({ ...records[0], id: 'img-1', kind: 'image', text: 'Only image', isFavorite: false });
     const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
     const view = await mount('clipboard');
@@ -608,13 +601,21 @@ describe('clipboard type filters', () => {
 
     await windowState({ clipboardVisible: false, clipboardExtent: 0, recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     await windowState({ clipboardVisible: true, clipboardExtent: bridge.snapshot.window.clipboardWidth, recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
+    expect(filterTrigger().dataset.filter).toBe('image');
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('Only');
+
+    await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, keepSearchOnHide: false, keepFilterOnHide: false });
+    await windowState({ clipboardVisible: false, clipboardExtent: 0, recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
+    await windowState({ clipboardVisible: true, clipboardExtent: bridge.snapshot.window.clipboardWidth, recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
     expect(filterTrigger().dataset.filter).toBe('all');
     expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
     await waitFor(() => expect(listRows()).toHaveLength(3));
 
-    // Also resets bookmark filter on legacy window://visibility when recordsSession is undefined.
+    // Also resets bookmark filter on legacy window://visibility when recordsSession is undefined and retention is disabled.
     view.unmount();
     bridge.snapshot.window.recordsSession = undefined;
+    bridge.snapshot.clipboardControls.keepSearchOnHide = false;
+    bridge.snapshot.clipboardControls.keepFilterOnHide = false;
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(3));
     selectFooterFilter('bookmark:bm-1');
@@ -626,6 +627,7 @@ describe('clipboard type filters', () => {
 
   it.each(['list', 'search'] as const)('retains type and favorites filters across hide/reopen while clearing search, resetting scroll and applying %s opening focus', async (openingFocus) => {
     bridge.snapshot.clipboardControls.recordsOpenFocus = openingFocus;
+    bridge.snapshot.clipboardControls.keepSearchOnHide = false;
     bridge.snapshot.clipboardControls.keepFilterOnHide = true;
     records = [
       { ...records[0], id: 'link-top', kind: 'text', textSubtype: 'link', text: 'https://alpha.example.test', isFavorite: false, isPinned: false },
@@ -713,6 +715,7 @@ describe('clipboard type filters', () => {
 
   it('retains the active filter on legacy window://visibility resets when recordsSession is absent', async () => {
     bridge.snapshot.window.recordsSession = undefined;
+    bridge.snapshot.clipboardControls.keepSearchOnHide = false;
     bridge.snapshot.clipboardControls.keepFilterOnHide = true;
     records.push({ ...records[0], id: 'img-1', kind: 'image', text: 'Only image', isFavorite: false });
     const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
@@ -844,11 +847,11 @@ describe('clipboard text processing', () => {
     await mount('clipboard');
 
     const panel = document.querySelector<HTMLElement>('.clipboard-panel')!;
-    expect(panel.style.getPropertyValue('--clipboard-image-height')).toBe('64px');
+    expect(panel.style.getPropertyValue('--clipboard-image-height')).toBe('50px');
     await waitFor(() => {
       const img = row('img-rec').querySelector<HTMLImageElement>('.clipboard-image-preview img');
       const fileThumb = row('file-img').querySelector<HTMLImageElement>('.clipboard-file-thumb img');
-      expect(img?.getAttribute('src')).toContain('&h=64');
+      expect(img?.getAttribute('src')).toContain('&h=50');
       expect(fileThumb?.getAttribute('src')).toContain('w=44&h=44&fit=cover&trim=1');
     });
 
@@ -861,9 +864,9 @@ describe('clipboard text processing', () => {
       expect(fileThumb?.getAttribute('src')).toContain('w=44&h=44&fit=cover&trim=1');
     });
 
-    // Out-of-range values fall back safely to default 64px.
+    // Out-of-range values fall back safely to default 50px.
     await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, imageHeight: 999 });
-    expect(panel.style.getPropertyValue('--clipboard-image-height')).toBe('64px');
+    expect(panel.style.getPropertyValue('--clipboard-image-height')).toBe('50px');
   });
 
   it('keeps text translation available without image OCR capability and does not probe images', async () => {
@@ -1743,6 +1746,9 @@ describe('database clipboard history', () => {
 
   it.each([false, true])('uses full workspace sessions to dismiss drafts and restore defaults when pinned=%s', async (pinned) => {
     bridge.snapshot.window.clipboardPinned = pinned;
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
+    bridge.snapshot.clipboardControls.keepSearchOnHide = false;
+    bridge.snapshot.clipboardControls.keepFilterOnHide = false;
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Saved' } });
     await waitFor(() => expect(listRows()).toHaveLength(1));
@@ -1785,6 +1791,7 @@ describe('database clipboard history', () => {
   });
 
   it('does not restore the editor after hiding during an in-flight save and removes the visibility listener', async () => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     const view = await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
     const original = bridge.invoke.getMockImplementation()!;
     let finish: () => void = () => {};
@@ -3594,17 +3601,17 @@ describe('database clipboard history', () => {
     try {
       const view = await mount('clipboard');
       const image = await screen.findByRole('img', { name: 'Image' });
-      expect(image.getAttribute('src')).toBe('nami-media://localhost/image/retina-image?w=1024&h=128');
+      expect(image.getAttribute('src')).toBe('nami-media://localhost/image/retina-image?w=1024&h=100');
       expect(image.getAttribute('decoding')).toBe('async');
       expect(calls('clipboard_image')).toHaveLength(0);
 
       Object.defineProperty(window, 'innerWidth', { value: 600 });
       fireEvent(window, new Event('resize'));
-      await waitFor(() => expect(image.getAttribute('src')).toBe('nami-media://localhost/image/retina-image?w=1280&h=128'));
+      await waitFor(() => expect(image.getAttribute('src')).toBe('nami-media://localhost/image/retina-image?w=1280&h=100'));
 
       Object.defineProperty(window, 'innerWidth', { value: 10000 });
       fireEvent(window, new Event('resize'));
-      await waitFor(() => expect(image.getAttribute('src')).toBe('nami-media://localhost/image/retina-image?w=2048&h=128'));
+      await waitFor(() => expect(image.getAttribute('src')).toBe('nami-media://localhost/image/retina-image?w=2048&h=100'));
 
       view.unmount();
       fireEvent(window, new Event('resize'));
@@ -3630,16 +3637,16 @@ describe('database clipboard history', () => {
       expect(screen.queryByRole('img', { name: 'Image' })).toBeNull();
       enter(true);
       const img = await screen.findByRole('img', { name: 'Image' });
-      expect(img.getAttribute('src')).toBe('nami-media://localhost/image/visible-image?w=1024&h=64');
+      expect(img.getAttribute('src')).toBe('nami-media://localhost/image/visible-image?w=1024&h=50');
       enter(false);
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1500 });
       fireEvent(window, new Event('resize'));
-      expect(img.getAttribute('src')).toBe('nami-media://localhost/image/visible-image?w=1024&h=64');
+      expect(img.getAttribute('src')).toBe('nami-media://localhost/image/visible-image?w=1024&h=50');
       enter(true);
-      await waitFor(() => expect(img.getAttribute('src')).toBe('nami-media://localhost/image/visible-image?w=1536&h=64'));
+      await waitFor(() => expect(img.getAttribute('src')).toBe('nami-media://localhost/image/visible-image?w=1536&h=50'));
       enter(false); enter(true);
       await act(async () => {});
-      expect(img.getAttribute('src')).toBe('nami-media://localhost/image/visible-image?w=1536&h=64');
+      expect(img.getAttribute('src')).toBe('nami-media://localhost/image/visible-image?w=1536&h=50');
       view.unmount();
       expect(disconnect).toHaveBeenCalled();
     } finally {
@@ -3667,7 +3674,7 @@ describe('database clipboard history', () => {
 
       await windowState({ clipboardVisible: true });
       const image = await screen.findByRole('img', { name: 'Image' });
-      expect(image.getAttribute('src')).toBe('nami-media://localhost/image/hidden-image?w=1024&h=64');
+      expect(image.getAttribute('src')).toBe('nami-media://localhost/image/hidden-image?w=1024&h=50');
 
       // Hiding briefly keeps the decoded image mounted for instant reopen.
       await windowState({ clipboardVisible: false });
@@ -4017,6 +4024,7 @@ describe('database clipboard history', () => {
   });
 
   it('directs an empty paused history to the menu bar instead of settings', async () => {
+    bridge.snapshot.clipboardCaptureEnabled = false;
     records = []; await mount('clipboard');
     await screen.findByText('Recording paused. Resume from the menu bar.');
     expect(screen.queryByRole('button', { name: 'Open settings' })).toBeNull();
@@ -4147,6 +4155,7 @@ describe('database clipboard history', () => {
   });
 
   it('hands focus to the current record before arrows move between rows', async () => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
     const search = screen.getByRole('searchbox');
     const first = row('first').querySelector('.history-row-select')!;
@@ -4944,11 +4953,12 @@ describe('clipboard open target', () => {
   });
 
   it('auto-opens details after hovering a record for the configured delay and respects cancellation guards', async () => {
+    bridge.snapshot.clipboardControls.hoverPreviewEnabled = false;
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     vi.useFakeTimers();
     try {
-      // Disabled by default: hovering never opens details.
+      // When disabled: hovering never opens details.
       fireEvent.mouseMove(row('first'), { clientX: 40, clientY: 80 });
       await act(async () => { vi.advanceTimersByTime(1500); });
       expect(calls('records_details_toggle')).toHaveLength(0);
@@ -6377,6 +6387,7 @@ describe('clipboard open target', () => {
     // UX-18: Resume Recording button stays outside the role="status" live region.
     records = [];
     bridge.snapshot.clipboardCaptureEnabled = false;
+    await emit('clipboard_capture_changed', false);
     await emit('clipboard_changed', 10);
     const status = await screen.findByRole('status');
     const resumeBtn = screen.getByRole('button', { name: 'Resume Recording' });
@@ -6963,46 +6974,43 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(listRows()).toHaveLength(1));
   });
 
-  it('controls numeric quick-paste slots 0, 3, and 9, honors custom shortcut precedence, and keeps pinned pinPasteKey unaffected', async () => {
+  it('shows quick-paste badges 1..9 and 0 for the first 10 ordinary items, honors custom shortcut precedence, and keeps pinned pinPasteKey unaffected', async () => {
     bridge.snapshot.clipboardControls.promoteOnPaste = false;
     records = [
       { id: 'pin-b', kind: 'text', text: 'Pinned B', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true, pinPasteKey: 'B' },
-      ...Array.from({ length: 9 }, (_, i) => ({
+      ...Array.from({ length: 11 }, (_, i) => ({
         id: `ord-${i + 1}`,
         kind: 'text' as const,
         text: `Ordinary ${i + 1}`,
-        date: `2026-11-16T10:0${9 - i}:00Z`,
+        date: `2026-11-16T10:${String(20 - i).padStart(2, '0')}:00Z`,
         isFavorite: false,
         bookmarkId: null,
         isPinned: false,
       })),
     ];
     await mount('clipboard');
-    await waitFor(() => expect(listRows()).toHaveLength(10));
+    await waitFor(() => expect(listRows()).toHaveLength(12));
     const search = screen.getByRole('searchbox');
     const hint = (id: string) => row(id).querySelector('.clipboard-quick-paste-hint')?.textContent;
 
-    // Default 9: holding Meta shows 1..9 badges on ordinary rows and B on pinned row.
+    // Holding Meta shows 1..9, 0 badges on the first 10 ordinary rows, none on the 11th, and B on pinned row.
     fireEvent.keyDown(search, { key: 'Meta', code: 'MetaLeft', metaKey: true });
     expect(hint('pin-b')).toBe('B');
     expect(hint('ord-1')).toBe('1');
     expect(hint('ord-9')).toBe('9');
+    expect(hint('ord-10')).toBe('0');
+    expect(hint('ord-11')).toBeUndefined();
 
-    // quickPasteSlotCount = 3: only 1..3 show badges and paste; 4..9 do not paste.
-    await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, quickPasteSlotCount: 3 });
-    expect(hint('ord-3')).toBe('3');
-    expect(hint('ord-4')).toBeUndefined();
-    expect(hint('pin-b')).toBe('B');
+    // Cmd+3 pastes ord-3 and Cmd+0 pastes the 10th ordinary item (ord-10).
     fireEvent.keyDown(search, { key: '3', code: 'Digit3', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-3', action: 'paste' }));
-    const usesBefore4 = calls('clipboard_record_use').length;
-    fireEvent.keyDown(search, { key: '4', code: 'Digit4', metaKey: true });
-    expect(calls('clipboard_record_use')).toHaveLength(usesBefore4);
+    fireEvent.keyDown(search, { key: '0', code: 'Digit0', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-10', action: 'paste' }));
+    const usesAfter10 = calls('clipboard_record_use').length;
 
     // User-bound Cmd+2 for favorite takes precedence over quick-paste slot 2 and omits slot 2 badge.
     await emit('clipboard_controls_changed', {
       ...bridge.snapshot.clipboardControls,
-      quickPasteSlotCount: 3,
       shortcuts: {
         ...bridge.snapshot.clipboardControls.shortcuts,
         favorite: { enabled: true, binding: { code: 'Digit2', modifiers: ['meta'] } },
@@ -7010,22 +7018,13 @@ describe('clipboard open target', () => {
     });
     expect(hint('ord-1')).toBe('1');
     expect(hint('ord-2')).toBeUndefined();
-    expect(hint('ord-3')).toBe('3');
+    expect(hint('ord-10')).toBe('0');
     const updatesBefore2 = calls('clipboard_record_update').length;
     fireEvent.keyDown(search, { key: '2', code: 'Digit2', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_update')).toHaveLength(updatesBefore2 + 1));
-    expect(calls('clipboard_record_use')).toHaveLength(usesBefore4);
+    expect(calls('clipboard_record_use')).toHaveLength(usesAfter10);
 
-    // quickPasteSlotCount = 0: disables all numeric slots & badges while keeping pinned Cmd+B working.
-    await emit('clipboard_controls_changed', {
-      ...bridge.snapshot.clipboardControls,
-      quickPasteSlotCount: 0,
-      shortcuts: bridge.snapshot.clipboardControls.shortcuts,
-    });
-    expect(hint('ord-1')).toBeUndefined();
-    expect(hint('pin-b')).toBe('B');
-    fireEvent.keyDown(search, { key: '1', code: 'Digit1', metaKey: true });
-    expect(calls('clipboard_record_use')).toHaveLength(usesBefore4);
+    // Pinned Cmd+B continues to work.
     fireEvent.keyDown(search, { key: 'b', code: 'KeyB', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pin-b', action: 'paste' }));
   });
