@@ -38,7 +38,10 @@ pub struct Preferences {
     pub proxy_enabled: bool,
     #[serde(default)]
     pub proxy_scopes: ProxyScopes,
-    pub selection_enabled: bool,
+    #[serde(default = "default_true")]
+    pub quick_translate_enabled: bool,
+    #[serde(default = "default_true")]
+    pub autofill_selected_text: bool,
     #[serde(default)]
     pub disabled_shortcuts: Vec<shortcuts::ShortcutAction>,
     pub shortcuts: TranslationShortcuts,
@@ -63,7 +66,8 @@ impl Preferences {
             proxy_url: String::new(),
             proxy_enabled: false,
             proxy_scopes: ProxyScopes::default(),
-            selection_enabled: true,
+            quick_translate_enabled: true,
+            autofill_selected_text: true,
             disabled_shortcuts: Vec::new(),
             shortcuts: TranslationShortcuts::defaults(primary),
         }
@@ -113,9 +117,6 @@ impl Preferences {
         {
             preferences.proxy_scopes = scopes;
         }
-        if let Some(enabled) = read("translation_selection_enabled") {
-            preferences.selection_enabled = enabled == "true";
-        }
         if let Some(disabled) = read("translation_disabled_shortcuts")
             .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
         {
@@ -124,15 +125,13 @@ impl Preferences {
                 .filter_map(|action| shortcuts::ShortcutAction::parse(action).ok())
                 .collect();
         }
-        if !preferences.selection_enabled
-            && read("translation_shortcuts")
-                .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
-                .is_none_or(|value| value.get("openTranslation").is_none())
-        {
-            preferences
-                .disabled_shortcuts
-                .push(shortcuts::ShortcutAction::OpenTranslation);
-        }
+        let (quick_translate_enabled, autofill_selected_text) =
+            shortcuts::resolve_quick_translate_state(&read, &preferences.disabled_shortcuts);
+        preferences.quick_translate_enabled = quick_translate_enabled;
+        preferences.autofill_selected_text = autofill_selected_text;
+        preferences
+            .disabled_shortcuts
+            .retain(|action| *action != shortcuts::ShortcutAction::OpenTranslation);
         preferences.shortcuts = TranslationShortcuts::from_store(read, primary);
         preferences
     }
@@ -211,8 +210,11 @@ impl Preferences {
         if let Some(scopes) = patch.proxy_scopes {
             self.proxy_scopes = scopes;
         }
-        if let Some(enabled) = patch.selection_enabled {
-            self.selection_enabled = enabled;
+        if let Some(enabled) = patch.quick_translate_enabled {
+            self.quick_translate_enabled = enabled;
+        }
+        if let Some(enabled) = patch.autofill_selected_text {
+            self.autofill_selected_text = enabled;
         }
         Ok(engine_changed)
     }
@@ -229,10 +231,8 @@ impl Preferences {
     }
 
     pub fn global_binding(&self, action: shortcuts::ShortcutAction) -> Option<&KeyBinding> {
-        use shortcuts::ShortcutAction::{OpenTranslation, Selection};
         match action {
-            Selection if self.selection_enabled => self.shortcuts.get(action),
-            OpenTranslation if !self.disabled_shortcuts.contains(&action) => {
+            shortcuts::ShortcutAction::OpenTranslation if self.quick_translate_enabled => {
                 self.shortcuts.get(action)
             }
             _ => None,
@@ -241,8 +241,8 @@ impl Preferences {
 
     pub fn set_shortcut_enabled(&mut self, action: &str, enabled: bool) -> Result<(), String> {
         let action = shortcuts::ShortcutAction::parse(action)?;
-        if action == shortcuts::ShortcutAction::Selection {
-            self.selection_enabled = enabled;
+        if action == shortcuts::ShortcutAction::OpenTranslation {
+            self.quick_translate_enabled = enabled;
         } else {
             self.disabled_shortcuts
                 .retain(|candidate| *candidate != action);
@@ -274,8 +274,17 @@ impl Preferences {
                     .unwrap_or_else(|_| r#"{"translation":true,"linkPreview":true}"#.into()),
             ),
             (
-                "translation_selection_enabled",
-                if self.selection_enabled {
+                "translation_quick_translate_enabled",
+                if self.quick_translate_enabled {
+                    "true"
+                } else {
+                    "false"
+                }
+                .into(),
+            ),
+            (
+                "translation_autofill_selected_text",
+                if self.autofill_selected_text {
                     "true"
                 } else {
                     "false"
@@ -305,7 +314,8 @@ pub struct PreferencePatch {
     pub proxy_url: Option<String>,
     pub proxy_enabled: Option<bool>,
     pub proxy_scopes: Option<ProxyScopes>,
-    pub selection_enabled: Option<bool>,
+    pub quick_translate_enabled: Option<bool>,
+    pub autofill_selected_text: Option<bool>,
 }
 
 pub fn reusable_results(
@@ -385,8 +395,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_launch_binding_and_disabled_state_survive_separation() {
-        use shortcuts::ShortcutAction::{OpenTranslation, Selection};
+    fn legacy_launch_binding_and_disabled_state_migrate_to_quick_translate() {
+        use shortcuts::ShortcutAction::OpenTranslation;
         let mut legacy = serde_json::to_value(TranslationShortcuts::defaults("meta")).unwrap();
         legacy.as_object_mut().unwrap().remove("openTranslation");
         legacy["selection"] = serde_json::to_value(KeyBinding::new("F7", &[])).unwrap();
@@ -403,22 +413,23 @@ mod tests {
         );
         assert_eq!(
             preferences.shortcuts.get(OpenTranslation),
-            preferences.shortcuts.get(Selection)
+            Some(&KeyBinding::new("F7", &[]))
         );
+        assert!(!preferences.quick_translate_enabled);
+        assert!(!preferences.autofill_selected_text);
         assert_eq!(preferences.global_binding(OpenTranslation), None);
         assert_eq!(
             preferences.disabled_shortcuts,
-            [shortcuts::ShortcutAction::Pin, OpenTranslation]
+            [shortcuts::ShortcutAction::Pin]
         );
-        assert_eq!(preferences.global_binding(Selection), None);
         preferences
             .set_shortcut_enabled("openTranslation", true)
             .unwrap();
+        assert!(preferences.quick_translate_enabled);
         assert_eq!(
             preferences.global_binding(OpenTranslation),
             Some(&KeyBinding::new("F7", &[]))
         );
-        assert_eq!(preferences.global_binding(Selection), None);
         preferences
             .set_shortcut("openTranslation", None, None)
             .unwrap();
@@ -433,19 +444,44 @@ mod tests {
             "meta",
         );
         assert_eq!(restored.shortcuts.get(OpenTranslation), None);
+        assert!(restored.quick_translate_enabled);
+        assert!(!restored.autofill_selected_text);
+
+        // Legacy user who disabled selection autofill while keeping Open Translation enabled.
+        let with_open = serde_json::json!({
+            "openTranslation": KeyBinding::new("F8", &[]),
+            "selection": KeyBinding::new("F7", &[]),
+            "pin": KeyBinding::new("KeyP", &["meta"])
+        });
+        let migrated = Preferences::from_store(
+            |key| match key {
+                "translation_shortcuts" => Some(with_open.to_string()),
+                "translation_selection_enabled" => Some("false".into()),
+                _ => None,
+            },
+            "meta",
+        );
+        assert!(migrated.quick_translate_enabled);
+        assert!(!migrated.autofill_selected_text);
         assert_eq!(
-            restored.shortcuts.get(Selection),
-            Some(&KeyBinding::new("F7", &[]))
+            migrated.shortcuts.get(OpenTranslation),
+            Some(&KeyBinding::new("F8", &[]))
         );
     }
 
     #[test]
-    fn disabled_shortcuts_round_trip_without_changing_bindings() {
+    fn disabled_shortcuts_and_quick_translate_settings_round_trip() {
         let mut preferences = Preferences::defaults("meta");
         let bindings = preferences.shortcuts.clone();
         preferences.set_shortcut_enabled("pin", false).unwrap();
         preferences
-            .set_shortcut_enabled("selection", false)
+            .set_shortcut_enabled("openTranslation", false)
+            .unwrap();
+        preferences
+            .apply(PreferencePatch {
+                autofill_selected_text: Some(false),
+                ..PreferencePatch::default()
+            })
             .unwrap();
         let entries = preferences.entries();
         let mut loaded = Preferences::from_store(
@@ -462,7 +498,8 @@ mod tests {
             loaded.disabled_shortcuts,
             vec![shortcuts::ShortcutAction::Pin]
         );
-        assert!(!loaded.selection_enabled);
+        assert!(!loaded.quick_translate_enabled);
+        assert!(!loaded.autofill_selected_text);
         loaded.set_shortcut_enabled("pin", true).unwrap();
         assert!(loaded.disabled_shortcuts.is_empty());
         assert_eq!(loaded.shortcuts, bindings);
@@ -631,7 +668,12 @@ mod tests {
         let defaults = Preferences::defaults(primary);
         assert_eq!(defaults.engine, "edge");
         assert!(defaults.auto_fallback);
-        assert_eq!(defaults.shortcuts.selection.as_ref().unwrap().code, "KeyT");
+        assert!(defaults.quick_translate_enabled);
+        assert!(defaults.autofill_selected_text);
+        assert_eq!(
+            defaults.shortcuts.open_translation.as_ref().unwrap().code,
+            "KeyT"
+        );
         let mut stored = defaults;
         stored.engine = "google".into();
         stored.auto_fallback = false;

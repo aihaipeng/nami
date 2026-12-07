@@ -13,8 +13,7 @@ pub(crate) const DISK_USAGE_REFRESH_INTERVAL: Duration = Duration::from_secs(5 *
 #[derive(Clone)]
 pub(crate) struct TrayMenu {
     clipboard: MenuItem<tauri::Wry>,
-    translation: MenuItem<tauri::Wry>,
-    selection: MenuItem<tauri::Wry>,
+    quick_translate: MenuItem<tauri::Wry>,
     settings: MenuItem<tauri::Wry>,
     recording: Option<MenuItem<tauri::Wry>>,
     disk_usage: MenuItem<tauri::Wry>,
@@ -195,9 +194,8 @@ fn quit_accelerator() -> &'static str {
 struct TraySnapshot {
     is_zh: bool,
     clipboard_acc: Option<String>,
-    translation_acc: Option<String>,
-    selection_acc: Option<String>,
-    selection_enabled: bool,
+    quick_translate_acc: Option<String>,
+    quick_translate_enabled: bool,
     settings_acc: Option<String>,
     recording_enabled: bool,
     storage_available: bool,
@@ -214,11 +212,11 @@ fn snapshot(state: &AppState) -> TraySnapshot {
             .flatten()
             .and_then(binding_accelerator)
     };
-    let (translation_acc, selection_acc, settings_acc) = {
+    let (quick_translate_enabled, quick_translate_acc, settings_acc) = {
         let prefs = nami::lock_or_recover(&state.translation_preferences);
         let enabled_binding = |action: ShortcutAction| -> Option<String> {
             let enabled = match action {
-                ShortcutAction::Selection => prefs.selection_enabled,
+                ShortcutAction::OpenTranslation => prefs.quick_translate_enabled,
                 _ => !prefs.disabled_shortcuts.contains(&action),
             };
             if !enabled {
@@ -227,8 +225,8 @@ fn snapshot(state: &AppState) -> TraySnapshot {
             prefs.shortcuts.get(action).and_then(binding_accelerator)
         };
         (
+            prefs.quick_translate_enabled,
             enabled_binding(ShortcutAction::OpenTranslation),
-            enabled_binding(ShortcutAction::Selection),
             enabled_binding(ShortcutAction::OpenSettings),
         )
     };
@@ -238,9 +236,8 @@ fn snapshot(state: &AppState) -> TraySnapshot {
     TraySnapshot {
         is_zh,
         clipboard_acc,
-        translation_acc,
-        selection_acc,
-        selection_enabled: platform::capabilities().selection,
+        quick_translate_acc,
+        quick_translate_enabled,
         settings_acc,
         recording_enabled,
         storage_available,
@@ -251,14 +248,12 @@ fn snapshot(state: &AppState) -> TraySnapshot {
 pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let state = app.state::<AppState>();
     let snap = snapshot(&state);
-    let (clipboard_text, translation_text, selection_text, settings_text, quit_text) = if snap.is_zh
-    {
-        ("拷贝记录", "打开翻译", "选字翻译", "偏好设置", "退出 Nami")
+    let (clipboard_text, quick_translate_text, settings_text, quit_text) = if snap.is_zh {
+        ("拷贝记录", "快速翻译", "偏好设置", "退出 Nami")
     } else {
         (
             "Clipboard History",
-            "Open Translation",
-            "Autofill Input",
+            "Quick Translate",
             "Settings",
             "Quit Nami",
         )
@@ -271,19 +266,12 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         snap.clipboard_acc.as_deref(),
     )?;
-    let translation = MenuItem::with_id(
+    let quick_translate = MenuItem::with_id(
         app,
-        "translation",
-        translation_text,
-        true,
-        snap.translation_acc.as_deref(),
-    )?;
-    let selection = MenuItem::with_id(
-        app,
-        "selection",
-        selection_text,
-        snap.selection_enabled,
-        snap.selection_acc.as_deref(),
+        "quick_translate",
+        quick_translate_text,
+        snap.quick_translate_enabled,
+        snap.quick_translate_acc.as_deref(),
     )?;
     let sep_primary = PredefinedMenuItem::separator(app)?;
     let settings = MenuItem::with_id(
@@ -322,15 +310,9 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
     let menu = Menu::with_items(
         app,
-        &[
-            &clipboard,
-            &translation,
-            &selection,
-            &sep_primary,
-            &settings,
-        ],
+        &[&clipboard, &quick_translate, &sep_primary, &settings],
     )?;
-    let disk_usage_index = if recording.is_some() { 6 } else { 5 };
+    let disk_usage_index = if recording.is_some() { 5 } else { 4 };
     if let Some(recording_item) = &recording {
         menu.append(recording_item)?;
     }
@@ -338,8 +320,7 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
     *nami::lock_or_recover(&state.tray_menu) = Some(TrayMenu {
         clipboard,
-        translation,
-        selection,
+        quick_translate,
         settings,
         recording,
         disk_usage,
@@ -355,14 +336,12 @@ pub(crate) fn sync(app: &AppHandle) {
         return;
     };
     let snap = snapshot(&state);
-    let (clipboard_text, translation_text, selection_text, settings_text, quit_text) = if snap.is_zh
-    {
-        ("拷贝记录", "打开翻译", "选字翻译", "偏好设置", "退出 Nami")
+    let (clipboard_text, quick_translate_text, settings_text, quit_text) = if snap.is_zh {
+        ("拷贝记录", "快速翻译", "偏好设置", "退出 Nami")
     } else {
         (
             "Clipboard History",
-            "Open Translation",
-            "Autofill Input",
+            "Quick Translate",
             "Settings",
             "Quit Nami",
         )
@@ -371,15 +350,13 @@ pub(crate) fn sync(app: &AppHandle) {
     let _ = menu
         .clipboard
         .set_accelerator(snap.clipboard_acc.as_deref());
-    let _ = menu.translation.set_text(translation_text);
+    let _ = menu.quick_translate.set_text(quick_translate_text);
     let _ = menu
-        .translation
-        .set_accelerator(snap.translation_acc.as_deref());
-    let _ = menu.selection.set_text(selection_text);
-    let _ = menu.selection.set_enabled(snap.selection_enabled);
+        .quick_translate
+        .set_enabled(snap.quick_translate_enabled);
     let _ = menu
-        .selection
-        .set_accelerator(snap.selection_acc.as_deref());
+        .quick_translate
+        .set_accelerator(snap.quick_translate_acc.as_deref());
     let _ = menu.settings.set_text(settings_text);
     let _ = menu.settings.set_accelerator(snap.settings_acc.as_deref());
     if let Some(recording) = &menu.recording {

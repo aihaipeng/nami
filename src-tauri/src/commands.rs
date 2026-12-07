@@ -1677,7 +1677,8 @@ pub async fn translation_preferences_set(
     proxy_url: Option<String>,
     proxy_enabled: Option<bool>,
     proxy_scopes: Option<crate::translation::ProxyScopes>,
-    selection_enabled: Option<bool>,
+    quick_translate_enabled: Option<bool>,
+    autofill_selected_text: Option<bool>,
 ) -> Result<(), String> {
     authorize(&window, &["settings", "translation"])?;
     let patch = crate::translation::PreferencePatch {
@@ -1689,14 +1690,15 @@ pub async fn translation_preferences_set(
         proxy_url,
         proxy_enabled,
         proxy_scopes,
-        selection_enabled,
+        quick_translate_enabled,
+        autofill_selected_text,
     };
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
     let mut preferences = nami::lock_or_recover(&state.translation_preferences).clone();
-    let previous_selection_enabled = preferences.selection_enabled;
+    let previous_quick_translate_enabled = preferences.quick_translate_enabled;
     let engine_changed = preferences.apply(patch)?;
-    let sync_shortcuts = preferences.selection_enabled != previous_selection_enabled;
+    let sync_shortcuts = preferences.quick_translate_enabled != previous_quick_translate_enabled;
     commit_preferences(&app, preferences, engine_changed, sync_shortcuts).await
 }
 
@@ -1803,7 +1805,7 @@ pub async fn translation_shortcuts_restore(
     let mut next_preferences: Option<crate::translation::Preferences> = None;
     let mut next_records: Option<nami::shortcuts::ClipboardRecordShortcuts> = None;
     let mut next_clipboard: Option<crate::ClipboardShortcut> = None;
-    let mut update_selection_enabled = false;
+    let mut update_quick_translate_enabled = false;
     let mut sync_globals = false;
     let mut stage_bindings = Vec::new();
 
@@ -1815,7 +1817,7 @@ pub async fn translation_shortcuts_restore(
             let default_clipboard = clipboard_binding();
             let mut preferences = current_preferences.clone();
             preferences.shortcuts = preferences.shortcuts.restore_actions(
-                &[ShortcutAction::OpenTranslation, ShortcutAction::Selection],
+                &[ShortcutAction::OpenTranslation],
                 primary,
                 Some(&default_clipboard),
             )?;
@@ -1824,7 +1826,7 @@ pub async fn translation_shortcuts_restore(
             preferences
                 .disabled_shortcuts
                 .retain(|action| !action.is_global_translation());
-            preferences.selection_enabled = true;
+            preferences.quick_translate_enabled = true;
             if preferences
                 .shortcuts
                 .conflicts_with_records(&current_records)
@@ -1833,7 +1835,7 @@ pub async fn translation_shortcuts_restore(
                 return Err("shortcut_clipboard_panel".into());
             }
             stage_bindings.push(crate::binding_shortcut(&default_clipboard)?);
-            if let Some(binding) = preferences.global_binding(ShortcutAction::Selection) {
+            if let Some(binding) = preferences.global_binding(ShortcutAction::OpenTranslation) {
                 stage_bindings.push(crate::binding_shortcut(binding)?);
             }
             next_preferences = Some(preferences);
@@ -1841,7 +1843,7 @@ pub async fn translation_shortcuts_restore(
                 binding: Some(default_clipboard),
                 enabled: true,
             });
-            update_selection_enabled = true;
+            update_quick_translate_enabled = true;
             sync_globals = true;
         }
         Some(ShortcutRestoreGroup::Window) => {
@@ -1897,8 +1899,8 @@ pub async fn translation_shortcuts_restore(
                 .disabled_shortcuts
                 .retain(|action| is_general_window_action(*action) != general);
             if !general {
-                preferences.selection_enabled = true;
-                update_selection_enabled = true;
+                preferences.quick_translate_enabled = true;
+                update_quick_translate_enabled = true;
                 sync_globals = true;
             }
             let effective_records = records.as_ref().unwrap_or(&current_records);
@@ -1913,7 +1915,7 @@ pub async fn translation_shortcuts_restore(
                 return Err("shortcut_clipboard_panel".into());
             }
             if !general && platform::capabilities().selection {
-                if let Some(binding) = preferences.global_binding(ShortcutAction::Selection) {
+                if let Some(binding) = preferences.global_binding(ShortcutAction::OpenTranslation) {
                     stage_bindings.push(crate::binding_shortcut(binding)?);
                 }
             }
@@ -1932,11 +1934,11 @@ pub async fn translation_shortcuts_restore(
         .as_ref()
         .map(|value| json(serde_json::to_string(&value.disabled_shortcuts)))
         .transpose()?;
-    let selection_enabled = update_selection_enabled
+    let quick_translate_enabled = update_quick_translate_enabled
         .then(|| {
             next_preferences
                 .as_ref()
-                .map(|value| value.selection_enabled)
+                .map(|value| value.quick_translate_enabled)
         })
         .flatten();
     let records_json = next_records
@@ -1953,7 +1955,7 @@ pub async fn translation_shortcuts_restore(
         db.reset_shortcut_group(
             bindings_json.as_deref(),
             disabled_json.as_deref(),
-            selection_enabled,
+            quick_translate_enabled,
             records_json.as_deref(),
             clipboard_json.as_deref(),
         )

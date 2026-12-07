@@ -3307,18 +3307,18 @@ impl HistoryDatabase {
         &mut self,
         bindings: Option<&str>,
         disabled: Option<&str>,
-        selection_enabled: Option<bool>,
+        quick_translate_enabled: Option<bool>,
         records: Option<&str>,
         clipboard_binding: Option<&str>,
     ) -> Result<(), String> {
-        let selection = selection_enabled.map(|value| value.to_string());
+        let quick_translate = quick_translate_enabled.map(|value| value.to_string());
         let clipboard_enabled = clipboard_binding.map(|_| "true");
         self.connection
             .execute(
                 "INSERT INTO preferences(key,value)
              SELECT 'translation_shortcuts', ?1 WHERE ?1 IS NOT NULL UNION ALL
              SELECT 'translation_disabled_shortcuts', ?2 WHERE ?2 IS NOT NULL UNION ALL
-             SELECT 'translation_selection_enabled', ?3 WHERE ?3 IS NOT NULL UNION ALL
+             SELECT 'translation_quick_translate_enabled', ?3 WHERE ?3 IS NOT NULL UNION ALL
              SELECT 'clipboard_record_shortcuts', ?4 WHERE ?4 IS NOT NULL UNION ALL
              SELECT 'clipboard_shortcut', ?5 WHERE ?5 IS NOT NULL UNION ALL
              SELECT 'clipboard_shortcut_enabled', ?6 WHERE ?6 IS NOT NULL
@@ -3326,7 +3326,7 @@ impl HistoryDatabase {
                 params![
                     bindings,
                     disabled,
-                    selection,
+                    quick_translate,
                     records,
                     clipboard_binding,
                     clipboard_enabled,
@@ -3397,6 +3397,8 @@ impl HistoryDatabase {
             "translation_proxy_enabled",
             "translation_proxy_scopes",
             "translation_selection_enabled",
+            "translation_quick_translate_enabled",
+            "translation_autofill_selected_text",
             "translation_shortcuts",
             "translation_disabled_shortcuts",
         ];
@@ -3461,6 +3463,8 @@ impl HistoryDatabase {
                 "translation_proxy_enabled",
                 "translation_proxy_scopes",
                 "translation_selection_enabled",
+                "translation_quick_translate_enabled",
+                "translation_autofill_selected_text",
                 "translation_shortcuts",
                 "translation_disabled_shortcuts",
             ];
@@ -3491,8 +3495,7 @@ pub(super) fn ensure_translation_preferences(
             ('translation_primary','en'),
             ('translation_secondary','zh-CN'),
             ('translation_proxy_url',''),
-            ('translation_proxy_enabled','false'),
-            ('translation_selection_enabled','true');",
+            ('translation_proxy_enabled','false');",
         )
         .map_err(storage_error)
 }

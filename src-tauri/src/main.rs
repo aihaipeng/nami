@@ -405,16 +405,15 @@ pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
     let suspended = state
         .shortcuts_suspended
         .load(std::sync::atomic::Ordering::SeqCst);
-    use shortcuts::ShortcutAction::{OpenTranslation, Selection};
+    use shortcuts::ShortcutAction::OpenTranslation;
     let previous = nami::lock_or_recover(&state.registered_shortcuts).clone();
     let mut desired = Vec::new();
     if !suspended {
         desired.extend(clipboard_shortcut(&state));
         let preferences = nami::lock_or_recover(&state.translation_preferences);
-        for shortcut in [Selection, OpenTranslation]
-            .into_iter()
-            .filter_map(|action| preferences.global_binding(action))
-            .filter_map(|binding| binding_shortcut(binding).ok())
+        if let Some(shortcut) = preferences
+            .global_binding(OpenTranslation)
+            .and_then(|binding| binding_shortcut(binding).ok())
         {
             if !desired
                 .iter()
@@ -530,24 +529,22 @@ fn main() {
                         {
                             return;
                         }
-                        use shortcuts::ShortcutAction::{OpenTranslation, Selection};
+                        use shortcuts::ShortcutAction::OpenTranslation;
                         let matches = |candidate: &Shortcut| {
                             candidate.key == key && candidate.mods == modifiers
                         };
-                        let (selection, open) = {
+                        let (quick_translate, autofill) = {
                             let prefs = nami::lock_or_recover(&state.translation_preferences);
-                            let matched = |action| {
-                                prefs
-                                    .global_binding(action)
-                                    .and_then(|binding| binding_shortcut(binding).ok())
-                                    .as_ref()
-                                    .is_some_and(matches)
-                            };
-                            (matched(Selection), matched(OpenTranslation))
+                            let matched = prefs
+                                .global_binding(OpenTranslation)
+                                .and_then(|binding| binding_shortcut(binding).ok())
+                                .as_ref()
+                                .is_some_and(matches);
+                            (matched, prefs.autofill_selected_text)
                         };
                         if contextual
                             && pressed
-                            && (selection || open)
+                            && quick_translate
                             && nami::lock_or_recover(&state.clipboard_options)
                                 .record_shortcuts
                                 .uses_translate_launch_key()
@@ -571,15 +568,16 @@ fn main() {
                             } else {
                                 Ok(())
                             }
-                        } else if selection {
-                            if pressed {
-                                selection::prepare_selected(&owned);
-                                Ok(())
-                            } else {
-                                selection::show_selected(&owned, open)
+                        } else if quick_translate {
+                            match (autofill, pressed) {
+                                (true, true) => {
+                                    selection::prepare_selected(&owned);
+                                    Ok(())
+                                }
+                                (true, false) => selection::show_selected(&owned, true),
+                                (false, true) => selection::show_blank(&owned),
+                                (false, false) => Ok(()),
                             }
-                        } else if open && pressed {
-                            selection::show_blank(&owned)
                         } else {
                             Ok(())
                         };
@@ -963,14 +961,21 @@ fn main() {
                                 eprintln!("Nami clipboard recording: {error}");
                             }
                         });
-                    } else if id == "translation" {
-                        if let Err(code) = selection::show_blank(app) {
-                            eprintln!("Nami tray translation: {code}");
-                        }
-                    } else if id == "selection" {
-                        selection::prepare_selected(app);
-                        if let Err(code) = selection::show_selected(app, false) {
-                            eprintln!("Nami tray selection: {code}");
+                    } else if id == "quick_translate" {
+                        let state = app.state::<AppState>();
+                        let (enabled, autofill) = {
+                            let prefs = nami::lock_or_recover(&state.translation_preferences);
+                            (prefs.quick_translate_enabled, prefs.autofill_selected_text)
+                        };
+                        if enabled {
+                            if autofill && platform::capabilities().selection {
+                                selection::prepare_selected(app);
+                                if let Err(code) = selection::show_selected(app, true) {
+                                    eprintln!("Nami tray quick translate: {code}");
+                                }
+                            } else if let Err(code) = selection::show_blank(app) {
+                                eprintln!("Nami tray quick translate: {code}");
+                            }
                         }
                     } else if id == "disk_usage" {
                         if let Err(code) = tray_menu::open_storage_settings(app) {
