@@ -4,10 +4,10 @@ import { FloatingPanel, restorePanelFocus } from './FloatingPanel';
 import { normalizeSearchText } from './runtimeLanguages';
 import type { Translate } from './i18n';
 
-export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', align = 'start', swallowOutside = false, open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, disabled = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName, selectFocusTarget, showTooltip = true }: {
+export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', align = 'start', swallowOutside = false, open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, disabled = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName, selectFocusTarget, onRestoreFocus, triggerTabIndex, preventTriggerMouseFocus = false, showTooltip = true }: {
   value: string; onChange: (value: string) => void; label: string; items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean; leading?: ReactNode }[];
   t: Translate; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; swallowOutside?: boolean; open: boolean; onOpenChange: (open: boolean) => void; searchable?: boolean; id?: string; capsule?: boolean; settings?: boolean; menuWidth?: number;
-  hiddenTrigger?: boolean; disabled?: boolean; description?: string; valueLabel?: string; iconTrigger?: ReactNode; triggerTitle?: string; triggerClassName?: string; selectFocusTarget?: RefObject<HTMLElement | null>; showTooltip?: boolean;
+  hiddenTrigger?: boolean; disabled?: boolean; description?: string; valueLabel?: string; iconTrigger?: ReactNode; triggerTitle?: string; triggerClassName?: string; selectFocusTarget?: RefObject<HTMLElement | null>; onRestoreFocus?: () => void; triggerTabIndex?: number; preventTriggerMouseFocus?: boolean; showTooltip?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(value);
@@ -67,17 +67,24 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
   function choose(code: string) {
     onChange(code);
     onOpenChange(false);
-    restorePanelFocus(selectFocusTarget?.current ?? trigger.current);
+    if (onRestoreFocus) onRestoreFocus();
+    else restorePanelFocus(selectFocusTarget?.current ?? trigger.current);
   }
 
   return <>
     <button ref={trigger} id={triggerId} type="button" disabled={disabled} className={triggerClassName ? (open ? `${triggerClassName} record-active` : triggerClassName) : iconTrigger ? (open ? 'icon-button record-active' : 'icon-button') : settings ? 'language-picker settings-dropdown' : capsule ? 'language-picker dropdown-capsule' : 'language-picker'} aria-label={`${label}: ${selected}`}
-      aria-hidden={hiddenTrigger || undefined} inert={hiddenTrigger} tabIndex={hiddenTrigger ? -1 : undefined}
+      aria-hidden={hiddenTrigger || undefined} inert={hiddenTrigger} tabIndex={hiddenTrigger ? -1 : triggerTabIndex}
       data-tooltip={showTooltip && !settings && !open ? (triggerTitle ?? description) : undefined}
       data-tooltip-side={showTooltip && !settings ? side : undefined}
       aria-description={description} aria-haspopup="dialog" aria-expanded={open}
+      onMouseDown={preventTriggerMouseFocus ? (event) => event.preventDefault() : undefined}
       onPointerDown={(event) => { pointer.current = { x: event.clientX, y: event.clientY }; }}
-      onClick={() => { if (!disabled) onOpenChange(!open); }}>
+      onClick={() => {
+        if (disabled) return;
+        const next = !open;
+        onOpenChange(next);
+        if (!next && onRestoreFocus) onRestoreFocus();
+      }}>
       {iconTrigger ?? <>
         {!valueLabel && selectedOption?.leading
           ? <span className="language-option-label">{selectedOption.leading}<span className="language-picker-text">{selected}</span></span>
@@ -87,7 +94,7 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
         <ChevronDown aria-hidden="true" />
       </>}
     </button>
-    {open && <FloatingPanel anchor={trigger} onClose={() => onOpenChange(false)} label={label} role="dialog" width={menuWidth} side={side} align={align} swallowOutside={swallowOutside} className={settings ? 'language-popover settings-popover' : 'language-popover'} dismissOnSettingsScroll={settings}>
+    {open && <FloatingPanel anchor={trigger} onRestoreFocus={onRestoreFocus} onClose={() => onOpenChange(false)} label={label} role="dialog" width={menuWidth} side={side} align={align} swallowOutside={swallowOutside} className={settings ? 'language-popover settings-popover' : 'language-popover'} dismissOnSettingsScroll={settings}>
       {searchable && <label className="language-search"><Search aria-hidden="true" /><input role="combobox" aria-label={t('searchLanguage')}
         aria-expanded="true" aria-controls={id} aria-activedescendant={current >= 0 ? `${id}-${current}` : undefined}
         placeholder={t('searchPlaceholder')} value={query} onChange={(event) => {

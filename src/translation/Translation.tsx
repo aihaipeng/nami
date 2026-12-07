@@ -1,18 +1,23 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
-import { ChevronsUpDown, Globe, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronsUpDown, ClipboardPaste, Globe, X } from 'lucide-react';
+import type { MessageKey } from '../shared/i18n';
 import type { ViewProps } from '../App';
+import { ClipboardFeedbackToast, type ClipboardFeedbackNotice } from '../clipboard/ClipboardFeedbackToast';
+import type { ClipboardFeedbackKind } from '../clipboard/clipboardFeedback';
 import { RecordsWorkspace as LazyRecordsWorkspace } from '../shared/lazyView';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { createOutsideInteractionSwallower, ShortcutsPopover, type ShortcutEntry, type ShortcutGroup } from '../shared/HistoryFooter';
 import { HistoryList } from '../shared/HistoryList';
+import { RecordMenu, recordMenuItems, type RecordMenuItem } from '../shared/RecordMenu';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
 import { useReducedMotion } from '../shared/useReducedMotion';
 import { autoDetectOption, languageName, providerLanguages, supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
 import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, supportsLanguageWithFallback, translationRecoveryServices, translationServices } from '../shared/translationServices';
+import { clipboardCopyBinding, eventTargetElement, hasActiveTextSelection, isClipboardCopyKey } from '../shared/clipboardShortcuts';
 import { inputWithinLimits } from '../shared/input';
 import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from '../shared/source';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
@@ -32,6 +37,23 @@ type TargetMapping = { totalTargets: number; targetLanguages: string[]; slotIndi
 type PartialTranslation = { id: string; translations: string[]; sourceLanguage: string; errors: (string | null)[] };
 
 const RESULT_ITEMS: readonly ResultItem[] = ['primary', 'secondary', 'source'];
+const CONTEXT_MENU_LABEL_KEYS: Record<ResultItem, { paste: MessageKey; copy: MessageKey; switchLanguage: MessageKey }> = {
+  primary: {
+    paste: 'translationMenuPastePrimary',
+    copy: 'translationMenuCopyPrimary',
+    switchLanguage: 'translationMenuSwitchPrimaryLanguage',
+  },
+  secondary: {
+    paste: 'translationMenuPasteSecondary',
+    copy: 'translationMenuCopySecondary',
+    switchLanguage: 'translationMenuSwitchSecondaryLanguage',
+  },
+  source: {
+    paste: 'translationMenuPasteSource',
+    copy: 'translationMenuCopySource',
+    switchLanguage: 'translationMenuSwitchSourceLanguage',
+  },
+};
 const ROW_DBLCLICK_SUPPRESS_MS = 600;
 const SHORTCUTS_CLOSE_MS = 120;
 const TRANSLATION_STRATEGY_VERSION = 1;
@@ -105,6 +127,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const [partialEngine, setPartialEngine] = useState<Engine | null>(null);
   const [standalonePending, setStandalonePending] = useState(0);
   const [popup, setPopup] = useState<Popup | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ item: ResultItem; x: number; y: number } | null>(null);
+  const [feedback, setFeedback] = useState<ClipboardFeedbackNotice | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcutsClosing, setShortcutsClosing] = useState(false);
   const [cachedResults, setCachedResults] = useState<string[]>([]);
@@ -112,6 +136,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   const requestRevision = useRef(0);
   const copyPasteRevision = useRef(0);
+  const copyKeydownHandled = useRef(false);
+  const feedbackSeq = useRef(0);
+  const feedbackEpoch = useRef(0);
+  const mounted = useRef(true);
+  const focusResultOnReady = useRef(false);
   const copyingParts = useRef(new Set<ResultItem>());
   const completedOutput = useRef<TranslationOutput | null>(null);
   const partialTicket = useRef<{ id: string; request: TranslationRequest; pending: boolean; mapping?: TargetMapping } | null>(null);
@@ -186,8 +215,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const standaloneVisible = state.standaloneTranslationVisible;
   const standaloneVisibleRef = useRef(standaloneVisible);
   standaloneVisibleRef.current = standaloneVisible;
-  const translationPinnedRef = useRef(state.translationPinned);
-  translationPinnedRef.current = state.translationPinned;
   const clipboardRightVisible = state.clipboardVisible && state.clipboardDetailVisible;
   const [detailEverOpened, setDetailEverOpened] = useState(() => clipboardRightVisible);
   const [cacheClearEpoch, setCacheClearEpoch] = useState(0);
@@ -209,6 +236,35 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const reduceMotion = useReducedMotion();
   const capabilities = snapshot.capabilities;
   const mac = capabilities.platform === 'macos';
+
+  function clearFeedback() {
+    ++feedbackEpoch.current;
+    setFeedback(null);
+  }
+
+  const showFeedback = useCallback((kind: ClipboardFeedbackKind, expectedEpoch?: number) => {
+    if (!mounted.current || !standaloneVisibleRef.current) return;
+    if (expectedEpoch !== undefined && feedbackEpoch.current !== expectedEpoch) return;
+    setFeedback({ kind, seq: ++feedbackSeq.current });
+  }, []);
+
+  const handleFeedbackExpired = useCallback((seq: number) => {
+    setFeedback((current) => (current?.seq === seq ? null : current));
+  }, []);
+
+  function focusResultRow(item: ResultItem = activeItemRef.current): boolean {
+    const row = resultsList.current?.querySelector<HTMLButtonElement>(`.translation-result-row[data-item="${item}"]`);
+    if (row && !row.closest('[hidden], [inert]')) {
+      row.focus({ preventScroll: true });
+      return true;
+    }
+    return false;
+  }
+
+  function restoreStandaloneFocus(item: ResultItem = activeItemRef.current) {
+    if (focusResultRow(item)) return;
+    input.current?.focus({ preventScroll: true });
+  }
 
   function clearAnnouncement() {
     window.clearTimeout(announceTimer.current);
@@ -269,19 +325,22 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     window.clearTimeout(shortcutsCloseTimer.current);
     shortcutsCloseTimer.current = undefined;
     setPopup(null);
+    setContextMenu(null);
     setShortcutsClosing(false);
     setShortcutsOpen(true);
   }
 
   function closePopup(immediate = true) {
-    if (popup !== null) overlayDismissedAt.current = Date.now();
+    if (popup !== null || contextMenu !== null) overlayDismissedAt.current = Date.now();
     setPopup(null);
+    setContextMenu(null);
     if (shortcutsOpen || shortcutsClosing) closeShortcuts(immediate);
   }
 
   function handlePopupOpenChange(target: Popup, open: boolean) {
     if (open) {
       closeShortcuts(true);
+      setContextMenu(null);
       setPopup(target);
     } else if (popup === target) {
       overlayDismissedAt.current = Date.now();
@@ -421,16 +480,21 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     detailList.current?.scrollTo(0, 0);
   }, [activeItem, draft, cachedResults, partial?.id, standaloneVisible]);
 
-  useEffect(() => () => {
-    ++copyPasteRevision.current;
-    outsideSwallower.current?.clear();
-    window.clearTimeout(shortcutsCloseTimer.current);
-    window.clearTimeout(announceTimer.current);
-    cancelAnimationFrame(announceFrame.current);
-    if (debounceTimer.current !== null) {
-      window.clearTimeout(debounceTimer.current);
-      debounceTimer.current = null;
-    }
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      ++copyPasteRevision.current;
+      ++feedbackEpoch.current;
+      outsideSwallower.current?.clear();
+      window.clearTimeout(shortcutsCloseTimer.current);
+      window.clearTimeout(announceTimer.current);
+      cancelAnimationFrame(announceFrame.current);
+      if (debounceTimer.current !== null) {
+        window.clearTimeout(debounceTimer.current);
+        debounceTimer.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -479,6 +543,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       clearDebounce();
       cancelRequest();
       clearAnnouncement();
+      clearFeedback();
+      focusResultOnReady.current = false;
       setSessionEngine(null);
       sessionEngineRef.current = null;
       userPickedItem.current = false;
@@ -498,7 +564,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   }, [native]);
 
   useEffect(() => {
-    if (standaloneVisible) input.current?.focus({ preventScroll: true });
+    if (standaloneVisible) restoreStandaloneFocus();
   }, [standaloneVisible, state.standaloneFocus]);
 
   useLayoutEffect(() => {
@@ -509,6 +575,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   useEffect(() => {
     setPopup(null);
+    setContextMenu(null);
     window.clearTimeout(shortcutsCloseTimer.current);
     shortcutsCloseTimer.current = undefined;
     setShortcutsOpen(false);
@@ -524,6 +591,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   useEffect(() => {
     const close = () => {
       setPopup(null);
+      setContextMenu(null);
       window.clearTimeout(shortcutsCloseTimer.current);
       shortcutsCloseTimer.current = undefined;
       setShortcutsOpen(false);
@@ -546,7 +614,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       event.stopPropagation();
       outsideSwallower.current?.swallow();
       closeShortcuts();
-      input.current?.focus({ preventScroll: true });
+      restoreStandaloneFocus();
     };
     document.addEventListener('pointerdown', onOutside, true);
     return () => document.removeEventListener('pointerdown', onOutside, true);
@@ -649,6 +717,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       && reuse.translation.strategyVersion === TRANSLATION_STRATEGY_VERSION
       && reuse.targetLanguages[index] === target ? reuse.translations[index] ?? '' : '');
     setPopup(null);
+    setContextMenu(null);
     setCachedResults(retained);
     if (!retained.some(Boolean)) {
       completedOutput.current = null;
@@ -786,11 +855,13 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     if (retrying || snapshot.storageError) return;
     if (ticket && ticket.id === partial?.id && !ticket.pending) {
       ticket.pending = true;
+      focusResultOnReady.current = true;
       setRetrying(true); setServiceError(null); setServiceErrorKind(null);
-      input.current?.focus({ preventScroll: true });
+      restoreStandaloneFocus();
       void runTranslation(ticket.request, ++requestRevision.current, { retryId: ticket.id, ...(engine ? { retryEngine: engine } : {}) }, ticket.mapping);
     } else if (failedRequest) {
       const targetEngine = engine ?? failedRequest.engine;
+      focusResultOnReady.current = true;
       if (engine && engine !== failedRequest.engine && draftRef.current.trim()) {
         const fullTargets = [primaryRef.current, secondaryRef.current];
         const nextSource = supportsLanguage(targetEngine, 'source', sourceRef.current) ? sourceRef.current : 'auto';
@@ -806,7 +877,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             sourceRef.current = nextSource;
             setSource(nextSource);
           }
-          input.current?.focus({ preventScroll: true });
+          restoreStandaloneFocus();
           void translateText(draftRef.current, nextSource, fullTargets, undefined, undefined, targetEngine);
           return;
         }
@@ -816,7 +887,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         setSessionEngine(engine);
         sessionEngineRef.current = engine;
       }
-      input.current?.focus({ preventScroll: true });
+      restoreStandaloneFocus();
       void runTranslation(failedRequest.request, ++requestRevision.current, {
         retryEngine: targetEngine,
         ...(failedRequest.reuseTargetIndex !== undefined ? { reuseTargetIndex: failedRequest.reuseTargetIndex } : {}),
@@ -835,7 +906,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   receiveSelection.current = (context) => {
     setPopup(null);
+    setContextMenu(null);
     clearDebounce();
+    clearFeedback();
     completedOutput.current = null;
     setCompletedOutputState(null);
     lastSlotMapping.current = undefined;
@@ -843,6 +916,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     normalizedCaret.current = null;
     userPickedItem.current = false;
     overlayDismissedAt.current = -Infinity;
+    focusResultOnReady.current = Boolean(context.text.trim());
     setActiveItem('primary');
     setSessionEngine(null);
     sessionEngineRef.current = null;
@@ -901,6 +975,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     }
     if (side === 'source') setDetectedSource(null);
     if (draftRef.current.trim()) {
+      focusResultOnReady.current = true;
       void translateText(
         draftRef.current,
         next.source,
@@ -943,6 +1018,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       setSource(nextSource);
     }
     if (draftRef.current.trim()) {
+      focusResultOnReady.current = true;
       void translateText(draftRef.current, nextSource, [primaryRef.current, secondaryRef.current], undefined, undefined, nextEngine);
     } else {
       setServiceError(null);
@@ -951,6 +1027,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   }
 
   function clearDraft() {
+    setContextMenu(null);
+    clearFeedback();
+    focusResultOnReady.current = false;
     completedOutput.current = null;
     setCompletedOutputState(null);
     lastSlotMapping.current = undefined;
@@ -968,17 +1047,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     input.current?.focus({ preventScroll: true });
   }
 
-  function selectResultItem(next: ResultItem, options?: { focusRow?: boolean; keepRowFocus?: boolean }) {
+  function selectResultItem(next: ResultItem) {
     closePopup();
     userPickedItem.current = true;
+    focusResultOnReady.current = false;
     if (next !== activeItemRef.current) {
       setActiveItem(next);
     }
-    if (options?.focusRow) {
-      resultsList.current?.querySelector<HTMLButtonElement>(`.translation-result-row[data-item="${next}"]`)?.focus({ preventScroll: true });
-    } else if (!options?.keepRowFocus && document.activeElement !== input.current) {
-      input.current?.focus({ preventScroll: true });
-    }
+    restoreStandaloneFocus(next);
   }
 
   useLayoutEffect(() => {
@@ -995,8 +1071,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   function cycleResultItem(delta: 1 | -1) {
     const index = RESULT_ITEMS.indexOf(activeItemRef.current);
     const next = RESULT_ITEMS[(index + delta + RESULT_ITEMS.length) % RESULT_ITEMS.length];
-    const focusRow = document.activeElement instanceof HTMLButtonElement && document.activeElement.classList.contains('translation-result-row');
-    selectResultItem(next, { focusRow });
+    selectResultItem(next);
   }
 
   const hasNonEmptyDraft = Boolean(draft.trim());
@@ -1014,8 +1089,23 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   useEffect(() => {
     if (!showResultsBody) {
       setPopup((current) => (current === 'detailLanguage' ? null : current));
+      setContextMenu(null);
     }
   }, [showResultsBody]);
+
+  useLayoutEffect(() => {
+    if (!standaloneVisible) return;
+    if (showResultsBody) {
+      if (focusResultOnReady.current) {
+        focusResultOnReady.current = false;
+        focusResultRow(activeItemRef.current);
+      }
+      return;
+    }
+    if (document.activeElement === document.body) {
+      input.current?.focus({ preventScroll: true });
+    }
+  }, [standaloneVisible, showResultsBody]);
 
   const activeResult = activeItem === 'source' ? '' : (notice ? '' : cachedResults[activeIndex] ?? '');
   const activePartialError = activeItem === 'source' || retrying ? null : partial?.errors[activeIndex] ?? null;
@@ -1043,20 +1133,21 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         ? Boolean(draft.trim())
         : Boolean(result.trim()) && !partialError
     );
-    const canCopy = ready && native && Boolean(text.trim()) && capabilities.clipboardWrite;
+    const canCopy = ready && native && !snapshot.storageError && Boolean(text.trim()) && capabilities.clipboardWrite;
     return { text, canCopy };
   }
 
   const { canCopy: showCopy } = itemCopyInfo(activeItem);
   const showPaste = showCopy && capabilities.autoPaste;
 
-  async function copyCurrentItem(options?: { hideAfterCopy?: boolean; part?: ResultItem }): Promise<boolean> {
-    const part = options?.part ?? activeItem;
+  async function copyCurrentItem(part: ResultItem = activeItem): Promise<boolean> {
     const { canCopy, text } = itemCopyInfo(part);
     if (!canCopy || copyingParts.current.has(part)) return false;
     setPopup(null);
+    setContextMenu(null);
     copyingParts.current.add(part);
     const revision = copyPasteRevision.current;
+    const epoch = feedbackEpoch.current;
     try {
       if (lastSlotMapping.current && part !== 'source') {
         await invoke('clipboard_text_copy', { text });
@@ -1068,26 +1159,23 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         });
       }
       if (copyPasteRevision.current !== revision) return false;
-      if (options?.hideAfterCopy && !translationPinnedRef.current && standaloneVisibleRef.current) {
-        closePopup(true);
-        clearDebounce();
-        void command('window_hide', { region: 'translation', copyHud: true });
-      } else {
-        announce(t('copiedToClipboard'));
-      }
+      showFeedback('copied', epoch);
+      announce(t('copiedToClipboard'));
       return true;
     } catch {
+      if (copyPasteRevision.current === revision) showFeedback('copyFailed', epoch);
       return false;
     } finally {
       copyingParts.current.delete(part);
     }
   }
 
-  async function pasteCurrentItem(): Promise<boolean> {
-    if (!showPaste) return false;
+  async function pasteCurrentItem(part: ResultItem = activeItem): Promise<boolean> {
+    const { canCopy, text } = itemCopyInfo(part);
+    if (!canCopy || !capabilities.autoPaste) return false;
     setPopup(null);
+    setContextMenu(null);
     const revision = copyPasteRevision.current;
-    const text = displayedText;
     try {
       const result = await invoke<ClipboardResult>('clipboard_text_paste', { text });
       const dispatched = copyPasteRevision.current === revision && result.status === 'dispatched';
@@ -1098,12 +1186,56 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     }
   }
 
-  function hasActiveTextSelection(): boolean {
-    const field = input.current;
-    if (field && document.activeElement === field) {
-      return field.selectionStart !== field.selectionEnd;
+  function openRowContextMenu(item: ResultItem, x: number, y: number) {
+    closePopup(true);
+    userPickedItem.current = true;
+    if (item !== activeItemRef.current) {
+      setActiveItem(item);
     }
-    return Boolean(window.getSelection()?.toString());
+    setContextMenu({ item, x, y });
+  }
+
+  function buildContextMenuItems(item: ResultItem) {
+    const { canCopy } = itemCopyInfo(item);
+    const canPaste = canCopy && capabilities.autoPaste;
+    const copyBinding = clipboardCopyBinding(capabilities.primaryModifier);
+    const languageBinding: KeyBinding = { code: 'KeyO', modifiers: [capabilities.primaryModifier] };
+    const labels = CONTEXT_MENU_LABEL_KEYS[item];
+    const groups: (RecordMenuItem & { action: 'paste' | 'copy' | 'switchEngine' | 'switchLanguage' })[][] = [
+      [
+        {
+          action: 'paste',
+          label: t(labels.paste),
+          icon: <ClipboardPaste aria-hidden="true" />,
+          disabled: !canPaste,
+          keyHint: canPaste ? keycapLabels({ code: 'Enter', modifiers: [] }, mac, t)[0] : undefined,
+        },
+        {
+          action: 'copy',
+          label: t(labels.copy),
+          icon: <HistoryIcon name="doc.on.doc" />,
+          disabled: !canCopy,
+        },
+      ],
+      [
+        {
+          action: 'switchEngine',
+          label: t('switchTranslationService'),
+          icon: <ArrowLeftRight aria-hidden="true" />,
+          keyHint: 'Tab',
+        },
+        {
+          action: 'switchLanguage',
+          label: t(labels.switchLanguage),
+          icon: <Globe aria-hidden="true" />,
+        },
+      ],
+    ];
+    return recordMenuItems(groups, mac, t, (itemAction) => {
+      if (itemAction === 'copy') return copyBinding;
+      if (itemAction === 'switchLanguage') return languageBinding;
+      return null;
+    });
   }
 
   function focusInput(selectAll = false) {
@@ -1115,41 +1247,88 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   function togglePin() {
     closePopup();
     void command('window_pin', { region: 'translation', pinned: !state.translationPinned });
-    input.current?.focus({ preventScroll: true });
+    restoreStandaloneFocus();
   }
 
   function toggleShortcutsPopover() {
     if (shortcutsOpen) {
       closeShortcuts();
-      input.current?.focus({ preventScroll: true });
+      restoreStandaloneFocus();
     } else {
       openShortcuts();
     }
   }
 
-  function handleStandaloneKeydown(event: globalThis.KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || composing.current || event.keyCode === 229) return;
-    if (event.key === 'Escape' && (popup || shortcutsOpen)) {
-      event.preventDefault();
-      closePopup(false);
-      input.current?.focus({ preventScroll: true });
-      return;
+  function togglePopup(target: Popup) {
+    if (popup === target) {
+      overlayDismissedAt.current = Date.now();
+      setPopup(null);
+      restoreStandaloneFocus();
+    } else {
+      closeShortcuts(true);
+      setContextMenu(null);
+      setPopup(target);
     }
-    const isCopyKey = primaryPressed(event)
+  }
+
+  function isLanguageShortcutEvent(event: Pick<globalThis.KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'code' | 'key'>) {
+    return primaryPressed(event)
       && !event.altKey
       && !event.shiftKey
       && !(event.metaKey && event.ctrlKey)
-      && (event.code === 'KeyC' || event.key.toLowerCase() === 'c');
-    if (isCopyKey) {
-      if (popup || shortcutsOpen || hasActiveTextSelection()) return;
+      && (event.code === 'KeyO' || event.key.toLowerCase() === 'o');
+  }
+
+  function handleStandaloneKeydown(event: globalThis.KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || composing.current || event.keyCode === 229 || contextMenu) return;
+    if (event.key === 'Escape' && (popup || shortcutsOpen)) {
+      event.preventDefault();
+      closePopup(false);
+      restoreStandaloneFocus();
+      return;
+    }
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key === 'Tab') {
+      event.preventDefault();
+      if (event.shiftKey) {
+        if (shortcutsOpen) closeShortcuts();
+        const activeEl = document.activeElement;
+        const onInputOrRow = activeEl === input.current
+          || (activeEl instanceof HTMLButtonElement && activeEl.classList.contains('translation-result-row'));
+        if (!onInputOrRow || shortcutsOpen) restoreStandaloneFocus();
+        return;
+      }
+      if (!event.repeat) togglePopup('engine');
+      return;
+    }
+    if (isLanguageShortcutEvent(event)) {
+      event.preventDefault();
+      if (!event.repeat) togglePopup(showResultsBody ? 'detailLanguage' : 'source');
+      return;
+    }
+    if (isClipboardCopyKey(event, capabilities.primaryModifier)) {
+      if (popup || shortcutsOpen || hasActiveTextSelection(event.target)) return;
       if (showCopy) {
         event.preventDefault();
-        if (!event.repeat) void runAction(`copy:${activeItem}`, copyCurrentItem);
+        copyKeydownHandled.current = true;
+        queueMicrotask(() => { copyKeydownHandled.current = false; });
+        restoreStandaloneFocus(activeItem);
+        if (!event.repeat) void runAction(`copy:${activeItem}`, () => copyCurrentItem(activeItem));
       }
       return;
     }
     if (editsText(event)) return;
     if (showResultsBody && !popup && !shortcutsOpen && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (event.key === 'ContextMenu' && event.target instanceof HTMLButtonElement && event.target.classList.contains('translation-result-row')) {
+        const item = event.target.dataset.item as ResultItem | undefined;
+        if (item && RESULT_ITEMS.includes(item)) {
+          event.preventDefault();
+          if (!event.repeat) {
+            const bounds = event.target.getBoundingClientRect();
+            openRowContextMenu(item, bounds.left, bounds.bottom);
+          }
+          return;
+        }
+      }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         cycleResultItem(event.key === 'ArrowDown' ? 1 : -1);
@@ -1157,17 +1336,12 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       }
       if ((event.key === 'Home' || event.key === 'End') && event.target instanceof HTMLButtonElement && event.target.classList.contains('translation-result-row')) {
         event.preventDefault();
-        selectResultItem(event.key === 'Home' ? 'primary' : 'source', { focusRow: true });
+        selectResultItem(event.key === 'Home' ? 'primary' : 'source');
         return;
       }
     }
     const isEnterKey = event.key === 'Enter' || event.code === 'Enter' || event.code === 'NumpadEnter';
     const isPlainEnter = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && isEnterKey;
-    const isPrimaryEnter = primaryPressed(event)
-      && !event.altKey
-      && !event.shiftKey
-      && !(event.metaKey && event.ctrlKey)
-      && isEnterKey;
     if ((popup || shortcutsOpen) && isEnterKey && (event.target === input.current || shortcutsOpen)) {
       event.preventDefault();
       return;
@@ -1178,15 +1352,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         return;
       }
       event.preventDefault();
-      if (!event.repeat && showCopy) {
-        void runAction(`copy:${activeItem}`, () => copyCurrentItem({ hideAfterCopy: true }));
-      }
-      return;
-    }
-    if (!popup && !shortcutsOpen && isPrimaryEnter) {
-      event.preventDefault();
       if (!event.repeat && showPaste) {
-        void runAction(`paste:${activeItem}`, pasteCurrentItem);
+        void runAction(`paste:${activeItem}`, () => pasteCurrentItem(activeItem));
       }
       return;
     }
@@ -1215,6 +1382,30 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   const standaloneKeydownRef = useRef(handleStandaloneKeydown);
   standaloneKeydownRef.current = handleStandaloneKeydown;
+  const handleStandaloneCopy = useEffectEvent((event: ClipboardEvent) => {
+    if (!standaloneVisible || popup || shortcutsOpen || contextMenu || event.defaultPrevented || composing.current) return;
+    if (copyKeydownHandled.current) return;
+    const rawTarget = event.target;
+    const targetElement = eventTargetElement(rawTarget);
+    const fromPage = rawTarget === document.body || rawTarget === document.documentElement || rawTarget === document || rawTarget === window;
+    if (!fromPage && !(targetElement && targetElement.closest('.translation-panel'))) return;
+    const fromInput = rawTarget === input.current;
+    if (!fromInput && targetElement?.closest('input, textarea, [contenteditable=true]')) return;
+    if (hasActiveTextSelection(rawTarget)) return;
+    if (showCopy) {
+      event.preventDefault();
+      restoreStandaloneFocus(activeItem);
+      void runAction(`copy:${activeItem}`, () => copyCurrentItem(activeItem));
+    }
+  });
+  const handlePopupLanguageKey = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || composing.current || event.keyCode === 229) return;
+    if (isLanguageShortcutEvent(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) togglePopup(showResultsBody ? 'detailLanguage' : 'source');
+    }
+  });
   useEffect(() => {
     if (!standaloneVisible) return;
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -1223,9 +1414,20 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       if (target instanceof Element && target.closest('.translation-panel, .floating-panel, .history-clip, .clipboard-right-panes')) return;
       standaloneKeydownRef.current(event);
     };
+    const onWindowCopy = (event: ClipboardEvent) => handleStandaloneCopy(event);
     window.addEventListener('keydown', onWindowKeyDown);
-    return () => window.removeEventListener('keydown', onWindowKeyDown);
+    window.addEventListener('copy', onWindowCopy);
+    return () => {
+      window.removeEventListener('keydown', onWindowKeyDown);
+      window.removeEventListener('copy', onWindowCopy);
+    };
   }, [standaloneVisible]);
+  useEffect(() => {
+    if (!standaloneVisible || !popup) return;
+    const onPopupKeyDown = (event: globalThis.KeyboardEvent) => handlePopupLanguageKey(event);
+    window.addEventListener('keydown', onPopupKeyDown, true);
+    return () => window.removeEventListener('keydown', onPopupKeyDown, true);
+  }, [standaloneVisible, popup]);
 
   applyPreferences.current = (preferences) => {
     const previous = lastBroadcast.current;
@@ -1362,29 +1564,17 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const primaryModSymbol = capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl';
   const standaloneShortcutGroups: ShortcutGroup[] = ([
     {
-      id: 'quick-translate',
-      title: t('quickTranslate'),
-      items: [
-        ...(capabilities.clipboardWrite
-          ? [{
-            key: 'copy',
-            label: t('copy'),
-            chords: [keyLabels({ code: 'Enter', modifiers: [] })],
-          }] : []),
-        ...(capabilities.autoPaste && capabilities.clipboardWrite
-          ? [{
-            key: 'paste',
-            label: t('clipboardMenuPaste'),
-            chords: [keyLabels({ code: 'Enter', modifiers: [capabilities.primaryModifier] })],
-          }] : []),
-      ],
-    },
-    {
       id: 'window',
       title: t('hotkeyGroupWindowGlobal'),
       items: [
         ...globalEntries,
-        { key: 'navigate', label: t('switchItem'), chords: [['↑'], ['↓']] },
+        { key: 'navigate', label: t('switchItem'), chords: [['↑', '↓']] },
+        ...(capabilities.autoPaste && capabilities.clipboardWrite
+          ? [{
+            key: 'paste',
+            label: t('clipboardMenuPaste'),
+            chords: [keyLabels({ code: 'Enter', modifiers: [] })],
+          }] : []),
         ...(capabilities.clipboardWrite
           ? [{
             key: 'copy-selection',
@@ -1395,6 +1585,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         { key: 'hide', label: t('hideWindow'), chords: [['Esc']] },
         ...windowShortcutEntry('pin'),
         ...windowShortcutEntry('openSettings'),
+      ],
+    },
+    {
+      id: 'quick-translate',
+      title: t('quickTranslate'),
+      items: [
+        { key: 'switch-service', label: t('switchTranslationService'), chords: [['Tab']] },
+        { key: 'switch-language', label: t('switchLanguage'), chords: [[primaryModSymbol, 'O']] },
       ],
     },
   ] satisfies ShortcutGroup[]).filter((group) => group.items.length > 0);
@@ -1429,6 +1627,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             if (event.defaultPrevented) event.stopPropagation();
           }
         }}>
+        <ClipboardFeedbackToast notice={feedback} t={t} onExpired={handleFeedbackExpired} />
         <ActivityBeam label={t('working')} active={standaloneVisible && (standalonePending > 0 || retrying)} delay={0} />
         <div className="drag-strip" data-tauri-drag-region />
         <header className="source-bar" data-detected-language={detectedSource ?? undefined} data-tauri-drag-region>
@@ -1442,6 +1641,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             data-tauri-drag-region="false"
             value={displaySource(draft)}
             onChange={(event) => {
+              setContextMenu(null);
+              focusResultOnReady.current = false;
               completedOutput.current = null;
               setCompletedOutputState(null);
               lastSlotMapping.current = undefined;
@@ -1485,6 +1686,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           {draft.length > 0 && (
             <button
               type="button"
+              tabIndex={-1}
               className="icon-button source-clear"
               aria-label={t('clearSourceText')}
               data-tauri-drag-region="false"
@@ -1507,13 +1709,17 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               side="bottom"
               open={popup === 'source'}
               onOpenChange={(open) => handlePopupOpenChange('source', open)}
-              selectFocusTarget={input}
+              onRestoreFocus={() => restoreStandaloneFocus()}
+              triggerTabIndex={-1}
+              preventTriggerMouseFocus
             />
             <button
               type="button"
+              tabIndex={-1}
               className="icon-button translation-pin"
               aria-label={t(state.translationPinned ? 'unpinTranslation' : 'pinTranslation')}
               aria-pressed={state.translationPinned}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={togglePin}
             >
               <HistoryIcon name={state.translationPinned ? 'pin.fill' : 'pin'} />
@@ -1536,9 +1742,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                   tabIndex={activeItem === row.id ? 0 : -1}
                   data-tauri-drag-region="false"
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={(event) => selectResultItem(row.id, {
-                    keepRowFocus: event.detail === 0 && document.activeElement === event.currentTarget,
-                  })}
+                  onClick={() => selectResultItem(row.id)}
                   onDoubleClick={(event) => {
                     if (
                       !event.metaKey
@@ -1547,11 +1751,17 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                       && !event.shiftKey
                       && !popup
                       && !shortcutsOpen
+                      && !contextMenu
                       && Date.now() - overlayDismissedAt.current >= ROW_DBLCLICK_SUPPRESS_MS
+                      && capabilities.autoPaste
                       && itemCopyInfo(row.id).canCopy
                     ) {
-                      void runAction(`copy:${row.id}`, () => copyCurrentItem({ hideAfterCopy: true, part: row.id }));
+                      void runAction(`paste:${row.id}`, () => pasteCurrentItem(row.id));
                     }
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    openRowContextMenu(row.id, event.clientX, event.clientY);
                   }}
                 >
                   <span className="translation-result-preview">{row.preview}</span>
@@ -1647,7 +1857,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               side="top"
               open={popup === 'engine'}
               onOpenChange={(open) => handlePopupOpenChange('engine', open)}
-              selectFocusTarget={input}
+              onRestoreFocus={() => restoreStandaloneFocus()}
+              triggerTabIndex={-1}
+              preventTriggerMouseFocus
             />
           </div>
           <div className="translation-footer-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
@@ -1666,13 +1878,16 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                   side="top"
                   open={popup === 'detailLanguage'}
                   onOpenChange={(open) => handlePopupOpenChange('detailLanguage', open)}
-                  selectFocusTarget={input}
+                  onRestoreFocus={() => restoreStandaloneFocus()}
+                  triggerTabIndex={-1}
+                  preventTriggerMouseFocus
                 />
               </span>
             )}
             <button
               ref={shortcutsButton}
               type="button"
+              tabIndex={-1}
               className="icon-button history-shortcuts"
               aria-label={t('hotKey')}
               data-tooltip={shortcutsOpen ? undefined : t('hotKey')}
@@ -1694,6 +1909,35 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           headerKeys={shortcutsHeaderKeys}
           closing={shortcutsClosing}
           groups={standaloneShortcutGroups}
+        />}
+        {contextMenu && <RecordMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={buildContextMenuItems(contextMenu.item)}
+          mac={mac}
+          label={t('actions')}
+          onClose={() => {
+            overlayDismissedAt.current = Date.now();
+            setContextMenu(null);
+          }}
+          onReturnFocus={(action) => {
+            if (action === 'switchEngine' || action === 'switchLanguage') return;
+            restoreStandaloneFocus(contextMenu.item);
+          }}
+          onAction={(action) => {
+            const targetItem = contextMenu.item;
+            overlayDismissedAt.current = Date.now();
+            setContextMenu(null);
+            if (action === 'paste') {
+              void runAction(`paste:${targetItem}`, () => pasteCurrentItem(targetItem));
+            } else if (action === 'copy') {
+              void runAction(`copy:${targetItem}`, () => copyCurrentItem(targetItem));
+            } else if (action === 'switchEngine') {
+              setPopup('engine');
+            } else if (action === 'switchLanguage') {
+              setPopup('detailLanguage');
+            }
+          }}
         />}
         <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
         <ActionTooltipHost />

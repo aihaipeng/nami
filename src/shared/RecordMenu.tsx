@@ -64,6 +64,15 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
           if (!event.repeat) { onReturnFocus(item.action); onAction(item.action); }
           return;
         }
+        if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === 'Tab') {
+          const tabItem = items.find((candidate) => !candidate.disabled && candidate.keyHint === 'Tab');
+          if (tabItem) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) { onReturnFocus(tabItem.action); onAction(tabItem.action); }
+            return;
+          }
+        }
         if (isRecordBrowserDefaultNavigation(event.nativeEvent)) {
           event.preventDefault(); event.stopPropagation();
           return;
@@ -90,7 +99,7 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
               if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
             }}
             onClick={() => { if (item.action !== 'note') onReturnFocus(item.action); onAction(item.action); }}
-            aria-description={item.description} aria-keyshortcuts={item.shortcut?.aria}
+            aria-description={item.description} aria-keyshortcuts={item.shortcut?.aria ?? (item.keyHint === 'Tab' ? 'Tab' : undefined)}
             className={item.destructive ? 'clipboard-menu-delete' : item.action === 'favorite' && item.active ? 'record-favorite' : item.action === 'note' && item.active ? 'record-noted' : undefined}>
             {item.icon}<span className="record-menu-label">{item.label}</span>
             {item.shortcut !== undefined && <RecordShortcutHint keys={item.shortcut?.keys ?? [item.keyHint ?? '—']} separator={mac ? '' : '+'} decorative />}
