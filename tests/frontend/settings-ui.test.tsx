@@ -22,7 +22,7 @@ describe('Settings', () => {
   });
 
   it.each([
-    ['Open Translation', 'translation_shortcut_set'],
+    ['Quick Translate', 'translation_shortcut_set'],
     ['Preview', 'clipboard_record_shortcut_set'],
     ['Open Clipboard History', 'clipboard_shortcut_set'],
   ])('explains why Command-W cannot replace the %s shortcut (%s)', async (label, command) => {
@@ -686,7 +686,8 @@ describe('Settings', () => {
     // Translation sections do not expose Restore Defaults.
     fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
     expect(within(screen.getByRole('region', { name: 'Service & Languages' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Selection Translation' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Quick Translate' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Shortcuts' })).toBeNull();
 
     // Shortcuts keeps its 3 existing Restore Default Shortcuts buttons and never adds Restore Defaults.
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));

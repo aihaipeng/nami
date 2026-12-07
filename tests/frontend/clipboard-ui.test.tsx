@@ -253,20 +253,19 @@ describe('clipboard type filters', () => {
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['浏览与粘贴', '记录操作', '书签与分组', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
     expect(entries()).not.toHaveProperty('Save Image');
-    expect(entries()).not.toHaveProperty('Open Translation');
+    expect(entries()).not.toHaveProperty('Quick Translate');
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
 
     view.rerender(<HistoryFooter {...props} />);
-    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Navigate Records': '↑ / ↓', 'Open Translation': '⌘ T', 'Autofill Input': '⌘ T' });
+    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Navigate Records': '↑ / ↓', 'Quick Translate': '⌘ T' });
     expect(entries()).not.toHaveProperty('Switch Type');
     expect(entries()).not.toHaveProperty('Open Clipboard History');
     expect(entries()).not.toHaveProperty('Extract Text');
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
 
-    const preferences = { ...bridge.snapshot.translationPreferences, disabledShortcuts: ['openTranslation'] as const };
-    view.rerender(<HistoryFooter {...props} snapshot={{ ...props.snapshot, translationPreferences: { ...preferences, disabledShortcuts: [...preferences.disabledShortcuts] } }} />);
-    expect(entries()).not.toHaveProperty('Open Translation');
-    expect(entries()).toHaveProperty('Autofill Input', '⌘ T');
+    const preferences = { ...bridge.snapshot.translationPreferences, quickTranslateEnabled: false };
+    view.rerender(<HistoryFooter {...props} snapshot={{ ...props.snapshot, translationPreferences: preferences }} />);
+    expect(entries()).not.toHaveProperty('Quick Translate');
   });
 
   it('uses the shared auto-hiding overlay scrollbar for overflowing HotKey popovers in both clipboard and translation views', () => {
