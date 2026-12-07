@@ -1015,6 +1015,9 @@ pub async fn clipboard_record_shortcut_set(
     enabled: Option<bool>,
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
+    if !action.is_customizable() {
+        return Err("invalid_argument".into());
+    }
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
     let clipboard = nami::lock_or_recover(&state.clipboard_shortcut)

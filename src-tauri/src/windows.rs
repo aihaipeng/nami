@@ -3268,12 +3268,14 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     }
 }
 
+#[cfg_attr(not(feature = "ui-tests"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardFocusPane {
     List,
     DetailPane,
 }
 
+#[cfg_attr(not(feature = "ui-tests"), allow(dead_code))]
 pub fn clipboard_workspace_focus(app: &AppHandle) -> Option<ClipboardFocusPane> {
     let state = app.state::<AppState>();
     let regions = nami::lock_or_recover(&state.windows);

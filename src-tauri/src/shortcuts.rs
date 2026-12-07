@@ -40,17 +40,15 @@ impl ShortcutAction {
         self.is_global_translation()
     }
 
+    pub fn is_customizable(self) -> bool {
+        matches!(self, Self::OpenTranslation)
+    }
+
     fn shared_with_clipboard(self) -> bool {
         self.is_global() || is_general_window_action(self)
     }
 
-    fn overlaps_record_action(self, record: ClipboardRecordAction, binding: &KeyBinding) -> bool {
-        if self.is_global_translation()
-            && record == ClipboardRecordAction::Translate
-            && is_clipboard_translate_launch_key(binding)
-        {
-            return false;
-        }
+    fn overlaps_record_action(self, record: ClipboardRecordAction) -> bool {
         self.shared_with_clipboard() || record.shared_with_translation()
     }
 
@@ -101,7 +99,7 @@ pub struct TranslationShortcuts {
 impl TranslationShortcuts {
     pub fn defaults(primary: &str) -> Self {
         Self {
-            open_translation: Some(KeyBinding::new("KeyT", &[primary])),
+            open_translation: Some(KeyBinding::new("KeyT", &["alt"])),
             pin: Some(KeyBinding::new("KeyP", &[primary])),
             show_shortcuts: Some(KeyBinding::new("KeyK", &[primary])),
             focus_search: Some(KeyBinding::new("KeyF", &[primary])),
@@ -117,8 +115,10 @@ impl TranslationShortcuts {
                 let shortcuts = Self::deserialize(&value).ok()?;
                 Some((value, shortcuts))
             });
-        let (keys, mut shortcuts) =
+        let (keys, stored_shortcuts) =
             stored.unwrap_or_else(|| (serde_json::Value::Null, defaults.clone()));
+        let mut shortcuts = defaults.clone();
+        shortcuts.open_translation = stored_shortcuts.open_translation;
         let legacy_selection = keys
             .get("selection")
             .and_then(|value| serde_json::from_value::<Option<KeyBinding>>(value.clone()).ok());
@@ -130,33 +130,16 @@ impl TranslationShortcuts {
                 shortcuts.open_translation = Some(legacy);
             }
         }
-        for action in TRANSLATION_ACTIONS {
-            if shortcuts.get(action).is_some_and(|binding| {
-                is_native_close_binding(binding)
-                    || (action.is_global() && validate_global_binding(binding).is_err())
-            }) {
-                shortcuts.set(action, None);
-            }
-        }
-        let clipboard = read("clipboard_shortcut")
-            .and_then(|value| serde_json::from_str::<Option<KeyBinding>>(&value).ok())
-            .unwrap_or_else(|| Some(clipboard_binding()));
-        let records = ClipboardRecordShortcuts::from_store(read("clipboard_record_shortcuts"));
-        for action in [
-            ShortcutAction::ShowShortcuts,
-            ShortcutAction::FocusSearch,
-            ShortcutAction::OpenSettings,
-        ] {
-            if keys.get(action.as_str()).is_none() {
-                let binding = defaults.get(action).cloned().filter(|binding| {
-                    !records.conflicts(binding, None)
-                        && !clipboard
-                            .as_ref()
-                            .is_some_and(|current| same_binding(current, binding))
-                        && translation_conflict(&shortcuts, Some(action), binding).is_ok()
-                });
-                shortcuts.set(action, binding);
-            }
+        if shortcuts.open_translation.as_ref().is_some_and(|binding| {
+            normalize_binding(binding.clone()).is_err()
+                || is_native_close_binding(binding)
+                || validate_global_binding(binding).is_err()
+                || validate_quick_paste_reservation(binding).is_err()
+                || validate_fixed_builtin_reservation(binding, true).is_err()
+                || translation_conflict(&shortcuts, Some(ShortcutAction::OpenTranslation), binding)
+                    .is_err()
+        }) {
+            shortcuts.open_translation = None;
         }
         shortcuts
     }
@@ -166,8 +149,10 @@ impl TranslationShortcuts {
         record: ClipboardRecordAction,
     ) -> impl Iterator<Item = &KeyBinding> {
         TRANSLATION_ACTIONS.into_iter().filter_map(move |action| {
-            self.get(action)
-                .filter(|binding| action.overlaps_record_action(record, binding))
+            action
+                .overlaps_record_action(record)
+                .then(|| self.get(action))
+                .flatten()
         })
     }
 
@@ -187,10 +172,16 @@ impl TranslationShortcuts {
         let defaults = Self::defaults(primary);
         let mut next = self.clone();
         for action in actions {
-            next.set(*action, None);
+            if action.is_customizable() {
+                next.set(*action, None);
+            } else {
+                next.set(*action, defaults.get(*action).cloned());
+            }
         }
         for action in actions {
-            next = assign_shortcut(&next, *action, defaults.get(*action).cloned(), clipboard)?;
+            if action.is_customizable() {
+                next = assign_shortcut(&next, *action, defaults.get(*action).cloned(), clipboard)?;
+            }
         }
         Ok(next)
     }
@@ -244,6 +235,13 @@ pub enum ClipboardRecordAction {
 }
 
 impl ClipboardRecordAction {
+    pub fn is_customizable(self) -> bool {
+        matches!(
+            self,
+            Self::PastePlain | Self::Translate | Self::Pin | Self::Favorite | Self::Delete
+        )
+    }
+
     pub fn shared_with_translation(self) -> bool {
         !matches!(self, Self::OpenTarget | Self::Translate | Self::PastePlain)
     }
@@ -279,23 +277,11 @@ impl Default for ClipboardRecordShortcuts {
         } else {
             "control"
         };
-        let shifted = if primary == "meta" {
-            ["shift", "meta"]
-        } else {
-            ["control", "shift"]
-        };
         Self {
             preview: enabled("Space", &[]),
             note: enabled("KeyN", &[primary]),
             open_target: enabled("KeyO", &[primary]),
-            translate: enabled(
-                "KeyT",
-                if primary == "meta" {
-                    &["meta"]
-                } else {
-                    &shifted
-                },
-            ),
+            translate: enabled("KeyT", &[primary]),
             favorite: enabled("KeyD", &[primary]),
             pin: enabled(
                 "KeyP",
@@ -324,43 +310,6 @@ impl ClipboardRecordShortcuts {
             (Delete, &self.delete),
             (PastePlain, &self.paste_plain),
         ]
-    }
-
-    pub fn uses_translate_launch_key(&self) -> bool {
-        self.translate.enabled
-            && self
-                .translate
-                .binding
-                .as_ref()
-                .is_some_and(is_clipboard_translate_launch_key)
-    }
-
-    pub fn upgrade_translate_binding(
-        &mut self,
-        translation: &TranslationShortcuts,
-        clipboard: Option<&KeyBinding>,
-    ) {
-        if cfg!(target_os = "macos")
-            && self
-                .translate
-                .binding
-                .as_ref()
-                .is_some_and(|key| same_binding(key, &KeyBinding::new("KeyT", &["shift", "meta"])))
-        {
-            let reserved = std::iter::once(clipboard)
-                .chain(
-                    translation
-                        .bindings_for_record(ClipboardRecordAction::Translate)
-                        .map(Some),
-                )
-                .collect::<Vec<_>>();
-            let _ = self.set(
-                ClipboardRecordAction::Translate,
-                Some(KeyBinding::new("KeyT", &["meta"])),
-                None,
-                &reserved,
-            );
-        }
     }
 
     pub fn restore_clipboard(&self) -> Result<Self, String> {
@@ -421,12 +370,38 @@ impl ClipboardRecordShortcuts {
         binding: &KeyBinding,
     ) -> bool {
         self.entries().into_iter().any(|(action, shortcut)| {
-            translation.overlaps_record_action(action, binding)
+            translation.overlaps_record_action(action)
                 && shortcut
                     .binding
                     .as_ref()
                     .is_some_and(|key| same_binding(key, binding))
         })
+    }
+
+    fn slot(&self, action: ClipboardRecordAction) -> &RecordShortcut {
+        match action {
+            ClipboardRecordAction::Preview => &self.preview,
+            ClipboardRecordAction::Note => &self.note,
+            ClipboardRecordAction::OpenTarget => &self.open_target,
+            ClipboardRecordAction::Translate => &self.translate,
+            ClipboardRecordAction::Favorite => &self.favorite,
+            ClipboardRecordAction::Pin => &self.pin,
+            ClipboardRecordAction::Delete => &self.delete,
+            ClipboardRecordAction::PastePlain => &self.paste_plain,
+        }
+    }
+
+    fn slot_mut(&mut self, action: ClipboardRecordAction) -> &mut RecordShortcut {
+        match action {
+            ClipboardRecordAction::Preview => &mut self.preview,
+            ClipboardRecordAction::Note => &mut self.note,
+            ClipboardRecordAction::OpenTarget => &mut self.open_target,
+            ClipboardRecordAction::Translate => &mut self.translate,
+            ClipboardRecordAction::Favorite => &mut self.favorite,
+            ClipboardRecordAction::Pin => &mut self.pin,
+            ClipboardRecordAction::Delete => &mut self.delete,
+            ClipboardRecordAction::PastePlain => &mut self.paste_plain,
+        }
     }
 
     pub fn set(
@@ -436,36 +411,26 @@ impl ClipboardRecordShortcuts {
         enabled: Option<bool>,
         globals: &[Option<&KeyBinding>],
     ) -> Result<(), String> {
-        if binding.is_some() && enabled.is_some() {
+        if !action.is_customizable() || (binding.is_some() && enabled.is_some()) {
             return Err("invalid_argument".into());
         }
         let next = binding.map(normalize_binding).transpose()?;
-        let current = || {
-            self.entries().into_iter().find_map(|(entry, value)| {
-                (entry == action)
-                    .then_some(value.binding.as_ref())
-                    .flatten()
-            })
-        };
+        let current_binding = self.slot(action).binding.as_ref();
         if let Some(value) = next
             .as_ref()
-            .or_else(|| enabled.filter(|value| *value).and_then(|_| current()))
+            .or_else(|| enabled.filter(|value| *value).and(current_binding))
         {
             validate_window_reservation(value)?;
             validate_quick_paste_reservation(value)?;
             if action == ClipboardRecordAction::PastePlain
                 && (matches!(value.code.as_str(), "Escape" | "Tab")
-                    || value.modifiers.is_empty()
-                        && matches!(
-                            value.code.as_str(),
-                            "Space" | "ArrowUp" | "ArrowDown" | "Home" | "End" | "Enter"
-                        )
                     || cfg!(target_os = "macos")
                         && value.code == "KeyV"
                         && (value.modifiers == ["meta"] || value.modifiers == ["shift", "meta"]))
             {
                 return Err("shortcut_reserved_record_menu".into());
             }
+            validate_fixed_builtin_reservation(value, false)?;
             if self.conflicts(value, Some(action))
                 || globals
                     .iter()
@@ -475,16 +440,7 @@ impl ClipboardRecordShortcuts {
                 return Err("shortcut_clipboard_panel".into());
             }
         }
-        let current = match action {
-            ClipboardRecordAction::Preview => &mut self.preview,
-            ClipboardRecordAction::Note => &mut self.note,
-            ClipboardRecordAction::OpenTarget => &mut self.open_target,
-            ClipboardRecordAction::Translate => &mut self.translate,
-            ClipboardRecordAction::Favorite => &mut self.favorite,
-            ClipboardRecordAction::Pin => &mut self.pin,
-            ClipboardRecordAction::Delete => &mut self.delete,
-            ClipboardRecordAction::PastePlain => &mut self.paste_plain,
-        };
+        let current = self.slot_mut(action);
         if let Some(enabled) = enabled {
             current.enabled = enabled;
         } else {
@@ -494,44 +450,50 @@ impl ClipboardRecordShortcuts {
     }
 
     pub fn from_store(value: Option<String>) -> Self {
+        let defaults = Self::default();
         value
             .and_then(|value| {
                 let value: serde_json::Value = serde_json::from_str(&value).ok()?;
                 let mut shortcuts = serde_json::from_value::<Self>(value.clone()).ok()?;
-                let reserved = shortcuts.entries().map(|(action, slot)| {
-                    slot.binding
-                        .as_ref()
-                        .filter(|binding| is_native_close_binding(binding))
-                        .map(|_| action)
-                });
-                for action in reserved.into_iter().flatten() {
-                    let _ = shortcuts.set(action, None, None, &[]);
-                }
-                // Missing defaults must not displace any saved binding.
+                // Fixed clipboard shortcuts always stay on their defaults and remain enabled.
+                shortcuts.preview = defaults.preview.clone();
+                shortcuts.note = defaults.note.clone();
+                shortcuts.open_target = defaults.open_target.clone();
+                // Missing defaults must not displace any saved customizable binding.
                 for (key, action) in [
-                    ("preview", ClipboardRecordAction::Preview),
-                    ("note", ClipboardRecordAction::Note),
-                    ("favorite", ClipboardRecordAction::Favorite),
-                    ("pin", ClipboardRecordAction::Pin),
-                    ("delete", ClipboardRecordAction::Delete),
-                    ("openTarget", ClipboardRecordAction::OpenTarget),
-                    ("translate", ClipboardRecordAction::Translate),
                     ("pastePlain", ClipboardRecordAction::PastePlain),
+                    ("translate", ClipboardRecordAction::Translate),
+                    ("pin", ClipboardRecordAction::Pin),
+                    ("favorite", ClipboardRecordAction::Favorite),
+                    ("delete", ClipboardRecordAction::Delete),
                 ] {
                     if value.get(key).is_none() {
-                        let binding =
-                            shortcuts
-                                .entries()
-                                .into_iter()
-                                .find_map(|(candidate, slot)| {
-                                    (candidate == action)
-                                        .then_some(slot.binding.as_ref())
-                                        .flatten()
-                                });
-                        if binding.is_some_and(|binding| shortcuts.conflicts(binding, Some(action)))
+                        let binding = shortcuts.slot(action).binding.clone();
+                        if binding
+                            .as_ref()
+                            .is_some_and(|binding| shortcuts.conflicts(binding, Some(action)))
                         {
-                            let _ = shortcuts.set(action, None, None, &[]);
+                            shortcuts.slot_mut(action).binding = None;
                         }
+                    }
+                }
+                for action in CUSTOMIZABLE_RECORD_ACTIONS {
+                    let invalid = shortcuts
+                        .slot(action)
+                        .binding
+                        .as_ref()
+                        .is_some_and(|binding| {
+                            normalize_binding(binding.clone()).is_err()
+                                || is_native_close_binding(binding)
+                                || validate_quick_paste_reservation(binding).is_err()
+                                || validate_fixed_builtin_reservation(binding, false).is_err()
+                                || shortcuts.conflicts_with_fixed(binding)
+                        });
+                    if invalid {
+                        let fallback = defaults.slot(action).binding.clone();
+                        let next = fallback
+                            .filter(|candidate| !shortcuts.conflicts(candidate, Some(action)));
+                        shortcuts.slot_mut(action).binding = next;
                     }
                 }
                 Some(shortcuts)
@@ -544,7 +506,82 @@ impl ClipboardRecordShortcuts {
                     })
                 })
             })
-            .unwrap_or_default()
+            .unwrap_or(defaults)
+    }
+
+    fn conflicts_with_fixed(&self, binding: &KeyBinding) -> bool {
+        [
+            ClipboardRecordAction::Preview,
+            ClipboardRecordAction::Note,
+            ClipboardRecordAction::OpenTarget,
+        ]
+        .into_iter()
+        .any(|fixed| {
+            self.slot(fixed)
+                .binding
+                .as_ref()
+                .is_some_and(|key| same_binding(key, binding))
+        })
+    }
+}
+
+pub fn upgrade_legacy_translate_defaults(
+    records: &mut ClipboardRecordShortcuts,
+    translation: &mut TranslationShortcuts,
+    clipboard: Option<&KeyBinding>,
+) {
+    let primary = if cfg!(target_os = "macos") {
+        "meta"
+    } else {
+        "control"
+    };
+    let legacy_open = KeyBinding::new("KeyT", &[primary]);
+    let next_open = KeyBinding::new("KeyT", &["alt"]);
+    let next_record = KeyBinding::new("KeyT", &[primary]);
+    let legacy_shifted_record = if primary == "meta" {
+        KeyBinding::new("KeyT", &["shift", "meta"])
+    } else {
+        KeyBinding::new("KeyT", &["control", "shift"])
+    };
+    let has_legacy_open = translation
+        .open_translation
+        .as_ref()
+        .is_some_and(|key| same_binding(key, &legacy_open));
+    let has_legacy_record = records.translate.binding.as_ref().is_some_and(|key| {
+        same_binding(key, &next_record) || same_binding(key, &legacy_shifted_record)
+    });
+    if !(has_legacy_open && has_legacy_record) {
+        return;
+    }
+    if !records.conflicts_with_translation(ShortcutAction::OpenTranslation, &next_open) {
+        if let Ok(next) = assign_shortcut(
+            translation,
+            ShortcutAction::OpenTranslation,
+            Some(next_open),
+            clipboard,
+        ) {
+            *translation = next;
+        }
+    }
+    if records
+        .translate
+        .binding
+        .as_ref()
+        .is_some_and(|key| same_binding(key, &legacy_shifted_record))
+    {
+        let reserved = std::iter::once(clipboard)
+            .chain(
+                translation
+                    .bindings_for_record(ClipboardRecordAction::Translate)
+                    .map(Some),
+            )
+            .collect::<Vec<_>>();
+        let _ = records.set(
+            ClipboardRecordAction::Translate,
+            Some(next_record),
+            None,
+            &reserved,
+        );
     }
 }
 
@@ -589,14 +626,106 @@ pub fn upgrade_legacy_pin_defaults(
         .as_ref()
         .is_some_and(|key| same_binding(key, &old_window))
         && !records.conflicts_with_translation(ShortcutAction::Pin, &next_window)
+        && !clipboard.is_some_and(|key| same_binding(key, &next_window))
+        && translation_conflict(translation, Some(ShortcutAction::Pin), &next_window).is_ok()
     {
-        if let Ok(next) = assign_shortcut(
-            translation,
-            ShortcutAction::Pin,
-            Some(next_window),
-            clipboard,
-        ) {
-            *translation = next;
+        translation.pin = Some(next_window);
+    }
+}
+
+/// Ensures fixed window/record/builtin shortcuts never collide with persisted customizable
+/// shortcuts after upgrading from older versions where those fixed keys were editable.
+pub fn reconcile_fixed_shortcut_collisions(
+    records: &mut ClipboardRecordShortcuts,
+    translation: &mut TranslationShortcuts,
+    clipboard: &mut Option<KeyBinding>,
+) {
+    let primary = if cfg!(target_os = "macos") {
+        "meta"
+    } else {
+        "control"
+    };
+    let default_translation = TranslationShortcuts::defaults(primary);
+    let default_records = ClipboardRecordShortcuts::default();
+    let default_clipboard = clipboard_binding();
+
+    // Always enforce fixed window & fixed clipboard bindings.
+    for action in [
+        ShortcutAction::Pin,
+        ShortcutAction::ShowShortcuts,
+        ShortcutAction::FocusSearch,
+        ShortcutAction::OpenSettings,
+    ] {
+        translation.set(action, default_translation.get(action).cloned());
+    }
+    records.preview = default_records.preview.clone();
+    records.note = default_records.note.clone();
+    records.open_target = default_records.open_target.clone();
+
+    // Heal clipboard global shortcut if it collides with fixed window/record/builtin shortcuts.
+    if clipboard.as_ref().is_some_and(|binding| {
+        validate_clipboard_binding(binding.clone(), translation).is_err()
+            || validate_quick_paste_reservation(binding).is_err()
+            || records.conflicts_with_fixed(binding)
+    }) {
+        *clipboard = (validate_clipboard_binding(default_clipboard.clone(), translation).is_ok()
+            && !records.conflicts(&default_clipboard, None))
+        .then_some(default_clipboard);
+    }
+
+    // Heal Quick Translate global shortcut if it collides with fixed shortcuts or clipboard.
+    if translation
+        .open_translation
+        .as_ref()
+        .is_some_and(|binding| {
+            assign_shortcut(
+                translation,
+                ShortcutAction::OpenTranslation,
+                Some(binding.clone()),
+                clipboard.as_ref(),
+            )
+            .is_err()
+                || records.conflicts_with_fixed(binding)
+        })
+    {
+        let candidate = default_translation.open_translation.filter(|key| {
+            assign_shortcut(
+                translation,
+                ShortcutAction::OpenTranslation,
+                Some(key.clone()),
+                clipboard.as_ref(),
+            )
+            .is_ok()
+                && !records.conflicts(key, None)
+        });
+        translation.open_translation = candidate;
+    }
+
+    // Heal customizable clipboard record shortcuts if any collide with fixed or global shortcuts.
+    for action in CUSTOMIZABLE_RECORD_ACTIONS {
+        let current = records.slot(action).binding.clone();
+        let reserved: Vec<Option<&KeyBinding>> = std::iter::once(clipboard.as_ref())
+            .chain(translation.bindings_for_record(action).map(Some))
+            .collect();
+        let invalid = current.as_ref().is_some_and(|binding| {
+            validate_window_reservation(binding).is_err()
+                || validate_quick_paste_reservation(binding).is_err()
+                || validate_fixed_builtin_reservation(binding, false).is_err()
+                || records.conflicts(binding, Some(action))
+                || reserved
+                    .iter()
+                    .flatten()
+                    .any(|global| same_binding(binding, global))
+        });
+        if invalid {
+            let fallback = default_records.slot(action).binding.clone().filter(|key| {
+                !records.conflicts(key, Some(action))
+                    && !reserved
+                        .iter()
+                        .flatten()
+                        .any(|global| same_binding(key, global))
+            });
+            records.slot_mut(action).binding = fallback;
         }
     }
 }
@@ -632,6 +761,14 @@ const TRANSLATION_ACTIONS: [ShortcutAction; 5] = [
     ShortcutAction::ShowShortcuts,
     ShortcutAction::FocusSearch,
     ShortcutAction::OpenSettings,
+];
+
+const CUSTOMIZABLE_RECORD_ACTIONS: [ClipboardRecordAction; 5] = [
+    ClipboardRecordAction::PastePlain,
+    ClipboardRecordAction::Translate,
+    ClipboardRecordAction::Pin,
+    ClipboardRecordAction::Favorite,
+    ClipboardRecordAction::Delete,
 ];
 
 pub fn is_general_window_action(action: ShortcutAction) -> bool {
@@ -712,6 +849,39 @@ pub fn validate_quick_paste_reservation(binding: &KeyBinding) -> Result<(), Stri
     Ok(())
 }
 
+pub fn validate_fixed_builtin_reservation(
+    binding: &KeyBinding,
+    global: bool,
+) -> Result<(), String> {
+    let primary = if cfg!(target_os = "macos") {
+        "meta"
+    } else {
+        "control"
+    };
+    if binding.code == "KeyC" && binding.modifiers == [primary] {
+        return Err("shortcut_reserved_fixed".into());
+    }
+    if !global
+        && binding.modifiers.is_empty()
+        && matches!(
+            binding.code.as_str(),
+            "Escape"
+                | "Tab"
+                | "Enter"
+                | "Space"
+                | "ArrowUp"
+                | "ArrowDown"
+                | "ArrowLeft"
+                | "ArrowRight"
+                | "Home"
+                | "End"
+        )
+    {
+        return Err("shortcut_reserved_fixed".into());
+    }
+    Ok(())
+}
+
 /// Letters a pinned clipboard record may keep for Command-paste.
 /// Skips letters already used by Command chords, including text editing.
 pub const PIN_PASTE_LETTERS: &str = "BEGHIJLMQRUY";
@@ -770,7 +940,7 @@ pub fn blocked_pin_paste_letters(
         let enabled = if action == ShortcutAction::OpenTranslation {
             quick_translate_enabled
         } else {
-            !disabled.contains(&action)
+            true
         };
         if enabled {
             if let Some(letter) = translation.get(action).and_then(pin_paste_letter) {
@@ -810,6 +980,7 @@ pub fn validate_clipboard_binding(
     let binding = normalize_binding(binding)?;
     validate_global_binding(&binding)?;
     validate_window_reservation(&binding)?;
+    validate_fixed_builtin_reservation(&binding, true)?;
     translation_conflict(shortcuts, None, &binding)?;
     Ok(binding)
 }
@@ -820,6 +991,9 @@ pub fn assign_shortcut(
     binding: Option<KeyBinding>,
     clipboard: Option<&KeyBinding>,
 ) -> Result<TranslationShortcuts, String> {
+    if !action.is_customizable() {
+        return Err("invalid_argument".into());
+    }
     let binding = binding.map(normalize_binding).transpose()?;
     if let Some(binding) = &binding {
         if action.is_global() {
@@ -829,6 +1003,7 @@ pub fn assign_shortcut(
         if action.is_global() || is_general_window_action(action) {
             validate_quick_paste_reservation(binding)?;
         }
+        validate_fixed_builtin_reservation(binding, action.is_global())?;
         if clipboard.is_some_and(|clipboard| same_binding(binding, clipboard)) {
             return Err("shortcut_clipboard".into());
         }
@@ -837,10 +1012,6 @@ pub fn assign_shortcut(
     let mut next = shortcuts.clone();
     next.set(action, binding);
     Ok(next)
-}
-
-fn is_clipboard_translate_launch_key(binding: &KeyBinding) -> bool {
-    cfg!(target_os = "macos") && binding.code == "KeyT" && binding.modifiers == ["meta"]
 }
 
 pub fn same_binding(left: &KeyBinding, right: &KeyBinding) -> bool {
@@ -914,7 +1085,7 @@ mod tests {
 
     #[test]
     fn record_conflicts_follow_their_context_in_both_directions() {
-        use ClipboardRecordAction::{PastePlain, Preview};
+        use ClipboardRecordAction::{Delete, PastePlain};
         use ShortcutAction::{FocusSearch, OpenTranslation};
         let mut translation = TranslationShortcuts::defaults("meta");
         let mut records = ClipboardRecordShortcuts::default();
@@ -930,12 +1101,12 @@ mod tests {
             assert!(records.conflicts_with_translation(action, &key));
             assert!(translation.conflicts_with_records(&records));
             assert!(translation
-                .bindings_for_record(Preview)
+                .bindings_for_record(Delete)
                 .any(|used| used == &key));
             translation = TranslationShortcuts::defaults("meta");
         }
         records.set(PastePlain, None, None, &[]).unwrap();
-        records.set(Preview, Some(key.clone()), None, &[]).unwrap();
+        records.set(Delete, Some(key.clone()), None, &[]).unwrap();
         for action in [FocusSearch, OpenTranslation] {
             translation.set(action, Some(key.clone()));
             assert!(records.conflicts_with_translation(action, &key));
@@ -951,14 +1122,14 @@ mod tests {
             "binding": {"code": "Tab", "modifiers": []},
             "enabled": true
         });
-        stored["preview"] = serde_json::json!({
+        stored["delete"] = serde_json::json!({
             "binding": {"code": "KeyJ", "modifiers": []},
             "enabled": false
         });
         assert!(serde_json::from_value::<ClipboardRecordAction>("switchCategory".into()).is_err());
         let loaded = ClipboardRecordShortcuts::from_store(Some(stored.to_string()));
-        assert_eq!(loaded.preview.binding, Some(KeyBinding::new("KeyJ", &[])));
-        assert!(!loaded.preview.enabled);
+        assert_eq!(loaded.delete.binding, Some(KeyBinding::new("KeyJ", &[])));
+        assert!(!loaded.delete.enabled);
         let saved = serde_json::to_value(&loaded).unwrap();
         assert!(saved.get("switchCategory").is_none());
     }
@@ -1011,41 +1182,106 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn command_t_only_shares_clipboard_translate_with_translation_launch() {
+    fn quick_translate_and_clipboard_translate_defaults_are_distinct_and_strictly_exclusive() {
         use ClipboardRecordAction::{Favorite, Translate};
         use ShortcutAction::{FocusSearch, OpenTranslation};
-        let key = KeyBinding::new("KeyT", &["meta"]);
-        let launch = TranslationShortcuts::defaults("meta");
-        let mut records = ClipboardRecordShortcuts::default();
-        assert!(records.uses_translate_launch_key());
+        let primary = if cfg!(target_os = "macos") {
+            "meta"
+        } else {
+            "control"
+        };
+        let quick_key = KeyBinding::new("KeyT", &["alt"]);
+        let record_key = KeyBinding::new("KeyT", &[primary]);
+        let launch = TranslationShortcuts::defaults(primary);
+        let records = ClipboardRecordShortcuts::default();
+        assert_eq!(launch.open_translation.as_ref(), Some(&quick_key));
+        assert_eq!(records.translate.binding.as_ref(), Some(&record_key));
         assert!(!launch.conflicts_with_records(&records));
-        assert!(!records.conflicts_with_translation(OpenTranslation, &key));
-        assert!(records.conflicts_with_translation(FocusSearch, &key));
+        assert!(records.conflicts_with_translation(OpenTranslation, &record_key));
+        assert!(records.conflicts_with_translation(FocusSearch, &record_key));
         assert!(launch
             .bindings_for_record(Favorite)
-            .any(|binding| binding == &key));
-        assert!(!launch
+            .any(|binding| binding == &quick_key));
+        assert!(launch
             .bindings_for_record(Translate)
-            .any(|binding| binding == &key));
-        let custom = KeyBinding::new("KeyJ", &["meta"]);
+            .any(|binding| binding == &quick_key));
+    }
+
+    #[test]
+    fn upgrade_legacy_translate_defaults_migrates_only_legacy_pairs_when_target_is_free() {
+        use ClipboardRecordAction::Translate;
+        let primary = if cfg!(target_os = "macos") {
+            "meta"
+        } else {
+            "control"
+        };
+        let legacy_open = KeyBinding::new("KeyT", &[primary]);
+        let next_open = KeyBinding::new("KeyT", &["alt"]);
+        let next_record = KeyBinding::new("KeyT", &[primary]);
+        let legacy_shifted = if primary == "meta" {
+            KeyBinding::new("KeyT", &["shift", "meta"])
+        } else {
+            KeyBinding::new("KeyT", &["control", "shift"])
+        };
+
+        // Both on legacy defaults (⌘T + ⌘T on macOS) migrate Quick Translate to ⌥T.
+        let mut translation = TranslationShortcuts::defaults(primary);
+        translation.open_translation = Some(legacy_open.clone());
+        let mut records = ClipboardRecordShortcuts::default();
+        upgrade_legacy_translate_defaults(&mut records, &mut translation, None);
+        assert_eq!(translation.open_translation.as_ref(), Some(&next_open));
+        assert_eq!(records.translate.binding.as_ref(), Some(&next_record));
+
+        // Legacy shifted record default + legacy open default migrate both.
+        let mut translation = TranslationShortcuts::defaults(primary);
+        translation.open_translation = Some(legacy_open.clone());
+        let mut records = ClipboardRecordShortcuts::default();
         records
-            .set(Translate, Some(custom.clone()), None, &[])
+            .set(Translate, Some(legacy_shifted.clone()), None, &[])
             .unwrap();
-        records.upgrade_translate_binding(&launch, None);
-        assert_eq!(records.translate.binding, Some(custom.clone()));
-        assert!(records.conflicts_with_translation(OpenTranslation, &custom));
-        let old = KeyBinding::new("KeyT", &["shift", "meta"]);
+        upgrade_legacy_translate_defaults(&mut records, &mut translation, None);
+        assert_eq!(translation.open_translation.as_ref(), Some(&next_open));
+        assert_eq!(records.translate.binding.as_ref(), Some(&next_record));
+
+        // Customized record binding leaves Quick Translate untouched.
+        let custom_record = KeyBinding::new("KeyJ", &[primary]);
+        let mut translation = TranslationShortcuts::defaults(primary);
+        translation.open_translation = Some(legacy_open.clone());
+        let mut records = ClipboardRecordShortcuts::default();
         records
-            .set(Translate, Some(old.clone()), None, &[])
+            .set(Translate, Some(custom_record.clone()), None, &[])
             .unwrap();
-        records.set(Translate, None, Some(false), &[]).unwrap();
-        records.upgrade_translate_binding(&launch, Some(&key));
-        assert_eq!(records.translate.binding, Some(old));
-        records.upgrade_translate_binding(&launch, None);
-        assert_eq!(records.translate.binding, Some(key));
-        assert!(!records.uses_translate_launch_key());
+        upgrade_legacy_translate_defaults(&mut records, &mut translation, None);
+        assert_eq!(translation.open_translation.as_ref(), Some(&legacy_open));
+        assert_eq!(records.translate.binding.as_ref(), Some(&custom_record));
+
+        // Occupied target (⌥T taken by another customizable shortcut) skips migration safely.
+        let mut translation = TranslationShortcuts::defaults(primary);
+        translation.open_translation = Some(legacy_open.clone());
+        let mut records = ClipboardRecordShortcuts::default();
+        records
+            .set(
+                ClipboardRecordAction::Delete,
+                Some(next_open.clone()),
+                None,
+                &[],
+            )
+            .unwrap();
+        upgrade_legacy_translate_defaults(&mut records, &mut translation, None);
+        assert_eq!(translation.open_translation.as_ref(), Some(&legacy_open));
+        assert_eq!(records.translate.binding.as_ref(), Some(&next_record));
+
+        // Occupied clipboard global shortcut skips migration safely.
+        let mut translation = TranslationShortcuts::defaults(primary);
+        translation.open_translation = Some(legacy_open.clone());
+        let mut records = ClipboardRecordShortcuts::default();
+        records
+            .set(Translate, Some(legacy_shifted.clone()), None, &[])
+            .unwrap();
+        upgrade_legacy_translate_defaults(&mut records, &mut translation, Some(&next_open));
+        assert_eq!(translation.open_translation.as_ref(), Some(&legacy_open));
+        assert_eq!(records.translate.binding.as_ref(), Some(&legacy_shifted));
     }
 
     #[cfg(target_os = "macos")]
@@ -1065,7 +1301,7 @@ mod tests {
             );
             assert_eq!(
                 assign_shortcut(&shortcuts, ShortcutAction::Pin, Some(digit), None),
-                Err("shortcut_reserved_quick_paste".into())
+                Err("invalid_argument".into())
             );
         }
         assert!(
@@ -1160,9 +1396,13 @@ mod tests {
         });
         let restored = ClipboardRecordShortcuts::from_store(Some(old.to_string()));
         let saved = serde_json::to_value(restored).unwrap();
-        for key in ["preview", "pin", "note"] {
-            assert_eq!(saved[key], old[key]);
-        }
+        // Fixed preview & note are always reset to defaults; customizable pin is preserved.
+        assert_eq!(
+            saved["preview"],
+            serde_json::to_value(&defaults.preview).unwrap()
+        );
+        assert_eq!(saved["note"], serde_json::to_value(&defaults.note).unwrap());
+        assert_eq!(saved["pin"], old["pin"]);
         assert!(saved["favorite"]["binding"].is_null());
     }
 
@@ -1205,11 +1445,11 @@ mod tests {
             });
             assert!(serde_json::from_value::<ClipboardRecordAction>(retired.into()).is_err());
         }
-        old["preview"] =
+        old["delete"] =
             serde_json::json!({"binding":{"code":"KeyJ","modifiers":[]},"enabled":false});
         let restored = ClipboardRecordShortcuts::from_store(Some(old.to_string()));
-        assert_eq!(restored.preview.binding, Some(KeyBinding::new("KeyJ", &[])));
-        assert!(!restored.preview.enabled);
+        assert_eq!(restored.delete.binding, Some(KeyBinding::new("KeyJ", &[])));
+        assert!(!restored.delete.enabled);
         let saved = serde_json::to_value(&restored).unwrap();
         for retired in [
             "focusRecords",
@@ -1226,17 +1466,25 @@ mod tests {
 
     #[test]
     fn shared_shortcuts_preserve_custom_bindings_and_ignore_retired_copy_record_and_switch_view() {
-        let mut old = serde_json::to_value(ClipboardRecordShortcuts::default()).unwrap();
+        let defaults = ClipboardRecordShortcuts::default();
+        let mut old = serde_json::to_value(&defaults).unwrap();
         old["switchView"] =
             serde_json::json!({"binding":{"code":"Tab","modifiers":[]},"enabled":true});
-        old["note"] = serde_json::json!({
+        old["favorite"] = serde_json::json!({
             "binding":{"code":"KeyC","modifiers":["alt"]},"enabled":false
         });
-        old["copyRecord"] = old["note"].clone();
+        old["copyRecord"] = old["favorite"].clone();
         old["copyRecord"]["enabled"] = true.into();
         assert!(serde_json::from_value::<ClipboardRecordAction>("copyRecord".into()).is_err());
         let restored = ClipboardRecordShortcuts::from_store(Some(old.to_string()));
-        assert_eq!(serde_json::to_value(&restored.note).unwrap(), old["note"]);
+        assert_eq!(
+            serde_json::to_value(&restored.favorite).unwrap(),
+            old["favorite"]
+        );
+        assert_eq!(
+            serde_json::to_value(&restored.note).unwrap(),
+            serde_json::to_value(&defaults.note).unwrap()
+        );
         assert!(serde_json::to_value(&restored)
             .unwrap()
             .get("copyRecord")
@@ -1245,12 +1493,13 @@ mod tests {
         let saved = serde_json::to_value(&reset).unwrap();
         assert!(saved.get("switchView").is_none());
         assert!(saved.get("copyRecord").is_none());
-        assert_eq!(saved["note"], old["note"]);
+        assert_eq!(saved["favorite"], old["favorite"]);
     }
 
     #[test]
-    fn adds_note_and_translate_without_overwriting_a_custom_key_and_ignores_legacy_ocr() {
-        let mut stored = serde_json::to_value(ClipboardRecordShortcuts::default()).unwrap();
+    fn fixed_note_and_open_target_heal_conflicting_custom_keys_and_ignore_legacy_ocr() {
+        let defaults = ClipboardRecordShortcuts::default();
+        let mut stored = serde_json::to_value(&defaults).unwrap();
         let object = stored.as_object_mut().unwrap();
         let note = object.remove("note").unwrap();
         let translate = object.remove("translate").unwrap();
@@ -1258,20 +1507,25 @@ mod tests {
             "ocr".into(),
             serde_json::json!({ "binding": { "code": "KeyO", "modifiers": ["shift", "meta"] }, "enabled": true }),
         );
+        // Legacy custom pin using note's fixed default key gets healed back to pin default.
         object.insert("pin".into(), note.clone());
         let restored = serde_json::to_value(ClipboardRecordShortcuts::from_store(Some(
             stored.to_string(),
         )))
         .unwrap();
-        assert_eq!(restored["pin"], note);
-        assert!(restored["note"]["binding"].is_null());
+        assert_eq!(restored["note"], note);
+        assert_eq!(
+            restored["pin"],
+            serde_json::to_value(&defaults.pin).unwrap()
+        );
         assert!(restored.get("ocr").is_none());
         assert_eq!(restored["translate"], translate);
     }
 
     #[test]
-    fn open_target_default_yields_to_a_preexisting_binding() {
-        let mut stored = serde_json::to_value(ClipboardRecordShortcuts::default()).unwrap();
+    fn fixed_open_target_heals_colliding_custom_favorite_binding() {
+        let defaults = ClipboardRecordShortcuts::default();
+        let mut stored = serde_json::to_value(&defaults).unwrap();
         let open = stored
             .as_object_mut()
             .unwrap()
@@ -1286,8 +1540,11 @@ mod tests {
         assert_eq!(restore(&stored)["openTarget"], open);
         stored["favorite"] = open.clone();
         let restored = restore(&stored);
-        assert_eq!(restored["favorite"], open);
-        assert!(restored["openTarget"]["binding"].is_null());
+        assert_eq!(restored["openTarget"], open);
+        assert_eq!(
+            restored["favorite"],
+            serde_json::to_value(&defaults.favorite).unwrap()
+        );
     }
 
     #[test]
@@ -1295,7 +1552,6 @@ mod tests {
         use ClipboardRecordAction::*;
         let mut shortcuts = ClipboardRecordShortcuts::default();
         for (action, code, modifiers) in [
-            (Preview, "Enter", &[][..]),
             (Delete, "Backspace", &["alt"][..]),
             (PastePlain, "KeyK", &["alt"][..]),
         ] {
@@ -1303,28 +1559,28 @@ mod tests {
                 .set(action, Some(KeyBinding::new(code, modifiers)), None, &[])
                 .unwrap();
         }
-        shortcuts.set(Preview, None, Some(false), &[]).unwrap();
+        shortcuts.set(Delete, None, Some(false), &[]).unwrap();
         let saved = serde_json::to_value(&shortcuts).unwrap();
         let restored = ClipboardRecordShortcuts::from_store(Some(saved.to_string()));
         assert_eq!(serde_json::to_value(&restored).unwrap(), saved);
         let reset = restored.restore_general().unwrap();
         assert_eq!(
-            reset.preview.binding,
-            ClipboardRecordShortcuts::default().preview.binding
+            reset.delete.binding,
+            ClipboardRecordShortcuts::default().delete.binding
         );
-        assert!(reset.preview.enabled);
+        assert!(reset.delete.enabled);
         assert_eq!(
             reset.paste_plain.binding,
             Some(KeyBinding::new("KeyK", &["alt"]))
         );
         let mut restored = restored;
-        let preview = KeyBinding::new("KeyJ", &[]);
+        let custom_delete = KeyBinding::new("KeyJ", &[]);
         restored
-            .set(Preview, Some(preview.clone()), None, &[])
+            .set(Delete, Some(custom_delete.clone()), None, &[])
             .unwrap();
         assert_eq!(
-            restored.restore_clipboard().unwrap().preview.binding,
-            Some(preview)
+            restored.restore_clipboard().unwrap().delete.binding,
+            Some(custom_delete)
         );
     }
 
@@ -1333,7 +1589,11 @@ mod tests {
         let shortcuts = TranslationShortcuts::defaults("meta");
         assert_eq!(
             shortcuts.open_translation,
-            Some(KeyBinding::new("KeyT", &["meta"]))
+            Some(KeyBinding::new("KeyT", &["alt"]))
+        );
+        assert_eq!(
+            TranslationShortcuts::defaults("control").open_translation,
+            Some(KeyBinding::new("KeyT", &["alt"]))
         );
         assert_eq!(
             shortcuts.focus_search,
@@ -1397,86 +1657,81 @@ mod tests {
     }
 
     #[test]
-    fn settings_shortcut_upgrade_preserves_existing_comma_assignment() {
+    fn fixed_window_shortcuts_always_load_defaults_and_reject_mutations() {
         let mut old = serde_json::to_value(TranslationShortcuts::defaults("meta")).unwrap();
-        let comma = old.as_object_mut().unwrap().remove("openSettings").unwrap();
-        let load = |old: &serde_json::Value| {
-            TranslationShortcuts::from_store(
-                |key| (key == "translation_shortcuts").then(|| old.to_string()),
-                "meta",
-            )
-        };
-        assert_eq!(
-            load(&old).open_settings,
-            Some(KeyBinding::new("Comma", &["meta"]))
+        old["focusSearch"] = serde_json::to_value(KeyBinding::new("Comma", &["meta"])).unwrap();
+        old["pin"] = serde_json::to_value(KeyBinding::new("KeyJ", &["alt"])).unwrap();
+        old.as_object_mut().unwrap().remove("openSettings");
+        old.as_object_mut().unwrap().remove("showShortcuts");
+        let loaded = TranslationShortcuts::from_store(
+            |key| (key == "translation_shortcuts").then(|| old.to_string()),
+            "meta",
         );
-        old["focusSearch"] = comma;
-        let settings = load(&old);
-        assert!(settings.open_settings.is_none());
-        assert_eq!(
-            settings.focus_search,
-            Some(KeyBinding::new("Comma", &["meta"]))
-        );
+        assert_eq!(loaded, TranslationShortcuts::defaults("meta"));
+        for fixed in [
+            ShortcutAction::Pin,
+            ShortcutAction::FocusSearch,
+            ShortcutAction::ShowShortcuts,
+            ShortcutAction::OpenSettings,
+        ] {
+            assert_eq!(
+                assign_shortcut(
+                    &loaded,
+                    fixed,
+                    Some(KeyBinding::new("KeyJ", &["alt"])),
+                    None
+                ),
+                Err("invalid_argument".into())
+            );
+        }
     }
 
     #[test]
-    fn upgrades_shared_shortcuts_without_overwriting_existing_assignments() {
-        let mut old = serde_json::to_value(TranslationShortcuts::defaults("meta")).unwrap();
-        let custom_pin = KeyBinding::new("KeyJ", &["alt"]);
-        old["pin"] = serde_json::to_value(&custom_pin).unwrap();
-        old.as_object_mut().unwrap().remove("showShortcuts");
-        old.as_object_mut().unwrap().remove("focusSearch");
-        let load = |old: &serde_json::Value,
-                    global: Option<KeyBinding>,
-                    records: ClipboardRecordShortcuts| {
-            TranslationShortcuts::from_store(
-                |key| match key {
-                    "translation_shortcuts" => Some(old.to_string()),
-                    "clipboard_shortcut" => Some(serde_json::to_string(&global).unwrap()),
-                    "clipboard_record_shortcuts" => Some(serde_json::to_string(&records).unwrap()),
-                    _ => None,
-                },
-                "meta",
-            )
+    fn reconcile_fixed_shortcut_collisions_heals_conflicts_with_fixed_and_builtin_keys() {
+        let primary = if cfg!(target_os = "macos") {
+            "meta"
+        } else {
+            "control"
         };
-        let records = ClipboardRecordShortcuts::default();
-        let restored = load(&old, None, records.clone());
-        assert_eq!(restored.pin, Some(custom_pin));
+        let mut translation = TranslationShortcuts::defaults(primary);
+        let mut records = ClipboardRecordShortcuts::default();
+        let mut clipboard = Some(KeyBinding::new("KeyF", &[primary]));
+        translation.open_translation = Some(KeyBinding::new("KeyC", &[primary]));
+        records.translate.binding = Some(KeyBinding::new("KeyO", &[primary]));
+        records.delete.binding = Some(KeyBinding::new("Tab", &[]));
+
+        reconcile_fixed_shortcut_collisions(&mut records, &mut translation, &mut clipboard);
+
+        assert_eq!(clipboard, Some(clipboard_binding()));
         assert_eq!(
-            restored.show_shortcuts,
-            Some(KeyBinding::new("KeyK", &["meta"]))
+            translation.open_translation,
+            Some(KeyBinding::new("KeyT", &["alt"]))
         );
         assert_eq!(
-            restored.focus_search,
-            Some(KeyBinding::new("KeyF", &["meta"]))
+            records.translate.binding,
+            Some(KeyBinding::new("KeyT", &[primary]))
         );
-
-        let mut records = records;
-        records.preview.binding = restored.focus_search.clone();
-        let restored = load(&old, restored.show_shortcuts, records);
-        assert!(restored.show_shortcuts.is_none());
-        assert!(restored.focus_search.is_none());
-
-        old["focusSearch"] = serde_json::Value::Null;
-        old["toggleHistory"] = serde_json::to_value(KeyBinding::new("Slash", &["meta"])).unwrap();
-        let restored = load(&old, None, ClipboardRecordShortcuts::default());
-        assert!(restored.focus_search.is_none());
         assert_eq!(
-            restored.show_shortcuts,
-            Some(KeyBinding::new("KeyK", &["meta"]))
+            records.delete.binding,
+            Some(KeyBinding::new("Backspace", &[primary]))
         );
     }
 
     #[test]
     fn quick_translate_cannot_share_other_actions_and_restores_to_default() {
-        use ShortcutAction::{OpenTranslation, Pin};
+        use ShortcutAction::OpenTranslation;
         let defaults = TranslationShortcuts::defaults("meta");
         let custom = Some(KeyBinding::new("F7", &[]));
         let next = assign_shortcut(&defaults, OpenTranslation, custom.clone(), None).unwrap();
         assert_eq!(next.get(OpenTranslation), custom.as_ref());
         assert_eq!(
-            assign_shortcut(&next, Pin, custom, None),
-            Err("shortcut_conflict:openTranslation".into())
+            assign_shortcut(
+                &next,
+                OpenTranslation,
+                Some(KeyBinding::new("KeyF", &["meta"])),
+                None
+            ),
+            Err("shortcut_conflict:focusSearch".into())
         );
         assert_eq!(next.restore_group(false, "meta", None).unwrap(), defaults);
     }
@@ -1486,7 +1741,7 @@ mod tests {
         let translations = TranslationShortcuts::defaults("meta");
         let new_clipboard = KeyBinding::new("KeyJ", &["control"]);
         assert_eq!(
-            validate_clipboard_binding(KeyBinding::new("KeyT", &["meta"]), &translations),
+            validate_clipboard_binding(KeyBinding::new("KeyT", &["alt"]), &translations),
             Err("shortcut_conflict:openTranslation".into())
         );
         assert_eq!(
@@ -1532,8 +1787,17 @@ mod tests {
             Err("shortcut_reserved_close_window".into())
         );
         assert_eq!(
-            records.set(ClipboardRecordAction::Preview, Some(close), None, &[]),
+            records.set(ClipboardRecordAction::Delete, Some(close), None, &[]),
             Err("shortcut_reserved_close_window".into())
+        );
+        assert_eq!(
+            records.set(
+                ClipboardRecordAction::Preview,
+                Some(KeyBinding::new("KeyJ", &["alt"])),
+                None,
+                &[]
+            ),
+            Err("invalid_argument".into())
         );
         assert_eq!(serde_json::to_value(records).unwrap(), before);
     }
@@ -1544,8 +1808,6 @@ mod tests {
         let close = KeyBinding::new("KeyW", &["meta"]);
         let mut translation = TranslationShortcuts::defaults("meta");
         translation.open_translation = Some(close.clone());
-        translation.focus_search = Some(close.clone());
-        translation.pin = Some(KeyBinding::new("KeyW", &["meta", "shift"]));
         let mut stored = serde_json::to_value(&translation).unwrap();
         stored["selection"] = serde_json::to_value(&close).unwrap();
         stored.as_object_mut().unwrap().remove("openTranslation");
@@ -1554,16 +1816,16 @@ mod tests {
             "meta",
         );
         translation.open_translation = None;
-        translation.focus_search = None;
         assert_eq!(restored, translation);
 
         let mut records = ClipboardRecordShortcuts::default();
-        records.preview.binding = Some(close);
-        records.preview.enabled = false;
-        records.note.binding = Some(KeyBinding::new("KeyJ", &["alt"]));
+        let default_delete = records.delete.binding.clone();
+        records.delete.binding = Some(close);
+        records.delete.enabled = false;
+        records.favorite.binding = Some(KeyBinding::new("KeyJ", &["alt"]));
         let restored =
             ClipboardRecordShortcuts::from_store(Some(serde_json::to_string(&records).unwrap()));
-        records.preview.binding = None;
+        records.delete.binding = default_delete;
         assert_eq!(
             serde_json::to_value(restored).unwrap(),
             serde_json::to_value(records).unwrap()
@@ -1571,7 +1833,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_shortcuts_but_allows_local_editing_combinations() {
+    fn rejects_duplicate_shortcuts_and_reserved_builtin_keys() {
         let shortcuts = TranslationShortcuts::defaults("meta");
         for (code, modifiers) in [
             ("KeyW", &["control"][..]),
@@ -1582,7 +1844,7 @@ mod tests {
             let binding = KeyBinding::new(code, modifiers);
             assert!(assign_shortcut(
                 &shortcuts,
-                ShortcutAction::Pin,
+                ShortcutAction::OpenTranslation,
                 Some(binding),
                 Some(&clipboard_binding())
             )
@@ -1591,7 +1853,7 @@ mod tests {
         assert_eq!(
             assign_shortcut(
                 &shortcuts,
-                ShortcutAction::ShowShortcuts,
+                ShortcutAction::OpenTranslation,
                 Some(KeyBinding::new("Backquote", &["control"])),
                 Some(&clipboard_binding())
             )
@@ -1601,33 +1863,38 @@ mod tests {
         assert_eq!(
             assign_shortcut(
                 &shortcuts,
-                ShortcutAction::Pin,
+                ShortcutAction::OpenTranslation,
                 Some(KeyBinding::new("KeyF", &["meta"])),
                 Some(&clipboard_binding())
             )
             .unwrap_err(),
             "shortcut_conflict:focusSearch"
         );
-        let shift_only = KeyBinding::new("KeyP", &["shift"]);
         assert_eq!(
             assign_shortcut(
                 &shortcuts,
-                ShortcutAction::Pin,
-                Some(shift_only.clone()),
+                ShortcutAction::OpenTranslation,
+                Some(KeyBinding::new(
+                    "KeyC",
+                    &[if cfg!(target_os = "macos") {
+                        "meta"
+                    } else {
+                        "control"
+                    }]
+                )),
                 Some(&clipboard_binding())
             )
-            .unwrap()
-            .pin,
-            Some(shift_only)
+            .unwrap_err(),
+            "shortcut_reserved_fixed"
         );
         let cleared = assign_shortcut(
             &shortcuts,
-            ShortcutAction::ShowShortcuts,
+            ShortcutAction::OpenTranslation,
             None,
             Some(&clipboard_binding()),
         )
         .unwrap();
-        assert_eq!(cleared.show_shortcuts, None);
+        assert_eq!(cleared.open_translation, None);
         let rebound = assign_shortcut(
             &shortcuts,
             ShortcutAction::OpenTranslation,
@@ -1643,60 +1910,38 @@ mod tests {
 
     #[test]
     fn restore_global_window_and_records_subsets_are_scoped_and_validate_conflicts() {
-        use ClipboardRecordAction::Preview;
-        use ShortcutAction::{FocusSearch, OpenTranslation, Pin};
+        use ClipboardRecordAction::Delete;
+        use ShortcutAction::OpenTranslation;
 
         let mut records = ClipboardRecordShortcuts::default();
         records
-            .set(Preview, Some(KeyBinding::new("KeyY", &["alt"])), None, &[])
+            .set(Delete, Some(KeyBinding::new("KeyY", &["alt"])), None, &[])
             .unwrap();
-        records.set(Preview, None, Some(false), &[]).unwrap();
+        records.set(Delete, None, Some(false), &[]).unwrap();
 
         let records_restored = records.restore_records().unwrap();
         assert_eq!(
-            records_restored.preview.binding,
-            ClipboardRecordShortcuts::default().preview.binding
+            records_restored.delete.binding,
+            ClipboardRecordShortcuts::default().delete.binding
         );
-        assert!(records_restored.preview.enabled);
+        assert!(records_restored.delete.enabled);
 
-        // TranslationShortcuts::restore_actions restores only the requested subset.
+        // TranslationShortcuts::restore_actions restores Quick Translate and keeps fixed window defaults.
         let mut translation = TranslationShortcuts::defaults("meta");
         translation.open_translation = Some(KeyBinding::new("F8", &[]));
-        translation.focus_search = Some(KeyBinding::new("KeyU", &["meta"]));
 
         let only_global = translation
             .restore_actions(&[OpenTranslation], "meta", None)
             .unwrap();
         assert_eq!(
             only_global.open_translation,
-            Some(KeyBinding::new("KeyT", &["meta"]))
+            Some(KeyBinding::new("KeyT", &["alt"]))
         );
         assert_eq!(
             only_global.focus_search,
-            Some(KeyBinding::new("KeyU", &["meta"]))
-        );
-        assert_eq!(only_global.pin, Some(KeyBinding::new("KeyP", &["meta"])));
-
-        let only_window = translation
-            .restore_actions(
-                &[
-                    FocusSearch,
-                    Pin,
-                    ShortcutAction::ShowShortcuts,
-                    ShortcutAction::OpenSettings,
-                ],
-                "meta",
-                None,
-            )
-            .unwrap();
-        assert_eq!(
-            only_window.focus_search,
             Some(KeyBinding::new("KeyF", &["meta"]))
         );
-        assert_eq!(
-            only_window.open_translation,
-            Some(KeyBinding::new("F8", &[]))
-        );
+        assert_eq!(only_global.pin, Some(KeyBinding::new("KeyP", &["meta"])));
     }
 
     #[test]

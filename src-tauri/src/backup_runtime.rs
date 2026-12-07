@@ -792,23 +792,27 @@ pub async fn backup_import_apply(
                 .and_then(|value| serde_json::from_str::<RecordingTypes>(&value).ok())
                 .unwrap_or_default();
             let mut clipboard_options = clipboard_preferences::ClipboardOptions::load(db)?;
-            let clipboard_shortcut = ClipboardShortcut {
+            let mut clipboard_shortcut = ClipboardShortcut {
                 binding: load_clipboard_binding(
                     db.preference("clipboard_shortcut")?.as_deref(),
                     &preferences.shortcuts,
                 ),
                 enabled: db.preference("clipboard_shortcut_enabled")?.as_deref() != Some("false"),
             };
-            clipboard_options
-                .record_shortcuts
-                .upgrade_translate_binding(
-                    &preferences.shortcuts,
-                    clipboard_shortcut.binding.as_ref(),
-                );
+            nami::shortcuts::upgrade_legacy_translate_defaults(
+                &mut clipboard_options.record_shortcuts,
+                &mut preferences.shortcuts,
+                clipboard_shortcut.binding.as_ref(),
+            );
             nami::shortcuts::upgrade_legacy_pin_defaults(
                 &mut clipboard_options.record_shortcuts,
                 &mut preferences.shortcuts,
                 clipboard_shortcut.binding.as_ref(),
+            );
+            nami::shortcuts::reconcile_fixed_shortcut_collisions(
+                &mut clipboard_options.record_shortcuts,
+                &mut preferences.shortcuts,
+                &mut clipboard_shortcut.binding,
             );
             Some((
                 ui_locale,

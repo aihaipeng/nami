@@ -129,9 +129,8 @@ impl Preferences {
             shortcuts::resolve_quick_translate_state(&read, &preferences.disabled_shortcuts);
         preferences.quick_translate_enabled = quick_translate_enabled;
         preferences.autofill_selected_text = autofill_selected_text;
-        preferences
-            .disabled_shortcuts
-            .retain(|action| *action != shortcuts::ShortcutAction::OpenTranslation);
+        // Fixed window shortcuts are always enabled; OpenTranslation uses quick_translate_enabled.
+        preferences.disabled_shortcuts.clear();
         preferences.shortcuts = TranslationShortcuts::from_store(read, primary);
         preferences
     }
@@ -241,15 +240,10 @@ impl Preferences {
 
     pub fn set_shortcut_enabled(&mut self, action: &str, enabled: bool) -> Result<(), String> {
         let action = shortcuts::ShortcutAction::parse(action)?;
-        if action == shortcuts::ShortcutAction::OpenTranslation {
-            self.quick_translate_enabled = enabled;
-        } else {
-            self.disabled_shortcuts
-                .retain(|candidate| *candidate != action);
-            if !enabled {
-                self.disabled_shortcuts.push(action);
-            }
+        if !action.is_customizable() {
+            return Err("invalid_argument".into());
         }
+        self.quick_translate_enabled = enabled;
         Ok(())
     }
 
@@ -418,10 +412,7 @@ mod tests {
         assert!(!preferences.quick_translate_enabled);
         assert!(!preferences.autofill_selected_text);
         assert_eq!(preferences.global_binding(OpenTranslation), None);
-        assert_eq!(
-            preferences.disabled_shortcuts,
-            [shortcuts::ShortcutAction::Pin]
-        );
+        assert!(preferences.disabled_shortcuts.is_empty());
         preferences
             .set_shortcut_enabled("openTranslation", true)
             .unwrap();
@@ -473,7 +464,10 @@ mod tests {
     fn disabled_shortcuts_and_quick_translate_settings_round_trip() {
         let mut preferences = Preferences::defaults("meta");
         let bindings = preferences.shortcuts.clone();
-        preferences.set_shortcut_enabled("pin", false).unwrap();
+        assert_eq!(
+            preferences.set_shortcut_enabled("pin", false),
+            Err("invalid_argument".into())
+        );
         preferences
             .set_shortcut_enabled("openTranslation", false)
             .unwrap();
@@ -484,7 +478,7 @@ mod tests {
             })
             .unwrap();
         let entries = preferences.entries();
-        let mut loaded = Preferences::from_store(
+        let loaded = Preferences::from_store(
             |key| {
                 entries
                     .iter()
@@ -494,14 +488,9 @@ mod tests {
             "meta",
         );
         assert_eq!(loaded, preferences);
-        assert_eq!(
-            loaded.disabled_shortcuts,
-            vec![shortcuts::ShortcutAction::Pin]
-        );
+        assert!(loaded.disabled_shortcuts.is_empty());
         assert!(!loaded.quick_translate_enabled);
         assert!(!loaded.autofill_selected_text);
-        loaded.set_shortcut_enabled("pin", true).unwrap();
-        assert!(loaded.disabled_shortcuts.is_empty());
         assert_eq!(loaded.shortcuts, bindings);
     }
 
@@ -709,15 +698,23 @@ mod tests {
             .is_err());
         assert_eq!(corrupt.engine, "google");
         assert!(corrupt.set_shortcut("translate", None, None).is_err());
-        corrupt.set_shortcut("focusSearch", None, None).unwrap();
-        assert_eq!(corrupt.shortcuts.focus_search, None);
+        assert_eq!(
+            corrupt.set_shortcut("focusSearch", None, None),
+            Err("invalid_argument".into())
+        );
+        assert_eq!(
+            corrupt.shortcuts.focus_search,
+            Some(crate::shortcuts::KeyBinding::new("KeyF", &["meta"]))
+        );
         assert!(corrupt
             .set_shortcut(
-                "focusSearch",
-                Some(crate::shortcuts::KeyBinding::new("KeyT", &["meta"])),
+                "openTranslation",
+                Some(crate::shortcuts::KeyBinding::new("KeyF", &["meta"])),
                 None,
             )
             .is_err());
+        corrupt.set_shortcut("openTranslation", None, None).unwrap();
+        assert_eq!(corrupt.shortcuts.open_translation, None);
         assert!(corrupt
             .apply(PreferencePatch {
                 proxy_url: Some("http://user:pass@127.0.0.1:7890".into()),
