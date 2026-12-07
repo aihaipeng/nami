@@ -226,38 +226,40 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('HotKey')).toBeTruthy();
     const entries = (name = 'HotKey') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ 'Paste selection': '↵', 'Copy selection': '⌘ C', 'Navigate Records': '↑ / ↓', 'Open Group Menu': 'Tab', 'Switch Type': '← / →', 'Paste one of first 10 items': '⌘ 1-0', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Hide Window': 'Esc' });
+    expect(entries()).toMatchObject({ 'Paste selection': '↵', Copy: '⌘ C', 'Switch Item': '↑ / ↓', 'Open Group Menu': 'Tab', 'Switch Type': '← / →', 'Paste one of first 10 items': '⌘ 1-0', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Close Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'HotKey' });
     expect(dialog.querySelector('.history-shortcuts-header strong')?.textContent).toBe('HotKey');
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-header .history-shortcut-keycap'), (node) => node.textContent)).toEqual(['⌘', 'K']);
     expect(dialog.querySelectorAll('.history-shortcuts-group-title')).toHaveLength(0);
-    expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Browse & Paste', 'Record Actions', 'Bookmarks & Groups', 'Window & Global']);
+    expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Clipboard', 'Bookmarks & Groups', 'Window & Global']);
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
-      ['Paste selection', 'Copy selection', 'Paste one of first 10 items', 'Navigate Records', 'Preview', 'Open Group Menu', 'Switch Type'],
-      ['Paste as Plain Text', 'Translate', 'Open Link, Send Email or Locate File', 'Pin/Unpin', 'Bookmark/Remove bookmark', 'Add/Remove Note', 'Delete'],
+      [
+        'Paste selection', 'Paste one of first 10 items', 'Preview', 'Open Group Menu', 'Switch Type',
+        'Paste as Plain Text', 'Translate', 'Open Link, Send Email or Locate File', 'Pin/Unpin', 'Bookmark/Remove bookmark', 'Add/Remove Note', 'Delete',
+      ],
       ['Delete Bookmark in Menu', 'Edit Bookmark in Menu'],
-      ['Open Clipboard History', 'Focus Input', 'Hide Window', 'Pin / Unpin Window', 'Open Settings'],
+      ['Open Clipboard History', 'Switch Item', 'Copy', 'Focus Input', 'Close Window', 'Pin / Unpin Window', 'Open Settings'],
     ]);
     const quickPaste = within(dialog).getByText('Paste one of first 10 items').nextElementSibling!;
     const quickCaps = Array.from(quickPaste.querySelectorAll<HTMLElement>('.history-shortcut-keycap'));
     expect(quickCaps.map((node) => node.textContent)).toEqual(['⌘', '1-0']);
     expect(quickCaps.map((node) => node.dataset.single)).toEqual(['true', undefined]);
-    const navKeys = within(dialog).getByText('Navigate Records').nextElementSibling!;
+    const navKeys = within(dialog).getByText('Switch Item').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '复制选中项': '⌘ C', '打开分组菜单': 'Tab', '切换类型': '← / →', '粘贴前 10 条之一': '⌘ 1-0', '打开链接、发送邮件或定位文件': '⌘ O', '隐藏窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '复制': '⌘ C', '切换条目': '↑ / ↓', '打开分组菜单': 'Tab', '切换类型': '← / →', '粘贴前 10 条之一': '⌘ 1-0', '打开链接、发送邮件或定位文件': '⌘ O', '关闭窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
-    expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['浏览与粘贴', '记录操作', '书签与分组', '窗口与全局']);
+    expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['剪贴板', '书签与分组', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
     expect(entries()).not.toHaveProperty('Save Image');
     expect(entries()).not.toHaveProperty('Quick Translate');
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
 
     view.rerender(<HistoryFooter {...props} />);
-    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Navigate Records': '↑ / ↓', 'Quick Translate': '⌘ T' });
+    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Switch Item': '↑ / ↓', 'Quick Translate': '⌥ T', 'Close Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Switch Type');
     expect(entries()).not.toHaveProperty('Open Clipboard History');
     expect(entries()).not.toHaveProperty('Extract Text');
@@ -411,7 +413,7 @@ describe('clipboard type filters', () => {
     const toolbarProps = { t: translator('en'), snapshot: bridge.snapshot, command: vi.fn(), query: '', onQuery: vi.fn(), search: { current: null } };
     const view = render(<RecordToolbar {...toolbarProps} kind="text" onFilterChange={onFilterChange} />);
     const buttons = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.history-toolbar > button'));
-    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: Text', 'Pin records', 'Expand details']);
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: Text', 'Pin records', 'Expand preview']);
     const trigger = buttons[0];
     expect(trigger.classList.contains('history-filter-trigger')).toBe(true);
     expect(trigger.dataset.filter).toBe('text');
@@ -961,28 +963,28 @@ describe('clipboard text processing', () => {
     await act(async () => finish());
   });
 
-  it('routes the global Translate key to the current text menu record, stays silent on images, and never runs while composing or out of focus', async () => {
+  it('routes the local Translate key to the selected text record, stays silent on images, and never runs while composing or when a context menu is open', async () => {
     records = [{ ...records[0] }, { ...records[0], id: 'picture', kind: 'image' }];
     await mount('clipboard');
     const search = screen.getByRole('searchbox');
     await waitFor(() => expect(row('picture')).toBeTruthy());
     search.focus();
     fireEvent.compositionStart(search);
-    await emit('clipboard_translate_requested', null);
+    fireEvent.keyDown(search, { key: 't', code: 'KeyT', metaKey: true });
     fireEvent.compositionEnd(search);
-    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
-    try { await emit('clipboard_translate_requested', null); }
-    finally { focused.mockRestore(); }
     expect(calls('clipboard_record_process')).toHaveLength(0);
     fireEvent.contextMenu(row('picture'));
     expect(screen.queryByRole('menuitem', { name: 'Translate' })).toBeNull();
-    await emit('clipboard_translate_requested', null);
+    fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
     expect(calls('clipboard_record_process')).toHaveLength(0);
     expect(screen.getByRole('menu')).toBeTruthy();
-    fireEvent.contextMenu(row('first'));
-    await emit('clipboard_translate_requested', null);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    row('picture').focus();
+    fireEvent.keyDown(row('picture'), { key: 't', code: 'KeyT', metaKey: true });
+    expect(calls('clipboard_record_process')).toHaveLength(0);
+    row('first').focus();
+    fireEvent.keyDown(row('first'), { key: 't', code: 'KeyT', metaKey: true });
     expect(calls('clipboard_record_process')[0]?.[1]).toEqual({ recordId: 'first', action: 'translate' });
-    expect(screen.queryByRole('menu')).toBeNull();
   });
 
   it('dispatches text translation by record ID while omitting menu translation on images', async () => {
@@ -2230,14 +2232,14 @@ describe('database clipboard history', () => {
     expect(pin().querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('pin');
     expect(searchIcon()?.getAttribute('data-symbol')).toBe('magnifyingglass');
     expect(keys().querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('keyboard');
-    expect(screen.getByRole('button', { name: 'Expand details' }).querySelector('.history-symbol')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Expand preview' }).querySelector('.history-symbol')).toBeTruthy();
     const hold = (extra: Record<string, boolean> = {}) => fireEvent.keyDown(search, { key: 'Meta', code: 'MetaLeft', metaKey: true, ...extra });
     hold();
     expect(pin().querySelector('.history-command-hint')?.textContent).toBe('P');
     expect(searchIcon()?.textContent).toBe('F');
     expect(keys().querySelector('.history-command-hint')?.textContent).toBe('K');
     expect(pin().querySelector('.history-symbol')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Expand details' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('chevron.right');
+    expect(screen.getByRole('button', { name: 'Expand preview' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('chevron.right');
     fireEvent.keyDown(search, { key: 'Shift', code: 'ShiftLeft', metaKey: true, shiftKey: true });
     expect(pin().querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('pin');
     expect(document.querySelector('.history-command-hint')).toBeNull();
@@ -2444,18 +2446,26 @@ describe('database clipboard history', () => {
     expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: '', favoritesOnly: false, cursor: null });
   });
 
-  it('starts with a keyboard target, keeps typing Space, and runs record actions from search without a click', async () => {
+  it('starts with a highlighted keyboard target, triggers preview on empty-search Space, and runs record actions from search without a click', async () => {
     bridge.snapshot.window.clipboardDetailVisible = false;
     bridge.snapshot.clipboardControls.recordsOpenFocus = 'search';
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
-    const search = screen.getByRole('searchbox');
+    const search = screen.getByRole<HTMLInputElement>('searchbox');
     expect(document.activeElement).toBe(search);
     expect(row('first').getAttribute('data-keyboard-current')).not.toBeNull();
+    expect(row('first').getAttribute('data-record-target')).toBe('true');
     fireEvent.mouseMove(row('pinned'));
     fireEvent.keyDown(search, { key: 'Enter', code: 'Enter' });
-    expect(fireEvent.keyDown(search, { key: ' ', code: 'Space' })).toBe(true);
+    // Empty search box forbids typing Space and toggles Preview for the current record, while IME / Ctrl+Space pass through.
+    expect(fireEvent.keyDown(search, { key: ' ', code: 'Space', isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(search, { key: ' ', code: 'Space', ctrlKey: true })).toBe(true);
     expect(calls('records_details_toggle')).toHaveLength(0);
+    expect(fireEvent.keyDown(search, { key: ' ', code: 'Space', shiftKey: true })).toBe(false);
+    expect(calls('records_details_toggle')).toHaveLength(0);
+    expect(fireEvent.keyDown(search, { key: ' ', code: 'Space' })).toBe(false);
+    expect(calls('records_details_toggle')).toHaveLength(1);
+    expect(calls('records_details_toggle')[0][1]).toEqual({ recordId: 'pinned' });
     fireEvent.mouseMove(row('pinned'));
     fireEvent.keyDown(search, { key: 'c', code: 'KeyC', metaKey: true });
     fireEvent.keyDown(search, { key: 'Enter', code: 'Enter', shiftKey: true });
@@ -2463,20 +2473,22 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'bookmark', bookmarkId: null }));
     fireEvent.keyDown(search, { key: 'p', code: 'KeyP', altKey: true, metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pin' }));
-    expect(calls('records_details_toggle')).toHaveLength(0);
+    expect(calls('records_details_toggle')).toHaveLength(1);
     expect(calls('clipboard_record_use').map(([, args]) => args)).toEqual([{ recordId: 'pinned', action: 'activate' }]);
     expect(document.activeElement).toBe(search);
   });
 
-  it('preserves text editing and blocks commands against a previous query while new results load', async () => {
+  it('preserves text editing in non-empty search and blocks commands against a previous query while new results load', async () => {
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     const search = screen.getByRole<HTMLInputElement>('searchbox');
     let complete: (value: ClipboardPage) => void = () => {};
     queryHandler = () => new Promise(resolve => { complete = resolve; });
     const enter = () => fireEvent.keyDown(search, { key: 'Enter', code: 'Enter' });
-    expect(fireEvent.keyDown(search, { key: ' ', code: 'Space' })).toBe(true);
+    // Empty search forbids typing Space; non-empty search allows Space for multi-word queries.
+    expect(fireEvent.keyDown(search, { key: ' ', code: 'Space' })).toBe(false);
     fireEvent.change(search, { target: { value: 'synthetic' } });
+    expect(fireEvent.keyDown(search, { key: ' ', code: 'Space' })).toBe(true);
     await waitFor(() => expect(calls('clipboard_query').at(-1)?.[1]).toMatchObject({ query: 'synthetic' }));
     enter();
     expect(calls('clipboard_record_use')).toHaveLength(0);
@@ -4153,7 +4165,7 @@ describe('database clipboard history', () => {
     expect(calls('window_hide')).toHaveLength(2);
   });
 
-  it('hands focus to the current record before arrows move between rows', async () => {
+  it('blurs search into the list on arrows and never returns focus to search on ArrowUp', async () => {
     bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
     const search = screen.getByRole('searchbox');
@@ -4163,11 +4175,14 @@ describe('database clipboard history', () => {
     expect(document.activeElement).toBe(first);
     fireEvent.keyDown(first, { key: 'f', code: 'KeyF', metaKey: true });
     expect(document.activeElement).toBe(search);
+    // ArrowDown from search at the last item focuses the current record; ArrowUp moves up into pinned and stops at the top without returning to search.
     fireEvent.keyDown(search, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(first);
     fireEvent.keyDown(first, { key: 'ArrowUp' });
     expect(document.activeElement).toBe(pinned);
     fireEvent.keyDown(pinned, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(pinned);
+    fireEvent.keyDown(pinned, { key: 'f', code: 'KeyF', metaKey: true });
     expect(document.activeElement).toBe(search);
     fireEvent.keyDown(search, { key: 'Escape' });
     expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' });
@@ -4895,11 +4910,14 @@ describe('clipboard open target', () => {
     expect(pressSpace(document.body, true)).toBe(false);
     expect(calls('records_details_toggle')).toHaveLength(togglesBeforeRepeat);
 
-    // Typing Space in the search box still edits text normally.
-    const search = screen.getByRole('searchbox');
+    // Empty search box toggles preview on Space; non-empty search box allows Space for text editing.
+    const search = screen.getByRole<HTMLInputElement>('searchbox');
     act(() => search.focus());
+    expect(pressSpace(search)).toBe(false);
+    expect(calls('records_details_toggle')).toHaveLength(togglesBeforeRepeat + 1);
+    fireEvent.change(search, { target: { value: 'hello' } });
     expect(pressSpace(search)).toBe(true);
-    expect(calls('records_details_toggle')).toHaveLength(togglesBeforeRepeat);
+    expect(calls('records_details_toggle')).toHaveLength(togglesBeforeRepeat + 1);
 
     // Even when details is open and a filter yields zero records, Space still collapses details.
     await windowState({ clipboardDetailVisible: true, rightExtent: bridge.snapshot.window.clipboardDetailWidth });
@@ -5228,15 +5246,15 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 
-  it('highlights the active target during typed search while keeping empty initial search unhighlighted and skips unpinned activate preview', async () => {
+  it('highlights the default initial target in search mode, updates on typed search, and skips unpinned activate preview', async () => {
     bridge.snapshot.clipboardControls.recordsOpenFocus = 'search';
     bridge.snapshot.window.clipboardPinned = false;
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
-    // Empty initial search stays unhighlighted.
-    expect(document.querySelector('[data-record-target="true"]')).toBeNull();
+    // Opening in search mode immediately highlights the default keyboard target row (first unpinned record).
+    expect(row('first').getAttribute('data-record-target')).toBe('true');
 
-    // Typing a query highlights the keyboard target row so Enter target is visually clear.
+    // Typing a query keeps the keyboard target row highlighted so Enter target is visually clear.
     const searchInput = screen.getByRole('searchbox', { name: 'Search clipboard' });
     fireEvent.change(searchInput, { target: { value: 'Saved' } });
     await waitFor(() => expect(row('first').getAttribute('data-record-target')).toBe('true'));
@@ -5298,7 +5316,7 @@ describe('clipboard open target', () => {
 
     // 2) Expanding details via toolbar sends one atomic records_details_toggle IPC without redundant clipboard_details_select.
     const selectsBefore = calls('clipboard_details_select').length;
-    fireEvent.click(screen.getByRole('button', { name: '展开详情' }));
+    fireEvent.click(screen.getByRole('button', { name: '展开预览' }));
     await waitFor(() => expect(calls('records_details_toggle')).toHaveLength(1));
     expect(calls('records_details_toggle')[0][1]).toEqual({ recordId: 'first' });
     expect(calls('clipboard_details_select')).toHaveLength(selectsBefore);
@@ -6461,11 +6479,11 @@ describe('clipboard open target', () => {
     bridge.snapshot.window.clipboardDetailId = null;
     await mount('clipboard');
     await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
     expect(calls('records_details_toggle')).toHaveLength(0);
 
     await windowState({ clipboardDetailVisible: true });
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse preview' }));
     expect(calls('records_details_toggle')).toHaveLength(1);
   });
 

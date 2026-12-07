@@ -23,7 +23,7 @@ describe('Settings', () => {
 
   it.each([
     ['Quick Translate', 'translation_shortcut_set'],
-    ['Preview', 'clipboard_record_shortcut_set'],
+    ['Delete', 'clipboard_record_shortcut_set'],
     ['Open Clipboard History', 'clipboard_shortcut_set'],
   ])('explains why Command-W cannot replace the %s shortcut (%s)', async (label, command) => {
     await mount('settings');
@@ -367,17 +367,18 @@ describe('Settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Network' }));
     const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use Custom Proxy' });
-    expect(screen.queryByLabelText('Proxy Host')).toBeNull();
-    fireEvent.click(toggle);
+    expect(toggle.closest('.settings-section-heading')).toBeTruthy();
     const hostInput = screen.getByLabelText<HTMLInputElement>('Proxy Host');
+    expect(hostInput.disabled).toBe(true);
+    fireEvent.click(toggle);
     const portInput = screen.getByLabelText<HTMLInputElement>('Proxy Port');
     const label = document.querySelector<HTMLLabelElement>('label[for="network-proxy-host"]');
     expect(label).not.toBeNull();
     expect(label?.textContent).toBe('Server');
+    expect(hostInput.disabled).toBe(false);
     expect(hostInput.id).toBe('network-proxy-host');
     expect(portInput.id).toBe('network-proxy-port');
-    expect(hostInput.closest('.settings-group')).toBe(toggle.closest('.settings-group'));
-    expect(hostInput.closest('.settings-field')).not.toBe(toggle.closest('.settings-field'));
+    expect(hostInput.closest('.settings-subrow')).toBeNull();
 
     // Pasting a full URL populates protocol, host, and port while keeping the Server label visible.
     fireEvent.change(hostInput, { target: { value: 'socks5://127.0.0.1:1082' } });
@@ -629,6 +630,27 @@ describe('Settings', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
       expect(highlightedRow.dataset.searchHighlight).toBeUndefined();
 
+      // Searching for a collapsed inline sub-setting (Preview Delay when Auto-open Preview is off) falls back to its parent toggle.
+      const prevInvoke = bridge.invoke.getMockImplementation()!;
+      bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'clipboard_options_get'
+        ? Promise.resolve({
+          excludedApps: [], ignoredPasteboardTypes: [], ignoredRegexps: [], ignoreSecrets: false,
+          pasteAsPlainText: false, hoverPreviewEnabled: false, hoverPreviewDelayMs: 1000,
+          linkPreviewEnabled: true, maxTextSizeMb: 16, maxImageSizeMb: 64,
+        }) : prevInvoke(name, args));
+      await user.click(screen.getByRole('button', { name: 'General' }));
+      fireEvent.change(searchInput, { target: { value: 'preview delay' } });
+      fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
+      expect(await screen.findByRole('heading', { level: 1, name: 'Clipboard' })).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Preview Delay' })).toBeNull());
+      fireEvent.change(searchInput, { target: { value: 'preview delay' } });
+      fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
+      const parentPreviewRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.autoPreview"]')!;
+      expect(parentPreviewRow.dataset.searchHighlight).toBe('true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
+      expect(parentPreviewRow.dataset.searchHighlight).toBeUndefined();
+      bridge.invoke.mockImplementation(prevInvoke);
+
       // Clicking a result in zh-CN switches page and focuses interactive control.
       await emit('locale_changed', 'zh-CN');
       fireEvent.change(searchInput, { target: { value: '自定义代理' } });
@@ -655,8 +677,8 @@ describe('Settings', () => {
 
       // Active ShortcutCapture blocks Cmd+F from stealing focus.
       await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
-      const previewRecorder = screen.getByRole('button', { name: 'Preview shortcut' });
-      fireEvent.click(previewRecorder);
+      const deleteRecorder = screen.getByRole('button', { name: 'Delete shortcut' });
+      fireEvent.click(deleteRecorder);
       expect(document.querySelector('[data-recording]')).toBeTruthy();
       fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true });
       expect(document.activeElement).not.toBe(searchInput);
@@ -689,10 +711,10 @@ describe('Settings', () => {
     expect(within(screen.getByRole('region', { name: 'Quick Translate' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Shortcuts' })).toBeNull();
 
-    // Shortcuts keeps its 3 existing Restore Default Shortcuts buttons and never adds Restore Defaults.
+    // Shortcuts exposes Restore Default Shortcuts only on customizable sections (Global and Clipboard).
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     expect(screen.queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
-    expect(screen.getAllByRole('button', { name: 'Restore Default Shortcuts' })).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: 'Restore Default Shortcuts' })).toHaveLength(2);
 
     // Privacy and Network never expose section-level Restore Defaults.
     fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));

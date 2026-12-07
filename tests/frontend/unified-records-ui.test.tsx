@@ -442,8 +442,10 @@ describe('unified records workspace', () => {
     expect(document.activeElement).not.toBe(firstRow);
     expect(key(document.activeElement!, 'ArrowUp')).toBe(false);
     expect(document.activeElement).toBe(firstRow);
+    // ArrowUp at the top row stays in the list and never returns focus to search.
     expect(key(firstRow, 'ArrowUp')).toBe(false);
-    expect(document.activeElement).toBe(input);
+    expect(document.activeElement).toBe(firstRow);
+    input.focus();
     const trigger = filterTrigger();
     expect(trigger.dataset.filter).toBe('all');
     // Empty search allows Left/Right arrows to switch category and immediately focus the target group's first unpinned item.
@@ -470,7 +472,7 @@ describe('unified records workspace', () => {
     await mount('translation');
     const first = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
     const trigger = filterTrigger();
-    const detailsToggle = within(panel()).getByRole('button', { name: 'Expand details' });
+    const detailsToggle = within(panel()).getByRole('button', { name: 'Expand preview' });
     const shortcutsBtn = within(panel()).getByRole('button', { name: 'HotKey' });
     await waitFor(() => expect(document.activeElement).toBe(first));
 
@@ -503,7 +505,7 @@ describe('unified records workspace', () => {
     expect(second.tabIndex).toBe(0);
 
     fireEvent.click(detailsToggle);
-    const detailPane = await screen.findByRole('region', { name: 'Clipboard details' });
+    const detailPane = await screen.findByRole('region', { name: 'Clipboard preview' });
     expect(detailPane).toBeTruthy();
     shortcutsBtn.focus();
     await user.tab({ shift: true });
@@ -597,7 +599,7 @@ describe('unified records workspace', () => {
     const button = (row: HTMLElement) => row.querySelector<HTMLButtonElement>('.history-row-select')!;
     const targets = () => [...panel().querySelectorAll('[data-record-target]')].map((row) => (row as HTMLElement).dataset.recordId);
     expect(document.activeElement).toBe(openingFocus === 'list' ? button(first) : search());
-    expect(targets()).toEqual(openingFocus === 'list' ? [first.dataset.recordId] : []);
+    expect(targets()).toEqual([first.dataset.recordId]);
     fireEvent.mouseMove(second, { clientX: 10, clientY: 100 });
     expect(targets()).toEqual([second.dataset.recordId]);
     expect(document.activeElement).toBe(openingFocus === 'list' ? button(second) : search());
@@ -637,25 +639,35 @@ describe('unified records workspace', () => {
     });
     await mount('clipboard');
     await waitFor(() => expect(document.activeElement).toBe(search()));
+    // Empty list + empty search still prevents typing Space without toggling details.
+    expect(fireEvent.keyDown(search(), { key: ' ', code: 'Space' })).toBe(false);
+    expect(calls('records_details_toggle')).toHaveLength(0);
   });
 
-  it('opens clipboard on search by default and moves between search and the first unpinned record', async () => {
+  it('opens clipboard on search with default highlight, blurs search on arrows directly into next item, and never moves back to search on ArrowUp', async () => {
     expect(bridge.snapshot.clipboardControls.recordsOpenFocus).toBe('search');
     await mount('clipboard');
-    const row = () => panel().querySelector<HTMLButtonElement>('[data-keyboard-current] .history-row-select');
+    const rows = () => [...panel().querySelectorAll<HTMLButtonElement>('.history-row:not([hidden]) .history-row-select')];
     await waitFor(() => expect(document.activeElement).toBe(search()));
-    expect(row()).toBe(panel().querySelector('.history-row:not([hidden]) .history-row-select'));
+    await waitFor(() => expect(rows().length).toBeGreaterThan(1));
+    const [firstRow, secondRow] = rows();
+    expect(firstRow.closest('article')?.getAttribute('data-record-target')).toBe('true');
+    // First ArrowDown from search advances directly to the second item and blurs search.
     fireEvent.keyDown(search(), { key: 'ArrowDown', code: 'ArrowDown' });
-    expect(document.activeElement).toBe(row());
+    expect(document.activeElement).toBe(secondRow);
+    // ArrowUp moves back to firstRow, and pressing ArrowUp again stays on firstRow without focusing search.
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp', code: 'ArrowUp' });
+    expect(document.activeElement).toBe(firstRow);
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp', code: 'ArrowUp' });
+    expect(document.activeElement).toBe(firstRow);
+    // Cmd+F returns focus to search; ArrowUp from search at top focuses firstRow.
     fireEvent.keyDown(document.activeElement!, { key: 'f', code: 'KeyF', metaKey: true });
     expect(document.activeElement).toBe(search());
-    fireEvent.keyDown(search(), { key: 'ArrowDown', code: 'ArrowDown' });
-    expect(document.activeElement).toBe(row());
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp', code: 'ArrowUp' });
-    expect(document.activeElement).toBe(search());
+    fireEvent.keyDown(search(), { key: 'ArrowUp', code: 'ArrowUp' });
+    expect(document.activeElement).toBe(firstRow);
   });
 
-  it('opens clipboard on the first unpinned record when pinned records exist', async () => {
+  it('opens clipboard on the first unpinned record when pinned records exist and stops ArrowUp at the top pinned item', async () => {
     bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     const pinned = clipboardRecords[1];
     pinned.isPinned = true;
@@ -670,7 +682,7 @@ describe('unified records workspace', () => {
       fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp', code: 'ArrowUp' });
       expect(document.activeElement).toBe(pinnedRows[pinnedRows.length - 1]);
       fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp', code: 'ArrowUp' });
-      expect(document.activeElement).toBe(search());
+      expect(document.activeElement).toBe(pinnedRows[0]);
     } finally { pinned.isPinned = false; }
   });
 
@@ -777,7 +789,7 @@ describe('unified records workspace', () => {
   it('has one ordered toolbar with icon-only filter trigger left of pin and a clean footer without filter buttons', async () => {
     await mount('translation');
     const toolbar = panel().querySelector<HTMLElement>('.history-toolbar')!;
-    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All Types', 'Pin records', 'Expand details']);
+    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All Types', 'Pin records', 'Expand preview']);
     expect(within(toolbar).queryByRole('button', { name: 'Clipboard' })).toBeNull();
     expect(within(toolbar).queryByRole('button', { name: 'Translations' })).toBeNull();
     const trigger = filterTrigger();
@@ -1057,7 +1069,7 @@ describe('unified records workspace', () => {
     await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-1')));
 
     // Expand details and move focus to the pinned record + scroll down.
-    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
     await waitFor(() => expect(bridge.snapshot.window.clipboardDetailVisible).toBe(true));
     const list = panel().querySelector<HTMLElement>('.history-list')!;
     Object.defineProperties(list, { clientHeight: { configurable: true, value: 120 }, scrollHeight: { configurable: true, value: 800 } });

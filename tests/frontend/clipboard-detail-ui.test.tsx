@@ -14,7 +14,7 @@ import { translator } from '../../src/shared/i18n';
 
 let records: ClipboardDetailData[];
 let fetchDetail: ((id: string) => Promise<ClipboardDetailData>) | undefined;
-const pane = () => screen.getByRole('region', { name: 'Clipboard details' });
+const pane = () => screen.getByRole('region', { name: 'Clipboard preview' });
 const row = (id: string) => document.querySelector<HTMLElement>(`.clipboard-panel [data-record-id="${id}"]`)!;
 const first = () => records.find(({ id }) => id === 'first')!;
 const expectNoCopyButtons = () => expect(within(pane().querySelector<HTMLElement>('.clipboard-detail-content')!).queryAllByRole('button', { name: /^Copy\b/ })).toHaveLength(0);
@@ -90,7 +90,7 @@ beforeEach(() => {
 async function open() {
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
 }
 function direct() {
@@ -291,9 +291,9 @@ describe('clipboard details', () => {
     expect(calls('clipboard_record_use')).toHaveLength(0);
     fireEvent.focus(row('pinned').querySelector('button')!);
     await waitFor(() => expect(within(pane()).getByText('Pinned text')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse preview' }));
     await waitFor(() => expect(bridge.snapshot.window.clipboardDetailVisible).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
     await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('pinned'));
   });
 
@@ -346,7 +346,7 @@ describe('clipboard details', () => {
     let resolve!: (value: ClipboardDetailData) => void;
     fetchDetail = (id) => id === 'first' ? new Promise((done) => { resolve = done; }) : Promise.resolve(records.find((record) => record.id === id)!);
     await mount('translation');
-    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
     await waitFor(() => expect(resolve).toBeTypeOf('function'));
     fireEvent.mouseMove(row('second'));
     await waitFor(() => expect(within(pane()).getByText('Second text')).toBeTruthy());
@@ -627,7 +627,7 @@ it('toggles details closed with the default preview key when focus is inside the
   const note = await within(pane()).findByRole('button', { name: 'Note' });
   act(() => note.focus());
   expect(fireEvent.keyDown(note, { key: ' ', code: 'Space' })).toBe(false);
-  await waitFor(() => expect(screen.queryByRole('region', { name: 'Clipboard details' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Clipboard preview' })).toBeNull());
   expect(document.activeElement).toBe(row('first').querySelector('.history-row-select'));
 });
 
@@ -1471,8 +1471,8 @@ it('keeps the list selection and keyboard target on the current record when deta
 
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
-  await screen.findByRole('region', { name: 'Clipboard details' });
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+  await screen.findByRole('region', { name: 'Clipboard preview' });
   const copyPath = await within(pane()).findByRole('button', { name: 'Copy ui-ux-review' });
 
   fireEvent.click(copyPath);
@@ -1498,8 +1498,8 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   };
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
-  await screen.findByRole('region', { name: 'Clipboard details' });
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+  await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "hello": "world"\n}'));
 
   // Detail toolbar icon buttons omit hover tooltips and native titles while keeping aria-labels.
@@ -1575,7 +1575,7 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
     fireEvent.mouseOver(deleteButton);
     expect(screen.queryByRole('tooltip')).toBeNull();
     await emit('locale_changed', 'zh-CN');
-    const zhPane = () => screen.getByRole('region', { name: '剪贴板详情' });
+    const zhPane = () => screen.getByRole('region', { name: '剪贴板预览' });
     await waitFor(() => expect(within(zhPane()).getByRole('button', { name: '删除这条剪贴板记录' }).hasAttribute('data-tooltip')).toBe(false));
     expect(within(zhPane()).getByRole('button', { name: '备注' }).hasAttribute('data-tooltip')).toBe(false);
     await emit('locale_changed', 'en');
@@ -1613,8 +1613,8 @@ it('plays transparent green completion animation on translate, favorite, open li
   };
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
-  await screen.findByRole('region', { name: 'Clipboard details' });
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+  await screen.findByRole('region', { name: 'Clipboard preview' });
 
   // Open target (toolbar link) shows green checkmark completion state.
   const openTargetBtn = await within(pane()).findByRole('button', { name: 'Open Link' });
@@ -1695,7 +1695,7 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
   });
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
   expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
   expect(within(row('first')).queryByRole('button', { name: 'Extract text' })).toBeNull();
@@ -1792,7 +1792,7 @@ it('switches image detail between Image and Text tabs with Copy/Paste actions, r
 
   // Localized Chinese labels ("图片" / "文本").
   await emit('locale_changed', 'zh-CN');
-  const zhPane = () => screen.getByRole('region', { name: '剪贴板详情' });
+  const zhPane = () => screen.getByRole('region', { name: '剪贴板预览' });
   const zhButtons = within(within(zhPane()).getByRole('tablist', { name: '图片视图' })).getAllByRole('tab');
   expect(zhButtons.map((btn) => btn.textContent)).toEqual(['图片', '文本']);
 });
@@ -1819,7 +1819,7 @@ it('enlarges detail image records and single image files on click without adding
   await waitFor(() => expect(row('first')).toBeTruthy());
   expect(row('first').querySelector('.clipboard-image-trigger')).toBeNull();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview img')).toBeTruthy());
   const imgTrigger = within(pane()).getByRole('button', { name: 'Enlarge' });
   expect(imgTrigger.hasAttribute('data-tooltip')).toBe(false);
@@ -2035,7 +2035,7 @@ it('forwards detail shortcuts and macOS Command-T through clipboard_key_forward 
   bridge.snapshot.window.clipboardDetailId = 'first';
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
   act(() => detail.focus());
 
@@ -2075,12 +2075,7 @@ it('forwards detail shortcuts and macOS Command-T through clipboard_key_forward 
   await waitFor(() => expect(calls('clipboard_record_update').length).toBe(updatesBefore + 1));
   expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkId: 'bm-1' });
 
-  const focusedSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-  try {
-    await emit('clipboard_translate_requested', null);
-  } finally {
-    focusedSpy.mockRestore();
-  }
+  expect(fireEvent.keyDown(detail, { key: 't', code: 'KeyT', metaKey: true })).toBe(false);
   expect(calls('clipboard_key_forward').at(-1)?.[1]).toEqual({
     event: {
       eventType: 'keydown',
@@ -2186,7 +2181,7 @@ it('prefers SVG viewBox over default 300x150 naturalWidth and enforces concurren
 
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview img')).toBeTruthy());
   const trigger = within(pane()).getByRole('button', { name: 'Enlarge' });
 
@@ -2213,7 +2208,7 @@ it('syncs Meta Command hints across dual-webview even when autoPaste is disabled
   bridge.snapshot.window.clipboardDetailId = 'first';
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
   act(() => detail.focus());
 
@@ -2293,7 +2288,7 @@ it('omits Size metadata on text records including inline SVG and data URIs, refr
   }];
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toContain('<svg'));
   const metadataLabels = () => [...pane().querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent);
   expect(metadataLabels()).toEqual(['Application', 'Type', 'Characters', 'Copied']);
@@ -2355,7 +2350,7 @@ it('formats byte sizes cleanly, guards loading detail actions, and traps Tab in 
   records = [{ ...first(), kind: 'files', text: JSON.stringify(['/tmp/tiny.txt']), size: 512, files: [{ path: '/tmp/tiny.txt', name: 'tiny.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }], isPinned: true }];
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-metadata')?.textContent).toContain('512 B'));
 
   // 3) Interactive toolbar and smart-detail buttons keep focus on mousedown instead of stealing it to the detail section,
@@ -2410,7 +2405,7 @@ it('reuses a single clipboard_changed subscription across detail switches and sk
   ];
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toContain('example.test/one'));
   expect(within(pane()).getByRole('button', { name: 'Open Link' })).toBeTruthy();
   const listenersAfterFirst = bridge.listeners.get('clipboard_changed')?.size ?? 0;
@@ -2429,7 +2424,7 @@ it('serves revisited detail records immediately from session LRU cache without b
   ];
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('First detail content'));
   await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Second detail content'));
@@ -2692,7 +2687,7 @@ it('displays full local Copied timestamp row at the bottom of detail metadata ac
     window: { ...bridge.snapshot.window, clipboardVisible: true, clipboardDetailVisible: true, clipboardDetailId: 'first' },
   };
   render(<ClipboardDetail snapshot={zhSnapshot} native t={translator('zh-CN')} command={async () => {}} activity={vi.fn()} />);
-  const zhPane = screen.getByRole('region', { name: '剪贴板详情' });
+  const zhPane = screen.getByRole('region', { name: '剪贴板预览' });
   await waitFor(() => expect(metadataLabels(zhPane)).toEqual(['来源应用', '类型', '字符数', '复制时间']));
   expect(zhPane.querySelector('.clipboard-detail-metadata [data-meta="copied"] > time')?.textContent).toBe(expectedTime);
 
@@ -2787,7 +2782,7 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   };
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test', characterCount: 20, date: sampleDate };
   render(<ClipboardDetail snapshot={zhSnapshot} native t={translator('zh-CN')} command={async () => {}} activity={vi.fn()} />);
-  const zhPane = screen.getByRole('region', { name: '剪贴板详情' });
+  const zhPane = screen.getByRole('region', { name: '剪贴板预览' });
   await waitFor(() => expect(typeValue(zhPane)).toBe('链接'));
 
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'email', text: 'team@example.test', characterCount: 17, date: sampleDate };
@@ -2838,7 +2833,7 @@ it('loads detail link preview image and places webpage title inside the URL card
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
 
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(calls('clipboard_link_preview_get')).toHaveLength(1));
   expect(calls('clipboard_link_preview_get')[0][1]).toEqual({ recordId: 'first' });
 
@@ -2900,7 +2895,7 @@ it('renders pure link, email, and color records cleanly with standalone Title ca
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
 
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(calls('clipboard_link_preview_get')).toHaveLength(1));
   const img = await waitFor(() => {
     const el = detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image');
@@ -2972,7 +2967,7 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
   bridge.snapshot.window.clipboardDetailId = 'first';
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('ftp://ftp.example.com/pub/release.tar.gz'));
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Link');
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('40');
@@ -3062,7 +3057,7 @@ it('renders Stage 1 title and cross-domain Target URL immediately, ignores stale
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
 
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(calls('clipboard_link_preview_get')).toHaveLength(1));
 
   // Stage 1: Title and cross-domain Target row appear immediately before Stage 2 image arrives.
@@ -3135,7 +3130,7 @@ it('merges raw links into one unified URL card with adaptive dividers and preser
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
 
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Bilibili Video Title'));
 
   // Cover preview stays outside above the unified URL card; raw link lives inside the card top zone.
@@ -3262,7 +3257,7 @@ it('refetches active link preview on clipboard_cache_cleared', async () => {
   bridge.snapshot.window.clipboardDetailId = 'first';
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(previewCalls).toBe(1));
   await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Wiki Title #1'));
 
@@ -3350,7 +3345,7 @@ it('caps overlong single-paragraph plain text previews at 10 KB without truncati
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
 
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   // 1) Overlong single-paragraph plain text is capped at 10,000 bytes in detail preview with zero feedback banner.
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent?.length).toBe(10_000));
   expect(detail.querySelector('.record-feedback')).toBeNull();
@@ -3383,7 +3378,7 @@ it('dismisses the scoped detail delete confirm when clicking the scrim backdrop 
   records = [{ ...first(), isPinned: true }];
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
   fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
 
@@ -3421,7 +3416,7 @@ it('reserves the intrinsic aspect-ratio box for detail image previews before dec
     bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
     await mount('translation');
 
-    const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+    const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
     await waitFor(() => expect(detail.querySelector('.clipboard-image-preview .clipboard-media-placeholder')).toBeTruthy());
     const placeholder = detail.querySelector<HTMLElement>('.clipboard-image-preview .clipboard-media-placeholder')!;
     expect(placeholder.style.aspectRatio).toBe('1200 / 600');
@@ -3626,7 +3621,7 @@ it('gates link preview cover fade-in on image decode, labels the detail scrollba
     bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
     await mount('translation');
 
-    const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+    const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
     const coverImg = await waitFor(() => {
       const el = detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image');
       expect(el).toBeTruthy();
@@ -3642,11 +3637,11 @@ it('gates link preview cover fade-in on image decode, labels the detail scrollba
 
     // Detail scrollbar uses clipboard details aria-label in both English and Simplified Chinese.
     const scrollbar = within(detail).getByRole('scrollbar');
-    expect(scrollbar.getAttribute('aria-label')).toBe('Scroll clipboard details');
+    expect(scrollbar.getAttribute('aria-label')).toBe('Scroll clipboard preview');
     await emit('locale_changed', 'zh-CN');
-    await waitFor(() => expect(scrollbar.getAttribute('aria-label')).toBe('滚动剪贴板详情'));
+    await waitFor(() => expect(scrollbar.getAttribute('aria-label')).toBe('滚动剪贴板预览'));
     await emit('locale_changed', 'en');
-    await waitFor(() => expect(scrollbar.getAttribute('aria-label')).toBe('Scroll clipboard details'));
+    await waitFor(() => expect(scrollbar.getAttribute('aria-label')).toBe('Scroll clipboard preview'));
 
     // Scoped delete confirm scrim dismisses on pointerdown AND swallows trailing mouseup/click on underlying detail buttons.
     const favoriteBtn = within(detail).getByRole('button', { name: 'Bookmark', pressed: true });
@@ -3707,7 +3702,7 @@ it('keeps plain-text local image paths as bare text with reveal action only, and
 
   const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext');
   try {
-    const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+    const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
     await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(containerImagePath));
     expect(detail.querySelector('.clipboard-image-preview')).toBeNull();
     expect(detail.querySelector('.clipboard-smart-palette')).toBeNull();
@@ -3761,7 +3756,7 @@ it('falls back to ClipboardFilesCard on single image file load error and matches
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
 
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   const img = await waitFor(() => {
     const el = detail.querySelector<HTMLImageElement>('.clipboard-image-preview img');
     expect(el).toBeTruthy();
@@ -3821,7 +3816,7 @@ it('scales small local SVG previews up cleanly on pure glass without frames whil
   bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
   await mount('translation');
 
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   const trigger = await waitFor(() => {
     const el = detail.querySelector<HTMLButtonElement>('.clipboard-image-trigger');
     expect(el).toBeTruthy();
@@ -4234,7 +4229,7 @@ it('supports Image/Text tablist arrow/Home/End navigation, keyboard image enlarg
 
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
 
   // Default Image tab: no standalone Extract text, Copy, Paste, or Translate buttons; Image/Text tabs shown with Image selected.
@@ -4309,7 +4304,7 @@ it('preserves unrelated cached detail entries across external captures while inv
   ];
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Record A detail body'));
 
   // Cache record B, then switch to record C.
@@ -4382,10 +4377,10 @@ it('renders record title in detail metadata with decorative app icon, dims inert
 
   await mount('translation');
   await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
 
   // Footer omits record title and keeps 4 uniform metadata rows while highlighting the Note action.
-  const detail = await screen.findByRole('region', { name: 'Clipboard details' });
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => {
     const labels = [...detail.querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent);
     expect(labels).toEqual(['Application', 'Type', 'Characters', 'Copied']);

@@ -78,36 +78,26 @@ describe('clipboard recording settings', () => {
     bridge.snapshot.clipboardBinding = { code: 'KeyJ', modifiers: ['control', 'shift'] };
     bridge.snapshot.clipboardShortcutEnabled = false;
     prefs.shortcuts.openTranslation = { code: 'F8', modifiers: [] };
-    prefs.shortcuts.focusSearch = { code: 'KeyJ', modifiers: ['alt'] };
     prefs.quickTranslateEnabled = false;
-    prefs.disabledShortcuts = ['focusSearch'];
-    records.note = { binding: null, enabled: false };
-    records.preview = { binding: null, enabled: false };
+    records.delete = { binding: null, enabled: false };
+    records.translate = { binding: { code: 'KeyJ', modifiers: ['alt'] }, enabled: false };
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const restore = (name: string) => within(screen.getByRole('region', { name })).getByRole<HTMLButtonElement>('button', { name: 'Restore Default Shortcuts' });
 
-    fireEvent.click(restore('Window'));
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Focus Input shortcut' }).textContent).toBe('⌘F');
-      expect(restore('Record Actions').disabled).toBe(false);
-    });
-    expect(screen.getByRole('checkbox', { name: 'Focus Input' })).toHaveProperty('checked', true);
-    expect(records.note).toEqual({ binding: null, enabled: false });
-    expect(records.preview).toEqual({ binding: null, enabled: false });
-    expect(prefs.quickTranslateEnabled).toBe(false);
-    expect(bridge.snapshot.clipboardShortcutEnabled).toBe(false);
-    expect(prefs.disabledShortcuts).toEqual([]);
+    expect(within(screen.getByRole('region', { name: 'Window' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Quick Translate' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
 
-    fireEvent.click(restore('Record Actions'));
+    fireEvent.click(restore('Clipboard'));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Preview shortcut' }).textContent).toBe('␣');
+      expect(screen.getByRole('button', { name: 'Delete shortcut' }).textContent).toBe('⌘⌫');
       expect(restore('Global').disabled).toBe(false);
     });
-    expect(screen.getByRole('checkbox', { name: 'Add/Remove Note' })).toHaveProperty('checked', true);
-    expect(records.note.binding?.code).toBe('KeyN');
-    expect(records.preview).toEqual({ binding: { code: 'Space', modifiers: [] }, enabled: true });
+    expect(screen.getByRole('checkbox', { name: 'Translate' })).toHaveProperty('checked', true);
+    expect(records.translate).toEqual({ binding: { code: 'KeyT', modifiers: ['meta'] }, enabled: true });
+    expect(records.delete).toEqual({ binding: { code: 'Backspace', modifiers: ['meta'] }, enabled: true });
     expect(prefs.quickTranslateEnabled).toBe(false);
+    expect(bridge.snapshot.clipboardShortcutEnabled).toBe(false);
     expect(screen.getByRole('checkbox', { name: 'Quick Translate' })).toHaveProperty('checked', false);
 
     fireEvent.click(restore('Global'));
@@ -117,7 +107,6 @@ describe('clipboard recording settings', () => {
     });
     expect(screen.getByRole('checkbox', { name: 'Open Clipboard History' })).toHaveProperty('checked', true);
     expect(screen.getByRole('checkbox', { name: 'Quick Translate' })).toHaveProperty('checked', true);
-    expect(prefs.disabledShortcuts).toEqual([]);
   });
 
   it('shows the default Control and backquote shortcut', async () => {
@@ -138,84 +127,103 @@ describe('clipboard recording settings', () => {
     expect(screen.getByRole('button', { name: 'Manual Cleanup' })).toBeTruthy();
   });
 
-  it('groups global, window, and record shortcuts and keeps them out of the Clipboard settings page', async () => {
+  it('groups global, window, clipboard, and quick translate shortcuts and keeps them out of the Clipboard settings page', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     expect(screen.getByRole('heading', { level: 1, name: 'Shortcuts' })).toBeTruthy();
-    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Global', 'Window', 'Record Actions']);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Global', 'Window', 'Clipboard', 'Quick Translate']);
     const rowTitle = (toggle: Element) => toggle.closest('.settings-shortcut-row')?.querySelector('.settings-field-content')?.textContent;
-    const globalGroup = within(screen.getByRole('group', { name: 'Global' }));
+    const allRowTitles = (groupEl: HTMLElement) => Array.from(groupEl.querySelectorAll('.settings-shortcut-row .settings-field-content'), (el) => el.textContent);
+    const allRowKeys = (groupEl: HTMLElement) => Array.from(groupEl.querySelectorAll('.settings-shortcut-row .keycaps'), (el) => el.textContent);
+
+    const globalEl = screen.getByRole('group', { name: 'Global' });
+    const globalGroup = within(globalEl);
     expect(globalGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual([
       'Open Clipboard History', 'Quick Translate',
     ]);
-    expect(globalGroup.getAllByRole('checkbox').map((toggle) => toggle.closest('.settings-shortcut-row')?.querySelector('.keycaps')?.textContent)).toEqual([
-      '⌃`', '⌘T',
+    expect(allRowKeys(globalEl)).toEqual(['⌃`', '⌥T']);
+
+    const windowEl = screen.getByRole('group', { name: 'Window' });
+    expect(within(windowEl).queryAllByRole('checkbox')).toHaveLength(0);
+    expect(within(windowEl).queryAllByRole('button')).toHaveLength(0);
+    expect(allRowTitles(windowEl)).toEqual([
+      'Switch Item', 'Close Window', 'Copy', 'Focus Input', 'Pin / Unpin Window', 'Show Shortcuts', 'Open Settings',
     ]);
-    const windowGroup = within(screen.getByRole('group', { name: 'Window' }));
-    expect(windowGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual([
-      'Focus Input', 'Pin / Unpin Window', 'Show Shortcuts', 'Open Settings',
-    ]);
-    expect(windowGroup.getAllByRole('checkbox').map((toggle) => toggle.closest('.settings-shortcut-row')?.querySelector('.keycaps')?.textContent)).toEqual([
-      '⌘F', '⌘P', '⌘K', '⌘,',
-    ]);
+    expect(allRowKeys(windowEl)).toEqual(['↑/↓', 'Esc', '⌘C', '⌘F', '⌘P', '⌘K', '⌘,']);
+
     for (const retired of ['Switch Group', 'Switch Record View', 'Open Translation History', 'Focus Record List', 'Navigate Up', 'Navigate Down', 'Previous Category', 'Next Category', 'Paste (Context Menu)', 'Copy Primary Translation', 'Copy Secondary Translation']) {
       expect(screen.queryByRole('checkbox', { name: retired })).toBeNull();
     }
-    const recordGroup = within(screen.getByRole('group', { name: 'Record Actions' }));
-    const recordOrder = [
-      'Preview', 'Paste as Plain Text', 'Bookmark/Remove bookmark', 'Pin/Unpin', 'Add/Remove Note',
-      'Translate', 'Open Link, Send Email or Locate File', 'Delete',
+
+    const clipboardEl = screen.getByRole('group', { name: 'Clipboard' });
+    const clipboardGroup = within(clipboardEl);
+    const customizableOrder = [
+      'Paste as Plain Text', 'Translate', 'Pin/Unpin', 'Bookmark/Remove bookmark', 'Delete',
     ];
-    expect(recordGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual(recordOrder);
-    expect(recordGroup.getAllByRole('checkbox').map((toggle) => toggle.closest('.settings-shortcut-row')?.querySelector('.keycaps')?.textContent)).toEqual([
-      '␣', '⌘↵', '⌘D', '⌥⌘P', '⌘N', '⌘T', '⌘O', '⌘⌫',
+    expect(clipboardGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual(customizableOrder);
+    expect(allRowTitles(clipboardEl)).toEqual([
+      ...customizableOrder,
+      'Paste selection', 'Paste one of first 10 items', 'Preview', 'Open Link, Send Email or Locate File',
+      'Add/Remove Note', 'Open Group Menu', 'Switch Type',
     ]);
-    for (const name of recordOrder) {
-      expect(recordGroup.getByRole('button', { name: `${name} shortcut` })).toBeTruthy();
-      expect(recordGroup.getByRole<HTMLInputElement>('checkbox', { name }).checked).toBe(true);
+    expect(allRowKeys(clipboardEl)).toEqual([
+      '⌘↵', '⌘T', '⌥⌘P', '⌘D', '⌘⌫',
+      '↵', '⌘1-0', '␣', '⌘O', '⌘N', 'Tab', '←/→',
+    ]);
+    for (const name of customizableOrder) {
+      expect(clipboardGroup.getByRole('button', { name: `${name} shortcut` })).toBeTruthy();
+      expect(clipboardGroup.getByRole<HTMLInputElement>('checkbox', { name }).checked).toBe(true);
     }
+
+    const quickTranslateEl = screen.getByRole('group', { name: 'Quick Translate' });
+    expect(within(quickTranslateEl).queryAllByRole('checkbox')).toHaveLength(0);
+    expect(within(quickTranslateEl).queryAllByRole('button')).toHaveLength(0);
+    expect(allRowTitles(quickTranslateEl)).toEqual(['Copy', 'Paste']);
+    expect(allRowKeys(quickTranslateEl)).toEqual(['↵', '⌘↵']);
+
+    expect(screen.queryByRole('group', { name: 'Record Actions' })).toBeNull();
     expect(screen.queryByRole('group', { name: 'Translation' })).toBeNull();
     await emit('locale_changed', 'zh-CN');
-    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['全局', '窗口', '记录操作']);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['全局', '窗口', '剪贴板', '快速翻译']);
     expect(screen.getByRole('checkbox', { name: '快速翻译' })).toBeTruthy();
     await emit('locale_changed', 'en');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     expect(screen.queryByRole('button', { name: 'Open Clipboard History shortcut' })).toBeNull();
   });
 
-  it('rejects a record binding already used by a window action and preserves both', async () => {
+  it('rejects a customizable record binding colliding with fixed window or built-in keys and preserves both', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    const windowGroup = within(screen.getByRole('group', { name: 'Window' }));
-    const search = windowGroup.getByRole('button', { name: 'Focus Input shortcut' });
-    const preview = screen.getByRole('button', { name: 'Preview shortcut' });
-    fireEvent.click(preview);
+    const del = screen.getByRole('button', { name: 'Delete shortcut' });
+    fireEvent.click(del);
     fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true });
     const conflictDialog = await screen.findByRole('alertdialog');
     expect(conflictDialog.textContent).toContain('already assigned');
     fireEvent.click(within(conflictDialog).getByRole('button', { name: 'OK' }));
-    expect(preview.textContent).toBe('␣');
-    expect(search.textContent).toBe('⌘F');
-    fireEvent.click(search);
-    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
-    expect((await screen.findByRole('alertdialog')).textContent).toContain('already assigned');
-    expect(search.textContent).toBe('⌘F');
+    expect(del.textContent).toBe('⌘⌫');
+
+    fireEvent.click(del);
+    fireEvent.keyDown(window, { key: 'c', code: 'KeyC', metaKey: true });
+    const fixedDialog = await screen.findByRole('alertdialog');
+    expect(fixedDialog.textContent).toContain('reserved for a built-in shortcut');
+    fireEvent.click(within(fixedDialog).getByRole('button', { name: 'OK' }));
+    expect(del.textContent).toBe('⌘⌫');
   });
 
   it('switches the recorder between sections and releases capture on navigation', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    const recordTranslate = within(screen.getByRole('group', { name: 'Record Actions' })).getByRole('button', { name: 'Translate shortcut' });
-    const windowPin = within(screen.getByRole('group', { name: 'Window' })).getByRole('button', { name: 'Pin / Unpin Window shortcut' });
+    const recordTranslate = within(screen.getByRole('group', { name: 'Clipboard' })).getByRole('button', { name: 'Translate shortcut' });
+    const globalQuick = within(screen.getByRole('group', { name: 'Global' })).getByRole('button', { name: 'Quick Translate shortcut' });
     await user.click(recordTranslate);
     expect(recordTranslate.getAttribute('aria-pressed')).toBe('true');
-    await user.click(windowPin);
+    await user.click(globalQuick);
     expect(recordTranslate.getAttribute('aria-pressed')).toBe('false');
-    expect(windowPin.getAttribute('aria-pressed')).toBe('true');
+    expect(globalQuick.getAttribute('aria-pressed')).toBe('true');
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', metaKey: true });
-    await waitFor(() => expect(windowPin.textContent).toBe('⌘J'));
+    await waitFor(() => expect(globalQuick.textContent).toBe('⌘J'));
     expect(calls('clipboard_record_shortcut_set')).toHaveLength(0);
-    expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'pin', binding: { code: 'KeyJ', modifiers: ['meta'] } });
+    expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'openTranslation', binding: { code: 'KeyJ', modifiers: ['meta'] } });
     fireEvent.click(recordTranslate);
     expect(calls('translation_shortcut_capture').at(-1)?.[1]).toEqual({ active: true });
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
@@ -224,22 +232,24 @@ describe('clipboard recording settings', () => {
     expect(calls('clipboard_record_shortcut_set')).toHaveLength(0);
   });
 
-  it('describes both operations for note, favorite, and pin in Simplified Chinese', async () => {
+  it('describes both operations for favorite and pin as customizable and note as read-only in Simplified Chinese', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     await emit('locale_changed', 'zh-CN');
-    expect(screen.getAllByRole('button', { name: '恢复默认快捷键' })).toHaveLength(3);
-    for (const name of ['备注/取消备注', '加入/移出书签', '置顶/取消置顶']) {
+    expect(screen.getAllByRole('button', { name: '恢复默认快捷键' })).toHaveLength(2);
+    for (const name of ['加入/移出书签', '置顶/取消置顶']) {
       expect(screen.getByRole('checkbox', { name })).toBeTruthy();
       expect(screen.getByRole('button', { name: `${name} 快捷键` })).toBeTruthy();
     }
+    expect(screen.getByText('备注/取消备注')).toBeTruthy();
+    expect(screen.queryByRole('checkbox', { name: '备注/取消备注' })).toBeNull();
   });
 
-  it.each([['Preview', 'preview', '␣'], ['Add/Remove Note', 'note', '⌘N'], ['Translate', 'translate', '⌘T'], ['Bookmark/Remove bookmark', 'favorite', '⌘D'], ['Delete', 'delete', '⌘⌫'], ['Paste as Plain Text', 'pastePlain', '⌘↵']])(
-    'edits %s while unchecked and scopes Record Actions restore to its own group', async (title, action, defaultKeys) => {
+  it.each([['Paste as Plain Text', 'pastePlain', '⌘↵'], ['Translate', 'translate', '⌘T'], ['Pin/Unpin', 'pin', '⌥⌘P'], ['Bookmark/Remove bookmark', 'favorite', '⌘D'], ['Delete', 'delete', '⌘⌫']])(
+    'edits %s while unchecked and scopes Clipboard restore to its own group', async (title, action, defaultKeys) => {
       const user = userEvent.setup(); await mount('settings');
       await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
-      const group = within(screen.getByRole('group', { name: 'Record Actions' }));
+      const group = within(screen.getByRole('group', { name: 'Clipboard' }));
       const recorder = group.getByRole('button', { name: `${title} shortcut` });
       const toggle = group.getByRole<HTMLInputElement>('checkbox', { name: title });
       await user.click(toggle);
@@ -248,19 +258,19 @@ describe('clipboard recording settings', () => {
       fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', altKey: true });
       await waitFor(() => expect(recorder.textContent).toBe('⌥J'));
       expect(toggle.checked).toBe(false);
-      await user.click(within(screen.getByRole('region', { name: 'Record Actions' })).getByRole('button', { name: 'Restore Default Shortcuts' }));
+      await user.click(within(screen.getByRole('region', { name: 'Clipboard' })).getByRole('button', { name: 'Restore Default Shortcuts' }));
       await waitFor(() => expect(recorder.textContent).toBe(defaultKeys));
       expect(toggle.checked).toBe(true);
     });
 
-  it.each([[' ', 'Space', false, '␣'], ['F6', 'F6', false, 'F6'], ['J', 'KeyJ', true, '⇧J'], ['Tab', 'Tab', false, 'Tab'], ['Backspace', 'Backspace', false, '⌫']])('records %s in the preview recorder', async (key, code, shiftKey, label) => {
+  it.each([['F6', 'F6', false, 'F6'], ['J', 'KeyJ', true, '⇧J'], ['Backspace', 'Backspace', false, '⌫']])('records %s in the delete recorder', async (key, code, shiftKey, label) => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    const recorder = screen.getByRole('button', { name: 'Preview shortcut' });
+    const recorder = screen.getByRole('button', { name: 'Delete shortcut' });
     fireEvent.click(recorder);
     fireEvent.keyDown(window, { key, code, shiftKey });
     await waitFor(() => expect(recorder.textContent).toBe(label));
-    expect(bridge.snapshot.clipboardControls.shortcuts.preview.binding).toEqual({ code, modifiers: shiftKey ? ['shift'] : [] });
+    expect(bridge.snapshot.clipboardControls.shortcuts.delete.binding).toEqual({ code, modifiers: shiftKey ? ['shift'] : [] });
   });
 
   it('cancels shortcut recording on bare Escape, rejects bare non-function global keys, and serializes capture release after save', async () => {
@@ -306,7 +316,7 @@ describe('clipboard recording settings', () => {
   it('waits for a main key during shortcut capture and omits the manual key picker', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    const recorder = screen.getByRole('button', { name: 'Add/Remove Note shortcut' });
+    const recorder = screen.getByRole('button', { name: 'Delete shortcut' });
     fireEvent.click(recorder);
     expect(screen.queryByRole('button', { name: 'Choose Keys' })).toBeNull();
     // A modifier-tap event emitted when WebView misses the main key must not replace the binding.
@@ -319,7 +329,7 @@ describe('clipboard recording settings', () => {
       expect(recorder.getAttribute('aria-disabled')).toBeNull();
     });
     expect(calls('clipboard_record_shortcut_set')).toHaveLength(1);
-    expect(bridge.snapshot.clipboardControls.shortcuts.note.binding).toEqual({ code: 'KeyJ', modifiers: ['meta'] });
+    expect(bridge.snapshot.clipboardControls.shortcuts.delete.binding).toEqual({ code: 'KeyJ', modifiers: ['meta'] });
   });
 
   it('shows concise inline subtitles below non-obvious shortcuts and highlights global conflicts inline', async () => {
@@ -327,14 +337,14 @@ describe('clipboard recording settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
 
-    // No info icon buttons are rendered anywhere; the 3 non-obvious actions plus the conflicting row show inline subtitles.
+    // No info icon buttons are rendered anywhere; only Paste as Plain Text plus the conflicting row show inline subtitles.
     expect(document.querySelectorAll('.settings-shortcut-tip')).toHaveLength(0);
-    expect(document.querySelectorAll('.settings-shortcut-row .settings-field-subtitle')).toHaveLength(4);
+    expect(document.querySelectorAll('.settings-shortcut-row .settings-field-subtitle')).toHaveLength(2);
     expect(screen.queryByRole('button', { name: / info$/ })).toBeNull();
 
-    expect(screen.getByText('Open the Quick Translate window')).toBeTruthy();
+    expect(screen.queryByText('Open the Quick Translate window')).toBeNull();
+    expect(screen.queryByText('Translates the selected text or image record')).toBeNull();
     expect(screen.getByText('Pastes plain text, file paths, or image OCR/QR text; requires Accessibility')).toBeTruthy();
-    expect(screen.getByText('Translates selected text or image; overrides global shortcut in Clipboard')).toBeTruthy();
 
     // Global conflict renders inline below the row title with destructive conflict styling.
     const deleteRow = screen.getByText('Delete').closest('.settings-shortcut-row')!;
@@ -358,29 +368,29 @@ describe('clipboard recording settings', () => {
       return originalInvoke(name, args);
     });
 
-    const previewToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Preview' });
-    const previewRecorder = screen.getByRole('button', { name: 'Preview shortcut' });
-    const noteToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Add/Remove Note' });
-    const noteRecorder = screen.getByRole('button', { name: 'Add/Remove Note shortcut' });
+    const deleteToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Delete' });
+    const deleteRecorder = screen.getByRole('button', { name: 'Delete shortcut' });
+    const translateToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Translate' });
+    const translateRecorder = screen.getByRole('button', { name: 'Translate shortcut' });
     const globalToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Open Clipboard History' });
     const restoreButtons = screen.getAllByRole<HTMLButtonElement>('button', { name: 'Restore Default Shortcuts' });
 
-    fireEvent.click(previewToggle);
-    await waitFor(() => expect(previewToggle.getAttribute('aria-disabled')).toBe('true'));
-    expect(previewRecorder.getAttribute('aria-disabled')).toBe('true');
-    expect(noteToggle.getAttribute('aria-disabled')).toBeNull();
-    expect(noteRecorder.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(deleteToggle);
+    await waitFor(() => expect(deleteToggle.getAttribute('aria-disabled')).toBe('true'));
+    expect(deleteRecorder.getAttribute('aria-disabled')).toBe('true');
+    expect(translateToggle.getAttribute('aria-disabled')).toBeNull();
+    expect(translateRecorder.getAttribute('aria-disabled')).toBeNull();
     expect(globalToggle.getAttribute('aria-disabled')).toBeNull();
     expect(restoreButtons.every((button) => !button.disabled)).toBe(true);
 
     finishSave();
     await waitFor(() => {
-      expect(previewToggle.checked).toBe(false);
-      expect(previewToggle.getAttribute('aria-disabled')).toBeNull();
+      expect(deleteToggle.checked).toBe(false);
+      expect(deleteToggle.getAttribute('aria-disabled')).toBeNull();
     });
   });
 
-  it('rejects reusing a record chord across Record Actions and preserves valid updates', async () => {
+  it('rejects reusing a record chord across Clipboard shortcuts and preserves valid updates', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const group = (name: string) => within(screen.getByRole('group', { name }));
@@ -388,15 +398,15 @@ describe('clipboard recording settings', () => {
       fireEvent.click(button);
       fireEvent.keyDown(window, key);
     };
-    const plain = group('Record Actions').getByRole('button', { name: 'Paste as Plain Text shortcut' });
+    const plain = group('Clipboard').getByRole('button', { name: 'Paste as Plain Text shortcut' });
     record(plain, { key: 'i', code: 'KeyI', metaKey: true });
     await waitFor(() => expect(plain.textContent).toBe('⌘I'));
     record(plain, { key: 'Enter', code: 'Enter', metaKey: true });
     await waitFor(() => expect(plain.textContent).toBe('⌘↵'));
-    const preview = group('Record Actions').getByRole('button', { name: 'Preview shortcut' });
-    record(preview, { key: 'Enter', code: 'Enter', metaKey: true });
+    const del = group('Clipboard').getByRole('button', { name: 'Delete shortcut' });
+    record(del, { key: 'Enter', code: 'Enter', metaKey: true });
     expect(await screen.findByRole('alertdialog')).toBeTruthy();
-    expect(preview.textContent).toBe('␣');
+    expect(del.textContent).toBe('⌘⌫');
   });
 
   it('keeps panel shortcut changes separate and rejects a collision with another panel action', async () => {
@@ -430,9 +440,11 @@ describe('clipboard recording settings', () => {
     await emit('clipboard_capture_changed', false);
     expect(master.checked).toBe(false);
     expect(capture.querySelector('.clipboard-capture-cards')?.getAttribute('data-dimmed')).toBe('true');
+    expect(within(capture).getByRole<HTMLInputElement>('checkbox', { name: 'Images' }).disabled).toBe(true);
     await emit('clipboard_capture_changed', true);
     expect(master.checked).toBe(true);
     expect(capture.querySelector('.clipboard-capture-cards')?.getAttribute('data-dimmed')).toBeNull();
+    expect(within(capture).getByRole<HTMLInputElement>('checkbox', { name: 'Images' }).disabled).toBe(false);
     expect(within(capture).queryByRole('status')).toBeNull();
     expect(within(capture).getByRole('checkbox', { name: 'Images' }).getAttribute('aria-description')).toBeNull();
   });
@@ -476,7 +488,7 @@ describe('clipboard recording settings', () => {
     const restore = within(shortcuts).getByRole('button', { name: 'Restore Default Shortcuts' });
     fireEvent.click(control());
     expect(within(control()).getByText('Press shortcut')).toBeTruthy();
-    fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
+    fireEvent.keyDown(window, { key: 't', code: 'KeyT', altKey: true });
     const conflict = await screen.findByRole('alertdialog');
     expect(conflict.textContent).toContain('Already assigned to Quick Translate.');
     fireEvent.click(within(conflict).getByRole('button', { name: 'OK' }));
@@ -1210,6 +1222,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const delay = within(behavior).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
     expect(within(behavior).queryByRole('button', { name: 'Preview Delay info' })).toBeNull();
     expect(toggle.checked).toBe(true);
+    expect(delay.closest('.settings-subrow')).toBeTruthy();
     expect(delay.value).toBe('1000');
     expect(delay.disabled).toBe(false);
     expect(delay.closest('.settings-field')?.querySelector('.settings-field-subtitle')).toBeNull();
@@ -1255,16 +1268,30 @@ describe('clipboard privacy, retention and behavior', () => {
       vi.useRealTimers();
     }
 
-    // Disabling keeps the saved delay visible while locking the field, and re-enabling unlocks it.
+    // Disabling collapses Preview Delay smoothly via the animated subrow container; re-enabling reveals it again with the saved delay intact.
+    const subrowCollapse = delay.closest<HTMLElement>('.settings-subrow-collapse');
+    expect(subrowCollapse?.dataset.open).toBe('true');
+    expect(subrowCollapse?.dataset.animated).toBeUndefined();
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle.checked).toBe(false));
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ hoverPreviewEnabled: false });
-    expect(delay.value).toBe('450');
-    expect(delay.disabled).toBe(true);
+    expect(subrowCollapse?.dataset.open).toBe('false');
+    expect(subrowCollapse?.dataset.animated).toBe('true');
+    expect(subrowCollapse?.getAttribute('aria-hidden')).toBe('true');
+    expect(subrowCollapse?.hasAttribute('inert')).toBe(true);
+    expect(subrowCollapse?.dataset.settingKey).toBeUndefined();
+    expect(within(behavior).queryByRole('textbox', { name: 'Preview Delay' })).toBeNull();
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle.checked).toBe(true));
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ hoverPreviewEnabled: true });
-    expect(delay.disabled).toBe(false);
+    expect(subrowCollapse?.dataset.open).toBe('true');
+    expect(subrowCollapse?.dataset.animated).toBe('true');
+    expect(subrowCollapse?.getAttribute('aria-hidden')).toBeNull();
+    expect(subrowCollapse?.hasAttribute('inert')).toBe(false);
+    expect(subrowCollapse?.dataset.settingKey).toBe('clipboard.previewDelay');
+    const reopenedDelay = within(behavior).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+    expect(reopenedDelay.value).toBe('450');
+    expect(reopenedDelay.closest('.settings-subrow')).toBeTruthy();
   });
 
   it('configures left click and middle click actions independently without locking hover preview', async () => {
@@ -1299,10 +1326,10 @@ describe('clipboard privacy, retention and behavior', () => {
       'None',
       'Paste',
       'Copy',
-      'Toggle details',
+      'Toggle preview',
     ]);
-    fireEvent.click(screen.getByRole('option', { name: 'Toggle details' }));
-    await waitFor(() => expect(middleClickTrigger().getAttribute('aria-label')).toBe('Middle Click: Toggle details'));
+    fireEvent.click(screen.getByRole('option', { name: 'Toggle preview' }));
+    await waitFor(() => expect(middleClickTrigger().getAttribute('aria-label')).toBe('Middle Click: Toggle preview'));
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ middleClickAction: 'toggleDetail' });
 
     expect(autoPreview.disabled).toBe(false);
@@ -1325,7 +1352,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.getByText('Oversized plain text is skipped; HTML/RTF falls back to plain text')).toBeTruthy();
     expect(screen.getByText('Oversized clipboard images are skipped; local file paths aren’t affected')).toBeTruthy();
     expect(screen.queryByText('Maximum thumbnail height in the clipboard list')).toBeNull();
-    expect(screen.getByText('Mark leading, trailing, and repeated spaces, tabs, and line breaks in details')).toBeTruthy();
+    expect(screen.getByText('Mark leading, trailing, and repeated spaces, tabs, and line breaks in preview')).toBeTruthy();
     expect(screen.getByText('Show site icons, page titles, cover images, and destination links for URLs')).toBeTruthy();
     expect(screen.queryByText('Exact & Fuzzy ignore case; Regex is case-sensitive; Mixed tries all three')).toBeNull();
 
@@ -1336,7 +1363,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(universal.checked).toBe(false);
     expect(screen.queryByRole('button', { name: / info$/ })).toBeNull();
     expect(screen.getByText('Checks the active app only.')).toBeTruthy();
-    expect(screen.getByText('Used for selection translation and automatic paste')).toBeTruthy();
+    expect(screen.getByText('Used for Quick Translate and automatic paste')).toBeTruthy();
     expect(screen.getByText('Built-in concealed and transient markers are always ignored')).toBeTruthy();
     expect(screen.getByText('Matches newly copied plain text only; matching copies are skipped')).toBeTruthy();
 
@@ -1386,9 +1413,9 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(launch.checked).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    const preview = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Preview' });
-    fireEvent.click(screen.getByText('Preview'));
-    expect(preview.checked).toBe(true);
+    const deleteToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Delete' });
+    fireEvent.click(screen.getByText('Delete'));
+    expect(deleteToggle.checked).toBe(true);
   });
 
   it('opens directly to Storage from initialSettingsPage and navigates on settings_page_requested', async () => {
@@ -2476,7 +2503,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const displayPreview = screen.getByRole('region', { name: 'Display & Preview' });
 
     const soundToggle = within(pasteActions).getByRole<HTMLInputElement>('checkbox', { name: 'Sound Feedback' });
-    const invisibleToggle = within(displayPreview).getByRole<HTMLInputElement>('checkbox', { name: 'Show invisible characters' });
+    const invisibleToggle = within(displayPreview).getByRole<HTMLInputElement>('checkbox', { name: 'Show Whitespace' });
     expect(soundToggle.checked).toBe(false);
     expect(invisibleToggle.checked).toBe(false);
 
@@ -2490,7 +2517,7 @@ describe('clipboard privacy, retention and behavior', () => {
 
     await emit('locale_changed', 'zh-CN');
     expect(within(pasteActions).getByRole<HTMLInputElement>('checkbox', { name: '音效反馈' }).checked).toBe(true);
-    expect(within(displayPreview).getByRole<HTMLInputElement>('checkbox', { name: '显示不可见字符' }).checked).toBe(true);
+    expect(within(displayPreview).getByRole<HTMLInputElement>('checkbox', { name: '显示空白字符' }).checked).toBe(true);
     await emit('locale_changed', 'en');
   });
 
@@ -2501,7 +2528,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const displayPreview = screen.getByRole('region', { name: 'Display & Preview' });
     expect(within(pasteActions).queryByRole('checkbox', { name: 'Sound Feedback' })).toBeNull();
     expect(within(pasteActions).getByText('Not available on this platform yet')).toBeTruthy();
-    expect(within(displayPreview).getByRole('checkbox', { name: 'Show invisible characters' })).toBeTruthy();
+    expect(within(displayPreview).getByRole('checkbox', { name: 'Show Whitespace' })).toBeTruthy();
   });
 
   it('scopes direct Restore Defaults without confirmation dialog to Paste & Actions, Display & Preview, and Window & Search while omitting Capture', async () => {
@@ -2608,10 +2635,9 @@ describe('clipboard privacy, retention and behavior', () => {
 
     const maxTextInput = await within(captureSection).findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
     const imageHeightInput = within(displayPreviewSection).getByRole<HTMLInputElement>('textbox', { name: 'Thumbnail Height' });
-    const delayInput = within(displayPreviewSection).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+    expect(within(displayPreviewSection).queryByRole('textbox', { name: 'Preview Delay' })).toBeNull();
     expect(maxTextInput.value).toBe('12');
     expect(imageHeightInput.value).toBe('140');
-    expect(delayInput.value).toBe('350');
 
     const pasteResetBtn = within(pasteActionsSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
     const displayResetBtn = within(displayPreviewSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
@@ -2638,10 +2664,11 @@ describe('clipboard privacy, retention and behavior', () => {
     }
 
     await waitFor(() => expect(imageHeightInput.value).toBe('50'));
-    expect(delayInput.value).toBe('1000');
-    expect(delayInput.disabled).toBe(false);
+    const restoredDelayInput = within(displayPreviewSection).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+    expect(restoredDelayInput.value).toBe('1000');
+    expect(restoredDelayInput.disabled).toBe(false);
     expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' }).checked).toBe(true);
-    expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show invisible characters' }).checked).toBe(false);
+    expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show Whitespace' }).checked).toBe(false);
     expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' }).checked).toBe(true);
 
     // Display & Preview reset button is now disabled; typing a non-default draft re-enables it.

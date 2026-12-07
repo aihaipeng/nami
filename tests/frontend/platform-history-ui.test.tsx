@@ -88,8 +88,9 @@ describe('shared clipboard host and platform capabilities', () => {
     fireEvent.keyDown(source(), { key: 'p', code: 'KeyP', ctrlKey: true });
     expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'translation', pinned: true });
     fireEvent.keyDown(source(), { key: 'w', code: 'KeyW', metaKey: true });
-    expect(calls('window_hide')).toHaveLength(0);
     fireEvent.keyDown(source(), { key: 'w', code: 'KeyW', ctrlKey: true });
+    expect(calls('window_hide')).toHaveLength(0);
+    fireEvent.keyDown(source(), { key: 'Escape', code: 'Escape' });
     expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation' });
     expect(screen.queryByRole('button', { name: 'Translate' })).toBeNull();
   });
