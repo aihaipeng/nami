@@ -12,7 +12,7 @@ import { HistoryList } from '../shared/HistoryList';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
 import { useReducedMotion } from '../shared/useReducedMotion';
 import { autoDetectOption, languageName, providerLanguages, supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
-import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, translationRetryServices, translationServices } from '../shared/translationServices';
+import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, supportsLanguageWithFallback, translationRecoveryServices, translationServices } from '../shared/translationServices';
 import { inputWithinLimits } from '../shared/input';
 import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from '../shared/source';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
@@ -365,10 +365,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const clipboardWidthChanged = committedClipboardWidth.current !== state.clipboardWidth;
   useLayoutEffect(() => { committedClipboardWidth.current = state.clipboardWidth; }, [state.clipboardWidth]);
 
+  const autoFallback = snapshot.translationPreferences.autoFallback ?? true;
   const effectiveEngine: Engine = sessionEngine ?? snapshot.translationEngine;
-  const sourceSupported = supportsLanguage(effectiveEngine, 'source', source);
-  const primarySupported = supportsLanguage(effectiveEngine, 'target', primary);
-  const secondarySupported = supportsLanguage(effectiveEngine, 'target', secondary);
+  const sourceSupported = supportsLanguageWithFallback(effectiveEngine, 'source', source, autoFallback, capabilities.appleTranslation);
+  const primarySupported = supportsLanguageWithFallback(effectiveEngine, 'target', primary, autoFallback, capabilities.appleTranslation);
+  const secondarySupported = supportsLanguageWithFallback(effectiveEngine, 'target', secondary, autoFallback, capabilities.appleTranslation);
   const activeItemSupported = activeItem === 'source'
     ? sourceSupported
     : activeItem === 'secondary'
@@ -658,9 +659,10 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     setNotice(null);
     if (!preservesDetection) setDetectedSource(null);
     if (snapshot.storageError) return;
-    if (!supportsLanguage(targetEngine, 'source', sourceLanguage)) return;
+    const fallbackEnabled = preferencesRef.current.autoFallback ?? true;
+    if (!supportsLanguageWithFallback(targetEngine, 'source', sourceLanguage, fallbackEnabled, capabilities.appleTranslation)) return;
     const supportedIndices = targetLanguages.reduce<number[]>((indices, target, index) => {
-      if (supportsLanguage(targetEngine, 'target', target)) indices.push(index);
+      if (supportsLanguageWithFallback(targetEngine, 'target', target, fallbackEnabled, capabilities.appleTranslation)) indices.push(index);
       return indices;
     }, []);
     if (supportedIndices.length === 0) return;
@@ -769,14 +771,15 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   const currentRetryEngine = partialEngine ?? failedRequest?.engine;
   const retryRequest = partial ? partialTicket.current?.request : failedRequest?.request;
-  const retryServices = currentRetryEngine && retryRequest
-    ? translationRetryServices(capabilities.appleTranslation, currentRetryEngine, retryRequest.source,
-      retryRequest.targets.filter((_, index) => {
-        if (!partial) return true;
-        const slotIndex = partialTicket.current?.mapping?.slotIndices[index] ?? index;
-        return Boolean(partial.errors[slotIndex]);
-      }))
-    : [];
+  const retryServices = translationRecoveryServices({
+    autoFallback,
+    appleAvailable: capabilities.appleTranslation,
+    currentEngine: currentRetryEngine,
+    source: retryRequest?.source,
+    targets: retryRequest?.targets,
+    partialErrors: partial?.errors,
+    slotIndices: partialTicket.current?.mapping?.slotIndices,
+  });
 
   function retryTranslation(engine?: Engine) {
     const ticket = partialTicket.current;
@@ -821,9 +824,10 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     }
   }
 
-  const languagePackAction = (error: string | null | undefined) => capabilities.appleTranslation && appleLanguagePackMissing(error) &&
+  const languagePackAction = (error: string | null | undefined) => !autoFallback && capabilities.appleTranslation && appleLanguagePackMissing(error) &&
     <button type="button" onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button>;
-  const retryCurrent = !partial && failedRequest &&
+  const showCurrentRetry = autoFallback || retryServices.length === 0;
+  const retryCurrent = !partial && failedRequest && showCurrentRetry &&
     <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => retryTranslation(failedRequest.engine)}>{t(retrying ? 'translationRetrying' : 'retry')}</button>;
   const retryElsewhere = retryServices.map(({ code, retry }) => <button key={code} type="button" disabled={retrying || !!snapshot.storageError} onClick={() => retryTranslation(code)}>
     {t(retry)}
@@ -1014,7 +1018,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   }, [showResultsBody]);
 
   const activeResult = activeItem === 'source' ? '' : (notice ? '' : cachedResults[activeIndex] ?? '');
-  const activePartialError = activeItem === 'source' ? null : partial?.errors[activeIndex] ?? null;
+  const activePartialError = activeItem === 'source' || retrying ? null : partial?.errors[activeIndex] ?? null;
   const displayedText = activeItem === 'source' ? draft : activeResult;
   const activeServiceError = activeItem === 'source' || partial !== null || !activeItemSupported
     || (failedRequest?.reuseTargetIndex !== undefined && failedRequest.reuseTargetIndex !== activeIndex)
@@ -1024,7 +1028,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const displayedPartialError = localizeTranslationError(activePartialError, t);
   const displayedServiceError = localizeTranslationError(activeServiceError, t);
   const taskStatus = displayedServiceError ?? (notice ? t(notice) : !activeItemSupported ? t('languageNotSupported') : null);
-  const activeColumnPending = activeItem !== 'source' && translating && !activeResult && !activePartialError && !taskStatus;
+  const activeColumnPending = activeItem !== 'source' && (translating || retrying) && !activeResult && !activePartialError && !taskStatus;
   const serviceMeta = translationServices[activeEngine];
   const engineItems = availableTranslationServices(capabilities.appleTranslation);
 
@@ -1418,7 +1422,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             if (event.defaultPrevented) event.stopPropagation();
           }
         }}>
-        <ActivityBeam label={t('working')} active={standaloneVisible && standalonePending > 0} delay={0} />
+        <ActivityBeam label={t('working')} active={standaloneVisible && (standalonePending > 0 || retrying)} delay={0} />
         <div className="drag-strip" data-tauri-drag-region />
         <header className="source-bar" data-detected-language={detectedSource ?? undefined} data-tauri-drag-region>
           <textarea
@@ -1566,7 +1570,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                     <span role="alert">{displayedPartialError}</span>
                     <div className="translation-error-actions">
                       {languagePackAction(activePartialError)}
-                      <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => retryTranslation()}>{t(retrying ? 'translationRetrying' : 'retry')}</button>
+                      {showCurrentRetry && <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => retryTranslation()}>{t(retrying ? 'translationRetrying' : 'retry')}</button>}
                       {retryElsewhere}
                     </div>
                   </div>}

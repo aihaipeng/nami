@@ -1670,6 +1670,7 @@ pub async fn translation_preferences_set(
     window: Webview,
     app: AppHandle,
     engine: Option<String>,
+    auto_fallback: Option<bool>,
     source_language: Option<String>,
     primary_language: Option<String>,
     secondary_language: Option<String>,
@@ -1681,6 +1682,7 @@ pub async fn translation_preferences_set(
     authorize(&window, &["settings", "translation"])?;
     let patch = crate::translation::PreferencePatch {
         engine,
+        auto_fallback,
         source_language,
         primary_language,
         secondary_language,
@@ -2211,6 +2213,7 @@ pub(crate) async fn run_translation(
     let state = app.state::<AppState>();
     let slot = state.translation_slot(scope);
     let preferences = nami::lock_or_recover(&state.translation_preferences).clone();
+    let auto_fallback = preferences.auto_fallback;
     run_translation_with_slot(
         slot,
         &preferences,
@@ -2237,7 +2240,12 @@ pub(crate) async fn run_translation(
             }
             #[cfg(not(feature = "ui-tests"))]
             let _ = is_fallback;
-            crate::translation::translate_with_deadline(
+            let retry_limit = if auto_fallback {
+                0
+            } else {
+                crate::translation::TRANSLATION_RETRY_LIMIT
+            };
+            crate::translation::translate_with_policy(
                 &run_engine,
                 &text_owned,
                 &source_owned,
@@ -2245,6 +2253,7 @@ pub(crate) async fn run_translation(
                 &proxy_url_owned,
                 proxy_enabled,
                 batch_deadline,
+                retry_limit,
             )
             .await
         },
@@ -2289,14 +2298,24 @@ where
                 .zip(&draft.errors)
                 .filter_map(|(target, error)| error.as_ref().map(|_| target.clone()))
                 .collect::<Vec<_>>();
-            crate::translation::validate_options(&engine, &source, &missing)?;
+            crate::translation::validate_options_with_fallback(
+                &engine,
+                &source,
+                &missing,
+                preferences.auto_fallback,
+            )?;
             let revision = slot.reserve(Some(draft.revision))?;
             draft.revision = revision;
             draft.retrying = true;
             (engine, revision, Some(draft.clone()))
         } else {
             let engine = retry_engine.unwrap_or_else(|| preferences.engine.clone());
-            crate::translation::validate_options(&engine, &source, &targets)?;
+            crate::translation::validate_options_with_fallback(
+                &engine,
+                &source,
+                &targets,
+                preferences.auto_fallback,
+            )?;
             let revision = slot.reserve(None)?;
             pending.take();
             (engine, revision, None)
@@ -2349,12 +2368,11 @@ where
         let source_ref = &source;
         let proxy_url_ref = &proxy_url;
         let primary_engine = engine.as_str();
-        let batch_deadline =
-            tokio::time::Instant::now() + crate::translation::budget_for_engine(primary_engine);
         crate::translation::translate_with_fallback(
             primary_engine,
             source_ref,
             &missing,
+            preferences.auto_fallback,
             |run_engine, run_targets| {
                 let run_engine = run_engine.to_string();
                 let is_fallback = run_engine != primary_engine;
@@ -2362,6 +2380,8 @@ where
                 let text_owned = text_ref.clone();
                 let source_owned = source_ref.clone();
                 let proxy_url_owned = proxy_url_ref.clone();
+                let engine_deadline = tokio::time::Instant::now()
+                    + crate::translation::budget_for_engine(&run_engine);
                 let request = translate_batch(
                     run_engine,
                     run_targets,
@@ -2370,7 +2390,7 @@ where
                     source_owned,
                     proxy_url_owned,
                     proxy_enabled,
-                    batch_deadline,
+                    engine_deadline,
                 );
                 async move {
                     tokio::pin!(request);
@@ -4101,18 +4121,19 @@ mod tests {
     }
 
     #[test]
-    fn apple_failure_never_sends_text_to_a_cloud_fallback() {
+    fn auto_fallback_disabled_keeps_primary_only_and_enabled_falls_back_from_apple() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let mut called = Vec::new();
+        let mut disabled_calls = Vec::new();
         let batch = runtime
             .block_on(crate::translation::translate_with_fallback(
                 "apple",
                 "en",
                 &["en".into(), "ja".into()],
+                false,
                 |engine, _| {
-                    called.push(engine.to_owned());
+                    disabled_calls.push(engine.to_owned());
                     async {
                         Ok(crate::translation::TranslationResult {
                             translations: vec!["Synthetic result".into(), String::new()],
@@ -4127,10 +4148,50 @@ mod tests {
                 },
             ))
             .unwrap();
-        assert_eq!(called, ["apple"]);
+        assert_eq!(disabled_calls, ["apple"]);
         assert_eq!(batch.translations[0], "Synthetic result");
         assert!(batch.errors[1].is_some());
         assert_eq!(batch.engines, ["apple", "apple"]);
+
+        // When auto_fallback is enabled, Apple falls back to Edge -> Google.
+        let mut enabled_calls = Vec::new();
+        let batch = runtime
+            .block_on(crate::translation::translate_with_fallback(
+                "apple",
+                "en",
+                &["ja".into()],
+                true,
+                |engine, targets| {
+                    enabled_calls.push((engine.to_string(), targets.to_vec()));
+                    let engine = engine.to_string();
+                    let targets = targets.to_vec();
+                    async move {
+                        if engine == "edge" {
+                            Ok(crate::translation::TranslationResult {
+                                translations: targets
+                                    .iter()
+                                    .map(|target| format!("edge:{target}"))
+                                    .collect(),
+                                errors: vec![None; targets.len()],
+                                source_language: "en".into(),
+                                detections: Vec::new(),
+                            })
+                        } else {
+                            Err("Apple Translate language pack is not downloaded.".into())
+                        }
+                    }
+                },
+            ))
+            .unwrap();
+        let mut expected = Vec::new();
+        if crate::translation::apple_available() {
+            expected.push(("apple".into(), vec!["ja".into()]));
+        }
+        expected.push(("edge".into(), vec!["ja".into()]));
+        assert_eq!(enabled_calls, expected);
+        assert_eq!(batch.translations, vec!["edge:ja"]);
+        assert_eq!(batch.errors, vec![None]);
+        assert_eq!(batch.engines, vec!["edge"]);
     }
 
     #[test]
@@ -4144,6 +4205,7 @@ mod tests {
                 "google",
                 "auto",
                 &["en".into(), "zh-CN".into()],
+                true,
                 |engine, targets| {
                     called.push((engine.to_string(), targets.to_vec()));
                     let engine = engine.to_string();
@@ -4190,6 +4252,7 @@ mod tests {
                 "google",
                 "auto",
                 &["en".into(), "zh-CN".into()],
+                true,
                 |engine, targets| {
                     called.push((engine.to_string(), targets.to_vec()));
                     let engine = engine.to_string();
@@ -4241,6 +4304,7 @@ mod tests {
                 "google",
                 "auto",
                 &["ab".into()],
+                true,
                 |engine, targets| {
                     called.push((engine.to_string(), targets.to_vec()));
                     async move { Err("google_down".into()) }
@@ -4248,7 +4312,10 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(called, vec![("google".into(), vec!["ab".into()])]);
-        assert_eq!(batch.errors, vec![Some("google_down".into())]);
+        assert_eq!(
+            batch.errors,
+            vec![Some(crate::translation::ALL_ENGINES_FAILED.into())]
+        );
         assert_eq!(batch.engines, vec!["google"]);
     }
 
@@ -4263,6 +4330,7 @@ mod tests {
                 "google",
                 "auto",
                 &["zh-CN".into(), "ab".into()],
+                true,
                 |engine, targets| {
                     called.push((engine.to_string(), targets.to_vec()));
                     let engine = engine.to_string();
@@ -4293,7 +4361,10 @@ mod tests {
             ]
         );
         assert_eq!(batch.translations, vec!["edge:zh-CN", ""]);
-        assert_eq!(batch.errors, vec![None, Some("google_down".into())]);
+        assert_eq!(
+            batch.errors,
+            vec![None, Some(crate::translation::ALL_ENGINES_FAILED.into())]
+        );
         assert_eq!(batch.engines, vec!["edge", "google"]);
     }
 
@@ -4308,6 +4379,7 @@ mod tests {
                 "edge",
                 "auto",
                 &["en".into(), "lzh".into()],
+                true,
                 |engine, targets| {
                     called.push((engine.to_string(), targets.to_vec()));
                     let engine = engine.to_string();
@@ -4338,7 +4410,10 @@ mod tests {
             ]
         );
         assert_eq!(batch.translations, vec!["google:en", ""]);
-        assert_eq!(batch.errors, vec![None, Some("edge_down".into())]);
+        assert_eq!(
+            batch.errors,
+            vec![None, Some(crate::translation::ALL_ENGINES_FAILED.into())]
+        );
         assert_eq!(batch.engines, vec!["google", "edge"]);
         assert_eq!(batch.source_language, "zh-CN");
     }
@@ -4436,9 +4511,11 @@ mod tests {
 
             // 2. Retry fails via early Err (e.g. incomplete response before pending update);
             //    retrying flag must reset so the same retry_id can be retried again.
+            let mut no_fallback = preferences.clone();
+            no_fallback.auto_fallback = false;
             let second = super::run_translation_with_slot(
                 &slot,
-                &preferences,
+                &no_fallback,
                 "hello".into(),
                 "auto".into(),
                 targets.clone(),
@@ -4568,7 +4645,7 @@ mod tests {
                 },
             )
             .await;
-            assert!(matches!(err, Err(ref code) if code == "still_failing"));
+            assert!(matches!(err, Err(ref code) if code == crate::translation::ALL_ENGINES_FAILED));
             assert!(
                 !nami::lock_or_recover(&slot.pending)
                     .as_ref()

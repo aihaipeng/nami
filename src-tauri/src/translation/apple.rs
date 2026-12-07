@@ -14,11 +14,12 @@ use crate::model::LanguageDetection;
 use serde::Deserialize;
 
 pub(super) const UNAVAILABLE: &str = "Apple Translate is available on macOS 15 or later.";
+#[cfg(any(test, all(target_os = "macos", not(feature = "portable-ui"))))]
+const FAILED: &str = "Apple Translate failed. Try again.";
 
 pub(super) const PROFILE: EngineProfile = EngineProfile {
     protection: ProtectionMode::PlainText,
     timeout_budget: APPLE_TRANSLATION_BUDGET,
-    cloud_fallback: None,
     uses_http_client: false,
 };
 
@@ -513,18 +514,27 @@ pub(super) fn parse(
     source: &str,
 ) -> Result<Vec<SegmentResult>, BatchError> {
     let malformed =
-        || BatchError::permanent("The translation service returned an invalid response.");
+        || BatchError::retryable("The translation service returned an invalid response.");
     let response: BridgeResponse = serde_json::from_str(json).map_err(|_| malformed())?;
     if !response.ok {
         if response.code.as_deref() == Some("cancelled") {
             return Err(BatchError::permanent("cancelled"));
         }
-        return Err(BatchError::permanent(
-            response
-                .error
-                .filter(|message| !message.trim().is_empty())
-                .unwrap_or_else(|| "Apple Translate failed. Try again.".into()),
-        ));
+        let message = response
+            .error
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| FAILED.into());
+        let retryable = matches!(
+            message.as_str(),
+            FAILED
+                | "Apple Translate returned an incomplete result. Try again."
+                | "Apple Translate returned an unreadable response."
+        );
+        return Err(if retryable {
+            BatchError::retryable(message)
+        } else {
+            BatchError::permanent(message)
+        });
     }
     let items = response
         .items
@@ -786,9 +796,7 @@ mod native {
             );
         }
 
-        let payload = rx
-            .await
-            .map_err(|_| BatchError::permanent("Apple Translate failed. Try again."))?;
+        let payload = rx.await.map_err(|_| BatchError::retryable(super::FAILED))?;
         guard.completed = true;
         parse(&payload, texts.len(), source)
     }
@@ -828,6 +836,7 @@ pub(super) async fn translate(
     source: &str,
     targets: &[String],
     deadline: Instant,
+    retry_limit: usize,
 ) -> TranslationResult {
     let base_units = text::units_with_mode(input, source == "auto", PROFILE.protection);
     let translatable_units = base_units.iter().filter(|unit| unit.translate).count();
@@ -855,6 +864,7 @@ pub(super) async fn translate(
                 budget,
                 0,
                 deadline,
+                retry_limit,
                 &ctx,
                 |&(source, target, strategy), active| {
                     Box::pin(native::translate_batch(active, source, target, strategy))

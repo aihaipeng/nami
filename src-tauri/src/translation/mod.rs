@@ -26,7 +26,8 @@ const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const CONTEXT_REFINEMENT_BUDGET: Duration = Duration::from_secs(4);
 const MAX_CACHED_CLIENTS: usize = 2;
 const TRANSLATION_TIMEOUT: &str = "The translation request timed out. Try again.";
-const TRANSLATION_RETRY_LIMIT: usize = 3;
+pub const ALL_ENGINES_FAILED: &str = "All translation services failed.";
+pub const TRANSLATION_RETRY_LIMIT: usize = 3;
 const TRANSLATION_RETRY_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +55,14 @@ impl EngineId {
         }
     }
 
+    pub const fn fallback_chain(self) -> [Self; 3] {
+        match self {
+            Self::Edge => [Self::Edge, Self::Google, Self::Apple],
+            Self::Google => [Self::Google, Self::Edge, Self::Apple],
+            Self::Apple => [Self::Apple, Self::Edge, Self::Google],
+        }
+    }
+
     const fn profile(self) -> EngineProfile {
         match self {
             Self::Edge => edge::PROFILE,
@@ -67,7 +76,6 @@ impl EngineId {
 struct EngineProfile {
     protection: text::ProtectionMode,
     timeout_budget: Duration,
-    cloud_fallback: Option<EngineId>,
     uses_http_client: bool,
 }
 
@@ -116,6 +124,15 @@ impl BatchError {
         Self {
             message: message.into(),
             retry: false,
+            stop_fallback_split: false,
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "macos", not(feature = "portable-ui"))))]
+    fn retryable(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retry: true,
             stop_fallback_split: false,
         }
     }
@@ -243,6 +260,34 @@ pub fn validate_options(engine: &str, source: &str, targets: &[String]) -> Resul
     Ok(())
 }
 
+pub fn validate_options_with_fallback(
+    engine: &str,
+    source: &str,
+    targets: &[String],
+    auto_fallback: bool,
+) -> Result<(), String> {
+    if !auto_fallback {
+        return validate_options(engine, source, targets);
+    }
+    let Some(primary) = EngineId::parse(engine) else {
+        return Err("Choose a supported translation engine.".into());
+    };
+    if !(1..=2).contains(&targets.len()) {
+        return Err("Choose one or two supported target languages.".into());
+    }
+    let chain = primary.fallback_chain();
+    let all_supported = targets.iter().all(|target| {
+        chain.iter().any(|candidate| {
+            validate_options(candidate.as_str(), source, std::slice::from_ref(target)).is_ok()
+        })
+    });
+    if all_supported {
+        Ok(())
+    } else {
+        validate_options(engine, source, targets)
+    }
+}
+
 fn matched_language(codes: &[Option<String>]) -> Option<String> {
     let mut language: Option<&str> = None;
     for code in codes
@@ -323,10 +368,11 @@ async fn response_bytes(mut response: Response) -> Result<Vec<u8>, BatchError> {
 async fn with_translation_retries<T, F: Future<Output = Result<T, BatchError>>>(
     deadline: Instant,
     delay: Duration,
+    retry_limit: usize,
     mut operation: impl FnMut() -> F,
 ) -> Result<T, String> {
     tokio::time::timeout_at(deadline, async {
-        let mut retries_left = TRANSLATION_RETRY_LIMIT;
+        let mut retries_left = retry_limit;
         loop {
             if Instant::now() >= deadline {
                 return Err(TRANSLATION_TIMEOUT.into());
@@ -500,6 +546,7 @@ async fn run_target_pipeline<C, F>(
     budget: text::ChunkBudget,
     envelope_overhead_bytes: usize,
     deadline: Instant,
+    retry_limit: usize,
     ctx: &C,
     fetch: F,
 ) -> Result<TranslatedColumn, String>
@@ -527,8 +574,10 @@ where
     for batch in &batch_plan {
         let active: Vec<&str> = batch.iter().map(|index| prepared[*index]).collect();
         let translated =
-            with_translation_retries(deadline, TRANSLATION_RETRY_DELAY, || fetch(ctx, &active))
-                .await?;
+            with_translation_retries(deadline, TRANSLATION_RETRY_DELAY, retry_limit, || {
+                fetch(ctx, &active)
+            })
+            .await?;
         for (index, result) in batch.iter().zip(translated) {
             translated_units[*index] = units[*index].restore(&result.text)?;
             target_detections[*index] = result.detection;
@@ -547,11 +596,13 @@ where
         let mut replacements = Vec::with_capacity(groups.len());
         for batch in text::plan_batches(&group_prepared, budget, envelope_overhead_bytes) {
             let active: Vec<&str> = batch.iter().map(|index| group_prepared[*index]).collect();
-            let Ok(contextual) =
-                with_translation_retries(context_deadline, TRANSLATION_RETRY_DELAY, || {
-                    fetch(ctx, &active)
-                })
-                .await
+            let Ok(contextual) = with_translation_retries(
+                context_deadline,
+                TRANSLATION_RETRY_DELAY,
+                retry_limit,
+                || fetch(ctx, &active),
+            )
+            .await
             else {
                 break 'context;
             };
@@ -627,7 +678,7 @@ pub async fn translate(
     proxy_enabled: bool,
 ) -> Result<TranslationResult, String> {
     let budget = budget_for_engine(engine);
-    translate_with_deadline(
+    translate_with_policy(
         engine,
         input,
         source,
@@ -635,11 +686,13 @@ pub async fn translate(
         proxy_url,
         proxy_enabled,
         Instant::now() + budget,
+        TRANSLATION_RETRY_LIMIT,
     )
     .await
 }
 
-pub async fn translate_with_deadline(
+#[allow(clippy::too_many_arguments)]
+pub async fn translate_with_policy(
     engine: &str,
     input: &str,
     source: &str,
@@ -647,6 +700,7 @@ pub async fn translate_with_deadline(
     proxy_url: &str,
     proxy_enabled: bool,
     deadline: Instant,
+    retry_limit: usize,
 ) -> Result<TranslationResult, String> {
     validate_text(input)?;
     validate_options(engine, source, targets)?;
@@ -663,87 +717,126 @@ pub async fn translate_with_deadline(
         .transpose()?;
     Ok(match id {
         EngineId::Edge => {
-            edge::translate(client.as_ref().unwrap(), input, source, targets, deadline).await
+            edge::translate(
+                client.as_ref().unwrap(),
+                input,
+                source,
+                targets,
+                deadline,
+                retry_limit,
+            )
+            .await
         }
         EngineId::Google => {
-            google::translate(client.as_ref().unwrap(), input, source, targets, deadline).await
+            google::translate(
+                client.as_ref().unwrap(),
+                input,
+                source,
+                targets,
+                deadline,
+                retry_limit,
+            )
+            .await
         }
-        EngineId::Apple => apple::translate(input, source, targets, deadline).await,
+        EngineId::Apple => apple::translate(input, source, targets, deadline, retry_limit).await,
     })
 }
 
-/// Unified translation gateway with bidirectional cloud fallback (`google` <-> `edge`).
-/// On-device `apple` strictly has `cloud_fallback = None` and never leaks text to cloud engines.
+/// Unified translation gateway supporting optional 3-engine auto-fallback:
+/// - `edge` -> `google` -> `apple`
+/// - `google` -> `edge` -> `apple`
+/// - `apple` -> `edge` -> `google`
+///
+/// When `auto_fallback` is false, only `primary_engine` is executed.
 pub async fn translate_with_fallback<F, Fut>(
     primary_engine: &str,
     source: &str,
     missing: &[String],
+    auto_fallback: bool,
     mut execute: F,
 ) -> Result<ResolvedTranslationBatch, String>
 where
     F: FnMut(&str, &[String]) -> Fut,
     Fut: Future<Output = Result<TranslationResult, String>>,
 {
-    let primary = execute(primary_engine, missing).await;
-    let (mut translations, mut errors, mut source_language, mut detections) = match primary {
-        Ok(result) => (
-            result.translations,
-            result.errors,
-            result.source_language,
-            result.detections,
-        ),
-        Err(error) if error == "cancelled" => return Err(error),
-        Err(error) => (
-            vec![String::new(); missing.len()],
-            vec![Some(error); missing.len()],
-            source.to_string(),
-            Vec::new(),
-        ),
-    };
+    if !auto_fallback {
+        let primary = execute(primary_engine, missing).await;
+        let (translations, errors, source_language, detections) = match primary {
+            Ok(result) => (
+                result.translations,
+                result.errors,
+                result.source_language,
+                result.detections,
+            ),
+            Err(error) if error == "cancelled" => return Err(error),
+            Err(error) => (
+                vec![String::new(); missing.len()],
+                vec![Some(error); missing.len()],
+                source.to_string(),
+                Vec::new(),
+            ),
+        };
+        return Ok(ResolvedTranslationBatch {
+            translations,
+            errors,
+            engines: vec![primary_engine.to_string(); missing.len()],
+            source_language,
+            detections,
+        });
+    }
+    let chain = EngineId::parse(primary_engine).map(EngineId::fallback_chain);
+    let mut translations = vec![String::new(); missing.len()];
+    let mut errors: Vec<Option<String>> = vec![Some(ALL_ENGINES_FAILED.to_string()); missing.len()];
     let mut engines = vec![primary_engine.to_string(); missing.len()];
-    if let Some(fallback_id) =
-        EngineId::parse(primary_engine).and_then(|id| id.profile().cloud_fallback)
-    {
-        let fallback_name = fallback_id.as_str();
+    let mut source_language = source.to_string();
+    let mut detections = Vec::new();
+    for candidate in chain.into_iter().flatten().map(EngineId::as_str) {
         let failed_indices: Vec<usize> = errors
             .iter()
             .enumerate()
             .filter_map(|(index, error)| error.as_ref().map(|_| index))
             .filter(|&index| {
-                validate_options(fallback_name, source, std::slice::from_ref(&missing[index]))
-                    .is_ok()
+                validate_options(candidate, source, std::slice::from_ref(&missing[index])).is_ok()
             })
             .collect();
-        if !failed_indices.is_empty() {
-            let failed_targets: Vec<String> = failed_indices
-                .iter()
-                .map(|&index| missing[index].clone())
-                .collect();
-            match execute(fallback_name, &failed_targets).await {
-                Ok(fallback) => {
-                    for (slot_index, (text, error)) in failed_indices
-                        .into_iter()
-                        .zip(fallback.translations.into_iter().zip(fallback.errors))
-                    {
-                        if error.is_none() {
-                            translations[slot_index] = text;
-                            errors[slot_index] = None;
-                            engines[slot_index] = fallback_name.to_string();
-                        }
-                    }
-                    if detections.is_empty() && !fallback.detections.is_empty() {
-                        detections = fallback.detections;
-                    }
-                    if (source_language == source || source_language == "auto")
-                        && !fallback.source_language.is_empty()
-                        && fallback.source_language != "auto"
-                    {
-                        source_language = fallback.source_language;
+        if failed_indices.is_empty() {
+            continue;
+        }
+        let failed_targets: Vec<String> = failed_indices
+            .iter()
+            .map(|&index| missing[index].clone())
+            .collect();
+        match execute(candidate, &failed_targets).await {
+            Ok(result) => {
+                let mut any_succeeded = false;
+                for (slot_index, (text, error)) in failed_indices
+                    .into_iter()
+                    .zip(result.translations.into_iter().zip(result.errors))
+                {
+                    if error.is_none() {
+                        any_succeeded = true;
+                        translations[slot_index] = text;
+                        errors[slot_index] = None;
+                        engines[slot_index] = candidate.to_string();
                     }
                 }
-                Err(error) if error == "cancelled" => return Err(error),
-                Err(_) => {}
+                if any_succeeded {
+                    if detections.is_empty() && !result.detections.is_empty() {
+                        detections = result.detections;
+                    }
+                    if (source_language == source || source_language == "auto")
+                        && !result.source_language.is_empty()
+                        && result.source_language != "auto"
+                    {
+                        source_language = result.source_language;
+                    }
+                }
             }
+            Err(error) if error == "cancelled" => return Err(error),
+            Err(_) => {}
+        }
+        if errors.iter().all(Option::is_none) {
+            break;
         }
     }
     Ok(ResolvedTranslationBatch {
@@ -837,15 +930,20 @@ mod tests {
         let result = translate_targets("en", 2, |index| {
             let peer_started = &peer_started;
             async move {
-                with_translation_retries(deadline, Duration::ZERO, || async {
-                    if index == 0 {
-                        peer_started.notified().await;
-                        Ok(("peer result".into(), Vec::new()))
-                    } else {
-                        peer_started.notify_one();
-                        std::future::pending().await
-                    }
-                })
+                with_translation_retries(
+                    deadline,
+                    Duration::ZERO,
+                    TRANSLATION_RETRY_LIMIT,
+                    || async {
+                        if index == 0 {
+                            peer_started.notified().await;
+                            Ok(("peer result".into(), Vec::new()))
+                        } else {
+                            peer_started.notify_one();
+                            std::future::pending().await
+                        }
+                    },
+                )
                 .await
             }
         })
@@ -891,49 +989,66 @@ mod tests {
         assert_eq!(TRANSLATION_RETRY_DELAY, Duration::from_millis(300));
         let calls = AtomicUsize::new(0);
         let deadline = Instant::now() + Duration::from_secs(2);
-        let result = with_translation_retries(deadline, Duration::ZERO, || {
-            let attempt = calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move {
-                if attempt < TRANSLATION_RETRY_LIMIT {
-                    Err(status_error(503).unwrap())
-                } else {
-                    Ok(attempt)
-                }
+        let result =
+            with_translation_retries(deadline, Duration::ZERO, TRANSLATION_RETRY_LIMIT, || {
+                let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if attempt < TRANSLATION_RETRY_LIMIT {
+                        Err(status_error(503).unwrap())
+                    } else {
+                        Ok(attempt)
+                    }
+                })
             })
-        })
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(result, TRANSLATION_RETRY_LIMIT);
         assert_eq!(calls.load(Ordering::SeqCst), TRANSLATION_RETRY_LIMIT + 1);
 
+        // Zero retry limit fails fast on the first attempt without retrying.
         calls.store(0, Ordering::SeqCst);
-        let error = with_translation_retries(deadline, Duration::ZERO, || {
-            let attempt = calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move { Err::<usize, _>(status_error(500 + attempt as u16).unwrap()) })
+        let fast_err = with_translation_retries(deadline, Duration::ZERO, 0, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err::<usize, _>(status_error(503).unwrap()) })
         })
         .await
         .unwrap_err();
+        assert!(fast_err.contains("HTTP 503"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        calls.store(0, Ordering::SeqCst);
+        let error =
+            with_translation_retries(deadline, Duration::ZERO, TRANSLATION_RETRY_LIMIT, || {
+                let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(
+                    async move { Err::<usize, _>(status_error(500 + attempt as u16).unwrap()) },
+                )
+            })
+            .await
+            .unwrap_err();
         assert!(error.contains("HTTP 503"));
         assert_eq!(calls.load(Ordering::SeqCst), TRANSLATION_RETRY_LIMIT + 1);
 
         calls.store(0, Ordering::SeqCst);
-        let ready = with_translation_retries(deadline, Duration::ZERO, || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok("ready") })
-        })
-        .await
-        .unwrap();
+        let ready =
+            with_translation_retries(deadline, Duration::ZERO, TRANSLATION_RETRY_LIMIT, || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok("ready") })
+            })
+            .await
+            .unwrap();
         assert_eq!(ready, "ready");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         for code in [301, 400, 401, 403, 429] {
             calls.store(0, Ordering::SeqCst);
-            let error = with_translation_retries(deadline, Duration::ZERO, || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                std::future::ready(Err::<(), _>(status_error(code).unwrap()))
-            })
-            .await
-            .unwrap_err();
+            let error =
+                with_translation_retries(deadline, Duration::ZERO, TRANSLATION_RETRY_LIMIT, || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(Err::<(), _>(status_error(code).unwrap()))
+                })
+                .await
+                .unwrap_err();
             assert_eq!(error, status_error(code).unwrap().message);
             assert_eq!(calls.load(Ordering::SeqCst), 1, "HTTP {code}");
         }
@@ -942,26 +1057,33 @@ mod tests {
     #[tokio::test]
     async fn translation_smoke_budget_cancels_pending_batch_and_blocks_new_work() {
         let deadline = Instant::now() + Duration::from_millis(25);
-        let error = with_translation_retries(deadline, Duration::ZERO, || {
-            std::future::pending::<Result<(), BatchError>>()
-        })
-        .await
-        .unwrap_err();
+        let error =
+            with_translation_retries(deadline, Duration::ZERO, TRANSLATION_RETRY_LIMIT, || {
+                std::future::pending::<Result<(), BatchError>>()
+            })
+            .await
+            .unwrap_err();
         assert_eq!(error, TRANSLATION_TIMEOUT);
-        let error = with_translation_retries(deadline, Duration::ZERO, || {
-            panic!("expired budget must not send another request");
-            #[allow(unreachable_code)]
-            std::future::ready(Ok(()))
-        })
-        .await
-        .unwrap_err();
+        let error =
+            with_translation_retries(deadline, Duration::ZERO, TRANSLATION_RETRY_LIMIT, || {
+                panic!("expired budget must not send another request");
+                #[allow(unreachable_code)]
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap_err();
         assert_eq!(error, TRANSLATION_TIMEOUT);
         let deadline = Instant::now() + Duration::from_millis(25);
         let mut attempts = 0;
-        let error = with_translation_retries(deadline, Duration::from_secs(1), || {
-            attempts += 1;
-            std::future::ready(Err::<(), _>(status_error(503).unwrap()))
-        })
+        let error = with_translation_retries(
+            deadline,
+            Duration::from_secs(1),
+            TRANSLATION_RETRY_LIMIT,
+            || {
+                attempts += 1;
+                std::future::ready(Err::<(), _>(status_error(503).unwrap()))
+            },
+        )
         .await
         .unwrap_err();
         assert_eq!(error, TRANSLATION_TIMEOUT);
@@ -1148,6 +1270,7 @@ mod tests {
                 text::ChunkBudget::LEGACY,
                 0,
                 deadline,
+                TRANSLATION_RETRY_LIMIT,
                 &(),
                 |_, active| {
                     let round = calls.get();
@@ -1255,13 +1378,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gateway_cloud_fallback_is_bidirectional_and_apple_never_falls_back() {
-        // Edge -> Google fallback on Edge failure (skips Edge-only target `lzh`)
+    async fn gateway_fallback_follows_three_engine_chains_and_respects_toggle() {
+        assert_eq!(
+            EngineId::Edge.fallback_chain(),
+            [EngineId::Edge, EngineId::Google, EngineId::Apple]
+        );
+        assert_eq!(
+            EngineId::Google.fallback_chain(),
+            [EngineId::Google, EngineId::Edge, EngineId::Apple]
+        );
+        assert_eq!(
+            EngineId::Apple.fallback_chain(),
+            [EngineId::Apple, EngineId::Edge, EngineId::Google]
+        );
+
+        // Edge -> Google fallback on Edge failure (skips Edge-only target `lzh`, reports ALL_ENGINES_FAILED for unresolved slot)
         let mut edge_calls = Vec::new();
         let batch = translate_with_fallback(
             "edge",
             "auto",
             &["zh-CN".into(), "lzh".into()],
+            true,
             |engine, targets| {
                 edge_calls.push((engine.to_string(), targets.to_vec()));
                 let engine = engine.to_string();
@@ -1290,7 +1427,7 @@ mod tests {
             ]
         );
         assert_eq!(batch.translations, vec!["google:zh-CN", ""]);
-        assert_eq!(batch.errors, vec![None, Some("edge_down".into())]);
+        assert_eq!(batch.errors, vec![None, Some(ALL_ENGINES_FAILED.into())]);
         assert_eq!(batch.engines, vec!["google", "edge"]);
 
         // Google -> Edge fallback on Google failure
@@ -1299,6 +1436,7 @@ mod tests {
             "google",
             "auto",
             &["en".into(), "ab".into()],
+            true,
             |engine, targets| {
                 google_calls.push((engine.to_string(), targets.to_vec()));
                 let engine = engine.to_string();
@@ -1327,19 +1465,84 @@ mod tests {
             ]
         );
         assert_eq!(batch.translations, vec!["edge:en", ""]);
+        assert_eq!(batch.errors, vec![None, Some(ALL_ENGINES_FAILED.into())]);
         assert_eq!(batch.engines, vec!["edge", "google"]);
 
-        // Apple NEVER falls back to cloud
-        let mut apple_calls = Vec::new();
-        let batch = translate_with_fallback("apple", "en", &["zh-CN".into()], |engine, targets| {
-            apple_calls.push((engine.to_string(), targets.to_vec()));
-            async move { Err("Apple Translate language pack is not downloaded.".into()) }
-        })
+        // Apple -> Edge -> Google when auto_fallback is ON
+        let mut apple_fallback_calls = Vec::new();
+        let batch =
+            translate_with_fallback("apple", "en", &["zh-CN".into()], true, |engine, targets| {
+                apple_fallback_calls.push((engine.to_string(), targets.to_vec()));
+                let engine = engine.to_string();
+                let targets = targets.to_vec();
+                async move {
+                    if engine == "google" {
+                        Ok(TranslationResult {
+                            translations: targets.iter().map(|t| format!("google:{t}")).collect(),
+                            errors: vec![None; targets.len()],
+                            source_language: "en".into(),
+                            detections: Vec::new(),
+                        })
+                    } else {
+                        Err(format!("{engine}_failed"))
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        let mut expected_apple_chain = Vec::new();
+        if apple_available() {
+            expected_apple_chain.push(("apple".into(), vec!["zh-CN".into()]));
+        }
+        expected_apple_chain.push(("edge".into(), vec!["zh-CN".into()]));
+        expected_apple_chain.push(("google".into(), vec!["zh-CN".into()]));
+        assert_eq!(apple_fallback_calls, expected_apple_chain);
+        assert_eq!(batch.translations, vec!["google:zh-CN"]);
+        assert_eq!(batch.errors, vec![None]);
+        assert_eq!(batch.engines, vec!["google"]);
+
+        // Edge -> Google -> Apple (when Apple available); all failing yields ALL_ENGINES_FAILED
+        let mut all_fail_calls = Vec::new();
+        let batch =
+            translate_with_fallback("edge", "en", &["zh-CN".into()], true, |engine, targets| {
+                all_fail_calls.push((engine.to_string(), targets.to_vec()));
+                let engine = engine.to_string();
+                async move { Err(format!("{engine}_failed")) }
+            })
+            .await
+            .unwrap();
+        let mut expected_all_fail = vec![
+            ("edge".into(), vec!["zh-CN".into()]),
+            ("google".into(), vec!["zh-CN".into()]),
+        ];
+        if apple_available() {
+            expected_all_fail.push(("apple".into(), vec!["zh-CN".into()]));
+        }
+        assert_eq!(all_fail_calls, expected_all_fail);
+        assert_eq!(batch.errors, vec![Some(ALL_ENGINES_FAILED.into())]);
+
+        // When auto_fallback is OFF, only the selected engine runs and preserves its specific error.
+        let mut disabled_calls = Vec::new();
+        let batch = translate_with_fallback(
+            "apple",
+            "en",
+            &["zh-CN".into()],
+            false,
+            |engine, targets| {
+                disabled_calls.push((engine.to_string(), targets.to_vec()));
+                async move { Err("Apple Translate language pack is not downloaded.".into()) }
+            },
+        )
         .await
         .unwrap();
-        assert_eq!(apple_calls, vec![("apple".into(), vec!["zh-CN".into()])]);
+        assert_eq!(disabled_calls, vec![("apple".into(), vec!["zh-CN".into()])]);
         assert_eq!(batch.engines, vec!["apple"]);
-        assert!(batch.errors[0].is_some());
+        assert_eq!(
+            batch.errors,
+            vec![Some(
+                "Apple Translate language pack is not downloaded.".into()
+            )]
+        );
     }
 
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]

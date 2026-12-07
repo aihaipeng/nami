@@ -171,11 +171,15 @@ describe('provider-specific language catalogs', () => {
       resetRuntimeProviderLanguages();
     }
 
-    // Known backend translation errors localize in zh-CN and pass through in en or for unknown strings.
-    expect(localizeTranslationError('The translation request timed out. Try again.', zh)).toBe('翻译请求超时，请重试。');
-    expect(localizeTranslationError('The translation request timed out. Try again.', en)).toBe('The translation request timed out. Try again.');
-    expect(localizeTranslationError('The translation service request failed (HTTP 503). Try again.', zh)).toBe('翻译服务请求失败（HTTP 503），请重试。');
-    expect(localizeTranslationError('Apple Translate language pack is not downloaded.', zh)).toBe('尚未下载 Apple Translate 语言包。');
+    // Known backend translation errors localize concisely in both zh-CN and en, while unknown strings pass through.
+    expect(localizeTranslationError('All translation services failed.', zh)).toBe('所有翻译服务均失败');
+    expect(localizeTranslationError('All translation services failed.', en)).toBe('All translation services failed');
+    expect(localizeTranslationError('The translation request timed out. Try again.', zh)).toBe('翻译请求超时');
+    expect(localizeTranslationError('The translation request timed out. Try again.', en)).toBe('Translation request timed out');
+    expect(localizeTranslationError('The translation service request failed (HTTP 503). Try again.', zh)).toBe('翻译失败（HTTP 503）');
+    expect(localizeTranslationError('The translation service request failed (HTTP 503). Try again.', en)).toBe('Translation failed (HTTP 503)');
+    expect(localizeTranslationError('Apple Translate language pack is not downloaded.', zh)).toBe('尚未下载 Apple Translate 语言包');
+    expect(localizeTranslationError('Apple Translate language pack is not downloaded.', en)).toBe('Apple Translate language pack not downloaded');
     expect(localizeTranslationError('Custom provider failure', zh)).toBe('Custom provider failure');
   });
 });

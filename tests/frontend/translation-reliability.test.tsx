@@ -79,7 +79,8 @@ describe('translation reliability', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 
-  it.each([false, true])('explicitly retries with the alternate engine (partial: %s)', async (partial) => {
+  it.each([false, true])('explicitly retries with the alternate engine when auto-fallback is off (partial: %s)', async (partial) => {
+    bridge.snapshot.translationPreferences.autoFallback = false;
     const invoke = bridge.invoke.getMockImplementation()!;
     const pending = deferred();
     const run = vi.fn().mockImplementationOnce(() => partial ? Promise.resolve(partialResult(1)) : Promise.reject('Engine unavailable'))
@@ -89,8 +90,10 @@ describe('translation reliability', () => {
     await submitSelection('Keep this input');
     if (partial) fireEvent.click(resultRow('secondary'));
     const button = await screen.findByRole('button', { name: 'Retry with Google' });
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(run).toHaveBeenCalledTimes(1);
     fireEvent.click(button);
+    expect(screen.getByRole('progressbar')).toBeTruthy();
     expect(run.mock.calls[1]?.[0]).toEqual({ text: 'Keep this input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone', retryEngine: 'google', ...(partial ? { retryId: 'partial-test' } : {}) });
     if (partial) {
       fireEvent.click(resultRow('primary'));
@@ -148,7 +151,8 @@ describe('translation reliability', () => {
       [{ text: 'Captured input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone' }],
       [{ text: 'Captured input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone', retryId: 'partial-test' }],
     ]);
-    expect((retry as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('progressbar')).toBeTruthy();
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Partial first');
     await act(async () => pending.resolve(partialResult(1, 'partial-next', 'Still unavailable')));
     expect(screen.getByRole('alert').textContent).toBe('Still unavailable');
@@ -343,9 +347,10 @@ describe('translation reliability', () => {
     expect(detailRegion('primary').textContent).toBe('Translated Google engine');
   });
 
-  it('preserves unsupported selections on an engine switch and translates remaining supported targets', async () => {
+  it('preserves unsupported selections on an engine switch when auto-fallback is off and translates remaining supported targets', async () => {
     bridge.snapshot.translationEngine = 'google';
     bridge.snapshot.translationPreferences.engine = 'google';
+    bridge.snapshot.translationPreferences.autoFallback = false;
     bridge.snapshot.translationPreferences.primaryLanguage = 'eo';
     await mount();
     await submitSelection('Keep my requested target');
@@ -449,6 +454,7 @@ describe('translation reliability', () => {
     bridge.snapshot.capabilities.appleTranslation = true;
     bridge.snapshot.translationEngine = 'apple';
     bridge.snapshot.translationPreferences.engine = 'apple';
+    bridge.snapshot.translationPreferences.autoFallback = false;
     let rejectRetry!: (reason: unknown) => void;
     const retryPromise = new Promise<ReturnType<typeof partialResult>>((_, reject) => { rejectRetry = reject; });
     const missingPack = 'Apple Translate language pack is not downloaded.';
@@ -461,10 +467,11 @@ describe('translation reliability', () => {
     await submitSelection('Partial Apple failure');
     await waitFor(() => expect(detailRegion('primary').textContent).toBe('Partial first'));
 
-    // Trigger retry on failed secondary column.
+    // Trigger retry on failed secondary column via alternate engine button.
     fireEvent.click(resultRow('secondary'));
-    const retryBtn = await screen.findByRole('button', { name: 'Retry' });
-    fireEvent.click(retryBtn);
+    const retryEdgeBtn = await screen.findByRole('button', { name: 'Retry with Microsoft' });
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    fireEvent.click(retryEdgeBtn);
 
     // While retry is in flight on secondary, succeeded primary column keeps keyboard Copy / Paste ready (footer buttons are removed).
     fireEvent.click(resultRow('primary'));
@@ -498,9 +505,11 @@ describe('translation reliability', () => {
     // Failed secondary column shows exactly ONE alert and ONE set of recovery buttons inside .translation-error-actions.
     fireEvent.click(resultRow('secondary'));
     expect(screen.getAllByRole('alert')).toHaveLength(1);
-    expect(screen.getByRole('alert').textContent).toBe(missingPack);
+    expect(screen.getByRole('alert').textContent).toBe('Apple Translate language pack not downloaded');
     expect(screen.getAllByRole('button', { name: 'Open Translation Languages Settings' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Retry with Microsoft' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Retry with Google' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(document.querySelectorAll('.result-error .translation-error-actions')).toHaveLength(1);
   });
 
@@ -531,6 +540,7 @@ describe('translation reliability', () => {
     bridge.snapshot.translationPreferences = {
       ...bridge.snapshot.translationPreferences,
       engine: 'apple',
+      autoFallback: false,
       primaryLanguage: 'en',
       secondaryLanguage: 'af',
     };
@@ -544,15 +554,16 @@ describe('translation reliability', () => {
     await mount();
     await submitSelection('Unsupported secondary with failed primary');
 
-    // Primary (supported) displays the Apple error and recovery actions.
+    // Primary (supported) displays the Apple error and alternate-engine recovery actions.
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Apple request failed'));
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
 
-    // Secondary (af, unsupported by Apple) must show unsupported status WITHOUT primary's alert or Retry button.
+    // Secondary (af, unsupported by Apple) must show unsupported status WITHOUT primary's alert or retry buttons.
     fireEvent.click(resultRow('secondary'));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('Some selected languages are not supported by this service. Choose supported languages to translate.');
-    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry with Microsoft' })).toBeNull();
 
     // Switching back to primary and clicking "Retry with Microsoft" (targetsChanged branch) restores focus to source input.
     fireEvent.click(resultRow('primary'));

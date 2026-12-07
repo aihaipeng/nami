@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { AppSnapshot, TranslationOutput, TranslationPreferences } from '../shared/contracts';
 import { inputWithinLimits } from '../shared/input';
 import { supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
+import { supportsLanguageWithFallback } from '../shared/translationServices';
 
 export type TranslationTab = 'source' | 'primary' | 'secondary';
 export type TranslationRequest = { text: string; source: string; targets: string[] };
@@ -439,9 +440,10 @@ export function useClipboardTranslationSession({
       notice: null,
       detectedSource: preservesDetection ? base.detectedSource : null,
     };
-    const supportedIndices = supportsLanguage(targetEngine, 'source', sourceLanguage)
+    const fallbackEnabled = snap.translationPreferences.autoFallback ?? true;
+    const supportedIndices = supportsLanguageWithFallback(targetEngine, 'source', sourceLanguage, fallbackEnabled, snap.capabilities.appleTranslation)
       ? targetLanguages
-        .map((target, index) => (supportsLanguage(targetEngine, 'target', target) ? index : -1))
+        .map((target, index) => (supportsLanguageWithFallback(targetEngine, 'target', target, fallbackEnabled, snap.capabilities.appleTranslation) ? index : -1))
         .filter((index) => index >= 0)
       : [];
     if (snap.storageError || supportedIndices.length === 0) {

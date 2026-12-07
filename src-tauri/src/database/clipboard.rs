@@ -3389,6 +3389,7 @@ impl HistoryDatabase {
             "clipboard_show_invisible_characters",
             "translation_preview_lines",
             "translation_engine",
+            "translation_auto_fallback",
             "translation_source",
             "translation_primary",
             "translation_secondary",
@@ -3452,6 +3453,7 @@ impl HistoryDatabase {
                 "clipboard_show_invisible_characters",
                 "translation_preview_lines",
                 "translation_engine",
+                "translation_auto_fallback",
                 "translation_source",
                 "translation_primary",
                 "translation_secondary",
@@ -3484,6 +3486,7 @@ pub(super) fn ensure_translation_preferences(
         .execute_batch(
             "INSERT OR IGNORE INTO preferences(key,value) VALUES
             ('translation_engine','edge'),
+            ('translation_auto_fallback','true'),
             ('translation_source','auto'),
             ('translation_primary','en'),
             ('translation_secondary','zh-CN'),
