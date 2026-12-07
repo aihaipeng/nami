@@ -41,10 +41,11 @@ function deferred() {
 }
 
 describe('live translation bridge', () => {
-  it('keeps a failed Apple request on-device until the user explicitly changes engine', async () => {
+  it('keeps a failed Apple request on-device with alternate-engine buttons when auto-fallback is off, and shows single Retry when auto-fallback is on', async () => {
     bridge.snapshot.capabilities.appleTranslation = true;
     bridge.snapshot.translationEngine = 'apple';
     bridge.snapshot.translationPreferences.engine = 'apple';
+    bridge.snapshot.translationPreferences.autoFallback = false;
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name, args) => {
       if (name === 'translation_run' && (args as { retryEngine?: string }).retryEngine !== 'edge') {
@@ -53,18 +54,35 @@ describe('live translation bridge', () => {
       return original(name, args);
     });
     const user = userEvent.setup();
-    await mount();
+    const firstView = await mount();
     await submitSelection('Synthetic input');
-    await screen.findByRole('alert');
+    expect((await screen.findByRole('alert')).textContent).toBe('Apple Translate language pack not downloaded');
     expect(calls('translation_run')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry with Google' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Open Translation Languages Settings' }));
     expect(calls('translation_language_settings_open')).toHaveLength(1);
     expect(calls('translation_run')).toHaveLength(1);
-    await user.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ retryEngine: 'apple' }));
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Retry with Microsoft' }) as HTMLButtonElement).disabled).toBe(false));
     await user.click(screen.getByRole('button', { name: 'Retry with Microsoft' }));
     await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ retryEngine: 'edge' }));
+    firstView.unmount();
+
+    // When auto-fallback is enabled and all engines fail, show concise failure and a single Retry button (no engine switches).
+    bridge.snapshot.translationPreferences.autoFallback = true;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'translation_run') {
+        throw 'All translation services failed.';
+      }
+      return original(name, args);
+    });
+    await mount();
+    await submitSelection('All engines failed');
+    expect((await screen.findByRole('alert')).textContent).toBe('All translation services failed');
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry with Microsoft' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry with Google' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open Translation Languages Settings' })).toBeNull();
   });
 
   it('renders translated output and copies or pastes it via standalone workflow', async () => {
@@ -247,7 +265,13 @@ describe('translation engine settings', () => {
     await user.click(screen.getByRole('option', { name: 'Apple Translate' }));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ engine: 'apple' });
     expect(screen.getByRole('button', { name: 'Translation Service: Apple Translate' }).querySelector('.language-option-icon.history-symbol')).toBeTruthy();
-    expect(await screen.findByText(/does not use the network or proxy/)).toBeTruthy();
+    const autoFallbackToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Auto Fallback' });
+    expect(autoFallbackToggle.checked).toBe(true);
+    expect(document.querySelector('[data-setting-key="translation.engine"] .settings-field-subtitle')).toBeNull();
+    await user.click(autoFallbackToggle);
+    await waitFor(() => expect(autoFallbackToggle.checked).toBe(false));
+    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ autoFallback: false });
+    expect(document.querySelector('[data-setting-key="translation.engine"] .settings-field-subtitle')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Translation Service info' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Open Translation Languages Settings' }));
     expect(calls('translation_language_settings_open')).toHaveLength(1);
@@ -520,6 +544,7 @@ describe('translation engine settings', () => {
   it('keeps standalone translation focus and shortcuts alive after retry or body focus', async () => {
     bridge.snapshot.window.standaloneTranslationVisible = true;
     bridge.snapshot.window.clipboardVisible = false;
+    bridge.snapshot.translationPreferences.autoFallback = false;
     bridge.snapshot.translationPreferences.primaryLanguage = 'zh-CN';
     bridge.snapshot.translationPreferences.secondaryLanguage = 'ja';
     let attempt = 0;
@@ -616,6 +641,7 @@ describe('translation engine settings', () => {
     bridge.snapshot.capabilities.appleTranslation = true;
     bridge.snapshot.translationEngine = 'apple';
     bridge.snapshot.translationPreferences.engine = 'apple';
+    bridge.snapshot.translationPreferences.autoFallback = false;
     bridge.snapshot.translationPreferences.primaryLanguage = 'pt';
     bridge.snapshot.translationPreferences.secondaryLanguage = 'en';
     const baseInvoke = bridge.invoke.getMockImplementation()!;
@@ -635,8 +661,11 @@ describe('translation engine settings', () => {
 
     await mount('translation');
     fireEvent.change(screen.getByRole('textbox', { name: '原文' }), { target: { value: '你好世界' } });
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('尚未下载 Apple Translate 语言包。'), { timeout: 2000 });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('尚未下载 Apple Translate 语言包'), { timeout: 2000 });
     expect(screen.getByRole('button', { name: '打开翻译语言设置' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '用 Microsoft 重试' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '用 Google 重试' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
     expect(screen.getByRole('button', { name: '源语言: 简体中文' }).getAttribute('aria-description')).toBe('已检测: 简体中文');
     expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('葡萄牙语（巴西）');
     expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('英语');

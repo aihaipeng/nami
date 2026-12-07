@@ -9,8 +9,8 @@ import { AnimatedDetailAction } from '../shared/RecordActions';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
 import { useReducedMotion } from '../shared/useReducedMotion';
 import type { ClipboardResult } from '../shared/contracts';
-import { autoDetectOption, languageName, providerLanguages, supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
-import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, translationRetryServices, translationServices } from '../shared/translationServices';
+import { autoDetectOption, languageName, providerLanguages, type TranslationEngine as Engine } from '../shared/languages';
+import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, supportsLanguageWithFallback, translationRecoveryServices, translationServices } from '../shared/translationServices';
 import { useActionDone } from '../shared/useActionDone';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { countUnicodeScalars } from './previewText';
@@ -71,18 +71,19 @@ export function ClipboardDetailTranslate({
     setPopupState({ key: popupResetKey, kind });
   };
   const { doneKey, announcement, run } = useActionDone(`${recordId ?? ''}:${currentTab}`);
+  const autoFallback = snapshot.translationPreferences.autoFallback ?? true;
   const effectiveEngine: Engine = sessionEngine ?? snapshot.translationEngine;
-  const sourceSupported = supportsLanguage(effectiveEngine, 'source', source);
-  const primarySupported = supportsLanguage(effectiveEngine, 'target', primary);
-  const secondarySupported = supportsLanguage(effectiveEngine, 'target', secondary);
+  const sourceSupported = supportsLanguageWithFallback(effectiveEngine, 'source', source, autoFallback, capabilities.appleTranslation);
+  const primarySupported = supportsLanguageWithFallback(effectiveEngine, 'target', primary, autoFallback, capabilities.appleTranslation);
+  const secondarySupported = supportsLanguageWithFallback(effectiveEngine, 'target', secondary, autoFallback, capabilities.appleTranslation);
   const activeTabSupported = currentTab === 'source'
     ? sourceSupported
     : currentTab === 'secondary'
       ? sourceSupported && secondarySupported
       : sourceSupported && primarySupported;
-  const sourceLabel = `${languageName(source === 'auto' && detectedSource ? detectedSource : source, t)}${supportsLanguage(effectiveEngine, 'source', source) ? '' : ` (${t('languageUnavailable')})`}`;
-  const primaryLabel = `${languageName(primary, t)}${supportsLanguage(effectiveEngine, 'target', primary) ? '' : ` (${t('languageUnavailable')})`}`;
-  const secondaryLabel = `${languageName(secondary, t)}${supportsLanguage(effectiveEngine, 'target', secondary) ? '' : ` (${t('languageUnavailable')})`}`;
+  const sourceLabel = `${languageName(source === 'auto' && detectedSource ? detectedSource : source, t)}${sourceSupported ? '' : ` (${t('languageUnavailable')})`}`;
+  const primaryLabel = `${languageName(primary, t)}${primarySupported ? '' : ` (${t('languageUnavailable')})`}`;
+  const secondaryLabel = `${languageName(secondary, t)}${secondarySupported ? '' : ` (${t('languageUnavailable')})`}`;
 
   function selectTab(next: TranslationTab) {
     setPopup(null);
@@ -112,18 +113,20 @@ export function ClipboardDetailTranslate({
 
   const currentRetryEngine = partialEngine ?? failedRequest?.engine;
   const retryRequest = partial ? partialTicket?.request : failedRequest?.request;
-  const retryServices = currentRetryEngine && retryRequest
-    ? translationRetryServices(capabilities.appleTranslation, currentRetryEngine, retryRequest.source,
-      retryRequest.targets.filter((_, index) => {
-        if (!partial) return true;
-        const slotIndex = partialTicket?.mapping?.slotIndices[index] ?? index;
-        return Boolean(partial.errors[slotIndex]);
-      }))
-    : [];
+  const retryServices = translationRecoveryServices({
+    autoFallback,
+    appleAvailable: capabilities.appleTranslation,
+    currentEngine: currentRetryEngine,
+    source: retryRequest?.source,
+    targets: retryRequest?.targets,
+    partialErrors: partial?.errors,
+    slotIndices: partialTicket?.mapping?.slotIndices,
+  });
 
-  const languagePackAction = (error: string | null | undefined) => capabilities.appleTranslation && appleLanguagePackMissing(error) &&
+  const languagePackAction = (error: string | null | undefined) => !autoFallback && capabilities.appleTranslation && appleLanguagePackMissing(error) &&
     <button type="button" onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button>;
-  const retryCurrent = !partial && failedRequest &&
+  const showCurrentRetry = autoFallback || retryServices.length === 0;
+  const retryCurrent = !partial && failedRequest && showCurrentRetry &&
     <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId, failedRequest.engine); }}>{t(retrying ? 'translationRetrying' : 'retry')}</button>;
   const retryElsewhere = retryServices.map(({ code, retry }) => <button key={code} type="button" disabled={retrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId, code); }}>
     {t(retry)}
@@ -145,7 +148,7 @@ export function ClipboardDetailTranslate({
 
   const activeIndex = currentTab === 'secondary' ? 1 : 0;
   const activeResult = currentTab === 'source' ? '' : (notice ? '' : cachedResults[activeIndex] ?? '');
-  const activePartialError = currentTab === 'source' ? null : partial?.errors[activeIndex] ?? null;
+  const activePartialError = currentTab === 'source' || retrying ? null : partial?.errors[activeIndex] ?? null;
   const activeServiceError = currentTab === 'source' || partial !== null || !activeTabSupported
     || (failedRequest?.reuseTargetIndex !== undefined && failedRequest.reuseTargetIndex !== activeIndex)
     || (failedRequest?.mapping !== undefined && !failedRequest.mapping.slotIndices.includes(activeIndex))
@@ -215,7 +218,7 @@ export function ClipboardDetailTranslate({
   }
 
   return <>
-    <ActivityBeam label={t('working')} active={active && (translating || busy)} delay={0} />
+    <ActivityBeam label={t('working')} active={active && (translating || retrying || busy)} delay={0} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       <div
         key={recordId ?? ''}
@@ -320,7 +323,7 @@ export function ClipboardDetailTranslate({
             <span role="alert">{displayedPartialError}</span>
             <div className="translation-error-actions">
               {languagePackAction(activePartialError)}
-              <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId); }}>{t(retrying ? 'translationRetrying' : 'retry')}</button>
+              {showCurrentRetry && <button type="button" disabled={retrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId); }}>{t(retrying ? 'translationRetrying' : 'retry')}</button>}
               {retryElsewhere}
             </div>
           </div>}

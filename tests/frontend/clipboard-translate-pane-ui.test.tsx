@@ -680,10 +680,11 @@ describe('clipboard detail translate view', () => {
     expect(within(metadata()).getByText('Microsoft Translate')).toBeTruthy();
   });
 
-  it('switches a clipboard session to Apple and leaves an unsupported target isolated', async () => {
+  it('switches a clipboard session to Apple and leaves an unsupported target isolated when auto-fallback is off', async () => {
     bridge.snapshot.capabilities.appleTranslation = true;
     bridge.snapshot.translationEngine = 'google';
     bridge.snapshot.translationPreferences.engine = 'google';
+    bridge.snapshot.translationPreferences.autoFallback = false;
     bridge.snapshot.translationPreferences.sourceLanguage = 'eo';
     bridge.snapshot.translationPreferences.secondaryLanguage = 'eo';
     const user = userEvent.setup();
@@ -711,10 +712,11 @@ describe('clipboard detail translate view', () => {
     expect(calls('translation_preferences_set')).toHaveLength(0);
   });
 
-  it('keeps supported targets working when switching to Edge with a Google-only language, and retranslates on Settings engine change', async () => {
+  it('keeps supported targets working when switching to Edge with a Google-only language when auto-fallback is off, and retranslates on Settings engine change', async () => {
     const user = userEvent.setup();
     bridge.snapshot.translationEngine = 'google';
     bridge.snapshot.translationPreferences.engine = 'google';
+    bridge.snapshot.translationPreferences.autoFallback = false;
     bridge.snapshot.translationPreferences.sourceLanguage = 'eo';
     bridge.snapshot.translationPreferences.primaryLanguage = 'zh-CN';
     bridge.snapshot.translationPreferences.secondaryLanguage = 'eo';
@@ -929,7 +931,7 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(document.querySelector('.history-filter-trigger')?.getAttribute('data-filter')).toBe('text'));
   });
 
-  it('offers current-engine Retry and alternate-engine Retry on total failure and retranslates all supported targets', async () => {
+  it('offers alternate-engine Retry when auto-fallback is off and single Retry when auto-fallback is on', async () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     let failApple = true;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -953,20 +955,55 @@ describe('clipboard detail translate view', () => {
     bridge.snapshot.capabilities.appleTranslation = true;
     bridge.snapshot.translationEngine = 'apple';
     bridge.snapshot.translationPreferences.engine = 'apple';
+    bridge.snapshot.translationPreferences.autoFallback = false;
     bridge.snapshot.translationPreferences.primaryLanguage = 'en';
     bridge.snapshot.translationPreferences.secondaryLanguage = 'sv';
-    await mount('translation');
+    const firstView = await mount('translation');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Apple language pack missing')).toBeTruthy());
-    expect(within(translateView()).getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(within(translateView()).queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(within(translateView()).getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
+    expect(within(translateView()).getByRole('button', { name: 'Retry with Google' })).toBeTruthy();
 
     fireEvent.click(within(translateView()).getByRole('button', { name: 'Retry with Microsoft' }));
     await waitFor(() => expect(within(translateView()).getByText('Edge:en')).toBeTruthy());
     expect(translateView().querySelector('.clipboard-detail-metadata')?.textContent).toContain('Microsoft Translate');
     fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
     expect(await within(translateView()).findByText('Edge:sv')).toBeTruthy();
+    firstView.unmount();
+
+    // Auto-fallback ON: all-engines failure shows concise prompt and only a single Retry button.
+    let failAll = true;
+    bridge.snapshot.translationPreferences.autoFallback = true;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        const req = args as { targets: string[]; retryEngine?: string };
+        if (failAll) {
+          failAll = false;
+          throw 'All translation services failed.';
+        }
+        return {
+          id: 't-recovered',
+          text: 'Hello world',
+          sourceLanguage: 'en',
+          targetLanguages: req.targets,
+          translations: req.targets.map((code) => `Recovered:${code}`),
+          translation: { requestedSource: 'auto', engine: 'google', strategyVersion: 1, detections: [] },
+        };
+      }
+      return baseInvoke(name, args);
+    });
+    await mount('translation');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(within(translateView()).getByRole('alert').textContent).toBe('All translation services failed'));
+    expect(within(translateView()).getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(within(translateView()).queryByRole('button', { name: 'Retry with Microsoft' })).toBeNull();
+    expect(within(translateView()).queryByRole('button', { name: 'Retry with Google' })).toBeNull();
+    fireEvent.click(within(translateView()).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(within(translateView()).getByText('Recovered:en')).toBeTruthy());
   });
 
   it('converges list stateless buttons, detail Back icon, and unified multi-layer Escape across Translate and overlays', async () => {
@@ -1210,6 +1247,7 @@ describe('clipboard detail translate view', () => {
     ];
     bridge.snapshot.translationEngine = 'apple';
     bridge.snapshot.translationPreferences.engine = 'apple';
+    bridge.snapshot.translationPreferences.autoFallback = false;
     bridge.snapshot.translationPreferences.primaryLanguage = 'zh-CN';
     bridge.snapshot.translationPreferences.secondaryLanguage = 'th';
 
@@ -1241,10 +1279,10 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(within(translateView()).getByText('Apple engine failed')).toBeTruthy());
     expect(translateView().querySelector('.translation-error-actions button')).toBeTruthy();
 
-    // Switching to unsupported Secondary (Thai) shows unsupported status without leaking Primary's error or Retry button.
+    // Switching to unsupported Secondary (Thai) shows unsupported status without leaking Primary's error or retry buttons.
     await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
     expect(within(translateView()).queryByText('Apple engine failed')).toBeNull();
-    expect(within(translateView()).queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(within(translateView()).queryByRole('button', { name: 'Retry with Microsoft' })).toBeNull();
     expect(within(translateView()).getByText(/not supported/i)).toBeTruthy();
 
     // Switch to Edge (both supported), trigger partial failure, then fail retry again.
@@ -1253,8 +1291,8 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(within(translateView()).getByText('First secondary failure')).toBeTruthy());
     expect(translateView().querySelector('.result-error .translation-error-actions')).toBeTruthy();
 
-    // Retry fails again -> updates the failed Secondary tab in place and keeps Primary clean.
-    await user.click(within(translateView()).getByRole('button', { name: 'Retry' }));
+    // Retry with Google fails again -> updates the failed Secondary tab in place and keeps Primary clean.
+    await user.click(within(translateView()).getByRole('button', { name: 'Retry with Google' }));
     await waitFor(() => expect(within(translateView()).getByText('Second secondary failure')).toBeTruthy());
     expect(within(translateView()).queryByText('First secondary failure')).toBeNull();
 

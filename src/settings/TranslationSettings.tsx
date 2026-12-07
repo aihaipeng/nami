@@ -9,6 +9,7 @@ import { SettingsField } from './SettingsField';
 export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewProps, 'activity'>) {
   const id = useId();
   const preferences = snapshot.translationPreferences;
+  const autoFallback = preferences.autoFallback ?? true;
   const appleSelected = preferences.engine === 'apple';
   const appleAvailable = snapshot.capabilities.appleTranslation;
   const selectionAvailable = snapshot.capabilities.selection;
@@ -34,7 +35,6 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
         <SettingsChoice
           settingKey="translation.engine"
           label={t('settingsService')}
-          subtitle={appleSelected && appleAvailable ? t('appleTranslateOnDevice') : undefined}
           value={preferences.engine}
           open={open === 'engine'}
           onOpenChange={(value) => setOpen(value ? 'engine' : null)}
@@ -46,6 +46,27 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           onChange={(engine) => void command('translation_preferences_set', { engine })}
           t={t}
         />
+        <div className="settings-search-row" data-setting-key="translation.autoFallback">
+          <SettingsField
+            label={t('translationAutoFallback')}
+            subtitle={t('translationAutoFallbackSubtitle')}
+            labelId={`${id}-auto-fallback-label`}
+            t={t}
+          >
+            {unavailableLabel ? (
+              <span className="settings-badge">{unavailableLabel}</span>
+            ) : (
+              <input
+                id="translation-auto-fallback"
+                type="checkbox"
+                className="settings-checkbox"
+                aria-labelledby={`${id}-auto-fallback-label`}
+                checked={autoFallback}
+                onChange={(event) => void command('translation_preferences_set', { autoFallback: event.target.checked })}
+              />
+            )}
+          </SettingsField>
+        </div>
         <SettingsChoice
           settingKey="translation.sourceLanguage"
           label={t('settingsSource')}

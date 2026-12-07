@@ -83,7 +83,7 @@ beforeEach(() => {
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
   bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, menuBarToggle: true, accessibilityPermission: true, soundFeedback: true, primaryModifier: 'meta' };
   bridge.snapshot.translationEngine = 'edge';
-  bridge.snapshot.translationPreferences = { engine: 'edge', sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { translation: true, linkPreview: true }, selectionEnabled: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
+  bridge.snapshot.translationPreferences = { engine: 'edge', autoFallback: true, sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { translation: true, linkPreview: true }, selectionEnabled: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
   bridge.detailModes.clear();
   bridge.snapshot.window.standaloneTranslationVisible = true;

@@ -5,7 +5,7 @@ use tokio::time::Instant;
 use super::text::{self, ChunkBudget, ProtectionMode};
 use super::{
     collect_columns, context_groups, network_error, response_bytes, run_target_pipeline,
-    translate_targets, with_translation_retries, BatchError, EngineId, EngineProfile, Language,
+    translate_targets, with_translation_retries, BatchError, EngineProfile, Language,
     SegmentResult, TranslationResult, CONTEXT_REFINEMENT_BUDGET, TRANSLATION_BUDGET,
     TRANSLATION_RETRY_DELAY,
 };
@@ -14,7 +14,6 @@ use crate::model::LanguageDetection;
 pub(super) const PROFILE: EngineProfile = EngineProfile {
     protection: ProtectionMode::PlainText,
     timeout_budget: TRANSLATION_BUDGET,
-    cloud_fallback: Some(EngineId::Google),
     uses_http_client: true,
 };
 
@@ -1211,6 +1210,7 @@ async fn translate_merged_pair(
     source: &str,
     targets: &[String],
     deadline: Instant,
+    retry_limit: usize,
 ) -> Result<TranslationResult, (String, bool)> {
     let target_refs: Vec<&str> = targets.iter().map(String::as_str).collect();
     let units = text::units_for_budget(input, source == "auto", PROFILE.protection, MULTI_BUDGET);
@@ -1236,27 +1236,29 @@ async fn translate_merged_pair(
     for batch in &batch_plan {
         let active: Vec<&str> = batch.iter().map(|&index| prepared[index]).collect();
         let stop_split = std::sync::atomic::AtomicBool::new(false);
-        let result = with_translation_retries(deadline, TRANSLATION_RETRY_DELAY, || {
-            let active = &active;
-            let target_refs = &target_refs;
-            let stop_split = &stop_split;
-            async move {
-                fetch_multi_batch(client, active, source, target_refs)
-                    .await
-                    .inspect_err(|err| {
-                        if err.stop_fallback_split {
-                            stop_split.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    })
-            }
-        })
-        .await
-        .map_err(|message| {
-            (
-                message,
-                stop_split.load(std::sync::atomic::Ordering::Relaxed) || Instant::now() >= deadline,
-            )
-        })?;
+        let result =
+            with_translation_retries(deadline, TRANSLATION_RETRY_DELAY, retry_limit, || {
+                let active = &active;
+                let target_refs = &target_refs;
+                let stop_split = &stop_split;
+                async move {
+                    fetch_multi_batch(client, active, source, target_refs)
+                        .await
+                        .inspect_err(|err| {
+                            if err.stop_fallback_split {
+                                stop_split.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        })
+                }
+            })
+            .await
+            .map_err(|message| {
+                (
+                    message,
+                    stop_split.load(std::sync::atomic::Ordering::Relaxed)
+                        || Instant::now() >= deadline,
+                )
+            })?;
         for (offset, &unit_index) in batch.iter().enumerate() {
             for slot in 0..targets.len() {
                 let restored = units[unit_index]
@@ -1285,11 +1287,13 @@ async fn translate_merged_pair(
         )> = Vec::with_capacity(groups.len());
         for batch in text::plan_batches(&group_prepared, MULTI_BUDGET, 0) {
             let active: Vec<&str> = batch.iter().map(|&index| group_prepared[index]).collect();
-            let Ok(contextual) =
-                with_translation_retries(context_deadline, TRANSLATION_RETRY_DELAY, || {
-                    fetch_multi_batch(client, &active, source, &target_refs)
-                })
-                .await
+            let Ok(contextual) = with_translation_retries(
+                context_deadline,
+                TRANSLATION_RETRY_DELAY,
+                retry_limit,
+                || fetch_multi_batch(client, &active, source, &target_refs),
+            )
+            .await
             else {
                 break 'context;
             };
@@ -1333,6 +1337,7 @@ async fn translate_per_target(
     source: &str,
     targets: &[String],
     deadline: Instant,
+    retry_limit: usize,
 ) -> TranslationResult {
     translate_targets(source, targets.len(), |index| {
         let ctx = (client, source, targets[index].as_str());
@@ -1344,6 +1349,7 @@ async fn translate_per_target(
                 SINGLE_BUDGET,
                 0,
                 deadline,
+                retry_limit,
                 &ctx,
                 |&(client, source, target), active| {
                     Box::pin(fetch_single_batch(client, active, source, target))
@@ -1361,9 +1367,10 @@ pub(super) async fn translate(
     source: &str,
     targets: &[String],
     deadline: Instant,
+    retry_limit: usize,
 ) -> TranslationResult {
     if targets.len() == 2 {
-        match translate_merged_pair(client, input, source, targets, deadline).await {
+        match translate_merged_pair(client, input, source, targets, deadline, retry_limit).await {
             Ok(result) => return result,
             Err((message, true)) => {
                 return collect_columns(source, vec![Err(message.clone()), Err(message)]);
@@ -1374,7 +1381,7 @@ pub(super) async fn translate(
             }
         }
     }
-    translate_per_target(client, input, source, targets, deadline).await
+    translate_per_target(client, input, source, targets, deadline, retry_limit).await
 }
 
 #[cfg(test)]

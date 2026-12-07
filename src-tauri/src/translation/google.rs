@@ -1,6 +1,6 @@
 use super::text::{ChunkBudget, ProtectionMode};
 use super::{
-    network_error, response_bytes, run_target_pipeline, translate_targets, BatchError, EngineId,
+    network_error, response_bytes, run_target_pipeline, translate_targets, BatchError,
     EngineProfile, Language, SegmentResult, TranslationResult, TRANSLATION_BUDGET,
 };
 use crate::model::LanguageDetection;
@@ -11,7 +11,6 @@ use tokio::time::Instant;
 pub(super) const PROFILE: EngineProfile = EngineProfile {
     protection: ProtectionMode::Html,
     timeout_budget: TRANSLATION_BUDGET,
-    cloud_fallback: Some(EngineId::Edge),
     uses_http_client: true,
 };
 
@@ -392,6 +391,7 @@ pub(super) async fn translate(
     source: &str,
     targets: &[String],
     deadline: Instant,
+    retry_limit: usize,
 ) -> TranslationResult {
     translate_targets(source, targets.len(), |index| {
         let ctx = (client, source, targets[index].as_str());
@@ -403,6 +403,7 @@ pub(super) async fn translate(
                 CHUNK_BUDGET,
                 ENVELOPE_OVERHEAD_BYTES,
                 deadline,
+                retry_limit,
                 &ctx,
                 |&(client, source, target), active| {
                     Box::pin(fetch_batch(client, active, source, target))

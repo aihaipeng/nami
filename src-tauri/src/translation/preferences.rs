@@ -29,6 +29,8 @@ impl Default for ProxyScopes {
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
     pub engine: String,
+    #[serde(default = "default_true")]
+    pub auto_fallback: bool,
     pub source_language: String,
     pub primary_language: String,
     pub secondary_language: String,
@@ -54,6 +56,7 @@ impl Preferences {
     pub fn defaults(primary: &str) -> Self {
         Self {
             engine: "edge".into(),
+            auto_fallback: true,
             source_language: "auto".into(),
             primary_language: "en".into(),
             secondary_language: "zh-CN".into(),
@@ -72,6 +75,9 @@ impl Preferences {
             if !languages(&engine).is_empty() {
                 preferences.engine = engine;
             }
+        }
+        if let Some(enabled) = read("translation_auto_fallback") {
+            preferences.auto_fallback = enabled != "false";
         }
         if let Some(source) = read("translation_source") {
             if source == "auto" || known_language(&source, true) {
@@ -139,6 +145,9 @@ impl Preferences {
             }
             engine_changed = self.engine != engine;
             self.engine = engine;
+        }
+        if let Some(auto_fallback) = patch.auto_fallback {
+            self.auto_fallback = auto_fallback;
         }
         if let Some(source) = patch.source_language {
             if source != "auto" && !supports_language(&self.engine, &source, true) {
@@ -247,6 +256,10 @@ impl Preferences {
     pub fn entries(&self) -> Vec<(&'static str, String)> {
         vec![
             ("translation_engine", self.engine.clone()),
+            (
+                "translation_auto_fallback",
+                if self.auto_fallback { "true" } else { "false" }.into(),
+            ),
             ("translation_source", self.source_language.clone()),
             ("translation_primary", self.primary_language.clone()),
             ("translation_secondary", self.secondary_language.clone()),
@@ -285,6 +298,7 @@ impl Preferences {
 #[serde(rename_all = "camelCase")]
 pub struct PreferencePatch {
     pub engine: Option<String>,
+    pub auto_fallback: Option<bool>,
     pub source_language: Option<String>,
     pub primary_language: Option<String>,
     pub secondary_language: Option<String>,
@@ -616,9 +630,11 @@ mod tests {
         let primary = "meta";
         let defaults = Preferences::defaults(primary);
         assert_eq!(defaults.engine, "edge");
+        assert!(defaults.auto_fallback);
         assert_eq!(defaults.shortcuts.selection.as_ref().unwrap().code, "KeyT");
         let mut stored = defaults;
         stored.engine = "google".into();
+        stored.auto_fallback = false;
         stored.primary_language = "de".into();
         let entries = stored.entries();
         let read = |key: &str| {
@@ -627,10 +643,9 @@ mod tests {
                 .find(|(name, _)| *name == key)
                 .map(|(_, value)| value.clone())
         };
-        assert_eq!(
-            Preferences::from_store(read, primary).primary_language,
-            "de"
-        );
+        let reloaded = Preferences::from_store(read, primary);
+        assert_eq!(reloaded.primary_language, "de");
+        assert!(!reloaded.auto_fallback);
         // Apple extended languages (e.g. zh-HK) survive store round-trip even before runtime warm.
         let zh_hk = Preferences::from_store(
             |key| match key {

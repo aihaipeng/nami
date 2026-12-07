@@ -102,6 +102,7 @@ export const defaultProxyScopes: ProxyScopes = {
 
 export interface TranslationPreferences {
   engine: TranslationEngine;
+  autoFallback?: boolean;
   sourceLanguage: string;
   primaryLanguage: string;
   secondaryLanguage: string;
@@ -173,6 +174,7 @@ export const initialSnapshot: AppSnapshot = {
   translationEngine: 'edge',
   translationPreferences: {
     engine: 'edge',
+    autoFallback: true,
     sourceLanguage: 'auto',
     primaryLanguage: 'en',
     secondaryLanguage: 'zh-CN',

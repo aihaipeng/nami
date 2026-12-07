@@ -239,6 +239,14 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     titleKey: 'settingsService',
   },
   {
+    key: 'translation.autoFallback',
+    page: 'translation',
+    sectionTitleKey: 'settingsServiceAndLanguages',
+    titleKey: 'translationAutoFallback',
+    subtitleKey: 'translationAutoFallbackSubtitle',
+    keywords: ['fallback', 'retry', 'auto fallback', '回退', '自动回退', '重试', '切换引擎'],
+  },
+  {
     key: 'translation.sourceLanguage',
     page: 'translation',
     sectionTitleKey: 'settingsServiceAndLanguages',

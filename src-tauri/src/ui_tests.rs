@@ -1568,7 +1568,7 @@ window.__partialRun = null;
             || initial["partial"]["translations"]
                 != serde_json::json!(["Synthetic translation en", ""])
             || initial["partial"]["errors"]
-                != serde_json::json!([null, "Synthetic service unavailable"])
+                != serde_json::json!([null, crate::translation::ALL_ENGINES_FAILED])
             || initial["badCopy"] != "invalid_argument"
             || initial["badRetry"] != "invalid_argument"
             || on_main(app, |_| {
@@ -1640,8 +1640,8 @@ window.__nextRun=null;
         )?;
         if next["partial"]["translations"] != serde_json::json!(["", "Synthetic translation ja"])
             || next["partial"]["errors"]
-                != serde_json::json!(["Synthetic service unavailable", null])
-            || next["totalError"] != "Synthetic service unavailable"
+                != serde_json::json!([crate::translation::ALL_ENGINES_FAILED, null])
+            || next["totalError"] != crate::translation::ALL_ENGINES_FAILED
             || on_main(app, |_| {
                 Ok(crate::platform::read_clipboard(|_| false)?.map(|capture| capture.payload))
             })? != Some(crate::platform::ClipboardPayload::Text(
