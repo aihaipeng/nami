@@ -6,7 +6,10 @@ import { bindingFromEvent, editsText, globalTranslationActions, recordWindowActi
 export const sharedRecordActions = ['preview', 'note', 'favorite', 'pin', 'delete'] as const;
 export const clipboardOnlyActions = ['openTarget', 'translate', 'pastePlain'] as const;
 export const clipboardRecordActions = [...sharedRecordActions, ...clipboardOnlyActions] as const;
+export const customizableClipboardRecordActions = ['pastePlain', 'translate', 'pin', 'favorite', 'delete'] as const;
+export const fixedClipboardRecordActions = ['preview', 'openTarget', 'note'] as const;
 export type ClipboardRecordAction = typeof clipboardRecordActions[number];
+export type CustomizableClipboardRecordAction = typeof customizableClipboardRecordActions[number];
 type RecordShortcut = { binding: KeyBinding | null; enabled: boolean };
 export type RecordsOpenFocus = 'search' | 'list';
 export const clipboardLeftClickActions = ['clickPaste', 'doubleClickPaste', 'clickCopy', 'doubleClickCopy', 'none'] as const;
@@ -97,7 +100,7 @@ export function defaultClipboardShortcuts(primary: 'meta' | 'control') {
     openTarget: shortcut('KeyO', [primary]),
     pastePlain: shortcut('Enter', [primary]),
     preview: shortcut('Space', []),
-    note: shortcut('KeyN'), translate: shortcut('KeyT', primary === 'meta' ? [primary] : [primary, 'shift']),
+    note: shortcut('KeyN'), translate: shortcut('KeyT'),
     favorite: shortcut('KeyD'), pin: shortcut('KeyP', primary === 'meta' ? ['alt', 'meta'] : ['control', 'alt']), delete: shortcut('Backspace', [primary]),
   };
 }
@@ -112,13 +115,11 @@ export const clipboardShortcutLabels = {
   favorite: 'clipboardShortcutFavorite', pin: 'clipboardShortcutPin', delete: 'clipboardShortcutDelete',
 } as const satisfies Record<ClipboardRecordAction, MessageKey>;
 
-export const isClipboardTranslateLaunchKey = (binding: KeyBinding) => binding.code === 'KeyT' && binding.modifiers.length === 1 && binding.modifiers[0] === 'meta';
-
-export function clipboardGlobalBindings(snapshot: AppSnapshot, includeTranslationLaunch = true) {
+export function clipboardGlobalBindings(snapshot: AppSnapshot) {
   const { translationPreferences: preferences } = snapshot;
   return [
     snapshot.clipboardShortcutEnabled ? snapshot.clipboardBinding : null,
-    ...([...(includeTranslationLaunch ? globalTranslationActions : []), 'openSettings'] as const)
+    ...([...globalTranslationActions, 'openSettings'] as const)
       .filter((action) => translationShortcutEnabled(preferences, action)).map((action) => preferences.shortcuts[action]),
   ];
 }
@@ -128,9 +129,7 @@ export function clipboardPanelShortcuts(snapshot: AppSnapshot, actions: readonly
   return actions.map((action) => {
     const shortcut = snapshot.clipboardControls.shortcuts[action] ?? defaultClipboardShortcuts(snapshot.capabilities.primaryModifier)[action];
     const { binding } = shortcut;
-    const contextual = action === 'translate' && snapshot.capabilities.platform === 'macos' && binding && isClipboardTranslateLaunchKey(binding);
-    const globalConflict = !!binding && (contextual ? clipboardGlobalBindings(snapshot, false) : globals)
-      .some((global) => global && sameBinding(global, binding));
+    const globalConflict = !!binding && globals.some((global) => global && sameBinding(global, binding));
     return { action, ...shortcut, globalConflict };
   });
 }
@@ -272,6 +271,7 @@ export function clipboardKeyAction(shortcuts: ReturnType<typeof clipboardPanelSh
   if (!editsText(event)) return action;
   const search = event.target instanceof HTMLInputElement && event.target.type === 'search' ? event.target : null;
   if (!search) return;
+  if (action === 'preview' && key?.code === 'Space' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !search.value) return action;
   if (action === 'openTarget' && key?.code === 'KeyO' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) return action;
   // Keep the established Option+F/P record actions and let Option+Delete edit a non-empty query.
   if (event.altKey && !event.shiftKey && ((action === 'favorite' && key?.code === 'KeyF') || (action === 'pin' && key?.code === 'KeyP')

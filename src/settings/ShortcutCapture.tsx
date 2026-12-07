@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { Fragment, useEffect, useId, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { X } from 'lucide-react';
 import type { Translate } from '../shared/i18n';
@@ -11,6 +11,7 @@ export function shortcutMessage(code: string, t: Translate) {
   if (code === 'shortcut_reserved_quick_paste') return t('shortcutReservedQuickPaste');
   if (code === 'shortcut_reserved_record_menu') return t('shortcutReservedRecordMenu');
   if (code === 'shortcut_reserved_close_window') return t('shortcutReservedCloseWindow');
+  if (code === 'shortcut_reserved_fixed') return t('shortcutReservedFixed');
   if (code === 'shortcut_modifier') return t('shortcutModifier');
   if (code === 'shortcut_global_modifier') return t('shortcutGlobalModifier');
   if (code === 'shortcut_clipboard') return t('shortcutClipboard');
@@ -25,6 +26,23 @@ export function errorCode(error: unknown) {
   if (typeof error === 'string') return error;
   if (error instanceof Error) return error.message;
   return 'shortcut_key';
+}
+
+export function ReadOnlyShortcutRow({ title, subtitle, unavailable, chords }: {
+  title: string; subtitle?: string; unavailable?: string; chords: readonly (readonly string[])[];
+}) {
+  return <div className="settings-field settings-shortcut-row" data-readonly="true">
+    <div className="settings-field-main">
+      <span className="settings-field-content">{title}</span>
+      {subtitle && <p className="settings-field-subtitle">{subtitle}</p>}
+    </div>
+    {unavailable ? <span className="settings-badge">{unavailable}</span> : <span className="keycaps">
+      {chords.map((keys, groupIndex) => <Fragment key={`${groupIndex}-${keys.join('+')}`}>
+        {groupIndex > 0 && <span className="settings-shortcut-sep" aria-hidden="true">/</span>}
+        {keys.map((key, keyIndex) => <kbd key={`${keyIndex}-${key}`} data-single={[...key].length === 1 ? 'true' : undefined}>{key}</kbd>)}
+      </Fragment>)}
+    </span>}
+  </div>;
 }
 
 export function ShortcutRow({ title, subtitle, subtitleConflict, unavailable, label, binding, macos, recording, enabled, saving, onEnabled, onToggle, onClear, t }: {

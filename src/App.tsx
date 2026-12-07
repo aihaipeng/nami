@@ -299,7 +299,8 @@ export default function App() {
   }, []);
 
   const windowKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (snapshot.window.clipboardVisible && matchesBinding({ code: 'KeyW', modifiers: ['meta'] }, event)) {
+    if ((snapshot.window.clipboardVisible || snapshot.window.standaloneTranslationVisible)
+      && matchesBinding({ code: 'KeyW', modifiers: ['meta'] }, event)) {
       event.preventDefault();
       event.stopPropagation();
       return;

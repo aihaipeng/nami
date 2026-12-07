@@ -1,5 +1,5 @@
 import { clipboardOpenTarget, mayHaveTextOpenTarget, normalizeTextOpenTargetKind, TEXT_SUMMARY_MAX_CHARS, type TextOpenTargetKind } from './openTarget';
-import { focusRecordList, useRecordPointer, useRecordsOpenFocus } from '../shared/recordFocus';
+import { useRecordPointer, useRecordsOpenFocus } from '../shared/recordFocus';
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
@@ -17,7 +17,7 @@ import { useClipboardReorder } from './useClipboardReorder';
 import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
-import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardCopyBindingTaken, isClipboardCopyKey, isClipboardTranslateLaunchKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
+import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardCopyBindingTaken, isClipboardCopyKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
 import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
@@ -1128,12 +1128,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (!record) return;
       cancelHoverPreview();
       cancelHoverSelect();
-      if (fromSearch) {
-        if (key.key === 'ArrowDown') {
-          focusRecordList(input?.closest('.history-panel'));
-        }
-        return;
-      }
       const next = ordered[index + (key.key === 'ArrowDown' ? 1 : -1)];
       if (next) {
         const previousActive = document.activeElement;
@@ -1141,20 +1135,29 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         if (snapshot.window.recordsBrowsing === false || (previousActive === rowRefs.current.get(next.id) && snapshot.window.clipboardDetailId !== next.id)) {
           previewRecord(next.id, snapshot.window.recordsBrowsing === false);
         }
-      } else if (key.key === 'ArrowUp') {
-        input?.focus();
       } else if (!fromRecord) {
         focusRow(record.id);
       }
       return;
     }
 
-    if (action === 'preview' && (record || snapshot.window.clipboardDetailVisible)) {
-      key.preventDefault();
-      if (!key.repeat) {
-        if (!snapshot.window.clipboardDetailVisible && record) setSelected(record.id);
-        void command('records_details_toggle', record ? { recordId: record.id } : undefined);
+    if (action === 'preview') {
+      if (record || snapshot.window.clipboardDetailVisible) {
+        key.preventDefault();
+        if (!key.repeat) {
+          if (!snapshot.window.clipboardDetailVisible && record) setSelected(record.id);
+          void command('records_details_toggle', record ? { recordId: record.id } : undefined);
+        }
+        return;
       }
+      if (fromSearch && space && plain && !input?.value) {
+        key.preventDefault();
+        return;
+      }
+    }
+
+    if (fromSearch && !input?.value && space && !key.metaKey && !key.ctrlKey && !key.altKey) {
+      key.preventDefault();
       return;
     }
 
@@ -1240,16 +1243,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       window.removeEventListener('copy', copy);
     };
   }, [active]);
-  const translateFromLaunchKey = useEffectEvent(() => {
-    if (!active || !document.hasFocus() || editorBlocked || pendingDelete || composing.current || !clipboard.displayReady || clipboard.error) return;
-    const shortcut = shortcuts.find(({ action }) => action === 'translate');
-    if (!shortcut?.enabled || shortcut.globalConflict || !shortcut.binding || !isClipboardTranslateLaunchKey(shortcut.binding) || !usableShortcut('translate')) return;
-    const record = menu ? menuRecord : ordered.find(({ id }) => id === keyboardId);
-    if (!record || !canTranslateRecord(record) || processing !== null) return;
-    if (menu) focusRow(record.id, false);
-    closeMenu();
-    void processRecord(record.id, 'translate');
-  });
   useEffect(() => {
     if (!active) return;
     const onLocalFeedback = (event: Event) => {
@@ -1271,18 +1264,14 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     };
   }, [active, native, showFeedback]);
   useEffect(() => {
-    if (!native || !active) return;
-    let disposed = false;
-    const subscription = listen('clipboard_translate_requested', () => { if (!disposed) translateFromLaunchKey(); });
+    if (!active) return;
     const resetComposition = () => { composing.current = false; closeMenu(); };
     window.addEventListener('blur', resetComposition);
     return () => {
-      disposed = true;
       resetComposition();
       window.removeEventListener('blur', resetComposition);
-      void subscription.then((remove) => remove());
     };
-  }, [native, active, closeMenu]);
+  }, [active, closeMenu]);
 
   function pointerLeftRow(event: ReactPointerEvent<HTMLElement>, recordId: string) {
     const next = event.relatedTarget;
@@ -1464,7 +1453,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, [quickPaste, clipboard.displayReady, clipboard.error, quickPasteCandidates, shortcuts, snapshot]);
   const targetId = (menuOpen ? menu?.id : undefined) ?? (snapshot.window.clipboardDetailVisible
     ? (detailLocked ? (snapshot.window.clipboardDetailId ?? selected) : (selected && visibleIds.has(selected) ? selected : snapshot.window.clipboardDetailId))
-    : (selected ?? (query.trim() ? keyboardId : null)));
+    : (selected ?? keyboardId ?? null));
   const showHintsNow = active && showQuickPasteHints && !menuOpen && !editorBlocked && !pendingDelete;
   const imageHeight = normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight);
   const primaryModifier = snapshot.capabilities.primaryModifier;

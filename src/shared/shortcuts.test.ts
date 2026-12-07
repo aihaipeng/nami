@@ -5,7 +5,8 @@ describe('translation shortcuts', () => {
   const shortcuts = defaultTranslationShortcuts('meta');
 
   it('keeps the current translation bindings as defaults', () => {
-    expect(shortcuts.openTranslation).toEqual({ code: 'KeyT', modifiers: ['meta'] });
+    expect(shortcuts.openTranslation).toEqual({ code: 'KeyT', modifiers: ['alt'] });
+    expect(defaultTranslationShortcuts('control').openTranslation).toEqual({ code: 'KeyT', modifiers: ['alt'] });
     expect(shortcuts.showShortcuts).toEqual({ code: 'KeyK', modifiers: ['meta'] });
     expect(shortcuts.focusSearch).toEqual({ code: 'KeyF', modifiers: ['meta'] });
     expect(shortcuts.pin).toEqual({ code: 'KeyP', modifiers: ['meta'] });
@@ -18,6 +19,7 @@ describe('translation shortcuts', () => {
     expect(shortcutError('pin', { code: 'KeyW', modifiers: ['meta'] }, shortcuts)).toBeNull();
     expect(shortcutError('pin', { code: 'KeyZ', modifiers: ['meta', 'shift'] }, shortcuts)).toBeNull();
     expect(shortcutError('focusSearch', { code: 'Backquote', modifiers: ['control'] }, shortcuts)).toBe('shortcut_clipboard');
+    expect(shortcutError('openTranslation', { code: 'KeyC', modifiers: ['meta'] }, shortcuts)).toBe('shortcut_reserved_fixed');
     expect(shortcutError('pin', { code: 'KeyF', modifiers: ['meta'] }, shortcuts)).toBe('shortcut_conflict:focusSearch');
     expect(shortcutError('pin', { code: 'KeyP', modifiers: ['shift'] }, shortcuts)).toBeNull();
     expect(shortcutError('focusSearch', null, shortcuts)).toBeNull();

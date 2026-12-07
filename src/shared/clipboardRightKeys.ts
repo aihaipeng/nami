@@ -1,6 +1,5 @@
 import { useEffect, useEffectEvent, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { translationShortcutEnabled, type AppSnapshot } from './contracts';
 import {
   clipboardCategoryArrowDirection,
@@ -12,7 +11,6 @@ import {
   hasActiveTextSelection,
   isClipboardCopyBindingTaken,
   isClipboardCopyKey,
-  isClipboardTranslateLaunchKey,
   quickPasteDigitSlot,
 } from './clipboardShortcuts';
 import { editsText, matchesBinding, recordWindowActions, sameBinding, shortcutActions } from './shortcuts';
@@ -281,27 +279,6 @@ export function useClipboardRightKeyBridge({
     syncCommandHeld(isQuickPasteModifier(event));
   });
 
-  const onTranslateLaunchKey = useEffectEvent(() => {
-    const rightPaneVisible = snapshot.window.clipboardDetailVisible;
-    if (!active || !dualWebview || !rightPaneVisible || !document.hasFocus() || composing.current || snapshot.window.recordsEditorOpen) return;
-    if (isBlockedTarget(document.activeElement, true)) return;
-    const shortcut = clipboardPanelShortcuts(snapshot).find(({ action }) => action === 'translate');
-    if (!shortcut?.enabled || shortcut.globalConflict || !shortcut.binding
-      || !isClipboardTranslateLaunchKey(shortcut.binding)
-      || !clipboardShortcutAvailable(snapshot, native, 'translate')) return;
-    sendForwarded({
-      eventType: 'keydown',
-      key: 't',
-      code: 'KeyT',
-      metaKey: true,
-      ctrlKey: false,
-      altKey: false,
-      shiftKey: false,
-      repeat: false,
-      focusClipboard: false,
-    });
-  });
-
   useEffect(() => {
     if (snapshot.window.recordsEditorOpen) syncCommandHeld(false);
   }, [snapshot.window.recordsEditorOpen]);
@@ -326,12 +303,7 @@ export function useClipboardRightKeyBridge({
     window.addEventListener('blur', handleBlur);
     window.addEventListener('compositionstart', handleCompStart, true);
     window.addEventListener('compositionend', handleCompEnd, true);
-    let disposed = false;
-    const subscription = dualWebview
-      ? listen('clipboard_translate_requested', () => { if (!disposed) onTranslateLaunchKey(); })
-      : null;
     return () => {
-      disposed = true;
       composing.current = false;
       syncCommandHeld(false);
       window.removeEventListener('keydown', handleDown);
@@ -340,7 +312,6 @@ export function useClipboardRightKeyBridge({
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('compositionstart', handleCompStart, true);
       window.removeEventListener('compositionend', handleCompEnd, true);
-      if (subscription) void subscription.then((remove) => remove()).catch(() => {});
     };
-  }, [active, dualWebview]);
+  }, [active]);
 }

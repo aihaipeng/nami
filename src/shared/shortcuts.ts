@@ -25,7 +25,7 @@ const modifierOrder: ShortcutModifier[] = ['control', 'alt', 'shift', 'meta'];
 export function defaultTranslationShortcuts(primary: 'meta' | 'control'): TranslationShortcuts {
   const key = (code: string, ...extra: ShortcutModifier[]): KeyBinding => ({ code, modifiers: normalizeModifiers([primary, ...extra]) });
   return {
-    openTranslation: key('KeyT'),
+    openTranslation: { code: 'KeyT', modifiers: ['alt'] },
     pin: key('KeyP'),
     showShortcuts: key('KeyK'),
     focusSearch: key('KeyF'),
@@ -58,6 +58,9 @@ export function shortcutError(action: ShortcutAction | 'clipboard', binding: Key
   const globalTranslation = (candidate: string) => globalTranslationActions.some((entry) => entry === candidate);
   if ((action === 'clipboard' || globalTranslation(action)) && value.modifiers.length === 0 && !isFunctionKey(value.code)) {
     return 'shortcut_global_modifier';
+  }
+  if (value.code === 'KeyC' && value.modifiers.length === 1 && (value.modifiers[0] === 'meta' || value.modifiers[0] === 'control')) {
+    return 'shortcut_reserved_fixed';
   }
   if (clipboard && sameBinding(value, clipboard)) return 'shortcut_clipboard';
   const conflict = shortcutActions.find((other) => other !== action
