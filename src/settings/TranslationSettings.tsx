@@ -10,6 +10,8 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
   const id = useId();
   const preferences = snapshot.translationPreferences;
   const autoFallback = preferences.autoFallback ?? true;
+  const quickTranslateEnabled = preferences.quickTranslateEnabled ?? true;
+  const autofillSelectedText = preferences.autofillSelectedText ?? true;
   const appleSelected = preferences.engine === 'apple';
   const appleAvailable = snapshot.capabilities.appleTranslation;
   const selectionAvailable = snapshot.capabilities.selection;
@@ -20,10 +22,12 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
   const targetItems = providerLanguages(preferences.engine, 'target', t);
   const languagesAvailable = supportsTranslation(preferences.engine, preferences.sourceLanguage, [preferences.primaryLanguage, preferences.secondaryLanguage]);
   const selectedLabel = (value: string, side: 'source' | 'target') => supportsLanguage(preferences.engine, side, value) ? undefined : `${languageName(value, t)} (${t('languageUnavailable')})`;
-  const needsAccessibilityPermission = preferences.selectionEnabled
+  const needsAccessibilityPermission = quickTranslateEnabled
     && selectionAvailable
+    && autofillSelectedText
     && snapshot.capabilities.accessibilityPermission
     && !snapshot.accessibility;
+
   useEffect(() => { setOpen(null); }, [snapshot.locale]);
 
   return <div className="settings-sections">
@@ -120,45 +124,61 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
         {!languagesAvailable && <p className="settings-field-note" role="status">{t('languageNotSupported')}</p>}
       </div>
     </section>
-    <section aria-labelledby="translation-selection-heading">
-      <div className="settings-section-heading">
-        <h2 id="translation-selection-heading">{t('selectionTranslationHeading')}</h2>
+
+    <section aria-labelledby="translation-quick-heading">
+      <div className="settings-section-heading clipboard-section-heading" data-setting-key="translation.quickTranslateEnabled">
+        <h2 id="translation-quick-heading">{t('quickTranslate')}</h2>
+        {unavailableLabel ? (
+          <span className="settings-badge">{unavailableLabel}</span>
+        ) : (
+          <input
+            id="translation-quick-enabled"
+            type="checkbox"
+            className="settings-checkbox"
+            aria-label={t('enableQuickTranslate')}
+            checked={quickTranslateEnabled}
+            onChange={(event) => void command('translation_preferences_set', { quickTranslateEnabled: event.target.checked })}
+          />
+        )}
       </div>
-      <div className="settings-group">
-        <div className="settings-search-row" data-setting-key="translation.selectionEnabled">
-          <SettingsField
-            label={t('enableSelectionTranslation')}
-            subtitle={t('enableSelectionTranslationSubtitle')}
-            labelId={`${id}-selection-enabled-label`}
-            t={t}
-          >
-            {storageUnavailable || !selectionAvailable ? (
-              <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
-            ) : (
-              <input
-                id="translation-selection-enabled"
-                type="checkbox"
-                className="settings-checkbox"
-                aria-labelledby={`${id}-selection-enabled-label`}
-                checked={preferences.selectionEnabled}
-                onChange={(event) => void command('translation_preferences_set', { selectionEnabled: event.target.checked })}
-              />
-            )}
-          </SettingsField>
+      <div className="clipboard-capture-cards" data-dimmed={!quickTranslateEnabled || undefined}>
+        <div className="settings-group">
+          <div className="settings-search-row" data-setting-key="translation.autofillSelectedText">
+            <SettingsField
+              label={t('autofillSelectedText')}
+              subtitle={t('autofillSelectedTextSubtitle')}
+              labelId={`${id}-autofill-label`}
+              t={t}
+            >
+              {storageUnavailable || !selectionAvailable ? (
+                <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
+              ) : (
+                <input
+                  id="translation-autofill-selected-text"
+                  type="checkbox"
+                  className="settings-checkbox"
+                  aria-labelledby={`${id}-autofill-label`}
+                  disabled={!quickTranslateEnabled}
+                  checked={autofillSelectedText}
+                  onChange={(event) => void command('translation_preferences_set', { autofillSelectedText: event.target.checked })}
+                />
+              )}
+            </SettingsField>
+          </div>
+          {needsAccessibilityPermission && <div className="settings-search-row" data-setting-key="translation.accessibility">
+            <SettingsField
+              label={t('accessibility')}
+              subtitle={t('quickTranslatePermissionNote')}
+              t={t}
+            >
+              <div className="settings-field-actions">
+                <button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request')}>
+                  {t('requestPermission')}
+                </button>
+              </div>
+            </SettingsField>
+          </div>}
         </div>
-        {needsAccessibilityPermission && <div className="settings-search-row" data-setting-key="translation.accessibility">
-          <SettingsField
-            label={t('accessibility')}
-            subtitle={t('selectionTranslationPermissionNote')}
-            t={t}
-          >
-            <div className="settings-field-actions">
-              <button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request')}>
-                {t('requestPermission')}
-              </button>
-            </div>
-          </SettingsField>
-        </div>}
       </div>
     </section>
   </div>;

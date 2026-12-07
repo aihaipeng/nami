@@ -109,13 +109,14 @@ export interface TranslationPreferences {
   proxyUrl: string;
   proxyEnabled: boolean;
   proxyScopes?: ProxyScopes;
-  selectionEnabled: boolean;
+  quickTranslateEnabled: boolean;
+  autofillSelectedText: boolean;
   disabledShortcuts: ShortcutAction[];
   shortcuts: TranslationShortcuts;
 }
 
 export function translationShortcutEnabled(preferences: TranslationPreferences, action: ShortcutAction) {
-  return action === 'selection' ? preferences.selectionEnabled : !preferences.disabledShortcuts.includes(action);
+  return action === 'openTranslation' ? preferences.quickTranslateEnabled : !preferences.disabledShortcuts.includes(action);
 }
 
 export interface AppSnapshot {
@@ -181,7 +182,8 @@ export const initialSnapshot: AppSnapshot = {
     proxyUrl: '',
     proxyEnabled: false,
     proxyScopes: { translation: true, linkPreview: true },
-    selectionEnabled: true,
+    quickTranslateEnabled: true,
+    autofillSelectedText: true,
     disabledShortcuts: [],
     shortcuts: defaultTranslationShortcuts('control'),
   },
