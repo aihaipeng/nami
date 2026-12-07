@@ -6015,7 +6015,7 @@ const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]
                 .translation_preferences
                 .lock()
                 .unwrap()
-                .selection_enabled = false;
+                .autofill_selected_text = false;
             app.get_webview("translation")
                 .ok_or("translation webview")?
                 .set_focus()
