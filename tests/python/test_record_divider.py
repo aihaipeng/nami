@@ -158,7 +158,6 @@ def test_theme_palette_is_unified_across_css_and_native():
     settings = (ROOT / 'src/settings/settings.css').read_text()
     windows = (ROOT / 'src-tauri/src/windows.rs').read_text()
     macos = (ROOT / 'src-tauri/src/platform/macos.rs').read_text()
-    copy_hud = (ROOT / 'src-tauri/src/platform/copy_hud.rs').read_text()
     rust_theme = (ROOT / 'src-tauri/src/theme.rs').read_text()
     nebula = json.loads((ROOT / 'src/themes/nebula.json').read_text())
     theme_files = sorted((ROOT / 'src/themes').glob('*.json'))
@@ -213,7 +212,6 @@ def test_theme_palette_is_unified_across_css_and_native():
     assert 'pub fn apply_app_appearance(mode: nami::model::AppearanceMode)' in macos
     assert 'pub fn apply_app_theme(theme: nami::theme::ThemeId)' in macos
     assert 'nami::theme::active_theme().palette(dark)' in macos
-    assert 'nami::theme::active_theme().palette(dark)' in copy_hud
     assert 'pub struct ThemeSurfacePalette' in rust_theme
     assert 'pub fn set_active_theme(theme: ThemeId)' in rust_theme
 

@@ -226,22 +226,23 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('HotKey')).toBeTruthy();
     const entries = (name = 'HotKey') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ 'Paste selection': '↵', Copy: '⌘ C', 'Switch Item': '↑ / ↓', 'Open Group Menu': 'Tab', 'Switch Type': '← / →', 'Paste one of first 10 items': '⌘ 1-0', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Close Window': 'Esc' });
+    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Group Menu': 'Tab', 'Switch Type': '← →', 'Paste one of first 10 items': '⌘ 1-0', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Close Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'HotKey' });
     expect(dialog.querySelector('.history-shortcuts-header strong')?.textContent).toBe('HotKey');
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-header .history-shortcut-keycap'), (node) => node.textContent)).toEqual(['⌘', 'K']);
     expect(dialog.querySelectorAll('.history-shortcuts-group-title')).toHaveLength(0);
+    expect(dialog.querySelectorAll('.history-shortcut-sep')).toHaveLength(0);
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Clipboard', 'Bookmarks & Groups', 'Window & Global']);
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
       [
-        'Paste selection', 'Paste one of first 10 items', 'Preview', 'Open Group Menu', 'Switch Type',
+        'Paste one of first 10 items', 'Preview', 'Open Group Menu', 'Switch Type',
         'Paste as Plain Text', 'Translate', 'Open Link, Send Email or Locate File', 'Pin/Unpin', 'Bookmark/Remove bookmark', 'Add/Remove Note', 'Delete',
       ],
       ['Delete Bookmark in Menu', 'Edit Bookmark in Menu'],
-      ['Open Clipboard History', 'Switch Item', 'Copy', 'Focus Input', 'Close Window', 'Pin / Unpin Window', 'Open Settings'],
+      ['Open Clipboard History', 'Switch Item', 'Paste', 'Copy', 'Focus Input', 'Close Window', 'Pin / Unpin Window', 'Open Settings'],
     ]);
     const quickPaste = within(dialog).getByText('Paste one of first 10 items').nextElementSibling!;
     const quickCaps = Array.from(quickPaste.querySelectorAll<HTMLElement>('.history-shortcut-keycap'));
@@ -250,7 +251,7 @@ describe('clipboard type filters', () => {
     const navKeys = within(dialog).getByText('Switch Item').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴选中项': '↵', '复制': '⌘ C', '切换条目': '↑ / ↓', '打开分组菜单': 'Tab', '切换类型': '← / →', '粘贴前 10 条之一': '⌘ 1-0', '打开链接、发送邮件或定位文件': '⌘ O', '关闭窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': 'Tab', '切换类型': '← →', '粘贴前 10 条之一': '⌘ 1-0', '打开链接、发送邮件或定位文件': '⌘ O', '关闭窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['剪贴板', '书签与分组', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
@@ -259,7 +260,7 @@ describe('clipboard type filters', () => {
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
 
     view.rerender(<HistoryFooter {...props} />);
-    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Switch Item': '↑ / ↓', 'Quick Translate': '⌥ T', 'Close Window': 'Esc' });
+    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Switch Item': '↑ ↓', 'Quick Translate': '⌥ T', 'Close Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Switch Type');
     expect(entries()).not.toHaveProperty('Open Clipboard History');
     expect(entries()).not.toHaveProperty('Extract Text');
@@ -2677,7 +2678,7 @@ describe('database clipboard history', () => {
     expect(document.activeElement).toBe(row('first').querySelector('.history-row-select'));
     fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
     const help = screen.getByRole('dialog', { name: 'HotKey' });
-    expect(help.textContent).toContain('Paste selection');
+    expect(help.textContent).toContain('Paste↵');
     expect(help.textContent).toContain('Pin/Unpin⌥ J');
     expect(help.textContent).not.toContain('Bookmark');
   });
@@ -2701,7 +2702,7 @@ describe('database clipboard history', () => {
     const user = userEvent.setup(); await mount('clipboard');
     const keyboard = screen.getByRole('button', { name: 'HotKey' });
     await user.click(keyboard);
-    expect(screen.getByRole('dialog', { name: 'HotKey' }).textContent).toContain('Paste selection');
+    expect(screen.getByRole('dialog', { name: 'HotKey' }).textContent).toContain('Paste↵');
     expect(keyboard.querySelector('[data-symbol="keyboard"]')).toBeTruthy();
     fireEvent.keyDown(keyboard, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -5408,7 +5409,7 @@ describe('clipboard open target', () => {
     // Clicking inside the popover keeps it open.
     await user.click(helpButton);
     const dialog = screen.getByRole('dialog', { name: 'HotKey' });
-    await user.click(within(dialog).getByText('Paste selection'));
+    await user.click(within(dialog).getByText('Paste'));
     expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
 
     // Clicking the footer filter trigger outside the card closes the card without opening the filter menu.

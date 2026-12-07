@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
@@ -103,14 +103,13 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     }
   });
 
-  it('auto-translates after 450ms pause, ignores Enter and Cmd+Enter while typing, and respects IME composition', async () => {
+  it('auto-translates after 450ms pause, ignores Enter while typing, and respects IME composition', async () => {
     await mount();
     vi.useFakeTimers();
     try {
       fireEvent.change(source(), { target: { value: 'Hello' } });
-      // During debounce window, neither Enter nor Cmd+Enter triggers translation, copy, or paste.
+      // During debounce window, Enter does not trigger translation, copy, or paste.
       expect(fireEvent.keyDown(source(), { key: 'Enter' })).toBe(false);
-      expect(fireEvent.keyDown(source(), { key: 'Enter', metaKey: true })).toBe(false);
       expect(calls('translation_run')).toHaveLength(0);
       expect(calls('translation_copy')).toHaveLength(0);
       expect(calls('clipboard_text_paste')).toHaveLength(0);
@@ -135,41 +134,49 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     }
   });
 
-  it('navigates primary/secondary/original with Up/Down while keeping input focus, copies with Enter or Cmd+C (unless text is selected), and pastes with Cmd+Enter', async () => {
+  it('navigates primary/secondary/original with Up/Down while locking focus to result rows, copies with Cmd+C (unless text is selected), and pastes with Enter or double-click', async () => {
     await mount();
     vi.useFakeTimers();
     try {
       await triggerAutoTranslate('Hello world');
       expect(resultRow('primary').dataset.selected).toBe('true');
       expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1');
+      // Manual typing does not steal focus away from the source input when results first appear.
       expect(document.activeElement).toBe(source());
 
-      // ArrowDown cycles primary -> secondary -> source -> primary while keeping source focused.
+      // ArrowDown cycles primary -> secondary -> source -> primary and moves focus onto the selected result row.
       fireEvent.keyDown(source(), { key: 'ArrowDown' });
       expect(resultRow('secondary').dataset.selected).toBe('true');
       expect(screen.getByRole('region', { name: 'Secondary language' }).textContent).toBe('Synthetic translation 2');
-      expect(document.activeElement).toBe(source());
+      expect(document.activeElement).toBe(resultRow('secondary'));
 
-      // Unpinned Enter copies the active secondary item via translation_copy and auto-hides with the Copy HUD (without pasting).
+      // Plain Enter pastes the active secondary item via clipboard_text_paste without triggering translation_copy or copyHud.
       await act(async () => {
-        fireEvent.keyDown(source(), { key: 'Enter' });
+        fireEvent.keyDown(resultRow('secondary'), { key: 'Enter' });
       });
-      expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
-      expect(calls('window_hide')).toHaveLength(1);
-      expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
-      expect(calls('clipboard_text_paste')).toHaveLength(0);
+      expect(calls('clipboard_text_paste')).toHaveLength(1);
+      expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' });
+      expect(calls('translation_copy')).toHaveLength(0);
+      expect(calls('window_hide')).toHaveLength(0);
 
-      // Cmd+C without text selection also copies the selected secondary item and keeps the window open.
+      // Cmd+Enter is retired and no longer triggers paste.
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      source().setSelectionRange(0, 0);
       await act(async () => {
-        fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
+        fireEvent.keyDown(resultRow('secondary'), { key: 'Enter', metaKey: true });
       });
-      expect(calls('translation_copy')).toHaveLength(2);
-      expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
-      expect(calls('window_hide')).toHaveLength(1);
+      expect(calls('clipboard_text_paste')).toHaveLength(1);
 
-      // Bottom-bar Copy and Paste buttons are removed; double-clicking a result row copies and auto-hides when unpinned.
+      // Cmd+C without text selection copies the selected secondary item, shows the top feedback toast, and keeps the window open.
+      await act(async () => {
+        fireEvent.keyDown(resultRow('secondary'), { key: 'c', code: 'KeyC', metaKey: true });
+      });
+      expect(calls('translation_copy')).toHaveLength(1);
+      expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
+      expect(calls('window_hide')).toHaveLength(0);
+      expect(document.querySelector('.clipboard-feedback-toast[data-feedback-kind="copied"]')?.textContent).toBe('Copied');
+      expect(document.activeElement).toBe(resultRow('secondary'));
+
+      // Bottom-bar Copy and Paste buttons are removed; double-clicking a result row pastes it.
       expect(footerBar().querySelector('[data-action="copy"]')).toBeNull();
       expect(footerBar().querySelector('[data-action="paste"]')).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
@@ -177,95 +184,55 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
         fireEvent.click(resultRow('secondary'));
         fireEvent.doubleClick(resultRow('secondary'));
       });
-      expect(calls('translation_copy')).toHaveLength(3);
-      expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
-      expect(calls('window_hide')).toHaveLength(2);
-      expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
-
-      // Double-clicking a result row while pinned copies and keeps the window open.
-      await windowState({ translationPinned: true });
-      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      await act(async () => {
-        fireEvent.click(resultRow('secondary'));
-        fireEvent.doubleClick(resultRow('secondary'));
-      });
-      expect(calls('translation_copy')).toHaveLength(4);
-      expect(calls('window_hide')).toHaveLength(2);
-      await windowState({ translationPinned: false });
-
-      // Failed copy on unpinned Enter does not hide the window.
-      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      const baseInvoke = bridge.invoke.getMockImplementation()!;
-      bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_copy'
-        ? Promise.reject(new Error('clipboard_write')) : baseInvoke(name, args));
-      await act(async () => {
-        fireEvent.keyDown(source(), { key: 'Enter' });
-      });
-      expect(calls('window_hide')).toHaveLength(2);
-      bridge.invoke.mockImplementation(baseInvoke);
+      expect(calls('clipboard_text_paste')).toHaveLength(2);
+      expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' });
+      expect(calls('window_hide')).toHaveLength(0);
 
       // Cmd+C WITH an active selection in the input yields to standard partial copy.
       const copyCount = calls('translation_copy').length;
+      source().focus();
       source().setSelectionRange(0, 5);
       const allowed = fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true });
       expect(allowed).toBe(true);
       expect(calls('translation_copy')).toHaveLength(copyCount);
       source().setSelectionRange(0, 0);
 
-      // Cmd+Enter pastes the active secondary item directly via clipboard_text_paste.
-      await act(async () => {
-        fireEvent.keyDown(source(), { key: 'Enter', metaKey: true });
-      });
-      expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' });
-
-      // Pinned Enter copies Original (source) without hiding the window; Cmd+Enter pastes Original.
-      await windowState({ translationPinned: true });
+      // Moving to Original (source): Cmd+C copies Original without hiding; Enter pastes Original.
       fireEvent.keyDown(source(), { key: 'ArrowDown' });
       expect(resultRow('source').dataset.selected).toBe('true');
+      expect(document.activeElement).toBe(resultRow('source'));
       expect(screen.getByRole('region', { name: 'Source text' }).textContent).toBe('Hello world');
       await act(async () => {
-        fireEvent.keyDown(source(), { key: 'Enter' });
+        fireEvent.keyDown(resultRow('source'), { key: 'c', code: 'KeyC', metaKey: true });
       });
       expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'source', sourceText: 'Hello world' });
-      expect(calls('window_hide')).toHaveLength(2);
+      expect(calls('window_hide')).toHaveLength(0);
       await act(async () => {
-        fireEvent.keyDown(source(), { key: 'Enter', metaKey: true });
+        fireEvent.keyDown(resultRow('source'), { key: 'Enter' });
       });
       expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Hello world' });
-      await windowState({ translationPinned: false });
 
-      // Unpinned Enter on Original (source) also passes copyHud: true to window_hide.
-      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      await act(async () => {
-        fireEvent.keyDown(source(), { key: 'Enter' });
-      });
-      expect(calls('window_hide')).toHaveLength(3);
-      expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
-
-      // Plain Enter on a focused toolbar button (e.g., Pin) is not hijacked by standalone copy.
-      const copyBeforeButtonEnter = calls('translation_copy').length;
+      // Plain Enter on a focused toolbar button (e.g., Pin) is not hijacked by standalone paste.
+      const pasteBeforeButtonEnter = calls('clipboard_text_paste').length;
       const pinBtn = screen.getByRole('button', { name: 'Pin translation window' });
       pinBtn.focus();
       expect(fireEvent.keyDown(pinBtn, { key: 'Enter' })).toBe(true);
-      expect(calls('translation_copy')).toHaveLength(copyBeforeButtonEnter);
+      expect(calls('clipboard_text_paste')).toHaveLength(pasteBeforeButtonEnter);
       source().focus();
 
       // ArrowUp moves back to secondary.
       fireEvent.keyDown(source(), { key: 'ArrowUp' });
       expect(resultRow('secondary').dataset.selected).toBe('true');
 
-      // Double-clicking an unselected row (primary while secondary is selected) in a single act copies primary, not stale secondary.
+      // Double-clicking an unselected row (primary while secondary is selected) in a single act pastes primary, not stale secondary.
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      const copiesBeforeUnselected = calls('translation_copy').length;
-      const hidesBeforeUnselected = calls('window_hide').length;
+      const pastesBeforeUnselected = calls('clipboard_text_paste').length;
       await act(async () => {
         fireEvent.click(resultRow('primary'));
         fireEvent.doubleClick(resultRow('primary'));
       });
-      expect(calls('translation_copy')).toHaveLength(copiesBeforeUnselected + 1);
-      expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
-      expect(calls('window_hide')).toHaveLength(hidesBeforeUnselected + 1);
-      expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
+      expect(calls('clipboard_text_paste')).toHaveLength(pastesBeforeUnselected + 1);
+      expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 1' });
 
       // Double-clicking a result row right after closing a dropdown or shortcuts popover (< 600ms) is suppressed; >= 600ms succeeds.
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
@@ -273,30 +240,24 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       const langDialog = screen.getByRole('dialog', { name: 'Primary language' });
       await act(async () => { fireEvent.keyDown(langDialog, { key: 'Escape' }); });
       expect(screen.queryByRole('dialog', { name: 'Primary language' })).toBeNull();
-      const copiesAfterDropdown = calls('translation_copy').length;
-      const hidesAfterDropdown = calls('window_hide').length;
+      const pastesAfterDropdown = calls('clipboard_text_paste').length;
       await act(async () => { fireEvent.doubleClick(resultRow('primary')); });
-      expect(calls('translation_copy')).toHaveLength(copiesAfterDropdown);
-      expect(calls('window_hide')).toHaveLength(hidesAfterDropdown);
+      expect(calls('clipboard_text_paste')).toHaveLength(pastesAfterDropdown);
       await act(async () => { await vi.advanceTimersByTimeAsync(700); });
       await act(async () => { fireEvent.doubleClick(resultRow('primary')); });
-      expect(calls('translation_copy')).toHaveLength(copiesAfterDropdown + 1);
-      expect(calls('window_hide')).toHaveLength(hidesAfterDropdown + 1);
+      expect(calls('clipboard_text_paste')).toHaveLength(pastesAfterDropdown + 1);
 
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
       await act(async () => { fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true }); });
       const hotkeyDialog = screen.getByRole('dialog', { name: 'HotKey' });
       await act(async () => { fireEvent.keyDown(hotkeyDialog, { key: 'Escape' }); });
       expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
-      const copiesAfterShortcuts = calls('translation_copy').length;
-      const hidesAfterShortcuts = calls('window_hide').length;
+      const pastesAfterShortcuts = calls('clipboard_text_paste').length;
       await act(async () => { fireEvent.doubleClick(resultRow('primary')); });
-      expect(calls('translation_copy')).toHaveLength(copiesAfterShortcuts);
-      expect(calls('window_hide')).toHaveLength(hidesAfterShortcuts);
+      expect(calls('clipboard_text_paste')).toHaveLength(pastesAfterShortcuts);
       await act(async () => { await vi.advanceTimersByTimeAsync(700); });
       await act(async () => { fireEvent.doubleClick(resultRow('primary')); });
-      expect(calls('translation_copy')).toHaveLength(copiesAfterShortcuts + 1);
-      expect(calls('window_hide')).toHaveLength(hidesAfterShortcuts + 1);
+      expect(calls('clipboard_text_paste')).toHaveLength(pastesAfterShortcuts + 1);
     } finally {
       vi.useRealTimers();
     }
@@ -336,16 +297,18 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
         label: row.querySelector('.history-shortcut-label')?.textContent,
         keys: Array.from(row.querySelectorAll('kbd')).map((el) => el.textContent),
       }));
-      expect(Array.from(shortcutsDialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Quick Translate', 'Window & Global']);
-      expect(shortcutRows).toContainEqual({ label: 'Copy', keys: ['↵'] });
-      expect(shortcutRows).toContainEqual({ label: 'Paste', keys: ['⌘', '↵'] });
+      expect(Array.from(shortcutsDialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Window & Global', 'Quick Translate']);
+      expect(shortcutsDialog.querySelectorAll('.history-shortcut-sep')).toHaveLength(0);
       expect(shortcutRows).toContainEqual({ label: 'Switch Item', keys: ['↑', '↓'] });
+      expect(shortcutRows).toContainEqual({ label: 'Paste', keys: ['↵'] });
       expect(shortcutRows).toContainEqual({ label: 'Copy', keys: ['⌘', 'C'] });
       expect(shortcutRows).toContainEqual({ label: 'Close Window', keys: ['Esc'] });
+      expect(shortcutRows).toContainEqual({ label: 'Switch Translation Service', keys: ['Tab'] });
+      expect(shortcutRows).toContainEqual({ label: 'Switch Language', keys: ['⌘', 'O'] });
       expect(shortcutsDialog.textContent).toContain('Pin / Unpin Window');
-      fireEvent.keyDown(source(), { key: 'Escape' });
+      fireEvent.keyDown(shortcutsDialog, { key: 'Escape' });
       expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
-      expect(document.activeElement).toBe(source());
+      expect(document.activeElement).toBe(resultRow('primary'));
 
       // Temporary engine switch shows icon + Translating… while pending (no empty skeleton), translates with google, and resets on hide.
       const baseInvoke = bridge.invoke.getMockImplementation()!;
@@ -376,11 +339,12 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(screen.getByRole('region', { name: 'Secondary language' }).textContent).toBe('Google 2');
       expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Google Translate');
 
-      // Unpinned Enter after switching to Google still triggers the unified Nami Copy HUD.
+      // Enter after switching to Google pastes the active Google translation directly via clipboard_text_paste.
       await act(async () => {
         fireEvent.keyDown(source(), { key: 'Enter' });
       });
-      expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
+      expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Google 2' });
+      expect(calls('window_hide')).toHaveLength(0);
 
       await windowState({ standaloneTranslationVisible: false });
       await windowState({ standaloneTranslationVisible: true });
@@ -576,20 +540,20 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       fireEvent.keyDown(screen.getByRole('dialog', { name: 'Source language' }), { key: 'Escape' });
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(calls('window_hide')).toHaveLength(0);
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
+      expect(document.activeElement).toBe(source());
 
-      // Re-summoning while visible refocuses source input.
+      // Re-summoning while visible in blank state refocuses source input.
       await windowState({ standaloneTranslationVisible: true, standaloneFocus: 2 });
       expect(document.activeElement).toBe(source());
 
-      // Cmd+K toggles the shared HotKey popover without clearing draft, and Escape/Cmd+K restores focus to input.
+      // Cmd+K toggles the shared HotKey popover without clearing draft, and closing returns focus to the active result row.
       await triggerAutoTranslate('Keep me');
       expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1');
       fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
       expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
-      fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
+      fireEvent.keyDown(screen.getByRole('dialog', { name: 'HotKey' }), { key: 'k', code: 'KeyK', metaKey: true });
       expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
-      expect(document.activeElement).toBe(source());
+      expect(document.activeElement).toBe(resultRow('primary'));
       expect(source().value).toBe('Keep me');
 
       // User shortcut explicitly bound to Cmd+K (e.g. pin) takes precedence.
@@ -685,7 +649,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(document.activeElement).toBe(search);
     await user.type(search, 'French');
     await user.keyboard('{Escape}');
-    expect(document.activeElement).toBe(trigger);
+    expect(document.activeElement).toBe(source());
     expect(screen.queryByRole('dialog')).toBeNull();
 
     await submitSelection('Search target');
@@ -745,48 +709,50 @@ describe('language dropdown keyboard behavior and target swap', () => {
       field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
     });
     expect(resultRow('primary').getAttribute('aria-selected')).toBe('true');
-    expect(document.activeElement).toBe(field);
+    expect(document.activeElement).toBe(resultRow('primary'));
   });
 
-  it('returns focus to source input after selecting language/engine or cycling results so Enter copies instead of reopening dropdowns (H1)', async () => {
+  it('returns focus to active result row after selecting language/engine, cancelling dropdowns, or cycling results so Enter pastes instead of reopening dropdowns (H1)', async () => {
     const user = userEvent.setup();
     await mount();
     await submitSelection('Focus continuity test');
+    expect(document.activeElement).toBe(resultRow('primary'));
 
-    // Selecting from bottom Globe language picker returns focus directly to source input.
+    // Selecting from bottom Globe language picker returns focus directly to active result row.
     await user.click(detailLangButton());
     await user.click(within(screen.getByRole('dialog', { name: 'Primary language' })).getByRole('option', { name: 'German' }));
     await waitFor(() => expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('German'));
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('primary'));
 
-    // Pressing ArrowDown then Enter copies secondary translation without reopening language dropdown.
+    // Pressing ArrowDown then Enter pastes secondary translation without reopening language dropdown.
     await user.keyboard('{ArrowDown}{Enter}');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
+    expect(document.activeElement).toBe(resultRow('secondary'));
+    expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' });
 
-    // Selecting from top source language dropdown and bottom engine picker also returns focus to source input.
+    // Selecting from top source language dropdown and bottom engine picker also returns focus to active result row.
     await user.click(screen.getByRole('button', { name: /Source language:/ }));
     await user.click(within(screen.getByRole('dialog', { name: 'Source language' })).getByRole('option', { name: 'French' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Source language: French' })).toBeTruthy());
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('secondary'));
 
     const runsBeforeEngine = calls('translation_run').length;
     await user.click(engineButton());
     await user.click(within(screen.getByRole('dialog', { name: 'Translation Service' })).getByRole('option', { name: 'Google Translate' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(runsBeforeEngine + 1));
     expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ retryEngine: 'google' });
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('secondary'));
 
-    // Even after cancelling a dropdown with Escape (focus on trigger button), ArrowUp moves focus back to input so Enter copies cleanly.
+    // Cancelling a dropdown with Escape also returns focus to the active result row rather than the trigger button.
     await user.click(detailLangButton());
     await user.keyboard('{Escape}');
-    expect(document.activeElement).toBe(detailLangButton());
+    expect(document.activeElement).toBe(resultRow('secondary'));
     await user.keyboard('{ArrowUp}');
-    expect(document.activeElement).toBe(source());
-    const copyBefore = calls('translation_copy').length;
+    expect(document.activeElement).toBe(resultRow('primary'));
+    const pasteBefore = calls('clipboard_text_paste').length;
     await user.keyboard('{Enter}');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(calls('translation_copy').length).toBe(copyBefore + 1);
+    expect(calls('clipboard_text_paste').length).toBe(pasteBefore + 1);
   });
 
   it('guards ShortcutsPopover against Enter mutating source input and swallows outside clicks without triggering underlying buttons (H2)', async () => {
@@ -816,7 +782,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await user.click(pinBtn);
     expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
     expect(calls('window_pin')).toHaveLength(pinsBefore);
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('primary'));
 
     // Reopening via keyboard icon button and clicking outside over language picker does not open language dropdown.
     await user.click(shortcutsButton());
@@ -900,12 +866,13 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(styles).toMatch(/\.translation-detail \.translation-status\s*\{[^}]*padding:\s*0/);
     expect(styles).toMatch(/\.translation-error-actions\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap/);
     expect(clipboardCss).toMatch(/\.clipboard-detail \.clipboard-translate-result \.translation-status\s*\{/);
-    // M5: top-bar neutral focus indicator (no 2px purple ring) & selected row focus border.
+    // M5: top-bar neutral focus indicator (no 2px purple ring) & borderless result row focus.
     expect(styles).toMatch(/\.source-input:focus-visible\s*\{[^}]*outline:\s*(?:none|0)/);
     expect(styles).toMatch(/\.source-bar \.icon-button:focus-visible\s*\{[^}]*outline:\s*none/);
     expect(styles).toMatch(/\.source-bar \.translation-pin\[aria-pressed=true\]\s*\{[^}]*background:\s*transparent;[^}]*color:\s*hsl\(var\(--foreground\)\)/);
     expect(styles).toMatch(/\.source-clear > svg\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px;[^}]*stroke-width:\s*1\.5/);
-    expect(styles).toMatch(/\.translation-result-row\[data-selected=true\]:focus-visible\s*\{[^}]*border-color:/);
+    expect(styles).toMatch(/\.translation-result-row:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+    expect(styles).not.toMatch(/\.translation-result-row\[data-selected=true\]:focus-visible/);
 
     const user = userEvent.setup();
     await mount();
@@ -971,16 +938,15 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(within(detailPanel()).getByRole('scrollbar', { name: 'Scroll source text' })).toBeTruthy();
     fireEvent.click(resultRow('primary'));
 
-    // M5: sr-only polite live region announces Copy (when staying in window) and Paste without visible toast.
+    // M5: sr-only polite live region announces Copy (Cmd+C) and Paste (Enter) without visible toast or HUD.
     const liveRegion = document.querySelector<HTMLElement>('.translation-panel > .sr-only[aria-live="polite"]')!;
     expect(liveRegion).toBeTruthy();
-    await windowState({ translationPinned: true });
     source().focus();
-    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
+    source().setSelectionRange(0, 0);
+    await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
     expect(liveRegion.textContent).toBe('Copied to Clipboard');
-    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter', metaKey: true }); });
+    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
     expect(liveRegion.textContent).toBe('Pasted');
-    await windowState({ translationPinned: false });
 
     // L2: left-column language label has no native title, uses overflow-only glass tooltip.
     const langTag = resultRow('secondary').querySelector<HTMLElement>('.translation-result-lang')!;
@@ -1045,29 +1011,29 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(resultRow('primary').tabIndex).toBe(0);
     expect(resultRow('secondary').tabIndex).toBe(-1);
 
-    // Clicking another row with the mouse moves focus out of the previously focused row (no double highlight / stale tabIndex=-1 focus).
+    // Clicking another row with the mouse moves focus to the newly clicked row (no stale tabIndex=-1 focus).
     await user.click(resultRow('secondary'));
     expect(resultRow('secondary').dataset.selected).toBe('true');
     expect(resultRow('secondary').tabIndex).toBe(0);
     expect(resultRow('primary').dataset.selected).toBeUndefined();
     expect(resultRow('primary').tabIndex).toBe(-1);
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('secondary'));
 
-    // Subsequent Enter copies the newly clicked row and ArrowDown advances while staying in source input.
-    const copiesBefore = calls('translation_copy').length;
+    // Subsequent Enter pastes the newly clicked row and ArrowDown advances while keeping focus on the active result row.
+    const pastesBefore = calls('clipboard_text_paste').length;
     await user.keyboard('{Enter}');
-    expect(calls('translation_copy')).toHaveLength(copiesBefore + 1);
-    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
+    expect(calls('clipboard_text_paste')).toHaveLength(pastesBefore + 1);
+    expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' });
     await user.keyboard('{ArrowDown}');
     expect(resultRow('source').dataset.selected).toBe('true');
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('source'));
 
-    // Mouse-clicking the SAME keyboard-focused row also returns focus to input so its focus-visible border clears.
+    // Mouse-clicking the SAME keyboard-focused row keeps focus on that result row.
     act(() => resultRow('source').focus());
     expect(document.activeElement).toBe(resultRow('source'));
     await user.click(resultRow('source'));
     expect(resultRow('source').dataset.selected).toBe('true');
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('source'));
 
     // Keyboard Space activation on the currently focused row keeps focus on that row.
     act(() => resultRow('source').focus());
@@ -1075,12 +1041,12 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(document.activeElement).toBe(resultRow('source'));
     expect(resultRow('source').tabIndex).toBe(0);
 
-    // Programmatic click (detail === 0) on a different row while a row is focused also never strands focus on tabIndex=-1.
+    // Programmatic click (detail === 0) on a different row while a row is focused moves focus to the newly active row.
     fireEvent.click(resultRow('primary'));
     expect(resultRow('primary').dataset.selected).toBe('true');
     expect(resultRow('primary').tabIndex).toBe(0);
     expect(resultRow('source').tabIndex).toBe(-1);
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('primary'));
 
     // Background Auto-Detect smart selection while a row holds keyboard focus syncs focus to the new tabIndex=0 row.
     await submitSelection('Auto-detect focus sync');
@@ -1121,14 +1087,14 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await flushFrames();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(resultRow('secondary').dataset.selected).toBe('true');
-    expect(document.activeElement).toBe(source());
-    const copiesBefore = calls('translation_copy').length;
+    expect(document.activeElement).toBe(resultRow('secondary'));
+    const pastesBefore = calls('clipboard_text_paste').length;
     await user.keyboard('{Enter}');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(calls('translation_copy')).toHaveLength(copiesBefore + 1);
-    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
+    expect(calls('clipboard_text_paste')).toHaveLength(pastesBefore + 1);
+    expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' });
 
-    // Focusing a non-button focusable control (detail pane scrollbar) then clicking a result row returns focus to source input.
+    // Focusing a non-button focusable control (detail pane scrollbar) then clicking a result row returns focus to that result row.
     const scrollArea = detailPanel().querySelector<HTMLElement>('.history-list')!;
     Object.defineProperty(scrollArea, 'clientHeight', { configurable: true, value: 120 });
     Object.defineProperty(scrollArea, 'scrollHeight', { configurable: true, value: 400 });
@@ -1138,7 +1104,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(document.activeElement).toBe(scrollbar);
     await user.click(resultRow('primary'));
     expect(resultRow('primary').dataset.selected).toBe('true');
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('primary'));
 
     // Opening ShortcutsPopover from a keyboard-focused result row and clicking another result row swallows the click without switching rows or stranding focus.
     act(() => resultRow('primary').focus());
@@ -1148,7 +1114,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
     expect(resultRow('primary').dataset.selected).toBe('true');
     expect(resultRow('secondary').dataset.selected).toBeUndefined();
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('primary'));
   });
 
   it('re-triggers sr-only live announcements on consecutive identical copies within the 1.6s window', async () => {
@@ -1160,13 +1126,14 @@ describe('language dropdown keyboard behavior and target swap', () => {
 
     // First copy announces immediately.
     source().focus();
-    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
+    source().setSelectionRange(0, 0);
+    await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
     expect(liveRegion.textContent).toBe('Copied to Clipboard');
 
     // Switching to secondary and copying again within 1.6s clears then re-populates the live region on next frame so VoiceOver re-announces.
     fireEvent.keyDown(source(), { key: 'ArrowDown' });
     expect(resultRow('secondary').dataset.selected).toBe('true');
-    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
+    await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
     expect(liveRegion.textContent).toBe('');
     await flushFrames();
     expect(liveRegion.textContent).toBe('Copied to Clipboard');
@@ -1394,10 +1361,257 @@ describe('language dropdown keyboard behavior and target swap', () => {
       label: row.querySelector('.history-shortcut-label')?.textContent,
       keys: Array.from(row.querySelectorAll('kbd')).map((el) => el.textContent),
     }));
-    expect(rows).toContainEqual({ label: 'Paste', keys: ['Ctrl', '↵'] });
+    expect(rows).toContainEqual({ label: 'Paste', keys: ['↵'] });
     expect(rows).toContainEqual({ label: 'Copy', keys: ['Ctrl', 'C'] });
     expect(rows).toContainEqual({ label: 'Close Window', keys: ['Esc'] });
+    expect(rows).toContainEqual({ label: 'Switch Translation Service', keys: ['Tab'] });
+    expect(rows).toContainEqual({ label: 'Switch Language', keys: ['Ctrl', 'O'] });
     expect(dialog.textContent).not.toContain('⌘');
+  });
+
+  it('opens a context menu with Paste, Copy, Switch Translation Service (Tab), and Switch Language (⌘O) on result rows only', async () => {
+    await mount();
+    await submitSelection('Right-click menu test');
+
+    // Right-clicking source input or detail preview does not open the custom RecordMenu.
+    fireEvent.contextMenu(source(), { clientX: 40, clientY: 20 });
+    expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
+    fireEvent.contextMenu(detailPanel().querySelector('.clipboard-detail-text')!, { clientX: 300, clientY: 120 });
+    expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
+
+    // Right-clicking an unselected result row selects it and shows Secondary-specific labels.
+    fireEvent.contextMenu(resultRow('secondary'), { clientX: 80, clientY: 120 });
+    expect(resultRow('secondary').dataset.selected).toBe('true');
+    let menu = screen.getByRole('menu', { name: 'Actions' });
+    let items = within(menu).getAllByRole<HTMLButtonElement>('menuitem');
+    expect(items.map((el) => el.querySelector('.record-menu-label')?.textContent)).toEqual([
+      'Paste Secondary',
+      'Copy Secondary',
+      'Switch Translation Service',
+      'Switch Secondary Language',
+    ]);
+    expect(within(menu).getAllByRole('separator')).toHaveLength(1);
+    expect(items[0].disabled).toBe(false);
+    expect(items[1].disabled).toBe(false);
+    expect(items[2].disabled).toBe(false);
+    expect(items[3].disabled).toBe(false);
+    expect(items[2].querySelector('.record-shortcut-hint')?.textContent).toBe('Tab');
+    expect(items[3].querySelector('.record-shortcut-hint')?.textContent).toBe('⌘O');
+
+    // Clicking Paste invokes clipboard_text_paste for the right-clicked row and restores focus to that row.
+    await act(async () => { fireEvent.click(items[0]); });
+    expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
+    expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' });
+    expect(document.activeElement).toBe(resultRow('secondary'));
+
+    // Reopening on Original (source) shows Original-specific labels; Cmd+C inside the menu copies source, shows toast, and restores row focus.
+    fireEvent.contextMenu(resultRow('source'), { clientX: 80, clientY: 160 });
+    expect(resultRow('source').dataset.selected).toBe('true');
+    menu = screen.getByRole('menu', { name: 'Actions' });
+    expect(within(menu).getAllByRole<HTMLButtonElement>('menuitem').map((el) => el.querySelector('.record-menu-label')?.textContent)).toEqual([
+      'Paste Original',
+      'Copy Original',
+      'Switch Translation Service',
+      'Switch Original Language',
+    ]);
+    await act(async () => { fireEvent.keyDown(within(menu).getByRole('menuitem', { name: /Copy Original/ }), { key: 'c', code: 'KeyC', metaKey: true }); });
+    expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
+    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'source', sourceText: 'Right-click menu test' });
+    expect(document.querySelector('.clipboard-feedback-toast[data-feedback-kind="copied"]')?.textContent).toBe('Copied');
+    expect(document.activeElement).toBe(resultRow('source'));
+    expect(calls('window_hide')).toHaveLength(0);
+
+    // Clicking Switch Translation Service in the menu opens the engine dropdown; Escape restores focus to the active result row.
+    fireEvent.contextMenu(resultRow('secondary'), { clientX: 80, clientY: 120 });
+    menu = screen.getByRole('menu', { name: 'Actions' });
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Switch Translation Service/ }));
+    expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
+    const engineDialog = screen.getByRole('dialog', { name: 'Translation Service' });
+    fireEvent.keyDown(engineDialog, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
+    expect(document.activeElement).toBe(resultRow('secondary'));
+
+    // Pressing Tab while context menu is open triggers Switch Translation Service directly.
+    fireEvent.contextMenu(resultRow('secondary'), { clientX: 80, clientY: 120 });
+    menu = screen.getByRole('menu', { name: 'Actions' });
+    fireEvent.keyDown(within(menu).getAllByRole('menuitem')[0], { key: 'Tab', code: 'Tab' });
+    expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Translation Service' })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Translation Service' }), { key: 'Tab', code: 'Tab' });
+    expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
+    expect(document.activeElement).toBe(resultRow('secondary'));
+
+    // Clicking Switch Language or pressing Cmd+O inside the menu opens the language picker for the right-clicked item.
+    fireEvent.contextMenu(resultRow('secondary'), { clientX: 80, clientY: 120 });
+    menu = screen.getByRole('menu', { name: 'Actions' });
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Switch Secondary Language/ }));
+    expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Secondary language' })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Secondary language' }), { key: 'Escape' });
+    expect(document.activeElement).toBe(resultRow('secondary'));
+
+    fireEvent.contextMenu(resultRow('source'), { clientX: 80, clientY: 160 });
+    menu = screen.getByRole('menu', { name: 'Actions' });
+    fireEvent.keyDown(within(menu).getAllByRole('menuitem')[0], { key: 'o', code: 'KeyO', metaKey: true });
+    expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Source language' })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Source language' }), { key: 'Escape' });
+    expect(document.activeElement).toBe(resultRow('source'));
+
+    // Pressing Escape inside the menu on Primary shows Primary-specific labels and restores focus without hiding the window.
+    fireEvent.contextMenu(resultRow('primary'), { clientX: 80, clientY: 90 });
+    menu = screen.getByRole('menu', { name: 'Actions' });
+    expect(within(menu).getAllByRole<HTMLButtonElement>('menuitem').map((el) => el.querySelector('.record-menu-label')?.textContent)).toEqual([
+      'Paste Primary',
+      'Copy Primary',
+      'Switch Translation Service',
+      'Switch Primary Language',
+    ]);
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
+    expect(document.activeElement).toBe(resultRow('primary'));
+    expect(calls('window_hide')).toHaveLength(0);
+
+    // Simplified Chinese locale renders per-item labels for Primary, Secondary, and Original.
+    await emit('locale_changed', 'zh-CN');
+    for (const [item, expectedLabels] of [
+      ['primary', ['粘贴首选译文', '复制首选译文', '切换翻译服务', '切换首选译文语言']],
+      ['secondary', ['粘贴次选译文', '复制次选译文', '切换翻译服务', '切换次选译文语言']],
+      ['source', ['粘贴原文', '复制原文', '切换翻译服务', '切换原文语言']],
+    ] as const) {
+      fireEvent.contextMenu(resultRow(item), { clientX: 80, clientY: 100 });
+      menu = screen.getByRole('menu', { name: '操作' });
+      expect(within(menu).getAllByRole<HTMLButtonElement>('menuitem').map((el) => el.querySelector('.record-menu-label')?.textContent)).toEqual([...expectedLabels]);
+      fireEvent.keyDown(menu, { key: 'Escape' });
+    }
+    await emit('locale_changed', 'en');
+
+    // When autoPaste is unavailable, Paste is disabled while Copy, Switch Translation Service, and Switch Language remain enabled.
+    cleanup();
+    bridge.snapshot.capabilities = { ...bridge.snapshot.capabilities, autoPaste: false };
+    await mount();
+    await submitSelection('No auto paste menu test');
+    fireEvent.contextMenu(resultRow('primary'), { clientX: 80, clientY: 90 });
+    menu = screen.getByRole('menu', { name: 'Actions' });
+    items = within(menu).getAllByRole<HTMLButtonElement>('menuitem');
+    expect(items[0].disabled).toBe(true);
+    expect(items[1].disabled).toBe(false);
+    expect(items[2].disabled).toBe(false);
+    expect(items[3].disabled).toBe(false);
+    fireEvent.keyDown(menu, { key: 'Escape' });
+  });
+
+  it('locks Tab/Shift+Tab and Cmd+O focus to translation result rows, supports blank-state Tab/Cmd+O, and shows copy feedback toast on success and failure', async () => {
+    await mount();
+
+    // Blank state: Tab opens Translation Service picker and restores focus to source input; Cmd+O opens Source language picker.
+    expect(document.activeElement).toBe(source());
+    const tabAllowed = fireEvent.keyDown(source(), { key: 'Tab', code: 'Tab' });
+    expect(tabAllowed).toBe(false);
+    const blankEngineDialog = screen.getByRole('dialog', { name: 'Translation Service' });
+    fireEvent.keyDown(blankEngineDialog, { key: 'Tab', code: 'Tab' });
+    expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
+    expect(document.activeElement).toBe(source());
+
+    const langAllowed = fireEvent.keyDown(source(), { key: 'o', code: 'KeyO', metaKey: true });
+    expect(langAllowed).toBe(false);
+    expect(screen.getByRole('dialog', { name: 'Source language' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'o', code: 'KeyO', metaKey: true });
+    expect(screen.queryByRole('dialog', { name: 'Source language' })).toBeNull();
+    expect(document.activeElement).toBe(source());
+
+    // Shift+Tab is intercepted and never focuses header/footer buttons.
+    const shiftTabAllowed = fireEvent.keyDown(source(), { key: 'Tab', code: 'Tab', shiftKey: true });
+    expect(shiftTabAllowed).toBe(false);
+    expect(document.activeElement).toBe(source());
+
+    // With selection results, focus lands on primary result row and stays on the active row across Tab, Shift+Tab, Cmd+O, Cmd+P, and Cmd+K.
+    await submitSelection('Keyboard lock test');
+    expect(document.activeElement).toBe(resultRow('primary'));
+
+    // Header/footer controls are excluded from Tab order.
+    expect(screen.getByRole('button', { name: 'Clear source text' }).tabIndex).toBe(-1);
+    expect(screen.getByRole('button', { name: 'Pin translation window' }).tabIndex).toBe(-1);
+    expect(engineButton().tabIndex).toBe(-1);
+    expect(detailLangButton().tabIndex).toBe(-1);
+    expect(shortcutsButton().tabIndex).toBe(-1);
+
+    // Tab opens engine dropdown, choosing Google Translate returns focus to primary row once results render.
+    fireEvent.keyDown(resultRow('primary'), { key: 'Tab', code: 'Tab' });
+    const engineDialog = screen.getByRole('dialog', { name: 'Translation Service' });
+    fireEvent.click(within(engineDialog).getByRole('option', { name: 'Google Translate' }));
+    expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(resultRow('primary')));
+
+    // Move to secondary row and press Cmd+O to open Secondary language dropdown, toggle closed with Cmd+O -> focus stays on secondary row.
+    fireEvent.keyDown(resultRow('primary'), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(resultRow('secondary'));
+    fireEvent.keyDown(resultRow('secondary'), { key: 'o', code: 'KeyO', metaKey: true });
+    expect(screen.getByRole('dialog', { name: 'Secondary language' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'o', code: 'KeyO', metaKey: true });
+    expect(screen.queryByRole('dialog', { name: 'Secondary language' })).toBeNull();
+    expect(document.activeElement).toBe(resultRow('secondary'));
+
+    // Shift+Tab and Cmd+P keep focus on secondary row; Cmd+F explicitly focuses source input.
+    expect(fireEvent.keyDown(resultRow('secondary'), { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(resultRow('secondary'));
+    fireEvent.keyDown(resultRow('secondary'), { key: 'p', code: 'KeyP', metaKey: true });
+    expect(document.activeElement).toBe(resultRow('secondary'));
+    fireEvent.keyDown(resultRow('secondary'), { key: 'f', code: 'KeyF', metaKey: true });
+    expect(document.activeElement).toBe(source());
+
+    // Return to secondary row; copy failure displays error feedback toast, and hiding standalone window clears any active feedback toast.
+    fireEvent.click(resultRow('secondary'));
+    expect(document.activeElement).toBe(resultRow('secondary'));
+    const prevInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_copy' ? Promise.reject('copy_error') : prevInvoke(name, args));
+    try {
+      await act(async () => {
+        fireEvent.keyDown(resultRow('secondary'), { key: 'c', code: 'KeyC', metaKey: true });
+      });
+      expect(document.querySelector('.clipboard-feedback-toast[data-feedback-kind="copyFailed"]')?.textContent).toBe('Copy failed');
+      expect(document.activeElement).toBe(resultRow('secondary'));
+    } finally {
+      bridge.invoke.mockImplementation(prevInvoke);
+    }
+    await windowState({ standaloneTranslationVisible: false });
+    expect(document.querySelector('.clipboard-feedback-toast')).toBeNull();
+  });
+
+  it('handles native WKWebView copy events when Cmd+C bypasses keydown, deduplicates keydown+copy, and preserves partial text selection copy', async () => {
+    await mount();
+    await submitSelection('Native copy event test');
+    expect(document.activeElement).toBe(resultRow('primary'));
+
+    // Native copy event directly on a focused result row (macOS WKWebView Edit -> Copy path) copies and shows toast.
+    await act(async () => {
+      const copyEvent = new Event('copy', { bubbles: true, cancelable: true });
+      resultRow('primary').dispatchEvent(copyEvent);
+    });
+    expect(calls('translation_copy')).toHaveLength(1);
+    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
+    expect(document.querySelector('.clipboard-feedback-toast[data-feedback-kind="copied"]')?.textContent).toBe('Copied');
+    expect(document.activeElement).toBe(resultRow('primary'));
+
+    // Keydown Cmd+C followed synchronously by a copy event only invokes translation_copy once.
+    fireEvent.keyDown(resultRow('primary'), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(resultRow('secondary'));
+    const countBeforeDedup = calls('translation_copy').length;
+    await act(async () => {
+      fireEvent.keyDown(resultRow('secondary'), { key: 'c', code: 'KeyC', metaKey: true });
+      resultRow('secondary').dispatchEvent(new Event('copy', { bubbles: true, cancelable: true }));
+    });
+    expect(calls('translation_copy')).toHaveLength(countBeforeDedup + 1);
+    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
+
+    // Native copy event while source input has an active text selection is not intercepted.
+    const countBeforeSelection = calls('translation_copy').length;
+    source().focus();
+    source().setSelectionRange(0, 6);
+    const selectionCopy = new Event('copy', { bubbles: true, cancelable: true });
+    source().dispatchEvent(selectionCopy);
+    expect(selectionCopy.defaultPrevented).toBe(false);
+    expect(calls('translation_copy')).toHaveLength(countBeforeSelection);
   });
 
   it('suppresses swatch hover/active scaling under prefers-reduced-motion: reduce (AP-18, UX-16)', () => {
