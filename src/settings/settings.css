@@ -179,9 +179,53 @@
 .settings-field + .settings-field,
 .settings-search-row + .settings-search-row,
 .settings-field + .settings-search-row,
-.settings-search-row + .settings-field { border-top: 1px solid var(--settings-stroke); }
+.settings-search-row + .settings-field,
+.settings-subrow-collapse + .settings-search-row,
+.settings-subrow-collapse + .settings-field { border-top: 1px solid var(--settings-stroke); }
 .settings-field[data-dimmed=true] { opacity: .56; }
 .settings-field[data-dimmed=true]:focus-within { opacity: 1; }
+.settings-subrow-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+}
+.settings-subrow-collapse[data-open=true] {
+  grid-template-rows: 1fr;
+}
+.settings-subrow-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+.settings-subrow {
+  position: relative;
+  padding-inline-start: 16px;
+  border-top: 1px solid var(--settings-stroke);
+}
+.settings-subrow::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 4px;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--settings-stroke);
+  transform-origin: top center;
+}
+.settings-subrow-collapse[data-open=false] > .settings-subrow-collapse-inner > .settings-subrow {
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+}
+.settings-subrow-collapse[data-open=false] > .settings-subrow-collapse-inner > .settings-subrow::before {
+  transform: scaleY(.45);
+}
+.settings-subrow-collapse[data-open=true] > .settings-subrow-collapse-inner > .settings-subrow {
+  opacity: 1;
+  transform: translateY(0);
+}
+.settings-subrow-collapse[data-open=true] > .settings-subrow-collapse-inner > .settings-subrow::before {
+  transform: scaleY(1);
+}
 .settings-field-main { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
 .settings-field-content {
   flex: 1;
@@ -434,6 +478,7 @@
 .settings-recorder-wrap { position: relative; flex: none; }
 .settings-shell :is(.settings-recorder, .settings-shortcut-row > .keycaps) { padding: 3px 5px; white-space: nowrap; }
 .settings-shortcut-row > .keycaps { border: 1px solid transparent; justify-self: start; }
+.settings-shortcut-sep { color: var(--settings-secondary); font-size: 11px; padding-inline: 2px; }
 .settings-recorder-empty { color: var(--settings-secondary); font-style: italic; }
 .hotkey-group .settings-shortcut-row .settings-recorder-wrap { justify-self: start; max-width: 100%; }
 .settings-shell .hotkey-group .settings-recorder-wrap:has(.settings-clear) .settings-recorder { padding-inline: 5px 26px; }
@@ -514,6 +559,24 @@
   .settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder):active { transition-duration: 0s; }
   .settings-popover, .settings-dialog[open] { animation: settings-appear 110ms ease-out; }
   [data-setting-key] { transition: background-color 220ms ease-out, box-shadow 220ms ease-out; }
+  .settings-subrow-collapse[data-animated=true] {
+    transition: grid-template-rows 190ms cubic-bezier(.4, 0, .2, 1), background-color 220ms ease-out, box-shadow 220ms ease-out;
+  }
+  .settings-subrow-collapse[data-animated=true][data-open=true] {
+    transition: grid-template-rows 240ms cubic-bezier(.22, 1, .36, 1), background-color 220ms ease-out, box-shadow 220ms ease-out;
+  }
+  .settings-subrow-collapse[data-animated=true] > .settings-subrow-collapse-inner > .settings-subrow {
+    transition: opacity 110ms ease-out, transform 190ms cubic-bezier(.4, 0, .2, 1);
+  }
+  .settings-subrow-collapse[data-animated=true][data-open=true] > .settings-subrow-collapse-inner > .settings-subrow {
+    transition: opacity 190ms ease-out 45ms, transform 240ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .settings-subrow-collapse[data-animated=true] > .settings-subrow-collapse-inner > .settings-subrow::before {
+    transition: transform 170ms cubic-bezier(.4, 0, .2, 1);
+  }
+  .settings-subrow-collapse[data-animated=true][data-open=true] > .settings-subrow-collapse-inner > .settings-subrow::before {
+    transition: transform 230ms cubic-bezier(.22, 1, .36, 1) 30ms;
+  }
   [data-setting-key][data-search-highlight=true] { animation: settings-search-flash 1800ms ease-out; }
   @keyframes settings-appear { from { opacity: .68; } }
   @keyframes settings-search-flash {
@@ -524,12 +587,19 @@
 @media (prefers-reduced-motion: reduce) {
   .settings-checkbox,
   .settings-checkbox::after,
+  .settings-subrow-collapse,
+  .settings-subrow,
+  .settings-subrow::before,
   .settings-theme-swatch-dot,
   .settings-theme-swatch:hover .settings-theme-swatch-dot,
   .settings-theme-swatch[aria-checked=false]:hover .settings-theme-swatch-dot,
   .settings-theme-swatch:active .settings-theme-swatch-dot,
   [data-setting-key] {
     transition: none;
+  }
+  .settings-subrow-collapse[data-open=false] > .settings-subrow-collapse-inner > .settings-subrow,
+  .settings-subrow-collapse[data-open=false] > .settings-subrow-collapse-inner > .settings-subrow::before {
+    transform: none;
   }
   [data-setting-key][data-search-highlight=true] {
     animation: none;

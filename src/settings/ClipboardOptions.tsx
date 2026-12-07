@@ -33,7 +33,7 @@ import {
 } from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { ClipboardSearchRuleRow } from './ClipboardSearchSettings';
-import { SettingsField } from './SettingsField';
+import { SettingsField, SettingsSubrowCollapse } from './SettingsField';
 import { errorCode } from './ShortcutCapture';
 import {
   SETTINGS_AUTO_SAVE_DELAY_MS,
@@ -956,6 +956,7 @@ export function ClipboardReuseSettings({
   recordsOpenFocus,
   imageHeight,
   search,
+  initialHoverPreviewEnabled,
   command,
 }: {
   t: Translate;
@@ -968,6 +969,7 @@ export function ClipboardReuseSettings({
   recordsOpenFocus: RecordsOpenFocus;
   imageHeight: number;
   search: ClipboardSearchOptions;
+  initialHoverPreviewEnabled?: boolean;
   command: ViewProps['command'];
 }) {
   const [openMenu, setOpenMenu] = useState<'focus' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | null>(null);
@@ -990,7 +992,7 @@ export function ClipboardReuseSettings({
   const keepFilterOnHide = options?.keepFilterOnHide !== false;
   const soundFeedbackEnabled = Boolean(options?.soundFeedbackEnabled);
   const showInvisibleCharacters = Boolean(options?.showInvisibleCharacters);
-  const hoverPreviewEnabled = options?.hoverPreviewEnabled !== false;
+  const hoverPreviewEnabled = (options?.hoverPreviewEnabled ?? initialHoverPreviewEnabled) !== false;
   const savedDelay = options?.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
 
   useEffect(() => {
@@ -1277,11 +1279,10 @@ export function ClipboardReuseSettings({
         )}
         {renderBehaviorCheckbox('clipboard.autoPreview', 'auto-preview', t('clipboardAutoPreview'), 'autoPreview', hoverPreviewEnabled, (checked) => ({ hoverPreviewEnabled: checked }))}
 
-        <div className="settings-search-row" data-setting-key="clipboard.previewDelay">
+        <SettingsSubrowCollapse open={hoverPreviewEnabled} ready={Boolean(options)} settingKey="clipboard.previewDelay">
           <SettingsField
             htmlFor={`${id}-preview-delay`}
             label={t('clipboardPreviewDelay')}
-            dimmed={canConfigurePreview && Boolean(options) && !hoverPreviewEnabled}
             className="settings-preview-delay"
             t={t}
           >
@@ -1293,7 +1294,6 @@ export function ClipboardReuseSettings({
                 pattern="[0-9]+"
                 maxLength={5}
                 className="settings-text-input"
-                disabled={!hoverPreviewEnabled}
                 aria-describedby={delayInvalid || delayRestored ? `${id}-preview-delay-note` : undefined}
                 {...delayInputProps}
               />
@@ -1303,7 +1303,7 @@ export function ClipboardReuseSettings({
           {(delayInvalid || delayRestored) && <p id={`${id}-preview-delay-note`} className="clipboard-setting-note" role={delayInvalid ? 'alert' : 'status'}>
             {formatNumberRangeNote(t, delayInvalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, MAX_HOVER_PREVIEW_DELAY_MS)}
           </p>}
-        </div>
+        </SettingsSubrowCollapse>
         <div className="settings-search-row" data-setting-key="clipboard.linkPreviews">
           <ClipboardLinkPreviewRow t={t} state={state} available={canConfigurePreview} storageUnavailable={storageUnavailable} />
         </div>

@@ -46,8 +46,6 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
     finally { pendingCapture.current = false; setSavingKey(null); }
   }
 
-  const childrenDisabled = !canCapture || !enabled;
-
   return <div className="clipboard-settings">
     {options.loadError && <div className="clipboard-load-error" role="alert"><span>{t('clipboardSettingsLoadFailed')}</span>
       <button type="button" className="settings-action" onClick={options.retry}>{t('retry')}</button></div>}
@@ -65,7 +63,7 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
           onChange={(event) => { if (!pendingCapture.current) void saveRecording(event.target.checked); }}
         />
       </div>
-      <div className="clipboard-capture-cards" data-dimmed={childrenDisabled || undefined}>
+      <div className="clipboard-capture-cards" data-dimmed={(!canCapture || !enabled) || undefined}>
         <div className="settings-group">
           <div className="clipboard-recording-types" role="group" aria-label={t('clipboardRecordingTypes')}>
             {rows.map(({ kind, label, settingKey }) => <div className="settings-search-row" key={kind} data-setting-key={settingKey}>
@@ -80,7 +78,7 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
                   type="checkbox"
                   aria-labelledby={`clipboard-type-${kind}-label`}
                   checked={types[kind]}
-                  disabled={!canCapture}
+                  disabled={!canCapture || !enabled}
                   aria-disabled={savingKey === kind || undefined}
                   onChange={(event) => { if (!pendingCapture.current) void saveCapture(kind, event.target.checked); }}
                 />
@@ -91,7 +89,7 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
           {saveError === 'capture' && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
         </div>
         <div className="settings-group">
-          <ClipboardCaptureSizeLimits t={t} state={options} available={canCapture} locale={resolveLanguage(snapshot.locale)} />
+          <ClipboardCaptureSizeLimits t={t} state={options} available={canCapture && enabled} locale={resolveLanguage(snapshot.locale)} />
         </div>
       </div>
     </section>
@@ -107,6 +105,7 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
       recordsOpenFocus={snapshot.clipboardControls.recordsOpenFocus ?? 'search'}
       imageHeight={normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight)}
       search={snapshot.clipboardControls.search ?? defaultClipboardSearch}
+      initialHoverPreviewEnabled={snapshot.clipboardControls.hoverPreviewEnabled}
       command={command}
     />
   </div>;
