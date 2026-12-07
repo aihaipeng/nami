@@ -346,6 +346,7 @@ export function NetworkSettings({ t, preferences, native, command, storageUnavai
       void save(true, parts);
     } else {
       clearAutoSave();
+      setProtocolOpen(false);
       setPendingEnable(false);
       setValidationActive(false);
       setError(null);
@@ -491,47 +492,37 @@ export function NetworkSettings({ t, preferences, native, command, storageUnavai
     }
   }
 
+  const controlsDisabled = !isCustomOpen || storageUnavailable;
+
   return <div className="settings-sections">
     <section aria-labelledby="network-proxy-heading">
-      <div className="settings-section-heading">
+      <div className="settings-section-heading clipboard-section-heading" data-setting-key="network.proxyEnabled">
         <h2 id="network-proxy-heading">{t('networkProxyHeading')}</h2>
+        {storageUnavailable ? (
+          <span className="settings-badge">{t('storageUnavailable')}</span>
+        ) : (
+          <input
+            ref={checkbox}
+            id="network-proxy-enabled"
+            className="settings-checkbox"
+            type="checkbox"
+            aria-label={t('useCustomProxy')}
+            aria-disabled={saving || undefined}
+            aria-describedby={isCustomOpen && feedback ? 'network-proxy-error' : undefined}
+            checked={isCustomOpen}
+            onMouseDown={() => {
+              clickingCheckbox.current = true;
+              requestAnimationFrame(() => { clickingCheckbox.current = false; });
+            }}
+            onChange={(event) => handleToggleCustom(event.target.checked)}
+          />
+        )}
       </div>
-      {storageUnavailable ? <div className="settings-group">
-        <div className="settings-search-row" data-setting-key="network.proxyEnabled">
-          <SettingsField label={t('useCustomProxy')} subtitle={t('useCustomProxySubtitle')} t={t}>
-            <span className="settings-badge">{t('storageUnavailable')}</span>
-          </SettingsField>
-        </div>
-      </div> : <form className="settings-group" onSubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}>
-        <div className="settings-search-row" data-setting-key="network.proxyEnabled">
-          <SettingsField
-            label={t('useCustomProxy')}
-            subtitle={t('useCustomProxySubtitle')}
-            labelId={`${id}-proxy-enabled-label`}
-            t={t}
-          >
-            <input
-              ref={checkbox}
-              id="network-proxy-enabled"
-              className="settings-checkbox"
-              type="checkbox"
-              aria-labelledby={`${id}-proxy-enabled-label`}
-              aria-disabled={saving || undefined}
-              aria-describedby={feedback ? 'network-proxy-error' : undefined}
-              checked={isCustomOpen}
-              onMouseDown={() => {
-                clickingCheckbox.current = true;
-                requestAnimationFrame(() => { clickingCheckbox.current = false; });
-              }}
-              onChange={(event) => handleToggleCustom(event.target.checked)}
-            />
-          </SettingsField>
-        </div>
-
-        {isCustomOpen && <>
+      <div className="clipboard-capture-cards" data-dimmed={controlsDisabled || undefined}>
+        <form className="settings-group" onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}>
           <div className="settings-search-row" data-setting-key="network.proxyServer">
             <SettingsField
               label={t('proxyServer')}
@@ -539,116 +530,115 @@ export function NetworkSettings({ t, preferences, native, command, storageUnavai
               className="settings-proxy-server-field"
               t={t}
             >
-            <div
-              ref={serverBar}
-              className="settings-proxy-bar"
-              data-invalid={hostInvalid || portInvalid || undefined}
-            >
-              <SearchableDropdown
-                id="network-proxy-protocol"
-                value={parts.protocol}
-                onChange={(value) => selectProtocol(value as ProxyProtocol)}
-                label={t('proxyProtocol')}
-                items={PROTOCOLS}
-                t={t}
-                side="bottom"
-                align="start"
-                searchable={false}
-                settings
-                menuWidth={124}
-                open={protocolOpen}
-                onOpenChange={setProtocolOpen}
-                triggerClassName="settings-proxy-protocol"
-                showTooltip={false}
-              />
-              <span className="settings-proxy-divider" aria-hidden="true" />
-              <input
-                ref={hostInput}
-                id="network-proxy-host"
-                type="text"
-                className="settings-proxy-host-input"
-                value={parts.host}
-                placeholder="127.0.0.1"
-                readOnly={saving}
-                spellCheck={false}
-                autoComplete="off"
-                aria-label={t('proxyHost')}
-                aria-invalid={hostInvalid}
-                aria-describedby={feedback ? 'network-proxy-error' : undefined}
-                onChange={(event) => handleHostChange(event.target.value)}
-                onBlur={(event) => handleFieldBlur(event.relatedTarget)}
-                onKeyDown={handleInputKeyDown}
-              />
-              <span className="settings-proxy-colon" aria-hidden="true">:</span>
-              <input
-                ref={portInput}
-                id="network-proxy-port"
-                type="text"
-                inputMode="numeric"
-                maxLength={5}
-                className="settings-proxy-port-input"
-                value={parts.port}
-                placeholder="1082"
-                readOnly={saving}
-                spellCheck={false}
-                autoComplete="off"
-                aria-label={t('proxyPort')}
-                aria-invalid={portInvalid}
-                aria-describedby={feedback ? 'network-proxy-error' : undefined}
-                onChange={(event) => handlePortChange(event.target.value)}
-                onBlur={(event) => handleFieldBlur(event.relatedTarget)}
-                onKeyDown={handleInputKeyDown}
-              />
-            </div>
-          </SettingsField>
+              <div
+                ref={serverBar}
+                className="settings-proxy-bar"
+                data-invalid={isCustomOpen && (hostInvalid || portInvalid) || undefined}
+              >
+                <SearchableDropdown
+                  id="network-proxy-protocol"
+                  value={parts.protocol}
+                  onChange={(value) => selectProtocol(value as ProxyProtocol)}
+                  label={t('proxyProtocol')}
+                  items={PROTOCOLS}
+                  t={t}
+                  side="bottom"
+                  align="start"
+                  searchable={false}
+                  settings
+                  disabled={controlsDisabled}
+                  menuWidth={124}
+                  open={protocolOpen}
+                  onOpenChange={setProtocolOpen}
+                  triggerClassName="settings-proxy-protocol"
+                  showTooltip={false}
+                />
+                <span className="settings-proxy-divider" aria-hidden="true" />
+                <input
+                  ref={hostInput}
+                  id="network-proxy-host"
+                  type="text"
+                  className="settings-proxy-host-input"
+                  value={parts.host}
+                  placeholder="127.0.0.1"
+                  disabled={controlsDisabled}
+                  readOnly={saving}
+                  spellCheck={false}
+                  autoComplete="off"
+                  aria-label={t('proxyHost')}
+                  aria-invalid={isCustomOpen && hostInvalid}
+                  aria-describedby={isCustomOpen && feedback ? 'network-proxy-error' : undefined}
+                  onChange={(event) => handleHostChange(event.target.value)}
+                  onBlur={(event) => handleFieldBlur(event.relatedTarget)}
+                  onKeyDown={handleInputKeyDown}
+                />
+                <span className="settings-proxy-colon" aria-hidden="true">:</span>
+                <input
+                  ref={portInput}
+                  id="network-proxy-port"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={5}
+                  className="settings-proxy-port-input"
+                  value={parts.port}
+                  placeholder="1082"
+                  disabled={controlsDisabled}
+                  readOnly={saving}
+                  spellCheck={false}
+                  autoComplete="off"
+                  aria-label={t('proxyPort')}
+                  aria-invalid={isCustomOpen && portInvalid}
+                  aria-describedby={isCustomOpen && feedback ? 'network-proxy-error' : undefined}
+                  onChange={(event) => handlePortChange(event.target.value)}
+                  onBlur={(event) => handleFieldBlur(event.relatedTarget)}
+                  onKeyDown={handleInputKeyDown}
+                />
+              </div>
+            </SettingsField>
           </div>
+          {isCustomOpen && feedback && <p id="network-proxy-error" className="settings-field-note settings-error" role="alert">{t(feedback)}</p>}
+          {isCustomOpen && showPendingHint && <p className="settings-field-note" role="status">{t('proxyPendingServer')}</p>}
+        </form>
 
-          {feedback && <p id="network-proxy-error" className="settings-field-note settings-error" role="alert">{t(feedback)}</p>}
-          {showPendingHint && <p className="settings-field-note" role="status">{t('proxyPendingServer')}</p>}
-        </>}
-      </form>}
+        <div className="settings-group" role="group" aria-label={t('proxyScope')}>
+          <div className="settings-search-row" data-setting-key="network.proxyScopeTranslation">
+            <SettingsField
+              label={t('proxyScopeTranslation')}
+              labelId={`${id}-scope-translation-label`}
+              t={t}
+            >
+              <input
+                id="network-proxy-scope-translation"
+                className="settings-checkbox"
+                type="checkbox"
+                aria-labelledby={`${id}-scope-translation-label`}
+                disabled={controlsDisabled}
+                checked={activeScopes.translation}
+                onChange={(event) => void toggleScope('translation', event.target.checked)}
+              />
+            </SettingsField>
+          </div>
+          <div className="settings-search-row" data-setting-key="network.proxyScopeLinkPreview">
+            <SettingsField
+              label={t('proxyScopeLinkPreview')}
+              labelId={`${id}-scope-link-preview-label`}
+              t={t}
+            >
+              <input
+                id="network-proxy-scope-link-preview"
+                className="settings-checkbox"
+                type="checkbox"
+                aria-labelledby={`${id}-scope-link-preview-label`}
+                disabled={controlsDisabled}
+                checked={activeScopes.linkPreview}
+                onChange={(event) => void toggleScope('linkPreview', event.target.checked)}
+              />
+            </SettingsField>
+          </div>
+          {isCustomOpen && allScopesDisabled && !scopeError && <p className="settings-field-note" role="status">{t('proxyScopeAllSystem')}</p>}
+          {isCustomOpen && scopeError && <p className="settings-field-note settings-error" role="alert">{t('proxySaveFailed')}</p>}
+        </div>
+      </div>
     </section>
-
-    {!storageUnavailable && isCustomOpen && <section aria-labelledby="network-proxy-scope-heading">
-      <div className="settings-section-heading">
-        <h2 id="network-proxy-scope-heading">{t('proxyScope')}</h2>
-      </div>
-      <div className="settings-group">
-        <div className="settings-search-row" data-setting-key="network.proxyScopeTranslation">
-          <SettingsField
-            label={t('proxyScopeTranslation')}
-            labelId={`${id}-scope-translation-label`}
-            t={t}
-          >
-            <input
-              id="network-proxy-scope-translation"
-              className="settings-checkbox"
-              type="checkbox"
-              aria-labelledby={`${id}-scope-translation-label`}
-              checked={activeScopes.translation}
-              onChange={(event) => void toggleScope('translation', event.target.checked)}
-            />
-          </SettingsField>
-        </div>
-        <div className="settings-search-row" data-setting-key="network.proxyScopeLinkPreview">
-          <SettingsField
-            label={t('proxyScopeLinkPreview')}
-            labelId={`${id}-scope-link-preview-label`}
-            t={t}
-          >
-            <input
-              id="network-proxy-scope-link-preview"
-              className="settings-checkbox"
-              type="checkbox"
-              aria-labelledby={`${id}-scope-link-preview-label`}
-              checked={activeScopes.linkPreview}
-              onChange={(event) => void toggleScope('linkPreview', event.target.checked)}
-            />
-          </SettingsField>
-        </div>
-        {allScopesDisabled && !scopeError && <p className="settings-field-note" role="status">{t('proxyScopeAllSystem')}</p>}
-        {scopeError && <p className="settings-field-note settings-error" role="alert">{t('proxySaveFailed')}</p>}
-      </div>
-    </section>}
   </div>;
 }

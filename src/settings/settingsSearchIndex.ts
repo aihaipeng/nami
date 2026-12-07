@@ -14,9 +14,11 @@ export interface SettingsSearchEntry {
   page: SettingsPageId;
   sectionTitleKey: MessageKey;
   titleKey: MessageKey;
+  titleArgs?: Readonly<Record<string, string>>;
   subtitleKey?: MessageKey;
   extraKeys?: readonly MessageKey[];
   keywords?: readonly string[];
+  parentKey?: string;
 }
 
 export interface SettingsSearchResult {
@@ -26,6 +28,7 @@ export interface SettingsSearchResult {
   subtitle?: string;
   sectionTitle: string;
   pageTitle: string;
+  parentKey?: string;
 }
 
 export function settingsPageTitleKey(page: SettingsPageId): MessageKey {
@@ -194,6 +197,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardPreviewDelay',
+    parentKey: 'clipboard.autoPreview',
   },
   {
     key: 'clipboard.linkPreviews',
@@ -296,6 +300,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'quickTranslate',
     titleKey: 'accessibility',
     subtitleKey: 'quickTranslatePermissionNote',
+    parentKey: 'translation.quickTranslateEnabled',
   },
 
   // Shortcuts
@@ -310,7 +315,24 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'shortcuts',
     sectionTitleKey: 'hotkeyGroupGlobal',
     titleKey: 'quickTranslate',
-    subtitleKey: 'quickTranslateShortcutHint',
+  },
+  {
+    key: 'shortcuts.switchItem',
+    page: 'shortcuts',
+    sectionTitleKey: 'hotkeyGroupWindow',
+    titleKey: 'switchItem',
+  },
+  {
+    key: 'shortcuts.closeWindow',
+    page: 'shortcuts',
+    sectionTitleKey: 'hotkeyGroupWindow',
+    titleKey: 'hideWindow',
+  },
+  {
+    key: 'shortcuts.copy',
+    page: 'shortcuts',
+    sectionTitleKey: 'hotkeyGroupWindow',
+    titleKey: 'copy',
   },
   {
     key: 'shortcuts.focusSearch',
@@ -337,54 +359,90 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     titleKey: 'openSettings',
   },
   {
-    key: 'shortcuts.preview',
-    page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupRecords',
-    titleKey: 'clipboardShortcutPreview',
-  },
-  {
     key: 'shortcuts.pastePlain',
     page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupRecords',
+    sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutPastePlain',
     subtitleKey: 'pastePlainHint',
   },
   {
-    key: 'shortcuts.favorite',
+    key: 'shortcuts.translate',
     page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupRecords',
-    titleKey: 'clipboardShortcutFavorite',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'translation',
   },
   {
     key: 'shortcuts.pinRecord',
     page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupRecords',
+    sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutPin',
   },
   {
-    key: 'shortcuts.note',
+    key: 'shortcuts.favorite',
     page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupRecords',
-    titleKey: 'toggleRecordNote',
-  },
-  {
-    key: 'shortcuts.translate',
-    page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupRecords',
-    titleKey: 'translation',
-    subtitleKey: 'translateRecordHint',
-  },
-  {
-    key: 'shortcuts.openTarget',
-    page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupRecords',
-    titleKey: 'clipboardShortcutOpenTarget',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'clipboardShortcutFavorite',
   },
   {
     key: 'shortcuts.delete',
     page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupRecords',
+    sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutDelete',
+  },
+  {
+    key: 'shortcuts.pasteSelection',
+    page: 'shortcuts',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'clipboardPasteSelection',
+  },
+  {
+    key: 'shortcuts.quickPaste',
+    page: 'shortcuts',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'clipboardQuickPaste',
+    titleArgs: { count: '10' },
+  },
+  {
+    key: 'shortcuts.preview',
+    page: 'shortcuts',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'clipboardShortcutPreview',
+  },
+  {
+    key: 'shortcuts.openTarget',
+    page: 'shortcuts',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'clipboardShortcutOpenTarget',
+  },
+  {
+    key: 'shortcuts.note',
+    page: 'shortcuts',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'toggleRecordNote',
+  },
+  {
+    key: 'shortcuts.openFilterMenu',
+    page: 'shortcuts',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'openFilterMenu',
+  },
+  {
+    key: 'shortcuts.switchCategory',
+    page: 'shortcuts',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'switchCategory',
+  },
+  {
+    key: 'shortcuts.quickTranslateCopy',
+    page: 'shortcuts',
+    sectionTitleKey: 'quickTranslate',
+    titleKey: 'copy',
+  },
+  {
+    key: 'shortcuts.quickTranslatePaste',
+    page: 'shortcuts',
+    sectionTitleKey: 'quickTranslate',
+    titleKey: 'clipboardMenuPaste',
   },
 
   // Privacy
@@ -437,7 +495,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'network',
     sectionTitleKey: 'networkProxyHeading',
     titleKey: 'useCustomProxy',
-    subtitleKey: 'useCustomProxySubtitle',
   },
   {
     key: 'network.proxyServer',
@@ -449,14 +506,16 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'network.proxyScopeTranslation',
     page: 'network',
-    sectionTitleKey: 'proxyScope',
+    sectionTitleKey: 'networkProxyHeading',
     titleKey: 'proxyScopeTranslation',
+    extraKeys: ['proxyScope'],
   },
   {
     key: 'network.proxyScopeLinkPreview',
     page: 'network',
-    sectionTitleKey: 'proxyScope',
+    sectionTitleKey: 'networkProxyHeading',
     titleKey: 'proxyScopeLinkPreview',
+    extraKeys: ['proxyScope'],
   },
 
   // Storage
@@ -578,7 +637,12 @@ export function searchSettingsIndex(query: string, t: Translate): SettingsSearch
 
   for (let index = 0; index < SETTINGS_SEARCH_ENTRIES.length; index += 1) {
     const entry = SETTINGS_SEARCH_ENTRIES[index];
-    const title = t(entry.titleKey);
+    let title = t(entry.titleKey);
+    if (entry.titleArgs) {
+      for (const [arg, value] of Object.entries(entry.titleArgs)) {
+        title = title.replace(`{${arg}}`, value);
+      }
+    }
     const subtitle = entry.subtitleKey ? t(entry.subtitleKey) : undefined;
     const sectionTitle = t(entry.sectionTitleKey);
     const pageTitle = t(settingsPageTitleKey(entry.page));
@@ -597,6 +661,7 @@ export function searchSettingsIndex(query: string, t: Translate): SettingsSearch
         subtitle,
         sectionTitle,
         pageTitle,
+        ...(entry.parentKey ? { parentKey: entry.parentKey } : {}),
       },
       score,
       order: index,

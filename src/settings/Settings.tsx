@@ -22,6 +22,7 @@ import {
 } from './autoSave';
 import {
   searchSettingsIndex,
+  SETTINGS_SEARCH_ENTRIES,
   settingsPageTitleKey,
   type SettingsPageId,
   type SettingsSearchResult,
@@ -139,8 +140,12 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
   }
 
   function revealSettingKey(key: string) {
-    const target = Array.from(document.querySelectorAll<HTMLElement>('[data-setting-key]'))
-      .find((node) => node.dataset.settingKey === key);
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>('[data-setting-key]'));
+    let target = nodes.find((node) => node.dataset.settingKey === key);
+    if (!target) {
+      const parentKey = SETTINGS_SEARCH_ENTRIES.find((entry) => entry.key === key)?.parentKey;
+      if (parentKey) target = nodes.find((node) => node.dataset.settingKey === parentKey);
+    }
     if (!target) return;
     clearSearchHighlight();
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
