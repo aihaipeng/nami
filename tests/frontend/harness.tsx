@@ -83,7 +83,7 @@ beforeEach(() => {
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
   bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, menuBarToggle: true, accessibilityPermission: true, soundFeedback: true, primaryModifier: 'meta' };
   bridge.snapshot.translationEngine = 'edge';
-  bridge.snapshot.translationPreferences = { engine: 'edge', autoFallback: true, sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { translation: true, linkPreview: true }, selectionEnabled: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
+  bridge.snapshot.translationPreferences = { engine: 'edge', autoFallback: true, sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { translation: true, linkPreview: true }, quickTranslateEnabled: true, autofillSelectedText: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
   bridge.detailModes.clear();
   bridge.snapshot.window.standaloneTranslationVisible = true;
@@ -253,7 +253,7 @@ beforeEach(() => {
         && !(bridge.snapshot.capabilities.platform === 'macos' && recordAction === 'translate' && globalTranslationActions.some((entry) => entry === action) && isClipboardTranslateLaunchKey(candidate))
         && shortcut.binding && sameClipboardBinding(shortcut.binding, candidate))) throw new Error('shortcut_clipboard_panel');
       if (enabled !== undefined) {
-        if (action === 'selection') preferences.selectionEnabled = enabled;
+        if (action === 'openTranslation') preferences.quickTranslateEnabled = enabled;
         else preferences.disabledShortcuts = enabled ? preferences.disabledShortcuts.filter((item) => item !== action) : [...new Set([...preferences.disabledShortcuts, action])];
       } else {
         const error = shortcutError(action, binding, preferences.shortcuts, bridge.snapshot.clipboardBinding);
@@ -274,7 +274,7 @@ beforeEach(() => {
         bridge.snapshot.clipboardShortcutEnabled = true;
         for (const action of globalTranslationActions) preferences.shortcuts[action] = defaults[action];
         preferences.disabledShortcuts = preferences.disabledShortcuts.filter((action) => !globalTranslationActions.some((entry) => entry === action));
-        preferences.selectionEnabled = true;
+        preferences.quickTranslateEnabled = true;
         deliver('translation_preferences_changed', structuredClone(bridge.snapshot.translationPreferences));
         deliver('clipboard_binding_changed', { binding: bridge.snapshot.clipboardBinding, enabled: bridge.snapshot.clipboardShortcutEnabled, shortcutErrors: bridge.snapshot.shortcutErrors });
         return;
@@ -293,7 +293,7 @@ beforeEach(() => {
       const actions: readonly ShortcutAction[] = general ? recordWindowActions : globalTranslationActions;
       for (const action of actions) preferences.shortcuts[action] = defaults[action];
       preferences.disabledShortcuts = preferences.disabledShortcuts.filter((action) => !actions.includes(action));
-      if (!general) preferences.selectionEnabled = true;
+      if (!general) preferences.quickTranslateEnabled = true;
       if (general) {
         for (const action of sharedRecordActions) bridge.snapshot.clipboardControls.shortcuts[action] = recordDefaults[action];
         deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));

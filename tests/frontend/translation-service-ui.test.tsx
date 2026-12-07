@@ -286,24 +286,20 @@ describe('translation engine settings', () => {
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ engine: 'google' });
   });
 
-  it('shows independent open and autofill shortcuts with the same default', async () => {
+  it('shows unified Quick Translate shortcut in Global with default ⌘T and supports toggle and rebind', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const group = within(screen.getByRole('group', { name: 'Global' }));
-    const open = group.getByRole<HTMLInputElement>('checkbox', { name: 'Open Translation' });
-    const autofill = group.getByRole<HTMLInputElement>('checkbox', { name: 'Autofill Input' });
-    const openKey = group.getByRole('button', { name: /^Open Translation Shortcut/i });
-    const autofillKey = group.getByRole('button', { name: /^Autofill Input Shortcut/i });
-    expect(openKey.textContent).toBe('⌘T');
-    expect(autofillKey.textContent).toBe('⌘T');
-    await user.click(open);
-    await waitFor(() => expect(open.checked).toBe(false));
+    const quick = group.getByRole<HTMLInputElement>('checkbox', { name: 'Quick Translate' });
+    const quickKey = group.getByRole('button', { name: /^Quick Translate Shortcut/i });
+    expect(quickKey.textContent).toBe('⌘T');
+    expect(group.queryByRole('checkbox', { name: 'Autofill Input' })).toBeNull();
+    await user.click(quick);
+    await waitFor(() => expect(quick.checked).toBe(false));
     expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'openTranslation', enabled: false });
-    expect(autofill.checked).toBe(true);
-    await user.click(autofillKey);
+    await user.click(quickKey);
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', metaKey: true });
-    await waitFor(() => expect(autofillKey.textContent).toBe('⌘J'));
-    expect(openKey.textContent).toBe('⌘T');
+    await waitFor(() => expect(quickKey.textContent).toBe('⌘J'));
   });
 
   it('records a window shortcut without turning it on', async () => {
@@ -489,39 +485,61 @@ describe('translation engine settings', () => {
     expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Host' }).value).toBe('auto.example.test');
   });
 
-  it('toggles selection translation from Translation settings in sync with Shortcuts and shows Accessibility prompt when ungranted', async () => {
+  it('manages Quick Translate options and Accessibility prompt in sync with Shortcuts', async () => {
     bridge.snapshot.accessibility = false;
     const user = userEvent.setup();
     await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
-    const selectionRegion = screen.getByRole('region', { name: 'Selection Translation' });
-    const toggle = within(selectionRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Enable Selection Translation' });
-    expect(toggle.checked).toBe(true);
-    const requestBtn = within(selectionRegion).getByRole('button', { name: 'Request permission' });
+    const quickRegion = screen.getByRole('region', { name: 'Quick Translate' });
+    expect(screen.queryByRole('region', { name: 'Shortcuts' })).toBeNull();
+
+    const masterToggle = within(quickRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Enable Quick Translate' });
+    const autofillToggle = within(quickRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Autofill Selected Text' });
+    expect(masterToggle.checked).toBe(true);
+    expect(autofillToggle.checked).toBe(true);
+
+    // Accessibility prompt shows when autofill is enabled and permission is missing.
+    const requestBtn = within(quickRegion).getByRole('button', { name: 'Request permission' });
     await user.click(requestBtn);
     expect(calls('permission_request')).toHaveLength(1);
 
-    await user.click(toggle);
-    await waitFor(() => expect(toggle.checked).toBe(false));
-    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ selectionEnabled: false });
-    expect(within(selectionRegion).queryByRole('button', { name: 'Request permission' })).toBeNull();
+    // Turning off Autofill hides Accessibility prompt.
+    await user.click(autofillToggle);
+    await waitFor(() => expect(autofillToggle.checked).toBe(false));
+    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ autofillSelectedText: false });
+    expect(within(quickRegion).queryByRole('button', { name: 'Request permission' })).toBeNull();
 
-    // Syncs bidirectionally with Shortcuts -> Global -> Autofill Input.
-    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    const autofillToggle = within(screen.getByRole('group', { name: 'Global' })).getByRole<HTMLInputElement>('checkbox', { name: 'Autofill Input' });
-    expect(autofillToggle.checked).toBe(false);
+    // Turning Autofill back on re-shows Accessibility prompt.
     await user.click(autofillToggle);
     await waitFor(() => expect(autofillToggle.checked).toBe(true));
+    expect(within(quickRegion).getByRole('button', { name: 'Request permission' })).toBeTruthy();
+
+    // Turning off Quick Translate dims child controls and hides Accessibility prompt.
+    await user.click(masterToggle);
+    await waitFor(() => expect(masterToggle.checked).toBe(false));
+    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ quickTranslateEnabled: false });
+    expect(autofillToggle.disabled).toBe(true);
+    expect(within(quickRegion).queryByRole('button', { name: 'Request permission' })).toBeNull();
+
+    // Syncs bidirectionally with Shortcuts -> Global -> Quick Translate while keeping Record Actions -> Translate enabled.
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    const globalQuickToggle = within(screen.getByRole('group', { name: 'Global' })).getByRole<HTMLInputElement>('checkbox', { name: 'Quick Translate' });
+    const recordTranslateToggle = within(screen.getByRole('group', { name: 'Record Actions' })).getByRole<HTMLInputElement>('checkbox', { name: 'Translate' });
+    expect(globalQuickToggle.checked).toBe(false);
+    expect(recordTranslateToggle.checked).toBe(true);
+    await user.click(globalQuickToggle);
+    await waitFor(() => expect(globalQuickToggle.checked).toBe(true));
 
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Enable Selection Translation' }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Enable Quick Translate' }).checked).toBe(true);
   });
 
   it('rebinds a window shortcut without taking the clipboard shortcut and hides retired groups', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
     expect(screen.getByRole('heading', { name: 'Translation' })).toBeTruthy();
-    for (const name of ['Service & Languages', 'Selection Translation']) expect(screen.getByRole('region', { name })).toBeTruthy();
+    for (const name of ['Service & Languages', 'Quick Translate']) expect(screen.getByRole('region', { name })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Shortcuts' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Connection' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'History & Storage' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Actions shortcut' })).toBeNull();
