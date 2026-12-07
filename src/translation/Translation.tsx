@@ -1199,7 +1199,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     } else if (matchesBinding(shortcutBinding('showShortcuts'), event)) {
       event.preventDefault();
       if (!event.repeat) toggleShortcutsPopover();
-    } else if (event.key === 'Escape' || matchesBinding({ code: 'KeyW', modifiers: [capabilities.primaryModifier] }, event)) {
+    } else if (event.key === 'Escape') {
       event.preventDefault();
       closePopup(true);
       clearDebounce();
@@ -1359,10 +1359,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const globalEntries: ShortcutEntry[] = capabilities.selection
     ? globalTranslationActions.flatMap((action) => windowShortcutEntry(action))
     : [];
+  const primaryModSymbol = capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl';
   const standaloneShortcutGroups: ShortcutGroup[] = ([
     {
-      id: 'browse',
-      title: t('hotkeyGroupBrowsePaste'),
+      id: 'quick-translate',
+      title: t('quickTranslate'),
       items: [
         ...(capabilities.clipboardWrite
           ? [{
@@ -1376,17 +1377,23 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             label: t('clipboardMenuPaste'),
             chords: [keyLabels({ code: 'Enter', modifiers: [capabilities.primaryModifier] })],
           }] : []),
-        { key: 'navigate', label: t('switchTranslationResult'), chords: [['↑'], ['↓']] },
       ],
     },
     {
       id: 'window',
       title: t('hotkeyGroupWindowGlobal'),
       items: [
-        ...windowShortcutEntry('focusSearch'),
-        { key: 'hide', label: t('hideWindow'), chords: [['Esc'], [capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl', 'W']] },
-        ...windowShortcutEntry('pin'),
         ...globalEntries,
+        { key: 'navigate', label: t('switchItem'), chords: [['↑'], ['↓']] },
+        ...(capabilities.clipboardWrite
+          ? [{
+            key: 'copy-selection',
+            label: t('copy'),
+            chords: [[primaryModSymbol, 'C']],
+          }] : []),
+        ...windowShortcutEntry('focusSearch'),
+        { key: 'hide', label: t('hideWindow'), chords: [['Esc']] },
+        ...windowShortcutEntry('pin'),
         ...windowShortcutEntry('openSettings'),
       ],
     },

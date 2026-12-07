@@ -477,10 +477,20 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     return entry ? [{ key: action, label: t(shortcutTitles[action]), chords: [keyLabels(entry.binding)] }] : [];
   };
   const contextualEntries: ShortcutEntry[] = contextualShortcuts.map(({ label, binding }) => ({ key: label, label: t(label), chords: [keyLabels(binding)] }));
-  const hideEntry: ShortcutEntry = { key: 'hide', label: t('hideWindow'), chords: clipboard ? [['Esc']] : [['Esc'], [primaryModSymbol, 'W']] };
-  const windowGroupItems: ShortcutEntry[] = clipboard
-    ? [...contextualEntries, ...windowEntry('focusSearch'), hideEntry, ...windowEntry('pin'), ...windowEntry('openSettings')]
-    : [...windowEntry('focusSearch'), hideEntry, ...windowEntry('pin'), ...contextualEntries, ...windowEntry('openSettings')];
+  const hideEntry: ShortcutEntry = { key: 'hide', label: t('hideWindow'), chords: [['Esc']] };
+  const navigateEntry: ShortcutEntry = { key: 'navigate', label: t('switchItem'), chords: [['↑'], ['↓']] };
+  const copyEntry: ShortcutEntry[] = clipboard && native && !snapshot.storageError && capabilities.clipboardWrite
+    ? [{ key: 'copy-selection', label: t('copy'), chords: [[primaryModSymbol, 'C']] }]
+    : [];
+  const windowGroupItems: ShortcutEntry[] = [
+    ...contextualEntries,
+    navigateEntry,
+    ...copyEntry,
+    ...windowEntry('focusSearch'),
+    hideEntry,
+    ...windowEntry('pin'),
+    ...windowEntry('openSettings'),
+  ];
 
   return <footer ref={footer} className="history-footer" onMouseDown={(event) => {
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();
@@ -518,15 +528,12 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
       closing={closing}
       groups={([
         {
-          id: 'browse',
-          title: t(clipboard ? 'hotkeyGroupBrowsePaste' : 'hotkeyGroupBrowse'),
+          id: 'clipboard',
+          title: t(clipboard ? 'clipboard' : 'hotkeyGroupBrowse'),
           items: [
             { key: 'activate', label: t(clipboard ? 'clipboardPasteSelection' : 'clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] },
-            ...(clipboard && native && !snapshot.storageError && capabilities.clipboardWrite
-              ? [{ key: 'copy-selection', label: t('clipboardCopySelection'), chords: [[primaryModSymbol, 'C']] }] : []),
             ...(clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste
               ? [{ key: 'quick-paste', label: t('clipboardQuickPaste').replace('{count}', '10'), chords: [[primaryModSymbol, '1-0']] }] : []),
-            { key: 'navigate', label: t('navigateRecords'), chords: [['↑'], ['↓']] },
             ...localShortcuts
               .filter(({ action, binding }) => action === 'preview' && Boolean(binding))
               .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
@@ -534,15 +541,11 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
               { key: 'open-group-menu', label: t('openFilterMenu'), chords: [['Tab']] },
               { key: 'switch-category', label: t('switchCategory'), chords: [['←'], ['→']] },
             ] : []),
+            ...localShortcuts
+              .filter(({ action, binding }) => action !== 'preview' && Boolean(binding))
+              .sort((a, b) => orderIndex(RECORD_SHORTCUT_ORDER, a.action) - orderIndex(RECORD_SHORTCUT_ORDER, b.action))
+              .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
           ],
-        },
-        {
-          id: 'records',
-          title: t('hotkeyGroupRecords'),
-          items: localShortcuts
-            .filter(({ action, binding }) => action !== 'preview' && Boolean(binding))
-            .sort((a, b) => orderIndex(RECORD_SHORTCUT_ORDER, a.action) - orderIndex(RECORD_SHORTCUT_ORDER, b.action))
-            .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
         },
         ...(clipboard && snapshot.bookmarkGroups.length > 0 && localShortcuts.some(({ action }) => action === 'favorite') ? [{
           id: 'bookmarks',

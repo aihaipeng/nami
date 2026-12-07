@@ -4,14 +4,6 @@ const rowSelector = '.history-row:not([hidden]) .history-row-select';
 // Pinned records render above the ordinary list; opening starts at the first ordinary record.
 const unpinnedRowSelector = `.history-unpinned ${rowSelector}`;
 
-export function focusRecordList(panel: HTMLElement | null | undefined) {
-  const button = panel?.querySelector<HTMLButtonElement>('.history-row[data-keyboard-current]:not([hidden]) .history-row-select')
-    ?? panel?.querySelector<HTMLButtonElement>(`${rowSelector}[tabindex="0"]`)
-    ?? panel?.querySelector<HTMLButtonElement>(rowSelector);
-  button?.focus();
-  return Boolean(button);
-}
-
 export function shouldConsumeRearmedPointer(event: { isTrusted?: boolean }) {
   return Boolean(event.isTrusted);
 }
