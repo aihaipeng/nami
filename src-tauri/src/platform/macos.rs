@@ -33,6 +33,26 @@ pub fn is_main_thread() -> bool {
     unsafe { msg_send![class!(NSThread), isMainThread] }
 }
 
+pub fn window_screen_visible_frame(window: &tauri::Window) -> Option<super::ScreenFrame> {
+    if !is_main_thread() {
+        return None;
+    }
+    let ns_window = window.ns_window().ok()?;
+    unsafe {
+        let screen: *mut AnyObject = msg_send![ns_window.cast::<AnyObject>(), screen];
+        if screen.is_null() {
+            return None;
+        }
+        let rect: NSRect = msg_send![screen, visibleFrame];
+        Some(super::ScreenFrame {
+            x: rect.origin.x,
+            y: rect.origin.y,
+            width: rect.size.width,
+            height: rect.size.height,
+        })
+    }
+}
+
 #[derive(Clone)]
 struct TrayDiskUsageConfig {
     item_index: usize,
