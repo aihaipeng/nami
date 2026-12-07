@@ -2,7 +2,7 @@ import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { initialSnapshot, type AppSnapshot, type SettingsSectionResetParams, type TranslationOutput, type TranslationPreferences, type TranslationScope, type WindowState } from '../../src/shared/contracts';
 import { defaultClipboardSearch } from '../../src/shared/clipboardSearch';
-import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, normalizeDeleteConfirmPolicy, normalizeQuickPasteSlotCount, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction, type DeleteConfirmPolicy } from '../../src/shared/clipboardShortcuts';
+import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, normalizeDeleteConfirmPolicy, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction, type DeleteConfirmPolicy } from '../../src/shared/clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
 import { resetWindowMoveGuard } from '../../src/shared/windowMoveGuard';
 import { clearDetailLinkPreviewCache, resetFaviconSessionCache } from '../../src/clipboard/linkPreview';
@@ -345,7 +345,6 @@ beforeEach(() => {
         deleteConfirmPolicy,
         keepSearchOnHide,
         keepFilterOnHide,
-        quickPasteSlotCount,
         clearOnQuit,
         clearSystemClipboardOnHistoryClear,
         soundFeedbackEnabled,
@@ -359,7 +358,6 @@ beforeEach(() => {
         deleteConfirmPolicy?: DeleteConfirmPolicy;
         keepSearchOnHide?: boolean;
         keepFilterOnHide?: boolean;
-        quickPasteSlotCount?: number;
         clearOnQuit?: boolean;
         clearSystemClipboardOnHistoryClear?: boolean;
         soundFeedbackEnabled?: boolean;
@@ -396,13 +394,6 @@ beforeEach(() => {
       }
       if (keepFilterOnHide !== undefined) {
         bridge.snapshot.clipboardControls.keepFilterOnHide = keepFilterOnHide;
-        changed = true;
-      }
-      if (quickPasteSlotCount !== undefined) {
-        if (!Number.isInteger(quickPasteSlotCount) || quickPasteSlotCount < 0 || quickPasteSlotCount > 9) {
-          throw new Error('invalid_argument');
-        }
-        bridge.snapshot.clipboardControls.quickPasteSlotCount = normalizeQuickPasteSlotCount(quickPasteSlotCount);
         changed = true;
       }
       if (clearOnQuit !== undefined) {
@@ -470,24 +461,37 @@ beforeEach(() => {
     }
     if (name === 'settings_section_reset') {
       const { section } = args as SettingsSectionResetParams;
-      if (section === 'clipboardBehavior') {
+      if (section === 'clipboardPasteActions') {
         bridge.snapshot.clipboardControls = {
           ...bridge.snapshot.clipboardControls,
-          recordsOpenFocus: 'list',
-          imageHeight: 64,
-          search: { ...defaultClipboardSearch },
           leftClickAction: 'clickPaste',
           middleClickAction: 'none',
-          hoverPreviewEnabled: false,
-          hoverPreviewDelayMs: 1000,
-          linkPreviewEnabled: true,
           promoteOnPaste: true,
           deleteConfirmPolicy: 'marked',
-          keepSearchOnHide: false,
-          keepFilterOnHide: false,
-          quickPasteSlotCount: 9,
           ...(bridge.snapshot.capabilities.soundFeedback ? { soundFeedbackEnabled: false } : {}),
+        };
+        deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+        return;
+      }
+      if (section === 'clipboardDisplayPreview') {
+        bridge.snapshot.clipboardControls = {
+          ...bridge.snapshot.clipboardControls,
+          imageHeight: 50,
+          hoverPreviewEnabled: true,
+          hoverPreviewDelayMs: 1000,
+          linkPreviewEnabled: true,
           showInvisibleCharacters: false,
+        };
+        deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+        return;
+      }
+      if (section === 'clipboardWindowSearch') {
+        bridge.snapshot.clipboardControls = {
+          ...bridge.snapshot.clipboardControls,
+          recordsOpenFocus: 'search',
+          search: { mode: 'mixed', body: true, note: true, imageText: true },
+          keepSearchOnHide: true,
+          keepFilterOnHide: true,
         };
         deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
         return;

@@ -8,17 +8,17 @@ import { defaultClipboardSearch } from '../../src/shared/clipboardSearch';
 import { translator } from '../../src/shared/i18n';
 
 describe('clipboard recording settings', () => {
-  it('omits retired preview lines and clipboard-only controls under General while keeping Image Height in Clipboard', async () => {
+  it('omits retired preview lines and clipboard-only controls under General while keeping Thumbnail Height in Clipboard', async () => {
     await mount('settings');
     expect(screen.queryByRole('button', { name: /^Translation Preview Lines:/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /^Clipboard Preview Lines:/ })).toBeNull();
-    expect(screen.queryByRole('textbox', { name: 'Image Height' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /^Focus When Opening Records:/ })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Thumbnail Height' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Focus When Opening Window:/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    expect(await screen.findByRole('textbox', { name: 'Image Height' })).toBeTruthy();
+    expect(await screen.findByRole('textbox', { name: 'Thumbnail Height' })).toBeTruthy();
   });
 
-  it('saves link previews toggle under Clipboard Display & Behavior without exposing third-party favicon providers', async () => {
+  it('saves Web Page Info toggle under Clipboard Display & Preview without exposing third-party favicon providers', async () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     let storedOptions = {
       excludedApps: [],
@@ -26,11 +26,11 @@ describe('clipboard recording settings', () => {
       ignoredRegexps: [],
       ignoreSecrets: false,
       pasteAsPlainText: false,
-      hoverPreviewEnabled: false,
+      hoverPreviewEnabled: true,
       hoverPreviewDelayMs: 1000,
       linkPreviewEnabled: true,
-      maxTextSizeMb: 4,
-      maxImageSizeMb: 32,
+      maxTextSizeMb: 16,
+      maxImageSizeMb: 64,
     };
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'clipboard_options_get') return structuredClone(storedOptions);
@@ -44,12 +44,12 @@ describe('clipboard recording settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
 
-    const linkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' });
+    const linkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' });
     expect(linkToggle.checked).toBe(true);
-    expect(linkToggle.getAttribute('aria-description')).toContain('default link icon');
+    expect(linkToggle.getAttribute('aria-description')).toBe('Show site icons, page titles, cover images, and destination links for URLs');
     expect(screen.queryByRole('button', { name: /Favicon Source/i })).toBeNull();
 
-    // Automatic Paste Format and Auto-open Preview omit redundant subtitles.
+    // Paste Format and Auto-open Preview omit redundant subtitles.
     expect(screen.queryByText('Affects auto-pasted text only')).toBeNull();
     expect(screen.queryByText('Opens details automatically after hovering over a record')).toBeNull();
 
@@ -58,18 +58,18 @@ describe('clipboard recording settings', () => {
     expect(linkToggle.checked).toBe(false);
 
     await emit('locale_changed', 'zh-CN');
-    const zhLinkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: '链接预览' });
+    const zhLinkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: '网页信息' });
     expect(zhLinkToggle.checked).toBe(false);
-    expect(zhLinkToggle.getAttribute('aria-description')).toContain('默认链接图标');
+    expect(zhLinkToggle.getAttribute('aria-description')).toBe('为网址显示网站图标、网页标题、封面图与目标链接');
   });
 
   it('saves the shared opening focus from Clipboard settings', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Focus When Opening Records: Record List' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Search Field' }));
-    await screen.findByRole('button', { name: 'Focus When Opening Records: Search Field' });
-    expect(calls('records_open_focus_set').at(-1)?.[1]).toEqual({ focus: 'search' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Focus When Opening Window: Search Field' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Record List' }));
+    await screen.findByRole('button', { name: 'Focus When Opening Window: Record List' });
+    expect(calls('records_open_focus_set').at(-1)?.[1]).toEqual({ focus: 'list' });
   });
 
   it('restores only the shortcuts and enabled states in the selected group', async () => {
@@ -323,48 +323,27 @@ describe('clipboard recording settings', () => {
     expect(bridge.snapshot.clipboardControls.shortcuts.note.binding).toEqual({ code: 'KeyJ', modifiers: ['meta'] });
   });
 
-  it('shows shortcut explanation tooltips on hover or click and dismisses them on mouse leave', async () => {
+  it('shows concise inline subtitles below non-obvious shortcuts and highlights global conflicts inline', async () => {
     bridge.snapshot.clipboardControls.shortcuts.delete.binding = { ...bridge.snapshot.clipboardBinding! };
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
 
-    // Only the 4 non-obvious actions (plus any conflicting row) render tip icons.
-    expect(document.querySelectorAll('.settings-shortcut-tip')).toHaveLength(5);
-    expect(screen.queryByRole('button', { name: 'Open Settings info' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Preview info' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Bookmark/Remove bookmark info' })).toBeNull();
+    // No info icon buttons are rendered anywhere; the 4 non-obvious actions plus the conflicting row show inline subtitles.
+    expect(document.querySelectorAll('.settings-shortcut-tip')).toHaveLength(0);
+    expect(document.querySelectorAll('.settings-shortcut-row .settings-field-subtitle')).toHaveLength(5);
+    expect(screen.queryByRole('button', { name: / info$/ })).toBeNull();
 
-    // Hover shows the tooltip (one sentence per line), clicking while hovered keeps it open, and mouse leave dismisses it.
-    const openTip = screen.getByRole('button', { name: 'Open Translation info' });
-    fireEvent.mouseEnter(openTip);
-    const openTooltip = screen.getByRole('tooltip');
-    expect(openTooltip.textContent).toContain('selected text takes priority');
-    expect(openTooltip.querySelectorAll('.clipboard-tip-lines > div')).toHaveLength(2);
-    fireEvent.click(openTip);
-    expect(screen.getByRole('tooltip').textContent).toContain('selected text takes priority');
-    fireEvent.mouseLeave(openTip);
-    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(screen.getByText('Opens a blank window; selected text takes priority if shared with Autofill')).toBeTruthy();
+    expect(screen.getByText('Translates selected text; requires Accessibility permission')).toBeTruthy();
+    expect(screen.getByText('Pastes plain text, file paths, or image OCR/QR text; requires Accessibility')).toBeTruthy();
+    expect(screen.getByText('Translates selected text or image; overrides global shortcut in Clipboard')).toBeTruthy();
 
-    // Direct click opens the tooltip, mouse leave dismisses it, and clicking again toggles it off.
-    const pastePlainTip = screen.getByRole('button', { name: 'Paste as Plain Text info' });
-    fireEvent.click(pastePlainTip);
-    expect(screen.getByRole('tooltip').textContent).toContain('Pastes plain text');
-    fireEvent.mouseLeave(pastePlainTip);
-    expect(screen.queryByRole('tooltip')).toBeNull();
-    fireEvent.click(pastePlainTip);
-    expect(screen.getByRole('tooltip')).toBeTruthy();
-    fireEvent.click(pastePlainTip);
-    expect(screen.queryByRole('tooltip')).toBeNull();
-
-    // Global conflict surfaces a warning tooltip on otherwise plain items.
-    const deleteTip = screen.getByRole('button', { name: 'Delete info' });
-    expect(deleteTip.dataset.conflict).toBe('true');
-    expect(deleteTip.closest('.settings-shortcut-name')?.querySelector('.settings-field-content')?.textContent).toBe('Delete');
-    expect(deleteTip.closest('.settings-shortcut-row')?.children).toHaveLength(3);
-    fireEvent.mouseEnter(deleteTip);
-    expect(screen.getByRole('tooltip').textContent).toBe('Conflicts with an existing global shortcut.');
-    fireEvent.mouseLeave(deleteTip);
-    expect(screen.queryByRole('tooltip')).toBeNull();
+    // Global conflict renders inline below the row title with destructive conflict styling.
+    const deleteRow = screen.getByText('Delete').closest('.settings-shortcut-row')!;
+    expect(deleteRow.children).toHaveLength(3);
+    const conflictSubtitle = deleteRow.querySelector<HTMLElement>('.settings-field-subtitle')!;
+    expect(conflictSubtitle.dataset.conflict).toBe('true');
+    expect(conflictSubtitle.textContent).toBe('Conflicts with an existing global shortcut');
   });
 
   it('keeps other shortcut rows and restore actions active while toggling a clipboard shortcut', async () => {
@@ -445,12 +424,17 @@ describe('clipboard recording settings', () => {
   it('syncs the capture switch with menu bar events and preserves recording types', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    const capture = screen.getByRole('region', { name: 'Clipboard Recording' });
+    const capture = screen.getByRole('region', { name: 'Capture' });
     const master = within(capture).getByRole<HTMLInputElement>('checkbox', { name: 'Record Clipboard History' });
-    expect(master.checked).toBe(false);
+    expect(master.checked).toBe(true);
+    expect(capture.querySelector('.clipboard-capture-cards')?.getAttribute('data-dimmed')).toBeNull();
     expect(within(capture).queryByRole('status')).toBeNull();
+    await emit('clipboard_capture_changed', false);
+    expect(master.checked).toBe(false);
+    expect(capture.querySelector('.clipboard-capture-cards')?.getAttribute('data-dimmed')).toBe('true');
     await emit('clipboard_capture_changed', true);
     expect(master.checked).toBe(true);
+    expect(capture.querySelector('.clipboard-capture-cards')?.getAttribute('data-dimmed')).toBeNull();
     expect(within(capture).queryByRole('status')).toBeNull();
     expect(within(capture).getByRole('checkbox', { name: 'Images' }).getAttribute('aria-description')).toBeNull();
   });
@@ -604,7 +588,7 @@ describe('clipboard privacy, retention and behavior', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     await waitFor(() => expect(calls('clipboard_options_get').length).toBeGreaterThan(0));
-    await screen.findByRole('region', { name: 'Display & Behavior' });
+    await screen.findByRole('region', { name: 'Paste & Actions' });
   }
   async function openPrivacySettings(apps = excludedApps) {
     await openSettings(apps);
@@ -617,20 +601,42 @@ describe('clipboard privacy, retention and behavior', () => {
     await screen.findByText('4 KB');
   }
 
-  it('groups capture and display/behavior in Clipboard and Ignore Rules in Privacy with compact chips and on-demand inputs', async () => {
+  it('groups capture into two cards with header switch, splits behavior into three sections, and keeps Ignore Rules in Privacy', async () => {
     await openSettings();
-    for (const name of ['Clipboard Recording', 'Display & Behavior']) {
+    for (const name of ['Capture', 'Paste & Actions', 'Display & Preview', 'Window & Search']) {
       expect(screen.getByRole('region', { name })).toBeTruthy();
     }
+    expect(screen.queryByRole('region', { name: 'Display & Behavior' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Ignore Rules' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Search' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Retention & Cleanup' })).toBeNull();
-    const heading = screen.getByRole('heading', { level: 2, name: 'Clipboard Recording' });
-    expect(heading.parentElement?.querySelector('[role=switch]')).toBeNull();
-    const types = screen.getByRole('group', { name: 'Content types' });
+    const capture = screen.getByRole('region', { name: 'Capture' });
+    const heading = within(capture).getByRole('heading', { level: 2, name: 'Capture' });
+    const headerRow = heading.parentElement!;
+    expect(headerRow.dataset.settingKey).toBe('clipboard.captureEnabled');
+    expect(within(headerRow).getByRole('checkbox', { name: 'Record Clipboard History' })).toBeTruthy();
+    const captureCards = capture.querySelectorAll('.clipboard-capture-cards > .settings-group');
+    expect(captureCards).toHaveLength(2);
+    const types = within(captureCards[0] as HTMLElement).getByRole('group', { name: 'Content types' });
     expect(within(types).getAllByRole('checkbox')).toHaveLength(3);
     expect(within(types).queryByRole('switch')).toBeNull();
-    expect(within(types).getByText('Stored as paths only; original files aren’t copied')).toBeTruthy();
+    expect(within(types).queryByText('Stored as paths only; original files aren’t copied')).toBeNull();
+    expect(within(captureCards[1] as HTMLElement).getByRole('textbox', { name: 'Max Text Capture Size' })).toBeTruthy();
+    expect(within(captureCards[1] as HTMLElement).getByRole('textbox', { name: 'Max Image Capture Size' })).toBeTruthy();
+
+    const pasteActions = screen.getByRole('region', { name: 'Paste & Actions' });
+    const pasteCards = pasteActions.querySelectorAll('.settings-card-stack > .settings-group');
+    expect(pasteCards).toHaveLength(2);
+    expect([...pasteCards[0].querySelectorAll('[data-setting-key]')].map((el) => (el as HTMLElement).dataset.settingKey)).toEqual([
+      'clipboard.pasteFormat',
+      'clipboard.promoteOnPaste',
+      'clipboard.deleteConfirmPolicy',
+      'clipboard.soundFeedback',
+    ]);
+    expect([...pasteCards[1].querySelectorAll('[data-setting-key]')].map((el) => (el as HTMLElement).dataset.settingKey)).toEqual([
+      'clipboard.leftClickAction',
+      'clipboard.middleClickAction',
+    ]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
     const ignoreRules = await screen.findByRole('region', { name: 'Ignore Rules' });
@@ -640,8 +646,8 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(ignoreRules.querySelectorAll('.clipboard-tip-trigger')).toHaveLength(0);
     expect(within(ignoreRules).queryAllByRole('textbox')).toHaveLength(0);
     expect(ignoreRules.textContent).toContain('Checks the active app only.');
-    expect(ignoreRules.textContent).not.toContain('Built-in concealed');
-    expect(ignoreRules.textContent).not.toContain('Matches newly copied');
+    expect(ignoreRules.textContent).toContain('Built-in concealed and transient markers are always ignored');
+    expect(ignoreRules.textContent).toContain('Matches newly copied plain text only; matching copies are skipped');
     expect(within(ignoreRules).getByRole('button', { name: 'Add App' }).getAttribute('aria-description')).toBe('Checks the active app only.');
     const addType = within(ignoreRules).getByRole('button', { name: 'Add Pasteboard Type' });
     fireEvent.click(addType);
@@ -711,26 +717,19 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('clipboard_excluded_app_remove')[0][1]).toEqual({ bundleId: 'com.example.synthetic' });
   });
 
-  it('discloses ambiguous app identifiers on demand with keyboard-dismissible tips and removes by exact identifier', async () => {
+  it('discloses duplicate app identifiers inline inside chips without info buttons and removes by exact identifier', async () => {
     await openPrivacySettings([...excludedApps, { bundleId: 'com.example.passwords', name: 'Passwords' }]);
     for (const bundleId of ['com.apple.Passwords', 'com.example.passwords']) {
-      expect(screen.queryByText(bundleId)).toBeNull();
-      const tip = screen.getByRole('button', { name: `About Passwords (${bundleId})` });
-      fireEvent.click(tip);
-      const panel = screen.getByRole('tooltip');
-      expect(within(panel).getByText(bundleId)).toBeTruthy();
-      expect(within(panel).queryByRole('button')).toBeNull();
-      expect(tip.getAttribute('aria-describedby')).toBe(panel.id);
-      expect(document.activeElement).toBe(tip);
-      fireEvent.keyDown(tip, { key: 'Escape' });
-      expect(screen.queryByRole('tooltip')).toBeNull();
-      fireEvent.click(tip);
-      fireEvent.pointerDown(screen.getByRole('button', { name: 'Add App' }));
-      expect(screen.queryByRole('tooltip')).toBeNull();
+      expect(screen.queryByRole('button', { name: `About Passwords (${bundleId})` })).toBeNull();
+      const chipBundle = screen.getByText(bundleId);
+      expect(chipBundle.className).toBe('clipboard-excluded-bundle');
+      expect(chipBundle.title).toBe(bundleId);
     }
+    expect(screen.queryByText('com.apple.keychainaccess')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Remove Passwords (com.example.passwords)' }));
     await waitFor(() => expect(screen.getAllByText('Passwords')).toHaveLength(1));
     expect(calls('clipboard_excluded_app_remove')[0][1]).toEqual({ bundleId: 'com.example.passwords' });
+    expect(screen.queryByText('com.apple.Passwords')).toBeNull();
     expect(screen.queryByText('com.apple.keychainaccess')).toBeNull();
   });
 
@@ -932,7 +931,7 @@ describe('clipboard privacy, retention and behavior', () => {
   it('offers four mutually exclusive search rules and keeps all scopes active without extra scope checkboxes', async () => {
     await openSettings();
     expect(screen.queryByRole('group', { name: 'Search Scope' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Search Rule: Exact Match' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Search Rule: Mixed Match' }));
     expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Exact Match', 'Fuzzy Match', 'Regular Expression', 'Mixed Match']);
     fireEvent.click(screen.getByRole('option', { name: 'Fuzzy Match' }));
     const fuzzy = await screen.findByRole('button', { name: 'Search Rule: Fuzzy Match' });
@@ -942,9 +941,9 @@ describe('clipboard privacy, retention and behavior', () => {
     await screen.findByRole('button', { name: 'Search Rule: Regular Expression' });
     expect(calls('clipboard_search_set').at(-1)?.[1]).toEqual({ search: { mode: 'regex', body: true, note: true, imageText: true } });
     fireEvent.click(screen.getByRole('button', { name: 'Search Rule: Regular Expression' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Mixed Match' }));
-    await screen.findByRole('button', { name: 'Search Rule: Mixed Match' });
-    expect(calls('clipboard_search_set').at(-1)?.[1]).toEqual({ search: { mode: 'mixed', body: true, note: true, imageText: true } });
+    fireEvent.click(screen.getByRole('option', { name: 'Exact Match' }));
+    await screen.findByRole('button', { name: 'Search Rule: Exact Match' });
+    expect(calls('clipboard_search_set').at(-1)?.[1]).toEqual({ search: { mode: 'exact', body: true, note: true, imageText: true } });
   });
 
   it('toggles clipboard recording in Settings, manages custom UTI/regex ignore rules, and configures launch at login and preview lines under General', async () => {
@@ -981,10 +980,10 @@ describe('clipboard privacy, retention and behavior', () => {
     });
 
     const recordToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Record Clipboard History' });
-    expect(recordToggle.checked).toBe(false);
-    fireEvent.click(recordToggle);
-    await waitFor(() => expect(calls('clipboard_capture_set').at(-1)?.[1]).toEqual({ enabled: true }));
     expect(recordToggle.checked).toBe(true);
+    fireEvent.click(recordToggle);
+    await waitFor(() => expect(calls('clipboard_capture_set').at(-1)?.[1]).toEqual({ enabled: false }));
+    expect(recordToggle.checked).toBe(false);
 
     fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
     const ignoreRules = await screen.findByRole('region', { name: 'Ignore Rules' });
@@ -1022,23 +1021,23 @@ describe('clipboard privacy, retention and behavior', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     const launch = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Launch at Login' });
-    expect(launch.checked).toBe(false);
-    fireEvent.click(launch);
-    await waitFor(() => expect(calls('launch_at_login_set').at(-1)?.[1]).toEqual({ enabled: true }));
     expect(launch.checked).toBe(true);
+    fireEvent.click(launch);
+    await waitFor(() => expect(calls('launch_at_login_set').at(-1)?.[1]).toEqual({ enabled: false }));
+    expect(launch.checked).toBe(false);
     expect(screen.queryByRole('button', { name: /^Clipboard Preview Lines:/ })).toBeNull();
   });
 
-  it('saves automatic paste format without showing an activation mode', async () => {
+  it('saves paste format without showing an activation mode', async () => {
     await openSettings();
-    fireEvent.click(screen.getByRole('button', { name: 'Automatic Paste Format: Keep Original Formatting' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Paste Format: Keep Original Formatting' }));
     fireEvent.click(screen.getByRole('option', { name: 'Paste as Plain Text' }));
-    const plain = await screen.findByRole('button', { name: 'Automatic Paste Format: Paste as Plain Text' });
+    const plain = await screen.findByRole('button', { name: 'Paste Format: Paste as Plain Text' });
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ pasteAsPlainText: true });
     expect(screen.queryByRole('button', { name: /When Activating an Item/ })).toBeNull();
     fireEvent.click(plain);
     fireEvent.click(screen.getByRole('option', { name: 'Keep Original Formatting' }));
-    await screen.findByRole('button', { name: 'Automatic Paste Format: Keep Original Formatting' });
+    await screen.findByRole('button', { name: 'Paste Format: Keep Original Formatting' });
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ pasteAsPlainText: false });
   });
 
@@ -1069,11 +1068,8 @@ describe('clipboard privacy, retention and behavior', () => {
     const storageLimit = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Storage Limit' });
     expect(storageLimit.value).toBe('0');
     expect(storageLimit.closest('.settings-history-limit')?.querySelector('.settings-input-unit')?.textContent).toBe('MB');
-    const storageLimitTip = screen.getByRole('button', { name: 'Storage Limit info' });
-    fireEvent.mouseEnter(storageLimitTip);
-    expect(screen.getByRole('tooltip').textContent).toContain('0 means no limit');
-    fireEvent.mouseLeave(storageLimitTip);
-    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Storage Limit info' })).toBeNull();
+    expect(storageLimit.closest('.settings-field')?.querySelector('.settings-field-subtitle')?.textContent).toContain('0 means no limit');
 
     for (const invalid of ['-1', '12.5', '100001']) {
       fireEvent.change(storageLimit, { target: { value: invalid } });
@@ -1209,27 +1205,16 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('clipboard_ignore_secrets_set').at(-1)?.[1]).toEqual({ enabled: true });
   });
 
-  it('toggles auto-open preview, shows range tooltip, and auto-saves valid preview delay after 2s inactivity', async () => {
+  it('toggles auto-open preview, omits preview delay subtitle, and auto-saves valid preview delay after 2s inactivity', async () => {
     await openSettings();
-    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
+    const behavior = screen.getByRole('region', { name: 'Display & Preview' });
     const toggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' });
     const delay = within(behavior).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
-    const tip = within(behavior).getByRole('button', { name: 'Preview Delay info' });
-    expect(toggle.checked).toBe(false);
+    expect(within(behavior).queryByRole('button', { name: 'Preview Delay info' })).toBeNull();
+    expect(toggle.checked).toBe(true);
     expect(delay.value).toBe('1000');
-    expect(delay.disabled).toBe(true);
-
-    // Range tip sits beside the Preview Delay label and opens on hover/click.
-    expect(tip.closest('.settings-shortcut-name')?.querySelector('label')?.textContent).toBe('Preview Delay');
-    fireEvent.mouseEnter(tip);
-    expect(screen.getByRole('tooltip').textContent).toContain('0–5000 ms');
-    fireEvent.mouseLeave(tip);
-    expect(screen.queryByRole('tooltip')).toBeNull();
-
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle.checked).toBe(true));
-    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ hoverPreviewEnabled: true });
     expect(delay.disabled).toBe(false);
+    expect(delay.closest('.settings-field')?.querySelector('.settings-field-subtitle')).toBeNull();
 
     // Editing never renders a Save button and waits 2s of inactivity before saving.
     vi.useFakeTimers();
@@ -1272,24 +1257,29 @@ describe('clipboard privacy, retention and behavior', () => {
       vi.useRealTimers();
     }
 
-    // Disabling keeps the saved delay visible while locking the field.
+    // Disabling keeps the saved delay visible while locking the field, and re-enabling unlocks it.
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle.checked).toBe(false));
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ hoverPreviewEnabled: false });
     expect(delay.value).toBe('450');
     expect(delay.disabled).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.checked).toBe(true));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ hoverPreviewEnabled: true });
+    expect(delay.disabled).toBe(false);
   });
 
   it('configures left click and middle click actions independently without locking hover preview', async () => {
     await openSettings();
-    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
-    const leftClickTrigger = () => within(behavior).getByRole<HTMLButtonElement>('button', { name: /^Left Click:/ });
-    const middleClickTrigger = () => within(behavior).getByRole<HTMLButtonElement>('button', { name: /^Middle Click:/ });
-    const autoPreview = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' });
+    const pasteActions = screen.getByRole('region', { name: 'Paste & Actions' });
+    const displayPreview = screen.getByRole('region', { name: 'Display & Preview' });
+    const leftClickTrigger = () => within(pasteActions).getByRole<HTMLButtonElement>('button', { name: /^Left Click:/ });
+    const middleClickTrigger = () => within(pasteActions).getByRole<HTMLButtonElement>('button', { name: /^Middle Click:/ });
+    const autoPreview = within(displayPreview).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' });
 
     // Defaults: Left Click = Click to paste, Middle Click = None, no separate Left Double-Click dropdown.
     expect(leftClickTrigger().getAttribute('aria-label')).toBe('Left Click: Click to paste');
-    expect(within(behavior).queryByRole('button', { name: /^Left Double-Click:/ })).toBeNull();
+    expect(within(pasteActions).queryByRole('button', { name: /^Left Double-Click:/ })).toBeNull();
     expect(middleClickTrigger().getAttribute('aria-label')).toBe('Middle Click: None');
 
     // Left Click exposes the 5 unified single/double-click options.
@@ -1318,86 +1308,56 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ middleClickAction: 'toggleDetail' });
 
     expect(autoPreview.disabled).toBe(false);
+    expect(autoPreview.checked).toBe(true);
     fireEvent.click(autoPreview);
-    await waitFor(() => expect(autoPreview.checked).toBe(true));
+    await waitFor(() => expect(autoPreview.checked).toBe(false));
   });
 
-  it('uses consistent hover tips across settings pages and never toggles checkboxes from row text clicks', async () => {
+  it('renders concise inline subtitles without info buttons across settings pages and never toggles checkboxes from row text clicks', async () => {
     await openSettings();
     // Clicking row text in Clipboard settings does not toggle checkboxes.
     const autoPreview = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' });
     fireEvent.click(screen.getByText('Auto-open Preview'));
-    expect(autoPreview.checked).toBe(false);
-    expect(screen.queryByRole('button', { name: 'Images info' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Files info' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Automatic Paste Format info' })).toBeNull();
+    expect(autoPreview.checked).toBe(true);
+    expect(screen.queryByRole('button', { name: / info$/ })).toBeNull();
     expect(screen.queryByText('Affects auto-pasted text only')).toBeNull();
     expect(screen.queryByText('Opens details automatically after hovering over a record')).toBeNull();
 
-    // Technical rules use concise multiline Info tips on hover and dismiss on mouse leave.
-    for (const [tipName, snippet, expectedLines] of [
-      ['Link Previews info', 'default link icon', 3],
-      ['Search Rule info', 'Mixed tries Exact', 3],
-      ['Max Text Capture Size info', '1–16 MB', 2],
-    ] as const) {
-      const tip = screen.getByRole('button', { name: tipName });
-      fireEvent.mouseEnter(tip);
-      const panel = screen.getByRole('tooltip');
-      expect(panel.textContent).toContain(snippet);
-      if (expectedLines > 1) expect(panel.querySelectorAll('.clipboard-tip-lines > div')).toHaveLength(expectedLines);
-      fireEvent.mouseLeave(tip);
-      expect(screen.queryByRole('tooltip')).toBeNull();
-    }
+    // Clipboard technical rules render concise inline subtitles while Thumbnail Height, Preview Delay, and Search Rule omit subtitles.
+    expect(screen.getByText('Oversized plain text is skipped; HTML/RTF falls back to plain text')).toBeTruthy();
+    expect(screen.getByText('Oversized clipboard images are skipped; local file paths aren’t affected')).toBeTruthy();
+    expect(screen.queryByText('Maximum thumbnail height in the clipboard list')).toBeNull();
+    expect(screen.getByText('Mark leading, trailing, and repeated spaces, tabs, and line breaks in details')).toBeTruthy();
+    expect(screen.getByText('Show site icons, page titles, cover images, and destination links for URLs')).toBeTruthy();
+    expect(screen.queryByText('Exact & Fuzzy ignore case; Regex is case-sensitive; Mixed tries all three')).toBeNull();
 
-    // Privacy shows direct subtitles for presets/apps/accessibility and Info tips for technical rules.
+    // Privacy shows direct subtitles for all ignore rules and accessibility without info buttons.
     fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
     const universal = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Ignore Universal Clipboard' });
     fireEvent.click(screen.getByText('Ignore Universal Clipboard'));
     expect(universal.checked).toBe(false);
+    expect(screen.queryByRole('button', { name: / info$/ })).toBeNull();
     expect(screen.getByText('Checks the active app only.')).toBeTruthy();
     expect(screen.getByText('Used for selection translation and automatic paste')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Apps info' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Accessibility info' })).toBeNull();
-    for (const [tipName, snippet, expectedLines] of [
-      ['Text Patterns info', 'plain text only', 2],
-    ] as const) {
-      const tip = screen.getByRole('button', { name: tipName });
-      fireEvent.mouseEnter(tip);
-      const panel = screen.getByRole('tooltip');
-      expect(panel.textContent).toContain(snippet);
-      if (expectedLines > 1) expect(panel.querySelectorAll('.clipboard-tip-lines > div')).toHaveLength(expectedLines);
-      fireEvent.mouseLeave(tip);
-      expect(screen.queryByRole('tooltip')).toBeNull();
-    }
+    expect(screen.getByText('Built-in concealed and transient markers are always ignored')).toBeTruthy();
+    expect(screen.getByText('Matches newly copied plain text only; matching copies are skipped')).toBeTruthy();
 
-    // Storage page renders the 5-minute tip without a manual refresh button, per-type breakdown, stacked proportion bar, and live updates.
+    // Storage page renders concise inline subtitles without info buttons or manual refresh button.
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     await screen.findByText('4 KB');
     expect(screen.queryByRole('button', { name: 'Refresh Storage Estimate' })).toBeNull();
-    const storageTip = screen.getByRole('button', { name: 'Estimated Storage info' });
-    fireEvent.mouseEnter(storageTip);
-    expect(screen.getByRole('tooltip').textContent).toContain('every 5 minutes');
-    fireEvent.mouseLeave(storageTip);
-    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(screen.queryByRole('button', { name: / info$/ })).toBeNull();
+    expect(screen.getByText('Includes local history, image copies, and caches; excludes external files')).toBeTruthy();
 
-    // Locations & Logs keeps only Data Directory and Log Directory (no standalone Clear Cache row), with Log Directory subtitle inline.
+    // Locations & Logs keeps Data Directory and Log Directory inline subtitles (no standalone Clear Cache row).
     const locationRegion = screen.getByRole('region', { name: 'Locations & Logs' });
     expect(locationRegion.textContent).toContain('Runtime logs for troubleshooting');
-    expect(within(locationRegion).queryByRole('button', { name: 'Log Directory info' })).toBeNull();
+    expect(locationRegion.textContent).toContain('avoid cloud-synced folders');
     expect(within(locationRegion).queryByRole('button', { name: 'Clear Cache' })).toBeNull();
-    for (const [tipName, snippet, minLines] of [
-      ['Data Directory info', 'Avoid cloud-synced folders', 3],
-      ['Storage Limit info', '0 means no limit', 2],
-      ['Auto Cleanup Interval info', 'stale thumbnails', 3],
-    ] as const) {
-      const tip = screen.getByRole('button', { name: tipName });
-      fireEvent.mouseEnter(tip);
-      const panel = screen.getByRole('tooltip');
-      expect(panel.textContent).toContain(snippet);
-      if (minLines > 1) expect(panel.querySelectorAll('.clipboard-tip-lines > div').length).toBeGreaterThanOrEqual(minLines);
-      fireEvent.mouseLeave(tip);
-      expect(screen.queryByRole('tooltip')).toBeNull();
-    }
+    expect(screen.getByText('Removes older ordinary items automatically; 0 means no limit')).toBeTruthy();
+    expect(screen.getByText('Removes oldest ordinary items above limit; 0 means unlimited')).toBeTruthy();
+    expect(screen.getByText('Removes oldest ordinary items above limit; 0 means no limit')).toBeTruthy();
+    expect(screen.getByText('Runs retention cleanup periodically; 0 runs on launch only')).toBeTruthy();
 
     const usageRegion = screen.getByRole('region', { name: 'Storage Usage' });
     expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
@@ -1425,7 +1385,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     const launch = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Launch at Login' });
     fireEvent.click(screen.getByText('Launch at Login'));
-    expect(launch.checked).toBe(false);
+    expect(launch.checked).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const preview = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Preview' });
@@ -1539,8 +1499,7 @@ describe('clipboard privacy, retention and behavior', () => {
     // Switching to Clipboard settings and editing hover preview delay flushes immediately on blur.
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     const autoPreview = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' });
-    fireEvent.click(autoPreview);
-    await waitFor(() => expect(autoPreview.checked).toBe(true));
+    expect(autoPreview.checked).toBe(true);
     const delay = screen.getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
     fireEvent.change(delay, { target: { value: '320' } });
     fireEvent.blur(delay);
@@ -1707,20 +1666,9 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyUrl: 'http://127.0.0.1:9099' }));
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
 
-    // Hovering SettingHintTip while editing a Storage input and pressing Escape closes the tooltip without stealing focus or triggering blur preview.
+    // Switching to Storage prepares the encrypted backup unlock failure assertion below.
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const storageAge = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
-    act(() => storageAge.focus());
-    fireEvent.change(storageAge, { target: { value: '12' } });
-    const dataDirTip = screen.getByRole('button', { name: 'Data Directory info' });
-    const previewsBeforeTip = calls('records_cleanup_preview').length;
-    fireEvent.mouseEnter(dataDirTip);
-    expect(screen.getByRole('tooltip')).toBeTruthy();
-    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-    expect(screen.queryByRole('tooltip')).toBeNull();
-    expect(document.activeElement).toBe(storageAge);
-    expect(calls('records_cleanup_preview')).toHaveLength(previewsBeforeTip);
-    fireEvent.keyDown(storageAge, { key: 'Escape', code: 'Escape' });
+    await screen.findByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
 
     // Encrypted backup unlock failure preserves focus on password input via readOnly instead of disabled.
     const backupPrevInvoke = bridge.invoke.getMockImplementation()!;
@@ -1894,7 +1842,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(reloadedImage.value).toBe('1');
   });
 
-  it('localizes capture size labels and two-line help copy in zh-CN and disables inputs when clipboard capture is unavailable', async () => {
+  it('localizes capture size labels and inline subtitles in zh-CN and disables inputs when clipboard capture is unavailable', async () => {
     bridge.snapshot.locale = 'zh-CN';
     bridge.snapshot.capabilities.clipboardWrite = false;
     await mount('settings');
@@ -1903,18 +1851,9 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.getByText('图片最大收录大小')).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: '文本最大收录大小' })).toBeNull();
     expect(screen.queryByRole('textbox', { name: '图片最大收录大小' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '文本最大收录大小 说明' }));
-    const textLines = Array.from(screen.getByRole('tooltip').querySelectorAll('.clipboard-tip-lines > div')).map((node) => node.textContent);
-    expect(textLines).toEqual([
-      '纯文本超限不进入历史，HTML 或 RTF 超限降级为纯文本。',
-      '约束范围 1–16 MB。',
-    ]);
-    fireEvent.click(screen.getByRole('button', { name: '图片最大收录大小 说明' }));
-    const imageLines = Array.from(screen.getByRole('tooltip').querySelectorAll('.clipboard-tip-lines > div')).map((node) => node.textContent);
-    expect(imageLines).toEqual([
-      '剪贴板图片超过此大小时不会进入历史，本地文件路径不受影响。',
-      '约束范围 1–64 MB。',
-    ]);
+    expect(screen.queryByRole('button', { name: / 说明$/ })).toBeNull();
+    expect(screen.getByText('超限纯文本跳过，HTML/RTF 降级为纯文本')).toBeTruthy();
+    expect(screen.getByText('超限剪贴板图片不收录，本地文件路径不受影响')).toBeTruthy();
   });
 
   it('prevents stale records_storage_info from overwriting newer records_storage_changed updates (S2)', async () => {
@@ -2056,7 +1995,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.keyDown(delay, { key: 'Escape' });
   });
 
-  it('keeps input focus on hint tip clicks (S6), preserves newer drafts during async saves (S7), and resolves proxy draft on disable (S9)', async () => {
+  it('preserves newer drafts during async saves (S7) and resolves proxy draft on disable (S9)', async () => {
     bridge.snapshot.translationPreferences.proxyEnabled = true;
     bridge.snapshot.translationPreferences.proxyUrl = 'http://127.0.0.1:7890';
     let resolveHeightSave!: () => void;
@@ -2070,18 +2009,8 @@ describe('clipboard privacy, retention and behavior', () => {
 
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    const heightInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Image Height' });
+    const heightInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Thumbnail Height' });
     act(() => heightInput.focus());
-    fireEvent.change(heightInput, { target: { value: '999' } }); // out-of-range draft
-
-    // S6: Clicking the info tip button prevents mousedown focus steal so out-of-range draft is NOT reset by blur.
-    const hintBtn = screen.getByRole('button', { name: 'Image Height info' });
-    const mouseDownNotCanceled = fireEvent.mouseDown(hintBtn);
-    expect(mouseDownNotCanceled).toBe(false);
-    fireEvent.click(hintBtn);
-    expect(screen.getByRole('tooltip')).toBeTruthy();
-    expect(document.activeElement).toBe(heightInput);
-    expect(heightInput.value).toBe('999');
 
     // S7: Typing a new draft while an earlier save is in flight is NOT overwritten when the first save resolves.
     fireEvent.change(heightInput, { target: { value: '100' } });
@@ -2378,7 +2307,7 @@ describe('clipboard privacy, retention and behavior', () => {
       expect(textInput.getAttribute('aria-describedby')).toBe(textAlert.id);
       expect(textAlert.textContent).toBe('Enter a number from 1 to 16.');
       fireEvent.blur(textInput);
-      expect(textInput.value).toBe('4');
+      expect(textInput.value).toBe('16');
       expect(textInput.getAttribute('aria-invalid')).toBeNull();
       const textRestored = screen.getByRole('status');
       expect(textInput.getAttribute('aria-describedby')).toBe(textRestored.id);
@@ -2489,19 +2418,20 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(locationRegion).queryByRole('alert')).toBeNull();
   });
 
-  it('configures promoteOnPaste, deleteConfirmPolicy, hide retention toggles, and single quick-paste slot count input under Display & Behavior', async () => {
+  it('configures promoteOnPaste, deleteConfirmPolicy, quick-paste slots under Paste & Actions and hide retention under Window & Search', async () => {
     await openSettings();
-    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
+    const pasteActions = screen.getByRole('region', { name: 'Paste & Actions' });
+    const windowSearch = screen.getByRole('region', { name: 'Window & Search' });
 
     // #3 Promote pasted item to top (defaults on).
-    const promoteToggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Promote pasted item to top' });
+    const promoteToggle = within(pasteActions).getByRole<HTMLInputElement>('checkbox', { name: 'Promote pasted item to top' });
     expect(promoteToggle.checked).toBe(true);
     fireEvent.click(promoteToggle);
     await waitFor(() => expect(promoteToggle.checked).toBe(false));
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ promoteOnPaste: false });
 
     // #5 Delete Confirmation policy dropdown (defaults to Pinned and bookmarked only).
-    const deleteTrigger = () => within(behavior).getByRole<HTMLButtonElement>('button', { name: /^Delete Confirmation:/ });
+    const deleteTrigger = () => within(pasteActions).getByRole<HTMLButtonElement>('button', { name: /^Delete Confirmation:/ });
     expect(deleteTrigger().getAttribute('aria-label')).toBe('Delete Confirmation: Pinned and bookmarked only');
     fireEvent.click(deleteTrigger());
     expect(screen.getAllByRole('option').map((el) => el.textContent)).toEqual([
@@ -2517,105 +2447,38 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(deleteTrigger().getAttribute('aria-label')).toBe('Delete Confirmation: Never'));
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ deleteConfirmPolicy: 'never' });
 
-    // #8 Independent hide retention checkboxes (both default off).
-    const keepSearchToggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Keep search query on hide' });
-    const keepFilterToggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Keep active filter on hide' });
-    expect(keepSearchToggle.checked).toBe(false);
-    expect(keepFilterToggle.checked).toBe(false);
+    // #8 Independent hide retention checkboxes (both default on).
+    const keepSearchToggle = within(windowSearch).getByRole<HTMLInputElement>('checkbox', { name: 'Keep search query on hide' });
+    const keepFilterToggle = within(windowSearch).getByRole<HTMLInputElement>('checkbox', { name: 'Keep active filter on hide' });
+    expect(keepSearchToggle.checked).toBe(true);
+    expect(keepFilterToggle.checked).toBe(true);
     fireEvent.click(keepSearchToggle);
-    await waitFor(() => expect(keepSearchToggle.checked).toBe(true));
-    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ keepSearchOnHide: true });
-    expect(keepFilterToggle.checked).toBe(false);
+    await waitFor(() => expect(keepSearchToggle.checked).toBe(false));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ keepSearchOnHide: false });
+    expect(keepFilterToggle.checked).toBe(true);
     fireEvent.click(keepFilterToggle);
-    await waitFor(() => expect(keepFilterToggle.checked).toBe(true));
-    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ keepFilterOnHide: true });
+    await waitFor(() => expect(keepFilterToggle.checked).toBe(false));
+    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ keepFilterOnHide: false });
 
-    // #9 Single numeric input (0-9, default 9) without a separate enable toggle.
-    expect(within(behavior).queryByRole('checkbox', { name: /Quick-Paste/i })).toBeNull();
-    const quickSlots = within(behavior).getByRole<HTMLInputElement>('textbox', { name: 'Quick-Paste Numeric Slots' });
-    expect(quickSlots.value).toBe('9');
-    expect(quickSlots.maxLength).toBe(1);
-
-    fireEvent.change(quickSlots, { target: { value: 'a' } });
-    expect(quickSlots.getAttribute('aria-invalid')).toBe('true');
-    expect(within(behavior).getByRole('alert').textContent).toBe('Enter a number from 0 to 9.');
-    fireEvent.blur(quickSlots);
-    expect(quickSlots.value).toBe('9');
-    expect(within(behavior).getByRole('status').textContent).toBe('Restored previous value (allowed: 0–9).');
-
-    vi.useFakeTimers();
-    try {
-      fireEvent.change(quickSlots, { target: { value: '3' } });
-      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-      expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ quickPasteSlotCount: 3 });
-
-      fireEvent.change(quickSlots, { target: { value: '0' } });
-      fireEvent.keyDown(quickSlots, { key: 'Enter' });
-    } finally {
-      vi.useRealTimers();
-    }
-    await waitFor(() => expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ quickPasteSlotCount: 0 }));
+    // Quick-Paste Numeric Slots configuration has been removed in favor of fixed first 10 items.
+    expect(within(pasteActions).queryByRole('checkbox', { name: /Quick-Paste/i })).toBeNull();
+    expect(within(pasteActions).queryByRole('textbox', { name: /Quick-Paste/i })).toBeNull();
 
     // Verify synchronized zh-CN copy.
     await emit('locale_changed', 'zh-CN');
-    expect(within(behavior).getByRole('checkbox', { name: '粘贴后置顶记录' })).toBeTruthy();
-    expect(within(behavior).getByRole('button', { name: '删除前确认: 从不确认' })).toBeTruthy();
-    expect(within(behavior).getByRole('checkbox', { name: '隐藏窗口时保留搜索内容' })).toBeTruthy();
-    expect(within(behavior).getByRole('checkbox', { name: '隐藏窗口时保留分类筛选' })).toBeTruthy();
-    expect(within(behavior).getByRole('textbox', { name: '快速回贴数字位' })).toBeTruthy();
+    expect(within(pasteActions).getByRole('checkbox', { name: '粘贴后置顶记录' })).toBeTruthy();
+    expect(within(pasteActions).getByRole('button', { name: '删除前确认: 从不确认' })).toBeTruthy();
+    expect(within(windowSearch).getByRole('checkbox', { name: '隐藏窗口时保留搜索内容' })).toBeTruthy();
+    expect(within(windowSearch).getByRole('checkbox', { name: '隐藏窗口时保留分类筛选' })).toBeTruthy();
   });
 
-  it('gates Quick-Paste Numeric Slots input on quickPasteAvailable independently of clipboardWrite', () => {
-    const view = render(
-      <ClipboardReuseSettings
-        t={translator('en')}
-        state={{
-          options: {
-            excludedApps: [],
-            pasteAsPlainText: false,
-            promoteOnPaste: true,
-            deleteConfirmPolicy: 'marked',
-            keepSearchOnHide: false,
-            keepFilterOnHide: false,
-            quickPasteSlotCount: 9,
-          },
-          setOptions: vi.fn(),
-          loadError: false,
-          refresh: vi.fn(),
-          retry: vi.fn(),
-        }}
-        available
-        platformAvailable
-        quickPasteAvailable={false}
-        locale="en"
-        recordsOpenFocus="list"
-        imageHeight={64}
-        search={defaultClipboardSearch}
-        command={vi.fn()}
-      />,
-    );
-    expect(screen.queryByRole('textbox', { name: 'Quick-Paste Numeric Slots' })).toBeNull();
-    expect(screen.getByText('Not available on this platform yet')).toBeTruthy();
-    view.unmount();
-  });
-
-  it('gates Quick-Paste Numeric Slots via ClipboardSettings when platform is not macOS or autoPaste is unavailable', async () => {
-    bridge.snapshot.capabilities.platform = 'windows';
-    bridge.snapshot.capabilities.clipboardWrite = true;
-    bridge.snapshot.capabilities.autoPaste = false;
+  it('configures soundFeedbackEnabled under Paste & Actions and showInvisibleCharacters under Display & Preview with zh-CN copy', async () => {
     await openSettings();
-    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
-    expect(within(behavior).getByRole('checkbox', { name: 'Promote pasted item to top' })).toBeTruthy();
-    expect(within(behavior).queryByRole('textbox', { name: 'Quick-Paste Numeric Slots' })).toBeNull();
-    expect(within(behavior).getByText('Not available on this platform yet')).toBeTruthy();
-  });
+    const pasteActions = screen.getByRole('region', { name: 'Paste & Actions' });
+    const displayPreview = screen.getByRole('region', { name: 'Display & Preview' });
 
-  it('configures soundFeedbackEnabled and showInvisibleCharacters under Display & Behavior with capability gating and zh-CN copy', async () => {
-    await openSettings();
-    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
-
-    const soundToggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Copy and paste sound feedback' });
-    const invisibleToggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Show invisible characters' });
+    const soundToggle = within(pasteActions).getByRole<HTMLInputElement>('checkbox', { name: 'Sound Feedback' });
+    const invisibleToggle = within(displayPreview).getByRole<HTMLInputElement>('checkbox', { name: 'Show invisible characters' });
     expect(soundToggle.checked).toBe(false);
     expect(invisibleToggle.checked).toBe(false);
 
@@ -2628,37 +2491,36 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ showInvisibleCharacters: true });
 
     await emit('locale_changed', 'zh-CN');
-    expect(within(behavior).getByRole<HTMLInputElement>('checkbox', { name: '拷贝与粘贴音效反馈' }).checked).toBe(true);
-    expect(within(behavior).getByRole<HTMLInputElement>('checkbox', { name: '显示不可见字符' }).checked).toBe(true);
+    expect(within(pasteActions).getByRole<HTMLInputElement>('checkbox', { name: '音效反馈' }).checked).toBe(true);
+    expect(within(displayPreview).getByRole<HTMLInputElement>('checkbox', { name: '显示不可见字符' }).checked).toBe(true);
     await emit('locale_changed', 'en');
   });
 
   it('gates soundFeedbackEnabled on capabilities.soundFeedback while keeping showInvisibleCharacters available', async () => {
     bridge.snapshot.capabilities.soundFeedback = false;
     await openSettings();
-    const behavior = screen.getByRole('region', { name: 'Display & Behavior' });
-    expect(within(behavior).queryByRole('checkbox', { name: 'Copy and paste sound feedback' })).toBeNull();
-    expect(within(behavior).getByText('Not available on this platform yet')).toBeTruthy();
-    expect(within(behavior).getByRole('checkbox', { name: 'Show invisible characters' })).toBeTruthy();
+    const pasteActions = screen.getByRole('region', { name: 'Paste & Actions' });
+    const displayPreview = screen.getByRole('region', { name: 'Display & Preview' });
+    expect(within(pasteActions).queryByRole('checkbox', { name: 'Sound Feedback' })).toBeNull();
+    expect(within(pasteActions).getByText('Not available on this platform yet')).toBeTruthy();
+    expect(within(displayPreview).getByRole('checkbox', { name: 'Show invisible characters' })).toBeTruthy();
   });
 
-  it('omits Restore Defaults from Clipboard Recording, disables Display & Behavior reset when at defaults, and resets via SettingsDialog keyboard spec', async () => {
-    const user = userEvent.setup();
+  it('scopes direct Restore Defaults without confirmation dialog to Paste & Actions, Display & Preview, and Window & Search while omitting Capture', async () => {
     bridge.snapshot.clipboardCaptureEnabled = true;
     bridge.snapshot.clipboardRecordingTypes = { text: false, image: false, files: true };
-    bridge.snapshot.clipboardControls.recordsOpenFocus = 'search';
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     bridge.snapshot.clipboardControls.imageHeight = 140;
     bridge.snapshot.clipboardControls.search = { mode: 'fuzzy', body: true, note: true, imageText: true };
     bridge.snapshot.clipboardControls.leftClickAction = 'doubleClickCopy';
     bridge.snapshot.clipboardControls.middleClickAction = 'toggleDetail';
-    bridge.snapshot.clipboardControls.hoverPreviewEnabled = true;
+    bridge.snapshot.clipboardControls.hoverPreviewEnabled = false;
     bridge.snapshot.clipboardControls.hoverPreviewDelayMs = 350;
     bridge.snapshot.clipboardControls.linkPreviewEnabled = false;
     bridge.snapshot.clipboardControls.promoteOnPaste = false;
     bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'always';
-    bridge.snapshot.clipboardControls.keepSearchOnHide = true;
-    bridge.snapshot.clipboardControls.keepFilterOnHide = true;
-    bridge.snapshot.clipboardControls.quickPasteSlotCount = 2;
+    bridge.snapshot.clipboardControls.keepSearchOnHide = false;
+    bridge.snapshot.clipboardControls.keepFilterOnHide = false;
     bridge.snapshot.clipboardControls.soundFeedbackEnabled = true;
     bridge.snapshot.clipboardControls.showInvisibleCharacters = true;
 
@@ -2677,7 +2539,6 @@ describe('clipboard privacy, retention and behavior', () => {
       deleteConfirmPolicy: 'marked' | 'always' | 'never';
       keepSearchOnHide: boolean;
       keepFilterOnHide: boolean;
-      quickPasteSlotCount: number;
       soundFeedbackEnabled: boolean;
       showInvisibleCharacters: boolean;
       maxTextSizeMb: number;
@@ -2690,45 +2551,47 @@ describe('clipboard privacy, retention and behavior', () => {
       pasteAsPlainText: true,
       leftClickAction: 'doubleClickCopy',
       middleClickAction: 'toggleDetail',
-      hoverPreviewEnabled: true,
+      hoverPreviewEnabled: false,
       hoverPreviewDelayMs: 350,
       linkPreviewEnabled: false,
       promoteOnPaste: false,
       deleteConfirmPolicy: 'always',
-      keepSearchOnHide: true,
-      keepFilterOnHide: true,
-      quickPasteSlotCount: 2,
+      keepSearchOnHide: false,
+      keepFilterOnHide: false,
       soundFeedbackEnabled: true,
       showInvisibleCharacters: true,
       maxTextSizeMb: 12,
       maxImageSizeMb: 48,
     };
 
-    let holdReset: (() => void) | null = null;
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'clipboard_options_get') return structuredClone(optionsState);
       if (name === 'settings_section_reset') {
         const { section } = args as { section: string };
-        if (holdReset) {
-          await new Promise<void>((resolve) => { holdReset = resolve; });
-        }
-        if (section === 'clipboardBehavior') {
+        if (section === 'clipboardPasteActions') {
           optionsState = {
             ...optionsState,
             pasteAsPlainText: false,
             leftClickAction: 'clickPaste',
             middleClickAction: 'none',
-            hoverPreviewEnabled: false,
-            hoverPreviewDelayMs: 1000,
-            linkPreviewEnabled: true,
             promoteOnPaste: true,
             deleteConfirmPolicy: 'marked',
-            keepSearchOnHide: false,
-            keepFilterOnHide: false,
-            quickPasteSlotCount: 9,
             soundFeedbackEnabled: false,
+          };
+        } else if (section === 'clipboardDisplayPreview') {
+          optionsState = {
+            ...optionsState,
+            hoverPreviewEnabled: true,
+            hoverPreviewDelayMs: 1000,
+            linkPreviewEnabled: true,
             showInvisibleCharacters: false,
+          };
+        } else if (section === 'clipboardWindowSearch') {
+          optionsState = {
+            ...optionsState,
+            keepSearchOnHide: true,
+            keepFilterOnHide: true,
           };
         }
         return baseInvoke(name, args);
@@ -2739,92 +2602,97 @@ describe('clipboard privacy, retention and behavior', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
 
-    const captureSection = screen.getByRole('region', { name: 'Clipboard Recording' });
-    const behaviorSection = screen.getByRole('region', { name: 'Display & Behavior' });
+    const captureSection = screen.getByRole('region', { name: 'Capture' });
+    const pasteActionsSection = screen.getByRole('region', { name: 'Paste & Actions' });
+    const displayPreviewSection = screen.getByRole('region', { name: 'Display & Preview' });
+    const windowSearchSection = screen.getByRole('region', { name: 'Window & Search' });
     expect(within(captureSection).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
     const maxTextInput = await within(captureSection).findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
-    const imageHeightInput = within(behaviorSection).getByRole<HTMLInputElement>('textbox', { name: 'Image Height' });
-    const delayInput = within(behaviorSection).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+    const imageHeightInput = within(displayPreviewSection).getByRole<HTMLInputElement>('textbox', { name: 'Thumbnail Height' });
+    const delayInput = within(displayPreviewSection).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
     expect(maxTextInput.value).toBe('12');
     expect(imageHeightInput.value).toBe('140');
     expect(delayInput.value).toBe('350');
 
-    const behaviorResetBtn = within(behaviorSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
-    expect(behaviorResetBtn.disabled).toBe(false);
+    const pasteResetBtn = within(pasteActionsSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
+    const displayResetBtn = within(displayPreviewSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
+    const windowSearchResetBtn = within(windowSearchSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
+    expect(pasteResetBtn.disabled).toBe(false);
+    expect(displayResetBtn.disabled).toBe(false);
+    expect(windowSearchResetBtn.disabled).toBe(false);
+    expect(pasteResetBtn.getAttribute('aria-haspopup')).toBeNull();
+    expect(displayResetBtn.getAttribute('aria-haspopup')).toBeNull();
+    expect(windowSearchResetBtn.getAttribute('aria-haspopup')).toBeNull();
 
-    // Keyboard Tab trap + Enter on Cancel restores focus without resetting.
-    behaviorResetBtn.focus();
-    fireEvent.click(behaviorResetBtn);
-    const dialog = await screen.findByRole('alertdialog', { name: 'Restore defaults for Display & Behavior?' });
-    const confirmBtn = within(dialog).getByRole('button', { name: 'Restore' });
-    const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
-    expect(document.activeElement).toBe(confirmBtn);
-    await user.tab();
-    expect(document.activeElement).toBe(cancelBtn);
-    await user.tab();
-    expect(document.activeElement).toBe(confirmBtn);
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(cancelBtn);
-    await user.keyboard('{Enter}');
-    expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(calls('settings_section_reset')).toHaveLength(0);
-    expect(document.activeElement).toBe(behaviorResetBtn);
-
-    // Edit Image Height + Preview Delay drafts, confirm with loading beam in-flight, and verify Esc does not dismiss while loading.
+    // Clicking Restore Defaults on Display & Preview resets immediately with no confirmation dialog and cancels pending drafts.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       fireEvent.change(imageHeightInput, { target: { value: '180' } });
-      fireEvent.change(delayInput, { target: { value: '900' } });
-      holdReset = () => {};
-      fireEvent.click(behaviorResetBtn);
-      const behaviorDialog = await screen.findByRole('alertdialog', { name: 'Restore defaults for Display & Behavior?' });
-      fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+      fireEvent.click(displayResetBtn);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
       await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(1));
-      expect(within(behaviorDialog).getByRole('progressbar')).toBeTruthy();
-      fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-      expect(screen.getByRole('alertdialog')).toBeTruthy();
-      const release = holdReset!;
-      holdReset = null;
-      await act(async () => { release(); });
-      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(calls('settings_section_reset')[0][1]).toEqual({ section: 'clipboardDisplayPreview' });
       await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
       expect(calls('records_image_height_set')).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }
 
-    await waitFor(() => expect(imageHeightInput.value).toBe('64'));
+    await waitFor(() => expect(imageHeightInput.value).toBe('50'));
     expect(delayInput.value).toBe('1000');
-    expect(delayInput.disabled).toBe(true);
-    expect(within(behaviorSection).getByRole<HTMLInputElement>('textbox', { name: 'Quick-Paste Numeric Slots' }).value).toBe('9');
-    expect(within(behaviorSection).getByRole('button', { name: 'Automatic Paste Format: Keep Original Formatting' })).toBeTruthy();
-    expect(within(behaviorSection).getByRole('button', { name: 'Left Click: Click to paste' })).toBeTruthy();
-    expect(within(behaviorSection).getByRole('button', { name: 'Middle Click: None' })).toBeTruthy();
-    expect(within(behaviorSection).getByRole('button', { name: 'Delete Confirmation: Pinned and bookmarked only' })).toBeTruthy();
-    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Promote pasted item to top' }).checked).toBe(true);
-    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Keep search query on hide' }).checked).toBe(false);
-    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Keep active filter on hide' }).checked).toBe(false);
-    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Copy and paste sound feedback' }).checked).toBe(false);
-    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show invisible characters' }).checked).toBe(false);
-    expect(within(behaviorSection).getByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' }).checked).toBe(true);
+    expect(delayInput.disabled).toBe(false);
+    expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' }).checked).toBe(true);
+    expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show invisible characters' }).checked).toBe(false);
+    expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' }).checked).toBe(true);
 
-    // Once all behavior fields match defaults, Restore Defaults becomes disabled; typing a non-default draft re-enables it.
-    await waitFor(() => expect(behaviorResetBtn.disabled).toBe(true));
+    // Display & Preview reset button is now disabled; typing a non-default draft re-enables it.
+    await waitFor(() => expect(displayResetBtn.disabled).toBe(true));
     fireEvent.change(imageHeightInput, { target: { value: '96' } });
-    expect(behaviorResetBtn.disabled).toBe(false);
-    fireEvent.change(imageHeightInput, { target: { value: '64' } });
-    expect(behaviorResetBtn.disabled).toBe(true);
+    expect(displayResetBtn.disabled).toBe(false);
+    fireEvent.change(imageHeightInput, { target: { value: '50' } });
+    expect(displayResetBtn.disabled).toBe(true);
 
-    // Capture settings and privacy ignore lists remained completely untouched.
+    // Paste & Actions and Window & Search remained untouched by Display & Preview reset.
+    expect(pasteResetBtn.disabled).toBe(false);
+    expect(windowSearchResetBtn.disabled).toBe(false);
+    expect(within(pasteActionsSection).getByRole<HTMLInputElement>('checkbox', { name: 'Promote pasted item to top' }).checked).toBe(false);
+    expect(within(windowSearchSection).getByRole<HTMLInputElement>('checkbox', { name: 'Keep search query on hide' }).checked).toBe(false);
+    expect(within(windowSearchSection).getByRole<HTMLInputElement>('checkbox', { name: 'Keep active filter on hide' }).checked).toBe(false);
+
+    // Clicking Restore Defaults on Paste & Actions resets immediately with no confirmation dialog.
+    fireEvent.click(pasteResetBtn);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(2));
+    expect(calls('settings_section_reset')[1][1]).toEqual({ section: 'clipboardPasteActions' });
+    await waitFor(() => expect(pasteResetBtn.disabled).toBe(true));
+
+    expect(within(pasteActionsSection).getByRole('button', { name: 'Paste Format: Keep Original Formatting' })).toBeTruthy();
+    expect(within(pasteActionsSection).getByRole('button', { name: 'Left Click: Click to paste' })).toBeTruthy();
+    expect(within(pasteActionsSection).getByRole('button', { name: 'Middle Click: None' })).toBeTruthy();
+    expect(within(pasteActionsSection).getByRole('button', { name: 'Delete Confirmation: Pinned and bookmarked only' })).toBeTruthy();
+    expect(within(pasteActionsSection).getByRole<HTMLInputElement>('checkbox', { name: 'Promote pasted item to top' }).checked).toBe(true);
+    expect(within(pasteActionsSection).getByRole<HTMLInputElement>('checkbox', { name: 'Sound Feedback' }).checked).toBe(false);
+
+    // Clicking Restore Defaults on Window & Search resets focus, search rule, and hide retention immediately with no dialog.
+    fireEvent.click(windowSearchResetBtn);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(3));
+    expect(calls('settings_section_reset')[2][1]).toEqual({ section: 'clipboardWindowSearch' });
+    await waitFor(() => expect(windowSearchResetBtn.disabled).toBe(true));
+    expect(within(windowSearchSection).getByRole('button', { name: 'Focus When Opening Window: Search Field' })).toBeTruthy();
+    expect(within(windowSearchSection).getByRole('button', { name: 'Search Rule: Mixed Match' })).toBeTruthy();
+    expect(within(windowSearchSection).getByRole<HTMLInputElement>('checkbox', { name: 'Keep search query on hide' }).checked).toBe(true);
+    expect(within(windowSearchSection).getByRole<HTMLInputElement>('checkbox', { name: 'Keep active filter on hide' }).checked).toBe(true);
+
+    // Capture and privacy ignore lists remained completely untouched.
     expect(maxTextInput.value).toBe('12');
     expect(optionsState.excludedApps).toHaveLength(1);
     expect(optionsState.ignoredPasteboardTypes).toEqual(['com.custom.rule']);
     expect(optionsState.ignoredRegexps).toEqual(['^secret-']);
   });
 
-  it('implements single-dialog preview safety flow and default-state disabling for storageRetention reset across default, count=0, and count>0 policies', async () => {
-    const user = userEvent.setup();
+  it('resets storageRetention directly without confirmation dialog across default, count=0, and count>0 policies', async () => {
     let policy: { limit: number; maxAgeDays?: number; maxStorageMb?: number; autoCleanupIntervalHours: number } = {
       limit: 500,
       autoCleanupIntervalHours: 1,
@@ -2862,6 +2730,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const limitInput = await within(retentionSection).findByDisplayValue<HTMLInputElement>('500');
     const resetBtn = within(retentionSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
     expect(resetBtn.disabled).toBe(true);
+    expect(resetBtn.getAttribute('aria-haspopup')).toBeNull();
 
     // Typing a dirty draft re-enables Restore Defaults; reverting to default disables it again.
     fireEvent.change(limitInput, { target: { value: '800' } });
@@ -2874,24 +2743,21 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(screen.getByRole('region', { name: 'Backup & Migration' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Locations & Logs' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
-    // Case 1: Policy matches defaults but quit toggles are enabled -> button enabled, opens standard dialog directly without preview.
+    // Case 1: Policy matches defaults but quit toggles are enabled -> resets immediately without preview or dialog.
     bridge.snapshot.clipboardControls.clearOnQuit = true;
     bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = true;
     await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
     await waitFor(() => expect(resetBtn.disabled).toBe(false));
-    resetBtn.focus();
     fireEvent.click(resetBtn);
-    await screen.findByRole('alertdialog', { name: 'Restore defaults for Retention & Cleanup?' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(1));
     expect(calls('records_cleanup_preview')).toHaveLength(0);
-    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
-    await user.keyboard('{Enter}');
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'storageRetention' });
     expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(false);
     expect(bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear).toBe(false);
     await waitFor(() => expect(resetBtn.disabled).toBe(true));
 
-    // Case 2: Policy differs from defaults and preview count === 0 -> single section-reset dialog resets both policy and quit toggles atomically.
+    // Case 2: Policy differs from defaults and preview count === 0 -> resets immediately without dialog.
     policy = { limit: 200, maxAgeDays: 14, autoCleanupIntervalHours: 4 };
     previewCount = 0;
     bridge.snapshot.clipboardControls.clearOnQuit = true;
@@ -2902,13 +2768,10 @@ describe('clipboard privacy, retention and behavior', () => {
     await within(retention2).findByDisplayValue('200');
     const resetBtn2 = within(retention2).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
     expect(resetBtn2.disabled).toBe(false);
-    resetBtn2.focus();
     fireEvent.click(resetBtn2);
-    const zeroCountDialog = await screen.findByRole('alertdialog', { name: 'Restore defaults for Retention & Cleanup?' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(2));
     expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({ policy: { limit: 500, autoCleanupIntervalHours: 1 } });
-    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
-    fireEvent.click(within(zeroCountDialog).getByRole('button', { name: 'Restore' }));
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'storageRetention' });
     expect(policy).toEqual({ limit: 500, autoCleanupIntervalHours: 1 });
     expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(false);
@@ -2917,7 +2780,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(retention2).getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' }).value).toBe('500');
     await waitFor(() => expect(resetBtn2.disabled).toBe(true));
 
-    // Case 3: Policy differs from defaults and preview count > 0 -> single cleanup confirmation dialog; Cancel preserves all, Confirm resets all with cleanupToken.
+    // Case 3: Policy differs from defaults and preview count > 0 -> resets immediately with cleanupToken and no dialog.
     policy = { limit: 100, maxAgeDays: 7, autoCleanupIntervalHours: 6 };
     previewCount = 3;
     bridge.snapshot.clipboardControls.clearOnQuit = true;
@@ -2928,28 +2791,9 @@ describe('clipboard privacy, retention and behavior', () => {
     await within(retention3).findByDisplayValue('100');
     const resetBtn3 = within(retention3).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
     expect(resetBtn3.disabled).toBe(false);
-
-    const resetsBeforeCancel = calls('settings_section_reset').length;
-    resetBtn3.focus();
     fireEvent.click(resetBtn3);
-    const cleanupDialogCancel = await screen.findByRole('alertdialog', { name: 'Restore defaults for Retention & Cleanup?' });
-    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
-    expect(cleanupDialogCancel.textContent).toContain('permanently removes 3 unprotected items');
-    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(document.activeElement).toBe(resetBtn3);
-    // Cancel leaves BOTH policy and quit toggles untouched.
-    expect(calls('settings_section_reset')).toHaveLength(resetsBeforeCancel);
-    expect(policy).toEqual({ limit: 100, maxAgeDays: 7, autoCleanupIntervalHours: 6 });
-    expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(true);
-    expect(bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear).toBe(true);
-
-    // Confirming passes cleanupToken and resets both policy and quit toggles atomically.
-    fireEvent.click(resetBtn3);
-    const cleanupDialogConfirm = await screen.findByRole('alertdialog', { name: 'Restore defaults for Retention & Cleanup?' });
-    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
-    fireEvent.click(within(cleanupDialogConfirm).getByRole('button', { name: /Restore/ }));
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(3));
     expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({
       section: 'storageRetention',
       cleanupToken: 'e'.repeat(64),

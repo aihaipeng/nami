@@ -387,7 +387,7 @@ describe('translation engine settings', () => {
     // Proxy Scope switches are directly accessible in their own section and serialize rapid consecutive clicks.
     const scopeRegion = screen.getByRole('region', { name: 'Proxy Scope' });
     const translationScope = within(scopeRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Cloud Translation' });
-    const linkPreviewScope = within(scopeRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' });
+    const linkPreviewScope = within(scopeRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' });
     expect(translationScope.checked).toBe(true);
     expect(linkPreviewScope.checked).toBe(true);
     await user.click(linkPreviewScope);

@@ -32,7 +32,7 @@ describe('settingsSearchIndex', () => {
 
     const zhSound = searchSettingsIndex('音效反馈', zh);
     expect(zhSound[0]?.key).toBe('clipboard.soundFeedback');
-    expect(zhSound[0]?.title).toBe('拷贝与粘贴音效反馈');
+    expect(zhSound[0]?.title).toBe('音效反馈');
 
     const enProxy = searchSettingsIndex('socks5', en);
     expect(enProxy).toEqual([]);
@@ -57,6 +57,17 @@ describe('settingsSearchIndex', () => {
 
     expect(searchSettingsIndex('follow system', en).some((item) => item.key === 'general.locale')).toBe(false);
     expect(searchSettingsIndex('跟随系统', zh).some((item) => item.key === 'general.locale')).toBe(false);
+
+    expect(searchSettingsIndex('Record Clipboard History', en)[0]?.sectionTitle).toBe('Capture');
+    expect(searchSettingsIndex('开启剪贴板记录', zh)[0]?.sectionTitle).toBe('采集');
+    expect(searchSettingsIndex('Paste Format', en)[0]?.sectionTitle).toBe('Paste & Actions');
+    expect(searchSettingsIndex('粘贴格式', zh)[0]?.sectionTitle).toBe('粘贴与操作');
+    expect(searchSettingsIndex('Thumbnail Height', en)[0]?.sectionTitle).toBe('Display & Preview');
+    expect(searchSettingsIndex('缩略图高度', zh)[0]?.sectionTitle).toBe('显示与预览');
+    expect(searchSettingsIndex('Web Page Info', en)[0]?.sectionTitle).toBe('Display & Preview');
+    expect(searchSettingsIndex('网页信息', zh)[0]?.sectionTitle).toBe('显示与预览');
+    expect(searchSettingsIndex('Search Rule', en)[0]?.sectionTitle).toBe('Window & Search');
+    expect(searchSettingsIndex('搜索规则', zh)[0]?.sectionTitle).toBe('窗口与搜索');
   });
 
   it('ranks exact title matches ahead of subtitle and section matches', () => {

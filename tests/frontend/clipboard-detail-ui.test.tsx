@@ -30,6 +30,8 @@ beforeEach(() => {
   ];
   bridge.snapshot.capabilities.nativeHistory = false;
   bridge.snapshot.capabilities.nativeChrome = false;
+  bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
+  bridge.snapshot.clipboardControls.hoverPreviewEnabled = false;
   bridge.snapshot.window.standaloneTranslationVisible = false;
   bridge.snapshot.window.clipboardVisible = true;
   bridge.snapshot.window.clipboardDetailVisible = false;
@@ -4611,15 +4613,15 @@ it('applies deleteConfirmPolicy marked, always, and never consistently in Clipbo
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned-bm', action: 'delete' }));
 });
 
-it('enforces quickPasteSlotCount and shortcut precedence when forwarding digits from ClipboardDetail', async () => {
+it('forwards quick-paste digits 1..9 and 0 (first 10 items) and respects shortcut precedence from ClipboardDetail', async () => {
   records = [
     { id: 'pinned-item', kind: 'text', title: '', text: 'Pinned item', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true, pinPasteKey: 'B', width: null, height: null, size: null, characterCount: 11, files: [] },
-    ...Array.from({ length: 9 }, (_, i) => ({
+    ...Array.from({ length: 10 }, (_, i) => ({
       id: i === 0 ? 'first' : `ord-${i + 1}`,
       kind: 'text' as const,
       title: '',
       text: `Ordinary ${i + 1}`,
-      date: `2026-11-16T10:0${9 - i}:00Z`,
+      date: `2026-11-16T10:${String(20 - i).padStart(2, '0')}:00Z`,
       isFavorite: false,
       bookmarkId: null,
       isPinned: false,
@@ -4645,26 +4647,20 @@ it('enforces quickPasteSlotCount and shortcut precedence when forwarding digits 
     return res;
   });
   await open();
-  await waitFor(() => expect(row('ord-9')).toBeTruthy());
+  await waitFor(() => expect(row('ord-10')).toBeTruthy());
   const detail = pane();
   act(() => detail.focus());
 
-  // Default 9: Cmd+9 forwards and pastes ord-9.
+  // Cmd+9 forwards and pastes ord-9; Cmd+0 forwards and pastes the 10th ordinary item (ord-10).
   expect(fireEvent.keyDown(detail, { key: '9', code: 'Digit9', metaKey: true })).toBe(false);
   await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-9', action: 'paste' }));
-
-  // Slot count 3: Cmd+3 pastes ord-3, Cmd+4 does not paste or forward.
-  await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, quickPasteSlotCount: 3 });
-  expect(fireEvent.keyDown(detail, { key: '3', code: 'Digit3', metaKey: true })).toBe(false);
-  await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-3', action: 'paste' }));
-  const usesBefore4 = calls('clipboard_record_use').length;
-  expect(fireEvent.keyDown(detail, { key: '4', code: 'Digit4', metaKey: true })).toBe(true);
-  expect(calls('clipboard_record_use')).toHaveLength(usesBefore4);
+  expect(fireEvent.keyDown(detail, { key: '0', code: 'Digit0', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-10', action: 'paste' }));
+  const usesAfter10 = calls('clipboard_record_use').length;
 
   // User-bound Cmd+2 for favorite takes precedence over slot 2 in detail pane.
   await emit('clipboard_controls_changed', {
     ...bridge.snapshot.clipboardControls,
-    quickPasteSlotCount: 3,
     shortcuts: {
       ...bridge.snapshot.clipboardControls.shortcuts,
       favorite: { enabled: true, binding: { code: 'Digit2', modifiers: ['meta'] } },
@@ -4673,16 +4669,9 @@ it('enforces quickPasteSlotCount and shortcut precedence when forwarding digits 
   const updatesBefore2 = calls('clipboard_record_update').length;
   expect(fireEvent.keyDown(detail, { key: '2', code: 'Digit2', metaKey: true })).toBe(false);
   await waitFor(() => expect(calls('clipboard_record_update')).toHaveLength(updatesBefore2 + 1));
-  expect(calls('clipboard_record_use')).toHaveLength(usesBefore4);
+  expect(calls('clipboard_record_use')).toHaveLength(usesAfter10);
 
-  // Slot count 0: Cmd+1 does not quick-paste, while pinned Cmd+B still forwards and pastes.
-  await emit('clipboard_controls_changed', {
-    ...bridge.snapshot.clipboardControls,
-    quickPasteSlotCount: 0,
-    shortcuts: bridge.snapshot.clipboardControls.shortcuts,
-  });
-  expect(fireEvent.keyDown(detail, { key: '1', code: 'Digit1', metaKey: true })).toBe(true);
-  expect(calls('clipboard_record_use')).toHaveLength(usesBefore4);
+  // Pinned Cmd+B continues to forward and paste.
   expect(fireEvent.keyDown(detail, { key: 'b', code: 'KeyB', metaKey: true })).toBe(false);
   await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned-item', action: 'paste' }));
 });

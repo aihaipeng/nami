@@ -47,7 +47,7 @@ describe('theme catalog and compiler', () => {
 
     expect(stylesCss).toMatch(/\.translation-empty-label\s*\{[^}]*color:\s*hsl\(var\(--muted-foreground\)\)/);
     expect(stylesCss).toContain('.sr-only {');
-    expect(settingsCss).toMatch(/\.settings-shortcut-tip\s*\{[^}]*color:\s*var\(--settings-muted-icon\)/);
+    expect(settingsCss).toMatch(/\.clipboard-icon-button\)\s*\{[^}]*color:\s*var\(--settings-muted-icon\)/);
     expect(clipboardCss).toContain('.clipboard-detail-mode button:is([aria-pressed=true], [aria-selected=true])');
     expect(clipboardCss).toContain('var(--success-text)');
     expect(clipboardCss).toContain('var(--destructive-text)');

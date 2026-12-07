@@ -5,15 +5,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount } from './harness';
 
 describe('Settings', () => {
-  it('uses the same leading title and group structure across all seven pages and renders sidebar version footer', async () => {
+  it('hides duplicate page titles across all seven pages, leads with section headings, and renders sidebar version footer', async () => {
     await mount('settings');
     expect(document.querySelector('.settings-sidebar-footer')?.textContent).toBe('Nami 0.1.0');
     for (const page of ['General', 'Clipboard', 'Translation', 'Shortcuts', 'Privacy', 'Network', 'Storage']) {
       fireEvent.click(screen.getByRole('button', { name: page }));
       const region = screen.getByRole('region', { name: page });
-      expect(within(region).getByRole('heading', { level: 1 })).toBe(region.querySelector('.settings-page-heading h1'));
+      const title = within(region).getByRole('heading', { level: 1 });
+      expect(title.classList.contains('sr-only')).toBe(true);
+      expect(region.querySelector('.settings-page-heading')).toBeNull();
+      expect(within(region).getAllByRole('heading', { level: 2 }).length).toBeGreaterThan(0);
       expect(region.querySelector('.settings-group')).not.toBeNull();
-      expect(region.querySelector('.settings-page-heading p')).toBeNull();
     }
     fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
     expect(screen.queryByRole('region', { name: 'Network & Data' })).toBeNull();
@@ -266,11 +268,11 @@ describe('Settings', () => {
     expect((await within(backupSection).findByRole('status')).textContent).toContain('Import complete');
   });
 
-  it('validates, steps with arrow keys, saves, and flushes clipboard image height in Clipboard settings', async () => {
+  it('validates, steps with arrow keys, saves, and flushes clipboard thumbnail height in Clipboard settings', async () => {
     const view = await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    const input = await screen.findByLabelText('Image Height') as HTMLInputElement;
-    expect(input.value).toBe('64');
+    const input = await screen.findByLabelText('Thumbnail Height') as HTMLInputElement;
+    expect(input.value).toBe('50');
 
     // Out-of-range and non-numeric drafts mark invalid, do not save, and revert on blur.
     fireEvent.change(input, { target: { value: '31' } });
@@ -278,26 +280,26 @@ describe('Settings', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(calls('records_image_height_set')).toHaveLength(0);
     fireEvent.blur(input);
-    expect(input.value).toBe('64');
+    expect(input.value).toBe('50');
     expect(input.getAttribute('aria-invalid')).toBeNull();
 
     fireEvent.change(input, { target: { value: '201' } });
     expect(input.getAttribute('aria-invalid')).toBe('true');
     fireEvent.keyDown(input, { key: 'Escape' });
-    expect(input.value).toBe('64');
+    expect(input.value).toBe('50');
 
     // Plain Arrow keys step by 1 clamped to 32..200; Shift+Arrow does not step by 10.
     fireEvent.keyDown(input, { key: 'ArrowUp', shiftKey: true });
-    expect(input.value).toBe('64');
+    expect(input.value).toBe('50');
     fireEvent.keyDown(input, { key: 'ArrowUp' });
-    expect(input.value).toBe('65');
+    expect(input.value).toBe('51');
     fireEvent.keyDown(input, { key: 'ArrowUp' });
-    expect(input.value).toBe('66');
+    expect(input.value).toBe('52');
     fireEvent.keyDown(input, { key: 'ArrowDown' });
-    expect(input.value).toBe('65');
+    expect(input.value).toBe('51');
     fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 65 }));
-    expect(input.value).toBe('65');
+    await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 51 }));
+    expect(input.value).toBe('51');
 
     // Pending valid draft flushes before closing Settings window.
     fireEvent.change(input, { target: { value: '140' } });
@@ -305,15 +307,14 @@ describe('Settings', () => {
     await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 140 }));
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
 
-    // Clamping at lower and upper bounds works on ArrowUp/ArrowDown, and help tip omits arrow/Shift copy.
+    // Clamping at lower and upper bounds works on ArrowUp/ArrowDown without a subtitle hint.
     fireEvent.change(input, { target: { value: '32' } });
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(input.value).toBe('32');
     fireEvent.change(input, { target: { value: '200' } });
     fireEvent.keyDown(input, { key: 'ArrowUp' });
     expect(input.value).toBe('200');
-    expect(input.getAttribute('aria-description')).not.toContain('Shift');
-    expect(input.getAttribute('aria-description')).not.toContain('arrow');
+    expect(input.getAttribute('aria-description')).toBeNull();
     fireEvent.keyDown(input, { key: 'Escape' });
     view.unmount();
 
@@ -321,13 +322,13 @@ describe('Settings', () => {
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    expect(screen.queryByLabelText('Image Height')).toBeNull();
+    expect(screen.queryByLabelText('Thumbnail Height')).toBeNull();
   });
 
-  it('shows accessible range error and blur restore explanation for Image Height in English and zh-CN (UX-06)', async () => {
+  it('shows accessible range error and blur restore explanation for Thumbnail Height in English and zh-CN (UX-06)', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    const input = await screen.findByLabelText('Image Height') as HTMLInputElement;
+    const input = await screen.findByLabelText('Thumbnail Height') as HTMLInputElement;
 
     // Invalid input links role="alert" via aria-describedby with allowed range.
     fireEvent.change(input, { target: { value: '31' } });
@@ -340,7 +341,7 @@ describe('Settings', () => {
 
     // Blurring invalid input restores saved value and explains restored value + range.
     fireEvent.blur(input);
-    expect(input.value).toBe('64');
+    expect(input.value).toBe('50');
     expect(input.getAttribute('aria-invalid')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     const restored = screen.getByRole('status');
@@ -354,11 +355,11 @@ describe('Settings', () => {
 
     // Verify zh-CN copy for both invalid range and restored blur explanation.
     await emit('locale_changed', 'zh-CN');
-    const zhInput = screen.getByLabelText('图片高度') as HTMLInputElement;
+    const zhInput = screen.getByLabelText('缩略图高度') as HTMLInputElement;
     fireEvent.change(zhInput, { target: { value: '201' } });
     expect(screen.getByRole('alert').textContent).toBe('请输入 32 到 200 之间的整数。');
     fireEvent.blur(zhInput);
-    expect(zhInput.value).toBe('64');
+    expect(zhInput.value).toBe('50');
     expect(screen.getByRole('status').textContent).toBe('已恢复为原值（允许范围：32–200）。');
   });
 
