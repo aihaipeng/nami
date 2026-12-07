@@ -95,50 +95,19 @@ pub struct NormalizedPreviewImage {
     pub height: u32,
 }
 
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CopyHudRect {
+pub struct ScreenFrame {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
 }
 
-pub fn copy_hud_label(locale: &str) -> &'static str {
-    if locale == "zh-CN" {
-        "已复制到剪贴板"
-    } else {
-        "Copied to Clipboard"
-    }
-}
-
-#[cfg_attr(
-    any(not(target_os = "macos"), feature = "portable-ui"),
-    allow(dead_code)
-)]
-pub fn compute_copy_hud_origin(
-    visible: CopyHudRect,
-    hud_width: f64,
-    hud_height: f64,
-) -> (f64, f64) {
-    let margin = 16.0;
-    let max_x = (visible.x + visible.width - hud_width - margin).max(visible.x + margin);
-    let x =
-        (visible.x + ((visible.width - hud_width) * 0.5).round()).clamp(visible.x + margin, max_x);
-    let bottom_offset = (visible.height * 0.11).clamp(48.0, 96.0).round();
-    let max_y = (visible.y + visible.height - hud_height - margin).max(visible.y + margin);
-    let y = (visible.y + bottom_offset).clamp(visible.y + margin, max_y);
-    (x, y)
-}
-
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod clipboard;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 pub use clipboard::*;
-
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-mod copy_hud;
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-pub use copy_hud::*;
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod macos;
@@ -247,40 +216,6 @@ pub fn capabilities() -> Capabilities {
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_copy_hud_origin, copy_hud_label, CopyHudRect};
-
-    #[test]
-    fn copy_hud_label_respects_locale_and_defaults_to_english() {
-        assert_eq!(copy_hud_label("en"), "Copied to Clipboard");
-        assert_eq!(copy_hud_label("zh-CN"), "已复制到剪贴板");
-        assert_eq!(copy_hud_label("system"), "Copied to Clipboard");
-        assert_eq!(copy_hud_label("invalid"), "Copied to Clipboard");
-    }
-
-    #[test]
-    fn copy_hud_origin_centers_near_bottom_and_clamps_small_screens() {
-        let standard = CopyHudRect {
-            x: 0.0,
-            y: 48.0,
-            width: 1440.0,
-            height: 852.0,
-        };
-        let (x, y) = compute_copy_hud_origin(standard, 220.0, 46.0);
-        assert_eq!(x, 610.0);
-        // 852 * 0.11 = 93.72 -> 94.0 above visible.y (48.0)
-        assert_eq!(y, 142.0);
-
-        let tiny = CopyHudRect {
-            x: 100.0,
-            y: 20.0,
-            width: 240.0,
-            height: 90.0,
-        };
-        let (cx, cy) = compute_copy_hud_origin(tiny, 220.0, 46.0);
-        assert_eq!(cx, 116.0);
-        assert_eq!(cy, 48.0);
-    }
-
     #[test]
     fn capabilities_gate_sound_feedback_by_platform_and_portable_feature() {
         let caps = super::capabilities();
