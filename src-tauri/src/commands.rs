@@ -1715,7 +1715,7 @@ pub async fn translation_shortcut_set(
     let _write = state.shortcut_writes.lock().await;
     let mut preferences = nami::lock_or_recover(&state.translation_preferences).clone();
     let shortcut_action = crate::shortcuts::ShortcutAction::parse(&action)?;
-    if enabled.is_some() && binding.is_some() {
+    if !shortcut_action.is_customizable() || (enabled.is_some() && binding.is_some()) {
         return Err("invalid_argument".into());
     }
     let candidate = if enabled == Some(true) {
@@ -1847,28 +1847,8 @@ pub async fn translation_shortcuts_restore(
             sync_globals = true;
         }
         Some(ShortcutRestoreGroup::Window) => {
-            let mut preferences = current_preferences.clone();
-            let actions = [
-                ShortcutAction::FocusSearch,
-                ShortcutAction::Pin,
-                ShortcutAction::ShowShortcuts,
-                ShortcutAction::OpenSettings,
-            ];
-            preferences.shortcuts = preferences.shortcuts.restore_actions(
-                &actions,
-                primary,
-                current_clipboard.binding.as_ref(),
-            )?;
-            preferences
-                .disabled_shortcuts
-                .retain(|action| !is_general_window_action(*action));
-            if preferences
-                .shortcuts
-                .conflicts_with_records(&current_records)
-            {
-                return Err("shortcut_clipboard_panel".into());
-            }
-            next_preferences = Some(preferences);
+            // Window shortcuts are fixed to their defaults and always enabled.
+            return Ok(());
         }
         Some(ShortcutRestoreGroup::Records) => {
             let records = current_records.restore_records()?;

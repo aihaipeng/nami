@@ -34,7 +34,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
     Mutex,
 };
-use tauri::{menu::MenuItem, tray::TrayIconBuilder, Emitter, Manager};
+use tauri::{menu::MenuItem, tray::TrayIconBuilder, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 mod records_runtime;
@@ -143,7 +143,6 @@ pub struct AppState {
     translation_engine: Mutex<String>,
     translation_preferences: Mutex<translation::Preferences>,
     shortcuts_suspended: AtomicBool,
-    clipboard_translate_hotkey: AtomicBool,
     shortcut_writes: tokio::sync::Mutex<()>,
     registered_shortcuts: Mutex<Vec<Shortcut>>,
     selection: Mutex<Option<selection::SelectionContext>>,
@@ -261,7 +260,6 @@ impl Default for AppState {
                 platform::capabilities().primary_modifier,
             )),
             shortcuts_suspended: AtomicBool::new(false),
-            clipboard_translate_hotkey: AtomicBool::new(false),
             shortcut_writes: tokio::sync::Mutex::new(()),
             registered_shortcuts: Mutex::new(Vec::new()),
             selection: Mutex::new(None),
@@ -510,19 +508,6 @@ fn main() {
                     let owned = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         let state = owned.state::<AppState>();
-                        use std::sync::atomic::Ordering::SeqCst;
-                        let contextual = cfg!(target_os = "macos")
-                            && key == Code::KeyT
-                            && modifiers == Modifiers::SUPER;
-                        if contextual
-                            && (if pressed {
-                                state.clipboard_translate_hotkey.load(SeqCst)
-                            } else {
-                                state.clipboard_translate_hotkey.swap(false, SeqCst)
-                            })
-                        {
-                            return;
-                        }
                         if state
                             .shortcuts_suspended
                             .load(std::sync::atomic::Ordering::SeqCst)
@@ -542,26 +527,6 @@ fn main() {
                                 .is_some_and(matches);
                             (matched, prefs.autofill_selected_text)
                         };
-                        if contextual
-                            && pressed
-                            && quick_translate
-                            && nami::lock_or_recover(&state.clipboard_options)
-                                .record_shortcuts
-                                .uses_translate_launch_key()
-                        {
-                            if let Some(focus_pane) = windows::clipboard_workspace_focus(&owned) {
-                                // Own the release too, even if translating moves focus to another pane.
-                                state.clipboard_translate_hotkey.store(true, SeqCst);
-                                let target_label = match focus_pane {
-                                    windows::ClipboardFocusPane::List => "clipboard",
-                                    windows::ClipboardFocusPane::DetailPane => "translation",
-                                };
-                                if let Some(view) = owned.get_webview(target_label) {
-                                    let _ = view.emit("clipboard_translate_requested", ());
-                                }
-                                return;
-                            }
-                        }
                         let result = if clipboard_shortcut(&state).as_ref().is_some_and(matches) {
                             if pressed {
                                 windows::show(&owned, "clipboard")
@@ -835,7 +800,7 @@ fn main() {
                 let mut clipboard_options =
                     clipboard_preferences::ClipboardOptions::load(&database)?;
                 let bookmark_groups = database.bookmark_groups()?;
-                let clipboard_shortcut = ClipboardShortcut {
+                let mut clipboard_shortcut = ClipboardShortcut {
                     binding: load_clipboard_binding(
                         database.preference("clipboard_shortcut")?.as_deref(),
                         &preferences.shortcuts,
@@ -845,16 +810,20 @@ fn main() {
                         .as_deref()
                         != Some("false"),
                 };
-                clipboard_options
-                    .record_shortcuts
-                    .upgrade_translate_binding(
-                        &preferences.shortcuts,
-                        clipboard_shortcut.binding.as_ref(),
-                    );
+                shortcuts::upgrade_legacy_translate_defaults(
+                    &mut clipboard_options.record_shortcuts,
+                    &mut preferences.shortcuts,
+                    clipboard_shortcut.binding.as_ref(),
+                );
                 shortcuts::upgrade_legacy_pin_defaults(
                     &mut clipboard_options.record_shortcuts,
                     &mut preferences.shortcuts,
                     clipboard_shortcut.binding.as_ref(),
+                );
+                shortcuts::reconcile_fixed_shortcut_collisions(
+                    &mut clipboard_options.record_shortcuts,
+                    &mut preferences.shortcuts,
+                    &mut clipboard_shortcut.binding,
                 );
                 Ok((
                     database,
