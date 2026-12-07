@@ -481,17 +481,17 @@ describe('translation reliability', () => {
     source().setSelectionRange(0, 0);
     await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
     expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
-    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter', metaKey: true }); });
+    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
     expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Partial first' });
 
-    // Double-clicking the errored/retrying secondary row while primary is active stays silent and does not copy primary or hide.
-    const copiesBeforeErrorDbl = calls('translation_copy').length;
+    // Double-clicking the errored/retrying secondary row while primary is active stays silent and does not paste or hide.
+    const pastesBeforeErrorDbl = calls('clipboard_text_paste').length;
     const hidesBeforeErrorDbl = calls('window_hide').length;
     await act(async () => {
       fireEvent.click(resultRow('secondary'));
       fireEvent.doubleClick(resultRow('secondary'));
     });
-    expect(calls('translation_copy')).toHaveLength(copiesBeforeErrorDbl);
+    expect(calls('clipboard_text_paste')).toHaveLength(pastesBeforeErrorDbl);
     expect(calls('window_hide')).toHaveLength(hidesBeforeErrorDbl);
     fireEvent.click(resultRow('primary'));
 
@@ -583,5 +583,6 @@ describe('translation reliability', () => {
       });
     });
     await waitFor(() => expect(detailRegion('primary').textContent).toBe('English ok'));
+    expect(document.activeElement).toBe(resultRow('primary'));
   });
 });

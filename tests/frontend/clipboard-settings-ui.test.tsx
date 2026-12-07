@@ -127,7 +127,7 @@ describe('clipboard recording settings', () => {
     expect(screen.getByRole('button', { name: 'Manual Cleanup' })).toBeTruthy();
   });
 
-  it('groups global, window, clipboard, and quick translate shortcuts and keeps them out of the Clipboard settings page', async () => {
+  it('groups global, window, and clipboard shortcuts without slash separators and keeps them out of the Clipboard settings page', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     expect(screen.getByRole('heading', { level: 1, name: 'Shortcuts' })).toBeTruthy();
@@ -147,13 +147,20 @@ describe('clipboard recording settings', () => {
     expect(within(windowEl).queryAllByRole('checkbox')).toHaveLength(0);
     expect(within(windowEl).queryAllByRole('button')).toHaveLength(0);
     expect(allRowTitles(windowEl)).toEqual([
-      'Switch Item', 'Close Window', 'Copy', 'Focus Input', 'Pin / Unpin Window', 'Show Shortcuts', 'Open Settings',
+      'Switch Item', 'Close Window', 'Paste', 'Copy', 'Focus Input', 'Pin / Unpin Window', 'Show Shortcuts', 'Open Settings',
     ]);
-    expect(allRowKeys(windowEl)).toEqual(['↑/↓', 'Esc', '⌘C', '⌘F', '⌘P', '⌘K', '⌘,']);
+    expect(allRowKeys(windowEl)).toEqual(['↑↓', 'Esc', '↵', '⌘C', '⌘F', '⌘P', '⌘K', '⌘,']);
+    expect(document.querySelectorAll('.settings-shortcut-sep')).toHaveLength(0);
 
     for (const retired of ['Switch Group', 'Switch Record View', 'Open Translation History', 'Focus Record List', 'Navigate Up', 'Navigate Down', 'Previous Category', 'Next Category', 'Paste (Context Menu)', 'Copy Primary Translation', 'Copy Secondary Translation']) {
       expect(screen.queryByRole('checkbox', { name: retired })).toBeNull();
     }
+
+    const quickTranslateEl = screen.getByRole('group', { name: 'Quick Translate' });
+    expect(within(quickTranslateEl).queryAllByRole('checkbox')).toHaveLength(0);
+    expect(within(quickTranslateEl).queryAllByRole('button')).toHaveLength(0);
+    expect(allRowTitles(quickTranslateEl)).toEqual(['Switch Translation Service', 'Switch Language']);
+    expect(allRowKeys(quickTranslateEl)).toEqual(['Tab', '⌘O']);
 
     const clipboardEl = screen.getByRole('group', { name: 'Clipboard' });
     const clipboardGroup = within(clipboardEl);
@@ -163,23 +170,17 @@ describe('clipboard recording settings', () => {
     expect(clipboardGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual(customizableOrder);
     expect(allRowTitles(clipboardEl)).toEqual([
       ...customizableOrder,
-      'Paste selection', 'Paste one of first 10 items', 'Preview', 'Open Link, Send Email or Locate File',
+      'Paste one of first 10 items', 'Preview', 'Open Link, Send Email or Locate File',
       'Add/Remove Note', 'Open Group Menu', 'Switch Type',
     ]);
     expect(allRowKeys(clipboardEl)).toEqual([
       '⌘↵', '⌘T', '⌥⌘P', '⌘D', '⌘⌫',
-      '↵', '⌘1-0', '␣', '⌘O', '⌘N', 'Tab', '←/→',
+      '⌘1-0', '␣', '⌘O', '⌘N', 'Tab', '←→',
     ]);
     for (const name of customizableOrder) {
       expect(clipboardGroup.getByRole('button', { name: `${name} shortcut` })).toBeTruthy();
       expect(clipboardGroup.getByRole<HTMLInputElement>('checkbox', { name }).checked).toBe(true);
     }
-
-    const quickTranslateEl = screen.getByRole('group', { name: 'Quick Translate' });
-    expect(within(quickTranslateEl).queryAllByRole('checkbox')).toHaveLength(0);
-    expect(within(quickTranslateEl).queryAllByRole('button')).toHaveLength(0);
-    expect(allRowTitles(quickTranslateEl)).toEqual(['Copy', 'Paste']);
-    expect(allRowKeys(quickTranslateEl)).toEqual(['↵', '⌘↵']);
 
     expect(screen.queryByRole('group', { name: 'Record Actions' })).toBeNull();
     expect(screen.queryByRole('group', { name: 'Translation' })).toBeNull();
@@ -332,19 +333,19 @@ describe('clipboard recording settings', () => {
     expect(bridge.snapshot.clipboardControls.shortcuts.delete.binding).toEqual({ code: 'KeyJ', modifiers: ['meta'] });
   });
 
-  it('shows concise inline subtitles below non-obvious shortcuts and highlights global conflicts inline', async () => {
+  it('omits decorative shortcut subtitles and highlights global conflicts inline', async () => {
     bridge.snapshot.clipboardControls.shortcuts.delete.binding = { ...bridge.snapshot.clipboardBinding! };
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
 
-    // No info icon buttons are rendered anywhere; only Paste as Plain Text plus the conflicting row show inline subtitles.
+    // Only conflicting rows render an inline subtitle; Paste as Plain Text and other rows omit subtitles.
     expect(document.querySelectorAll('.settings-shortcut-tip')).toHaveLength(0);
-    expect(document.querySelectorAll('.settings-shortcut-row .settings-field-subtitle')).toHaveLength(2);
+    expect(document.querySelectorAll('.settings-shortcut-row .settings-field-subtitle')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: / info$/ })).toBeNull();
 
     expect(screen.queryByText('Open the Quick Translate window')).toBeNull();
     expect(screen.queryByText('Translates the selected text or image record')).toBeNull();
-    expect(screen.getByText('Pastes plain text, file paths, or image OCR/QR text; requires Accessibility')).toBeTruthy();
+    expect(screen.queryByText('Pastes plain text, file paths, or image OCR/QR text; requires Accessibility')).toBeNull();
 
     // Global conflict renders inline below the row title with destructive conflict styling.
     const deleteRow = screen.getByText('Delete').closest('.settings-shortcut-row')!;
@@ -352,6 +353,11 @@ describe('clipboard recording settings', () => {
     const conflictSubtitle = deleteRow.querySelector<HTMLElement>('.settings-field-subtitle')!;
     expect(conflictSubtitle.dataset.conflict).toBe('true');
     expect(conflictSubtitle.textContent).toBe('Conflicts with an existing global shortcut');
+
+    // Translation settings also omit subtitles on Auto Fallback and Autofill Selected Text.
+    fireEvent.click(screen.getByRole('button', { name: /^Translation$/ }));
+    expect(document.querySelector('[data-setting-key="translation.autoFallback"] .settings-field-subtitle')).toBeNull();
+    expect(document.querySelector('[data-setting-key="translation.autofillSelectedText"] .settings-field-subtitle')).toBeNull();
   });
 
   it('keeps other shortcut rows and restore actions active while toggling a clipboard shortcut', async () => {

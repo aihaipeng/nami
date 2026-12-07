@@ -1811,16 +1811,16 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             "const rows=[...document.querySelectorAll('.translation-result-row')]; const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')]; const fullLangs=langs.length===3 && langs.every(el=>el.scrollWidth<=el.clientWidth+1); const pureDetail=!document.querySelector('.translation-detail-toolbar') && !document.querySelector('.translation-detail .clipboard-detail-metadata'); const footer=document.querySelector('.translation-footer'); const alertText=document.querySelector('.translation-status [role=alert]')?.textContent ?? ''; return { ready: !document.querySelector('.translation-empty') && rows.length === 3 && fullLangs && pureDetail && !!footer && !!footer.querySelector('[data-action=language] button') && !!footer.querySelector('.translation-footer-meta[data-action=engine] button.translation-footer-engine') && !!footer.querySelector('.translation-footer-engine-chevron') && !footer.querySelector('.translation-footer-actions [data-action=engine]') && !footer.querySelector('[data-action=copy]') && !footer.querySelector('[data-action=paste]') && !!footer.querySelector('.history-shortcuts') && !!document.querySelector('.source-clear') && alertText.length > 0, rowCount: rows.length, fullLangs, pureDetail, footerMeta: footer?.querySelector('.translation-footer-meta-text')?.textContent ?? '', alertText };"
         };
         samples.push(wait_dom(app, transition_script)?);
-        // Open shared shortcuts popover via Cmd+K, verify keycaps (Copy = ↵, Paste = ⌘↵, Switch Result = ↑ ↓, Hide Window), verify Enter does not mutate draft, and verify outside pointerdown over Pin does not toggle Pin (H2, L1).
+        // Open shared shortcuts popover via Cmd+K, verify keycaps (Paste = ↵, Copy = ⌘ C, Switch Item = ↑ ↓ without slash separator, Close Window), verify Enter does not mutate draft, and verify outside pointerdown over Pin does not toggle Pin (H2, L1).
         evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, bubbles: true, cancelable: true })); return true;")?;
         wait_dom(
             app,
-            "const panel=document.querySelector('.history-shortcuts-panel'); const rect=panel?.getBoundingClientRect(); const rows=[...(panel?.querySelectorAll('.history-shortcuts-row')??[])].map(r=>({label:r.querySelector('.history-shortcut-label')?.textContent,keys:[...r.querySelectorAll('kbd')].map(k=>k.textContent).join(' ')})); const copyRow=rows.find(r=>r.label==='Copy'); const pasteRow=rows.find(r=>r.label==='Paste'); const switchRow=rows.find(r=>r.label==='Switch Result'); const hideRow=rows.find(r=>r.label==='Hide Window'); const sep=panel?.querySelector('.history-shortcut-sep'); const sepMuted=!!sep && getComputedStyle(sep).color !== getComputedStyle(panel).color; return { ready: !!panel && document.activeElement === panel && !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && copyRow?.keys === '↵' && pasteRow?.keys === '⌘ ↵' && switchRow?.keys === '↑ ↓' && !!hideRow && sepMuted, copyKeys: copyRow?.keys, pasteKeys: pasteRow?.keys, switchKeys: switchRow?.keys, sepMuted };",
+            "const panel=document.querySelector('.history-shortcuts-panel'); const rect=panel?.getBoundingClientRect(); const rows=[...(panel?.querySelectorAll('.history-shortcuts-row')??[])].map(r=>({label:r.querySelector('.history-shortcut-label')?.textContent,keys:[...r.querySelectorAll('kbd')].map(k=>k.textContent).join(' ')})); const copyRow=rows.find(r=>r.label==='Copy'); const pasteRow=rows.find(r=>r.label==='Paste'); const switchRow=rows.find(r=>r.label==='Switch Item'); const serviceRow=rows.find(r=>r.label==='Switch Translation Service'); const langRow=rows.find(r=>r.label==='Switch Language'); const hideRow=rows.find(r=>r.label==='Close Window'); const noSep=!panel?.querySelector('.history-shortcut-sep'); return { ready: !!panel && document.activeElement === panel && !!rect && rect.left >= 7 && rect.right <= innerWidth - 7 && copyRow?.keys === '⌘ C' && pasteRow?.keys === '↵' && switchRow?.keys === '↑ ↓' && serviceRow?.keys === 'Tab' && langRow?.keys === '⌘ O' && !!hideRow && noSep, copyKeys: copyRow?.keys, pasteKeys: pasteRow?.keys, switchKeys: switchRow?.keys, serviceKeys: serviceRow?.keys, langKeys: langRow?.keys, noSep };",
         )?;
         evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); const pin=document.querySelector('.translation-pin'); pin.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })); pin.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })); return true;")?;
         wait_dom(
             app,
-            "const clear=document.querySelector('.source-clear'); const picker=document.querySelector('.source-bar-controls .language-picker'); const pin=document.querySelector('.translation-pin'); return { ready: !document.querySelector('.history-shortcuts-panel[role=dialog]') && document.querySelector('.source-input').value === 'Synthetic clipboard Command-T' && !!document.querySelector('.translation-body') && !!clear?.querySelector('svg') && !clear?.querySelector('.history-symbol') && !clear?.hasAttribute('data-tooltip') && !picker?.hasAttribute('data-tooltip') && !pin?.hasAttribute('data-tooltip') && pin?.getAttribute('aria-pressed') === 'true' && getComputedStyle(pin).backgroundColor === 'rgba(0, 0, 0, 0)' && document.activeElement === document.querySelector('.source-input') };",
+            "const clear=document.querySelector('.source-clear'); const picker=document.querySelector('.source-bar-controls .language-picker'); const pin=document.querySelector('.translation-pin'); const primary=document.querySelector('.translation-result-row[data-item=primary]'); return { ready: !document.querySelector('.history-shortcuts-panel[role=dialog]') && document.querySelector('.source-input').value === 'Synthetic clipboard Command-T' && !!document.querySelector('.translation-body') && !!clear?.querySelector('svg') && !clear?.querySelector('.history-symbol') && !clear?.hasAttribute('data-tooltip') && !picker?.hasAttribute('data-tooltip') && !pin?.hasAttribute('data-tooltip') && pin?.getAttribute('aria-pressed') === 'true' && getComputedStyle(pin).backgroundColor === 'rgba(0, 0, 0, 0)' && document.activeElement === primary };",
         )?;
         // Clicking the bottom-left engine label opens the engine popover inside the viewport.
         evaluate_dom(
@@ -1842,8 +1842,8 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             "return { ready: !document.querySelector('.language-popover') };",
         )?;
         if expect_synthetic {
-            // While pinned, pressing Enter copies the active item, announces via sr-only live region, and keeps the window open without footer Copy/Paste buttons.
-            evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); return true;")?;
+            // While pinned, pressing Cmd+C copies the active item, announces via sr-only live region, and keeps the window open without footer Copy/Paste buttons.
+            evaluate_dom(app, "const input=document.querySelector('.source-input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', metaKey: true, bubbles: true, cancelable: true })); return true;")?;
             wait_dom(
                 app,
                 "return { ready: !document.querySelector('.translation-footer [data-action=copy]') && !document.querySelector('.translation-footer [data-action=paste]') && !document.querySelector('.translation-panel')?.hidden && document.querySelector('.translation-panel > .sr-only[aria-live=polite]')?.textContent === 'Copied to Clipboard' };",
@@ -1861,13 +1861,13 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
         evaluate_dom(app, "const option = [...document.querySelectorAll('.language-popover .language-options [role=option]')].find(e => e.textContent === 'Chinese (Simplified)'); if (!option) throw Error('missing secondary swap target'); option.click(); return true;")?;
         wait_dom(
             app,
-            "const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')].map(e=>e.textContent); return { ready: !document.querySelector('.language-popover') && langs[0] === 'Chinese (Simplified)' && langs[1] === 'English' && langs[2] === 'Original' && document.activeElement === document.querySelector('.source-input'), langs };",
+            "const langs=[...document.querySelectorAll('.translation-result-row .translation-result-lang')].map(e=>e.textContent); const primary=document.querySelector('.translation-result-row[data-item=primary]'); return { ready: !document.querySelector('.language-popover') && langs[0] === 'Chinese (Simplified)' && langs[1] === 'English' && langs[2] === 'Original' && document.activeElement === primary, langs };",
         )?;
-        // Navigate result list with ArrowDown and ArrowUp WITHOUT manual input.focus(), proving H1 stays fixed.
+        // Navigate result list with ArrowDown and ArrowUp while locking focus to the active result row.
         evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); return true;")?;
         wait_dom(
             app,
-            "return { ready: document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item === 'secondary' && document.activeElement === document.querySelector('.source-input') };",
+            "const secondary=document.querySelector('.translation-result-row[data-item=secondary]'); return { ready: secondary?.dataset.selected === 'true' && document.activeElement === secondary };",
         )?;
         evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); return true;")?;
         wait_dom(
@@ -1879,13 +1879,13 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             app,
             "return { ready: document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item === 'primary' };",
         )?;
-        // Focusing a result row via keyboard and clicking another row clears stale row focus (no double highlight) and keeps source input outline-free.
+        // Focusing a result row via keyboard and clicking another row moves focus to the clicked row and keeps source input outline-free.
         evaluate_dom(app, "const primary=document.querySelector('.translation-result-row[data-item=primary]'); const secondary=document.querySelector('.translation-result-row[data-item=secondary]'); primary.focus(); secondary.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail: 1 })); secondary.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 })); return true;")?;
         wait_dom(
             app,
-            "const input=document.querySelector('.source-input'); const primary=document.querySelector('.translation-result-row[data-item=primary]'); const secondary=document.querySelector('.translation-result-row[data-item=secondary]'); return { ready: secondary?.dataset.selected === 'true' && secondary.tabIndex === 0 && primary?.dataset.selected === undefined && primary?.tabIndex === -1 && document.activeElement === input && getComputedStyle(input).outlineStyle === 'none' };",
+            "const input=document.querySelector('.source-input'); const primary=document.querySelector('.translation-result-row[data-item=primary]'); const secondary=document.querySelector('.translation-result-row[data-item=secondary]'); return { ready: secondary?.dataset.selected === 'true' && secondary.tabIndex === 0 && primary?.dataset.selected === undefined && primary?.tabIndex === -1 && document.activeElement === secondary && getComputedStyle(input).outlineStyle === 'none' };",
         )?;
-        // Clicking a result row while the footer language dropdown is open must return focus to source input without FloatingPanel stealing it back on rAF.
+        // Clicking a result row while the footer language dropdown is open must return focus to that result row without FloatingPanel stealing it back on rAF.
         evaluate_dom(app, "document.querySelector('.translation-footer [data-action=language] button').click(); return true;")?;
         wait_dom(
             app,
@@ -1902,7 +1902,7 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
         )?;
         wait_dom(
             app,
-            "const input=document.querySelector('.source-input'); const active=document.activeElement; const selected=document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item; const hasPopover=!!document.querySelector('.language-popover'); return { ready: window.__rowDropdownSettled === true && !hasPopover && selected === 'primary' && active === input, settled: window.__rowDropdownSettled, hasPopover, selected, activeTag: active?.tagName, activeClass: active?.className };",
+            "const primary=document.querySelector('.translation-result-row[data-item=primary]'); const active=document.activeElement; const selected=document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item; const hasPopover=!!document.querySelector('.language-popover'); return { ready: window.__rowDropdownSettled === true && !hasPopover && selected === 'primary' && active === primary, settled: window.__rowDropdownSettled, hasPopover, selected, activeTag: active?.tagName, activeClass: active?.className };",
         )?;
         if expect_synthetic {
             // Minimum viewport (560 x 380) keeps preview readable (>= 70px) next to long Chinese (Simplified) label (M2).
@@ -1919,7 +1919,7 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
                 reset_standalone(app, crate::model::STANDALONE_TRANSLATION_DEFAULT_WIDTH)
             })?;
             settle_chrome_dom(app)?;
-            // Unpin and press Enter: copying auto-hides the standalone translation window and posts VoiceOver announcement.
+            // Unpin and press Cmd+C: copying keeps the standalone translation window open without showing any HUD.
             evaluate_dom(
                 app,
                 "document.querySelector('.translation-pin').click(); return true;",
@@ -1928,71 +1928,28 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
                 app,
                 "return { ready: document.querySelector('.translation-pin')?.getAttribute('aria-pressed') === 'false' };",
             )?;
-            evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); return true;")?;
+            evaluate_dom(app, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', metaKey: true, bubbles: true, cancelable: true })); return true;")?;
             wait_dom(
                 app,
-                "return { ready: document.querySelector('.translation-panel')?.hidden === true };",
+                "const hidden = document.querySelector('.translation-panel')?.hidden; const toast = document.querySelector('.clipboard-feedback-toast[data-feedback-kind=copied]')?.textContent; const srText = document.querySelector('.translation-panel > .sr-only[aria-live=polite]')?.textContent; return { ready: !hidden && toast === 'Copied' && srText === 'Copied to Clipboard', hidden, toast, srText };",
             )?;
-            let hud = on_main(app, |_| {
-                crate::platform::test_copy_hud_snapshot()
-                    .ok_or_else(|| "missing native copy HUD panel after unpinned Enter".to_string())
-            })?;
-            if hud["visible"] != true
-                || hud["isKey"] != false
-                || hud["canBecomeKey"] != false
-                || hud["ignoresMouse"] != true
-                || hud["hidesOnDeactivate"] != false
-                || hud["level"] != 25
-                || hud["icon"] != "nami"
-                || hud["label"] != "Copied to Clipboard"
-                || hud["announced"] != true
-                || hud["height"].as_f64().unwrap_or_default() < 45.0
-                || hud["width"].as_f64().unwrap_or_default() < 148.0
-            {
-                return Err(format!("native copy HUD invariant violated: {hud}"));
-            }
-            samples.push(hud);
-            on_main(app, |app| {
-                reset_standalone(app, crate::model::STANDALONE_TRANSLATION_DEFAULT_WIDTH)
-            })?;
-            settle_chrome_dom(app)?;
-            // Pinned double-click on unselected secondary row selects and copies it while keeping the window open.
+            // Right-clicking a result row selects it and opens the context menu with Paste, Copy, Switch Translation Service (Tab), and Switch Language (⌘O).
             evaluate_dom(
                 app,
-                "const row=document.querySelector('.translation-result-row[data-item=secondary]'); row.click(); row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, button: 0, detail: 2 })); return true;",
+                "const row=document.querySelector('.translation-result-row[data-item=secondary]'); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })); return true;",
             )?;
             wait_dom(
                 app,
-                "const selected = document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item; const hidden = document.querySelector('.translation-panel')?.hidden; const srText = document.querySelector('.translation-panel > .sr-only[aria-live=polite]')?.textContent; return { ready: selected === 'secondary' && !hidden && srText === 'Copied to Clipboard', selected, hidden, srText };",
-            )?;
-            // Unpinned double-click on unselected primary row selects, copies, auto-hides, and shows native copy HUD.
-            evaluate_dom(
-                app,
-                "document.querySelector('.translation-pin').click(); return true;",
-            )?;
-            wait_dom(
-                app,
-                "return { ready: document.querySelector('.translation-pin')?.getAttribute('aria-pressed') === 'false' };",
+                "const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim()); const selected=document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item; return { ready: selected === 'secondary' && items.length === 4 && items[0] === 'Paste Secondary' && items[1] === 'Copy Secondary' && items[2] === 'Switch Translation Service' && items[3] === 'Switch Secondary Language', selected, items };",
             )?;
             evaluate_dom(
                 app,
-                "const row=document.querySelector('.translation-result-row[data-item=primary]'); row.click(); row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, button: 0, detail: 2 })); return true;",
+                "const copyBtn=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent?.trim()==='Copy Secondary'); copyBtn.click(); return true;",
             )?;
             wait_dom(
                 app,
-                "return { ready: document.querySelector('.translation-panel')?.hidden === true };",
+                "const menuOpen=!!document.querySelector('.record-context-menu'); const secondary=document.querySelector('.translation-result-row[data-item=secondary]'); const toast = document.querySelector('.clipboard-feedback-toast[data-feedback-kind=copied]')?.textContent; const srText = document.querySelector('.translation-panel > .sr-only[aria-live=polite]')?.textContent; return { ready: !menuOpen && document.activeElement === secondary && toast === 'Copied' && srText === 'Copied to Clipboard', menuOpen, toast, srText };",
             )?;
-            let dbl_hud = on_main(app, |_| {
-                crate::platform::test_copy_hud_snapshot().ok_or_else(|| {
-                    "missing native copy HUD panel after unpinned double-click".to_string()
-                })
-            })?;
-            if dbl_hud["visible"] != true || dbl_hud["label"] != "Copied to Clipboard" {
-                return Err(format!(
-                    "native copy HUD invariant violated after double-click: {dbl_hud}"
-                ));
-            }
-            samples.push(dbl_hud);
             on_main(app, |app| {
                 reset_standalone(app, crate::model::STANDALONE_TRANSLATION_DEFAULT_WIDTH)
             })?;

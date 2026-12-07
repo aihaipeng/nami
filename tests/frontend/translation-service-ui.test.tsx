@@ -90,11 +90,11 @@ describe('live translation bridge', () => {
     await submitSelection('Synthetic input');
     await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1'));
     source().setSelectionRange(0, 0);
-    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
+    await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
     expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
-    expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation', copyHud: true });
+    expect(calls('window_hide')).toHaveLength(0);
     expect(calls('translation_run').at(-1)?.[1]).toEqual({ text: 'Synthetic input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone' });
-    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter', metaKey: true }); });
+    await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
     expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 1' });
   });
 
@@ -567,7 +567,6 @@ describe('translation engine settings', () => {
     expect(screen.queryByRole('button', { name: 'Open Translation History shortcut' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Switch Record View shortcut' })).toBeNull();
     expect(screen.queryByRole('group', { name: 'Translation' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Window' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Quick Translate' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
     const quickRecorder = within(screen.getByRole('group', { name: 'Global' })).getByRole('button', { name: 'Quick Translate shortcut' });
     fireEvent.click(quickRecorder);
@@ -582,6 +581,7 @@ describe('translation engine settings', () => {
     await waitFor(() => expect(calls('translation_shortcuts_restore')).toHaveLength(1));
   });
 
+    expect(within(screen.getByRole('region', { name: 'Window' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
   it('keeps standalone translation focus and shortcuts alive after retry or body focus', async () => {
     bridge.snapshot.window.standaloneTranslationVisible = true;
     bridge.snapshot.window.clipboardVisible = false;
@@ -613,7 +613,7 @@ describe('translation engine settings', () => {
     expect(document.activeElement).toBe(source());
     await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('你好'));
 
-    // Opening a FloatingPanel language picker from footer and clicking outside restores focus to its trigger.
+    // Opening a FloatingPanel language picker from footer and clicking outside restores focus to the active result row.
     const focusedSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     try {
       const primaryPicker = document.querySelector<HTMLButtonElement>('.translation-footer [data-action="language"] button')!;
@@ -623,8 +623,9 @@ describe('translation engine settings', () => {
       fireEvent.pointerDown(document.body);
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Primary language' })).toBeNull());
       await flushFrames();
-      expect(document.activeElement).toBe(primaryPicker);
+      expect(document.activeElement).toBe(resultRow('primary'));
     } finally {
+    expect(document.activeElement).toBe(resultRow('primary'));
       focusedSpy.mockRestore();
     }
 
