@@ -22,7 +22,7 @@ const clickRowMenu = (id: string, name: string) => {
   fireEvent.contextMenu(listRow(id));
   fireEvent.click(screen.getByRole('menuitem', { name }));
 };
-const detailPane = () => screen.getByRole('region', { name: 'Clipboard details' });
+const detailPane = () => screen.getByRole('region', { name: 'Clipboard preview' });
 const translateView = () => {
   const pane = detailPane();
   if (pane.dataset.translateView !== 'true') throw new Error('Detail card is not in translate view');
@@ -215,9 +215,9 @@ describe('clipboard detail translate view', () => {
     expect(calls('translation_run')).toHaveLength(runsAfterFirst);
 
     // Collapsing and re-expanding detail pane while main clipboard stays open preserves remembered translate view & cache.
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse preview' }));
     await waitFor(() => expect(bridge.snapshot.window.clipboardDetailVisible).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy();
     expect(calls('translation_run')).toHaveLength(runsAfterFirst);
@@ -319,7 +319,7 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     // Enter normal detail: Image tab hides Translate, switching to Text tab reveals Translate.
-    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
     await waitFor(() => expect(detailPane().querySelector('.clipboard-image-preview')).not.toBeNull());
     expect(within(listRow('first')).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(detailPane()).queryByRole('button', { name: 'Translate' })).toBeNull();
@@ -610,7 +610,7 @@ describe('clipboard detail translate view', () => {
     fireEvent.keyDown(tab, { key: 'y', code: 'KeyY', metaKey: true });
     const row = listRow('first').querySelector('.history-row-select');
     await waitFor(() => expect(document.activeElement).toBe(row));
-    expect(screen.queryByRole('region', { name: 'Clipboard details' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Clipboard preview' })).toBeNull();
   });
 
   it('opens engine dropdown to temporarily switch translation service and retranslate both targets, and displays Edge when Google falls back', async () => {
@@ -1028,7 +1028,7 @@ describe('clipboard detail translate view', () => {
     fireEvent.contextMenu(listRow('first'));
     expect(screen.queryByRole('menuitem', { name: 'Translate' })).toBeNull();
     fireEvent.keyDown(document.activeElement!, { key: 'Escape', code: 'Escape' });
-    fireEvent.click(screen.getByRole('button', { name: 'Expand details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
     await waitFor(() => expect(detailPane().querySelector('.clipboard-image-preview')).toBeTruthy());
     expect(within(detailPane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     fireEvent.click(detailPane().querySelector<HTMLButtonElement>('.clipboard-detail-mode [data-tab="text"]')!);
@@ -1166,7 +1166,7 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     const zhTranslateView = () => {
-      const pane = screen.getByRole('region', { name: '剪贴板详情' });
+      const pane = screen.getByRole('region', { name: '剪贴板预览' });
       expect(pane.dataset.translateView).toBe('true');
       return pane;
     };

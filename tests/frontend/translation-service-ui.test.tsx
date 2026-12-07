@@ -286,14 +286,20 @@ describe('translation engine settings', () => {
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ engine: 'google' });
   });
 
-  it('shows unified Quick Translate shortcut in Global with default ⌘T and supports toggle and rebind', async () => {
+  it('shows unified Quick Translate shortcut in Global with default ⌥T and supports toggle, conflict rejection, and rebind', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const group = within(screen.getByRole('group', { name: 'Global' }));
     const quick = group.getByRole<HTMLInputElement>('checkbox', { name: 'Quick Translate' });
     const quickKey = group.getByRole('button', { name: /^Quick Translate Shortcut/i });
-    expect(quickKey.textContent).toBe('⌘T');
+    expect(quickKey.textContent).toBe('⌥T');
     expect(group.queryByRole('checkbox', { name: 'Autofill Input' })).toBeNull();
+    await user.click(quickKey);
+    fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
+    const conflict = await screen.findByRole('alertdialog');
+    expect(conflict.textContent).toContain('already assigned');
+    await user.click(within(conflict).getByRole('button', { name: 'OK' }));
+    expect(quickKey.textContent).toBe('⌥T');
     await user.click(quick);
     await waitFor(() => expect(quick.checked).toBe(false));
     expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'openTranslation', enabled: false });
@@ -302,16 +308,19 @@ describe('translation engine settings', () => {
     await waitFor(() => expect(quickKey.textContent).toBe('⌘J'));
   });
 
-  it('records a window shortcut without turning it on', async () => {
+  it('records a customizable shortcut without turning it on and keeps window shortcuts read-only', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const windowGroup = within(screen.getByRole('group', { name: 'Window' }));
-    const toggle = windowGroup.getByRole<HTMLInputElement>('checkbox', { name: 'Pin / Unpin Window' });
-    const recorder = windowGroup.getByRole<HTMLButtonElement>('button', { name: 'Pin / Unpin Window shortcut' });
+    expect(windowGroup.queryAllByRole('checkbox')).toHaveLength(0);
+    expect(windowGroup.queryAllByRole('button')).toHaveLength(0);
+    const globalGroup = within(screen.getByRole('group', { name: 'Global' }));
+    const toggle = globalGroup.getByRole<HTMLInputElement>('checkbox', { name: 'Quick Translate' });
+    const recorder = globalGroup.getByRole<HTMLButtonElement>('button', { name: 'Quick Translate shortcut' });
     await user.click(toggle);
-    expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'pin', enabled: false });
+    expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'openTranslation', enabled: false });
     expect(recorder.disabled).toBe(false);
-    expect(recorder.textContent).toBe('⌘P');
+    expect(recorder.textContent).toBe('⌥T');
     await user.click(recorder);
     expect(recorder.textContent).toBe('Press shortcut');
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', metaKey: true });
@@ -322,17 +331,19 @@ describe('translation engine settings', () => {
     expect(recorder.textContent).toBe('⌘J');
   });
 
-  it('records Tab and ends recording when the settings window loses focus', async () => {
-    bridge.snapshot.translationPreferences.disabledShortcuts = ['focusSearch'];
+  it('rejects reserved Tab in customizable record recorder and ends capture on window blur', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    await user.click(within(screen.getByRole('group', { name: 'Window' })).getByRole('button', { name: 'Pin / Unpin Window shortcut' }));
+    const del = within(screen.getByRole('group', { name: 'Clipboard' })).getByRole('button', { name: 'Delete shortcut' });
+    await user.click(del);
     await user.tab();
-    await waitFor(() => expect(bridge.snapshot.translationPreferences.shortcuts.pin).toEqual({ code: 'Tab', modifiers: [] }));
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('reserved for a built-in shortcut');
+    await user.click(screen.getByRole('button', { name: 'OK' }));
+    expect(del.textContent).toBe('⌘⌫');
     bridge.invoke.mockClear();
-    const focus = screen.getByRole('button', { name: 'Focus Input shortcut' });
-    await user.click(focus);
-    expect(focus.getAttribute('aria-pressed')).toBe('true');
+    const quick = screen.getByRole('button', { name: 'Quick Translate shortcut' });
+    await user.click(quick);
+    expect(quick.getAttribute('aria-pressed')).toBe('true');
     expect(calls('translation_shortcut_capture').map(([, args]) => args)).toEqual([{ active: true }]);
     fireEvent(window, new FocusEvent('blur'));
     expect(calls('translation_shortcut_capture').map(([, args]) => args)).toEqual([{ active: true }, { active: false }]);
@@ -340,23 +351,32 @@ describe('translation engine settings', () => {
     expect(calls('translation_shortcut_set')).toHaveLength(0);
   });
 
-  it('expands proxy controls on demand, validates cleanly, supports HTTP/HTTPS/SOCKS5 and direct scope toggles without races', async () => {
+  it('places proxy toggle in the Proxy heading, dims dual cards while off, validates cleanly, and supports HTTP/HTTPS/SOCKS5 and scope toggles without races', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Network$/ }));
-    const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use Custom Proxy' });
+    const proxyRegion = screen.getByRole('region', { name: 'Proxy' });
+    const toggle = within(proxyRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Use Custom Proxy' });
+    expect(toggle.closest('.settings-section-heading')).toBeTruthy();
+    expect(within(proxyRegion).queryByText('Use Custom Proxy')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Proxy Scope' })).toBeNull();
     expect(toggle.checked).toBe(false);
-    // Collapsed when custom proxy is off (progressive disclosure).
-    expect(screen.queryByRole('textbox', { name: 'Proxy Host' })).toBeNull();
-    expect(screen.queryByRole('region', { name: 'Proxy Scope' })).toBeNull();
+    // Dual cards stay visible and dimmed/disabled when proxy is off (matching Capture and Quick Translate).
+    const cards = proxyRegion.querySelector<HTMLElement>('.clipboard-capture-cards')!;
+    expect(cards.dataset.dimmed).toBe('true');
+    const hostInput = within(proxyRegion).getByRole<HTMLInputElement>('textbox', { name: 'Proxy Host' });
+    const portInput = within(proxyRegion).getByRole<HTMLInputElement>('textbox', { name: 'Proxy Port' });
+    const scopeGroup = within(proxyRegion).getByRole('group', { name: 'Proxy Scope' });
+    expect(hostInput.closest('.settings-subrow')).toBeNull();
+    expect(hostInput.disabled).toBe(true);
+    expect(portInput.disabled).toBe(true);
+    expect(within(scopeGroup).getByRole<HTMLInputElement>('checkbox', { name: 'Cloud Translation' }).disabled).toBe(true);
 
-    // Toggling on with no saved URL expands controls, focuses host, and shows a calm status hint instead of bouncing back.
+    // Toggling on with no saved URL enables controls, focuses host, and shows a calm status hint instead of bouncing back.
     await user.click(toggle);
     expect(toggle.checked).toBe(true);
+    expect(cards.dataset.dimmed).toBeUndefined();
+    expect(hostInput.disabled).toBe(false);
     expect(calls('translation_preferences_set')).toHaveLength(0);
-    const hostInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Host' });
-    const portInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Port' });
-    expect(hostInput.closest('.settings-group')).toBe(toggle.closest('.settings-group'));
-    expect(hostInput.closest('.settings-field')).not.toBe(toggle.closest('.settings-field'));
     await waitFor(() => expect(hostInput).toBe(document.activeElement));
     expect(screen.getByRole('status').textContent).toContain('using the system proxy for now');
     expect(screen.queryByRole('alert')).toBeNull();
@@ -368,10 +388,11 @@ describe('translation engine settings', () => {
     expect(portInput.getAttribute('aria-invalid')).toBe('false');
     expect(calls('translation_preferences_set')).toHaveLength(0);
 
-    // Turning off while still pending discards invalid draft cleanly with no IPC call.
+    // Turning off while still pending discards invalid draft cleanly with no IPC call and dims controls.
     await user.click(toggle);
     expect(toggle.checked).toBe(false);
-    expect(screen.queryByRole('textbox', { name: 'Proxy Host' })).toBeNull();
+    expect(hostInput.disabled).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(calls('translation_preferences_set')).toHaveLength(0);
 
     // Re-open, enter host & port, verify error handling on rejected save, then succeed on Enter.
@@ -404,10 +425,9 @@ describe('translation engine settings', () => {
     await waitFor(() => expect(bridge.snapshot.translationPreferences.proxyUrl).toBe('socks5://127.0.0.1:7890'));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyUrl: 'socks5://127.0.0.1:7890' });
 
-    // Proxy Scope switches are directly accessible in their own section and serialize rapid consecutive clicks.
-    const scopeRegion = screen.getByRole('region', { name: 'Proxy Scope' });
-    const translationScope = within(scopeRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Cloud Translation' });
-    const linkPreviewScope = within(scopeRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' });
+    // Proxy Scope switches live in the second card under Proxy and serialize rapid consecutive clicks.
+    const translationScope = within(scopeGroup).getByRole<HTMLInputElement>('checkbox', { name: 'Cloud Translation' });
+    const linkPreviewScope = within(scopeGroup).getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' });
     expect(translationScope.checked).toBe(true);
     expect(linkPreviewScope.checked).toBe(true);
     await user.click(linkPreviewScope);
@@ -416,7 +436,7 @@ describe('translation engine settings', () => {
       translation: false,
       linkPreview: false,
     }));
-    expect(within(scopeRegion).getByRole('status').textContent).toContain('all traffic follows the system proxy');
+    expect(within(scopeGroup).getByRole('status').textContent).toContain('all traffic follows the system proxy');
 
     // Full URL paste updates protocol, host, and port together.
     fireEvent.change(reopenedHost, { target: { value: 'https://example.test:8443' } });
@@ -471,18 +491,18 @@ describe('translation engine settings', () => {
       vi.useRealTimers();
     }
 
-    // Disabling collapses the proxy fields; re-enabling immediately restores and persists the saved URL.
-    await user.click(screen.getByText('Use Custom Proxy', { exact: true }));
-    expect(toggle.checked).toBe(true);
+    // Disabling dims and disables the proxy cards; re-enabling immediately restores and persists the saved URL.
     await user.click(toggle);
     await waitFor(() => expect(toggle.checked).toBe(false));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyEnabled: false });
-    expect(screen.queryByRole('textbox', { name: 'Proxy Host' })).toBeNull();
+    expect(cards.dataset.dimmed).toBe('true');
+    expect(reopenedHost.disabled).toBe(true);
 
     await user.click(toggle);
     await waitFor(() => expect(bridge.snapshot.translationPreferences.proxyEnabled).toBe(true));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyEnabled: true, proxyUrl: 'https://auto.example.test:8443' });
-    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Host' }).value).toBe('auto.example.test');
+    expect(reopenedHost.disabled).toBe(false);
+    expect(reopenedHost.value).toBe('auto.example.test');
   });
 
   it('manages Quick Translate options and Accessibility prompt in sync with Shortcuts', async () => {
@@ -514,17 +534,17 @@ describe('translation engine settings', () => {
     await waitFor(() => expect(autofillToggle.checked).toBe(true));
     expect(within(quickRegion).getByRole('button', { name: 'Request permission' })).toBeTruthy();
 
-    // Turning off Quick Translate dims child controls and hides Accessibility prompt.
+    // Turning off Quick Translate dims and disables child controls and hides Accessibility prompt.
     await user.click(masterToggle);
     await waitFor(() => expect(masterToggle.checked).toBe(false));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ quickTranslateEnabled: false });
     expect(autofillToggle.disabled).toBe(true);
     expect(within(quickRegion).queryByRole('button', { name: 'Request permission' })).toBeNull();
 
-    // Syncs bidirectionally with Shortcuts -> Global -> Quick Translate while keeping Record Actions -> Translate enabled.
+    // Syncs bidirectionally with Shortcuts -> Global -> Quick Translate while keeping Clipboard -> Translate enabled.
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const globalQuickToggle = within(screen.getByRole('group', { name: 'Global' })).getByRole<HTMLInputElement>('checkbox', { name: 'Quick Translate' });
-    const recordTranslateToggle = within(screen.getByRole('group', { name: 'Record Actions' })).getByRole<HTMLInputElement>('checkbox', { name: 'Translate' });
+    const recordTranslateToggle = within(screen.getByRole('group', { name: 'Clipboard' })).getByRole<HTMLInputElement>('checkbox', { name: 'Translate' });
     expect(globalQuickToggle.checked).toBe(false);
     expect(recordTranslateToggle.checked).toBe(true);
     await user.click(globalQuickToggle);
@@ -534,7 +554,7 @@ describe('translation engine settings', () => {
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Enable Quick Translate' }).checked).toBe(true);
   });
 
-  it('rebinds a window shortcut without taking the clipboard shortcut and hides retired groups', async () => {
+  it('rebinds Quick Translate without taking the clipboard shortcut and hides retired groups', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
     expect(screen.getByRole('heading', { name: 'Translation' })).toBeTruthy();
@@ -547,15 +567,18 @@ describe('translation engine settings', () => {
     expect(screen.queryByRole('button', { name: 'Open Translation History shortcut' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Switch Record View shortcut' })).toBeNull();
     expect(screen.queryByRole('group', { name: 'Translation' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Pin / Unpin Window shortcut' }));
+    expect(within(screen.getByRole('region', { name: 'Window' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Quick Translate' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
+    const quickRecorder = within(screen.getByRole('group', { name: 'Global' })).getByRole('button', { name: 'Quick Translate shortcut' });
+    fireEvent.click(quickRecorder);
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', metaKey: true });
-    await waitFor(() => expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'pin', binding: { code: 'KeyJ', modifiers: ['meta'] } }));
-    fireEvent.click(within(screen.getByRole('group', { name: 'Window' })).getByRole('button', { name: 'Focus Input shortcut' }));
+    await waitFor(() => expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'openTranslation', binding: { code: 'KeyJ', modifiers: ['meta'] } }));
+    fireEvent.click(quickRecorder);
     fireEvent.keyDown(window, { key: '`', code: 'Backquote', ctrlKey: true });
     expect((await screen.findByRole('alertdialog')).textContent).toContain('Already assigned to Open Clipboard.');
     expect(document.activeElement?.textContent).toBe('OK');
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
-    fireEvent.click(within(screen.getByRole('region', { name: 'Window' })).getByRole('button', { name: 'Restore Default Shortcuts' }));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Global' })).getByRole('button', { name: 'Restore Default Shortcuts' }));
     await waitFor(() => expect(calls('translation_shortcuts_restore')).toHaveLength(1));
   });
 

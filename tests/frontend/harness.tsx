@@ -2,7 +2,7 @@ import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { initialSnapshot, type AppSnapshot, type SettingsSectionResetParams, type TranslationOutput, type TranslationPreferences, type TranslationScope, type WindowState } from '../../src/shared/contracts';
 import { defaultClipboardSearch } from '../../src/shared/clipboardSearch';
-import { clipboardOnlyActions, defaultClipboardShortcuts, isClipboardTranslateLaunchKey, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, normalizeDeleteConfirmPolicy, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction, type DeleteConfirmPolicy } from '../../src/shared/clipboardShortcuts';
+import { clipboardOnlyActions, customizableClipboardRecordActions, defaultClipboardShortcuts, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, normalizeDeleteConfirmPolicy, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction, type DeleteConfirmPolicy } from '../../src/shared/clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
 import { resetWindowMoveGuard } from '../../src/shared/windowMoveGuard';
 import { clearDetailLinkPreviewCache, resetFaviconSessionCache } from '../../src/clipboard/linkPreview';
@@ -246,15 +246,14 @@ beforeEach(() => {
     }
     if (name === 'translation_shortcut_set') {
       const { action, binding, enabled } = args as { action: ShortcutAction; binding: TranslationShortcuts[ShortcutAction]; enabled?: boolean };
+      if (action !== 'openTranslation') throw new Error('invalid_argument');
       const preferences = bridge.snapshot.translationPreferences;
       const candidate = enabled === true ? preferences.shortcuts[action] : binding;
       if (candidate && Object.entries(bridge.snapshot.clipboardControls.shortcuts).some(([recordAction, shortcut]) =>
         (generalShortcutActions.some((entry) => entry === action) || sharedRecordActions.some((entry) => entry === recordAction))
-        && !(bridge.snapshot.capabilities.platform === 'macos' && recordAction === 'translate' && globalTranslationActions.some((entry) => entry === action) && isClipboardTranslateLaunchKey(candidate))
         && shortcut.binding && sameClipboardBinding(shortcut.binding, candidate))) throw new Error('shortcut_clipboard_panel');
       if (enabled !== undefined) {
-        if (action === 'openTranslation') preferences.quickTranslateEnabled = enabled;
-        else preferences.disabledShortcuts = enabled ? preferences.disabledShortcuts.filter((item) => item !== action) : [...new Set([...preferences.disabledShortcuts, action])];
+        preferences.quickTranslateEnabled = enabled;
       } else {
         const error = shortcutError(action, binding, preferences.shortcuts, bridge.snapshot.clipboardBinding);
         if (error) throw new Error(error);
@@ -309,10 +308,16 @@ beforeEach(() => {
     }
     if (name === 'clipboard_record_shortcut_set') {
       const { action, enabled, binding } = args as { action: ClipboardRecordAction; enabled?: boolean; binding?: KeyBinding | null };
+      if (!customizableClipboardRecordActions.some((entry) => entry === action)) throw new Error('invalid_argument');
       const shortcuts = bridge.snapshot.clipboardControls.shortcuts;
       const candidate = enabled === true ? shortcuts[action].binding : binding;
+      const primary = bridge.snapshot.capabilities.primaryModifier;
+      if (candidate && (
+        (candidate.code === 'KeyC' && candidate.modifiers.length === 1 && candidate.modifiers[0] === primary)
+        || (candidate.modifiers.length === 0 && ['Escape', 'Tab', 'Enter', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(candidate.code))
+      )) throw new Error('shortcut_reserved_fixed');
       const reserved = generalShortcutActions;
-      if (candidate && [...Object.entries(shortcuts).flatMap(([key, shortcut]) => key === action ? [] : [shortcut.binding]), bridge.snapshot.clipboardBinding, ...reserved.filter((entry) => !(bridge.snapshot.capabilities.platform === 'macos' && action === 'translate' && isClipboardTranslateLaunchKey(candidate) && globalTranslationActions.some((launch) => launch === entry))).map((entry) => bridge.snapshot.translationPreferences.shortcuts[entry])]
+      if (candidate && [...Object.entries(shortcuts).flatMap(([key, shortcut]) => key === action ? [] : [shortcut.binding]), bridge.snapshot.clipboardBinding, ...reserved.map((entry) => bridge.snapshot.translationPreferences.shortcuts[entry])]
         .some((current) => current && sameClipboardBinding(current, candidate))) throw new Error('shortcut_clipboard_panel');
       if (enabled !== undefined) shortcuts[action].enabled = enabled;
       else shortcuts[action].binding = binding ?? null;

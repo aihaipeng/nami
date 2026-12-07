@@ -199,7 +199,7 @@ describe('native view connection and feedback', () => {
     await mount();
     await windowState({ standaloneTranslationVisible: false, clipboardVisible: true, clipboardDetailVisible: true, clipboardExtent: 360, rightExtent: 480 });
     await act(async () => { finish(stale); });
-    await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard details' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard preview' })).toBeTruthy());
   });
 
   it('invokes app_snapshot once on Refresh permission status and skips redundant snapshot on preference changes', async () => {
