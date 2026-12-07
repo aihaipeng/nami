@@ -247,7 +247,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'translation',
     sectionTitleKey: 'settingsServiceAndLanguages',
     titleKey: 'translationAutoFallback',
-    subtitleKey: 'translationAutoFallbackSubtitle',
     keywords: ['fallback', 'retry', 'auto fallback', '回退', '自动回退', '重试', '切换引擎'],
   },
   {
@@ -291,7 +290,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'translation',
     sectionTitleKey: 'quickTranslate',
     titleKey: 'autofillSelectedText',
-    subtitleKey: 'autofillSelectedTextSubtitle',
     keywords: ['autofill', 'selection', 'selected text', '自动填充', '所选文本', '划词', '选字'],
   },
   {
@@ -335,6 +333,13 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     titleKey: 'copy',
   },
   {
+  {
+    key: 'shortcuts.paste',
+    page: 'shortcuts',
+    sectionTitleKey: 'hotkeyGroupWindow',
+    titleKey: 'clipboardMenuPaste',
+    keywords: ['paste', 'enter', '粘贴', '粘贴选中项', '回车'],
+  },
     key: 'shortcuts.focusSearch',
     page: 'shortcuts',
     sectionTitleKey: 'hotkeyGroupWindow',
@@ -363,7 +368,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'shortcuts',
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutPastePlain',
-    subtitleKey: 'pastePlainHint',
+    keywords: ['plain text', 'file paths', 'ocr', '纯文本', '去格式', '文件路径', '识别文字'],
   },
   {
     key: 'shortcuts.translate',
@@ -388,12 +393,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'shortcuts',
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutDelete',
-  },
-  {
-    key: 'shortcuts.pasteSelection',
-    page: 'shortcuts',
-    sectionTitleKey: 'clipboard',
-    titleKey: 'clipboardPasteSelection',
   },
   {
     key: 'shortcuts.quickPaste',
@@ -433,16 +432,18 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     titleKey: 'switchCategory',
   },
   {
-    key: 'shortcuts.quickTranslateCopy',
+    key: 'shortcuts.switchTranslationService',
     page: 'shortcuts',
     sectionTitleKey: 'quickTranslate',
-    titleKey: 'copy',
+    titleKey: 'switchTranslationService',
+    keywords: ['tab', 'service', 'engine', 'translation', '切换翻译服务', '翻译引擎', '翻译服务'],
   },
   {
-    key: 'shortcuts.quickTranslatePaste',
+    key: 'shortcuts.switchLanguage',
     page: 'shortcuts',
     sectionTitleKey: 'quickTranslate',
-    titleKey: 'clipboardMenuPaste',
+    titleKey: 'switchLanguage',
+    keywords: ['language', 'switch language', '切换语言', '语言', 'cmd+o', 'ctrl+o'],
   },
 
   // Privacy

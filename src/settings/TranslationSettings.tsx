@@ -53,7 +53,6 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
         <div className="settings-search-row" data-setting-key="translation.autoFallback">
           <SettingsField
             label={t('translationAutoFallback')}
-            subtitle={t('translationAutoFallbackSubtitle')}
             labelId={`${id}-auto-fallback-label`}
             t={t}
           >
@@ -146,7 +145,6 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           <div className="settings-search-row" data-setting-key="translation.autofillSelectedText">
             <SettingsField
               label={t('autofillSelectedText')}
-              subtitle={t('autofillSelectedTextSubtitle')}
               labelId={`${id}-autofill-label`}
               t={t}
             >
