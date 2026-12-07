@@ -1,12 +1,12 @@
 import type { Translate } from './i18n';
 
 export const recordWindowActions = ['pin', 'showShortcuts', 'focusSearch', 'openSettings'] as const;
-export const globalTranslationActions = ['openTranslation', 'selection'] as const;
+export const globalTranslationActions = ['openTranslation'] as const;
 export const generalShortcutActions = [...globalTranslationActions, ...recordWindowActions] as const;
 export const shortcutActions = [...globalTranslationActions, ...recordWindowActions] as const;
 
 export const shortcutTitles = {
-  openTranslation: 'openTranslation', selection: 'autofillInput', pin: 'pinWindow', showShortcuts: 'showShortcuts', focusSearch: 'focusSearch', openSettings: 'openSettings',
+  openTranslation: 'quickTranslate', pin: 'pinWindow', showShortcuts: 'showShortcuts', focusSearch: 'focusSearch', openSettings: 'openSettings',
 } as const;
 export type ShortcutAction = typeof shortcutActions[number];
 export type ShortcutModifier = 'control' | 'alt' | 'shift' | 'meta';
@@ -25,7 +25,7 @@ const modifierOrder: ShortcutModifier[] = ['control', 'alt', 'shift', 'meta'];
 export function defaultTranslationShortcuts(primary: 'meta' | 'control'): TranslationShortcuts {
   const key = (code: string, ...extra: ShortcutModifier[]): KeyBinding => ({ code, modifiers: normalizeModifiers([primary, ...extra]) });
   return {
-    openTranslation: key('KeyT'), selection: key('KeyT'),
+    openTranslation: key('KeyT'),
     pin: key('KeyP'),
     showShortcuts: key('KeyK'),
     focusSearch: key('KeyF'),
@@ -60,7 +60,7 @@ export function shortcutError(action: ShortcutAction | 'clipboard', binding: Key
     return 'shortcut_global_modifier';
   }
   if (clipboard && sameBinding(value, clipboard)) return 'shortcut_clipboard';
-  const conflict = shortcutActions.find((other) => other !== action && !(globalTranslation(other) && globalTranslation(action))
+  const conflict = shortcutActions.find((other) => other !== action
     && current[other] && sameBinding(current[other], value));
   return conflict ? `shortcut_conflict:${conflict}` : null;
 }

@@ -18,8 +18,7 @@ const recordActionOrder: readonly ClipboardRecordAction[] = [
 ];
 
 const translationHints: Partial<Record<ShortcutAction, MessageKey>> = {
-  openTranslation: 'openTranslationHint',
-  selection: 'autofillInputHint',
+  openTranslation: 'quickTranslateShortcutHint',
 };
 
 const recordHints: Partial<Record<ClipboardRecordAction, MessageKey>> = {
@@ -101,7 +100,6 @@ const recordSettingKeys: Record<ClipboardRecordAction, string> = {
 
 const translationSettingKeys: Record<ShortcutAction, string> = {
   openTranslation: 'shortcuts.openTranslation',
-  selection: 'shortcuts.selection',
   focusSearch: 'shortcuts.focusSearch',
   pin: 'shortcuts.pin',
   showShortcuts: 'shortcuts.showShortcuts',
@@ -113,7 +111,7 @@ const translationSettingKeys: Record<ShortcutAction, string> = {
     const hintKey = translationHints[action];
     const unavailable = snapshot.storageError
       ? t('storageUnavailable')
-      : (action === 'selection' || action === 'openTranslation') && !canUseSelection
+      : action === 'openTranslation' && !canUseSelection
         ? t('platformUnavailable')
         : undefined;
     return <div className="settings-search-row" key={action} data-setting-key={translationSettingKeys[action]}>
@@ -165,7 +163,6 @@ const translationSettingKeys: Record<ShortcutAction, string> = {
         {clipboardRow('global', t('clipboardOpenHistory'), snapshot.clipboardBinding, snapshot.clipboardShortcutEnabled,
           canRecordClipboard ? undefined : t(snapshot.storageError ? 'storageUnavailable' : 'platformUnavailable'))}
         {translationRow('openTranslation')}
-        {translationRow('selection')}
       </div>
     </section>
     <section aria-labelledby="window-shortcuts-heading">
