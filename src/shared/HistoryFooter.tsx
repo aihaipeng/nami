@@ -478,13 +478,17 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   };
   const contextualEntries: ShortcutEntry[] = contextualShortcuts.map(({ label, binding }) => ({ key: label, label: t(label), chords: [keyLabels(binding)] }));
   const hideEntry: ShortcutEntry = { key: 'hide', label: t('hideWindow'), chords: [['Esc']] };
-  const navigateEntry: ShortcutEntry = { key: 'navigate', label: t('switchItem'), chords: [['↑'], ['↓']] };
+  const navigateEntry: ShortcutEntry = { key: 'navigate', label: t('switchItem'), chords: [['↑', '↓']] };
+  const pasteEntry: ShortcutEntry[] = clipboard && native && !snapshot.storageError && capabilities.autoPaste
+    ? [{ key: 'activate', label: t('clipboardMenuPaste'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] }]
+    : [];
   const copyEntry: ShortcutEntry[] = clipboard && native && !snapshot.storageError && capabilities.clipboardWrite
     ? [{ key: 'copy-selection', label: t('copy'), chords: [[primaryModSymbol, 'C']] }]
     : [];
   const windowGroupItems: ShortcutEntry[] = [
     ...contextualEntries,
     navigateEntry,
+    ...pasteEntry,
     ...copyEntry,
     ...windowEntry('focusSearch'),
     hideEntry,
@@ -531,7 +535,9 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
           id: 'clipboard',
           title: t(clipboard ? 'clipboard' : 'hotkeyGroupBrowse'),
           items: [
-            { key: 'activate', label: t(clipboard ? 'clipboardPasteSelection' : 'clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] },
+            ...(!clipboard
+              ? [{ key: 'activate', label: t('clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] }]
+              : []),
             ...(clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste
               ? [{ key: 'quick-paste', label: t('clipboardQuickPaste').replace('{count}', '10'), chords: [[primaryModSymbol, '1-0']] }] : []),
             ...localShortcuts
@@ -539,7 +545,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
               .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
             ...(clipboard ? [
               { key: 'open-group-menu', label: t('openFilterMenu'), chords: [['Tab']] },
-              { key: 'switch-category', label: t('switchCategory'), chords: [['←'], ['→']] },
+              { key: 'switch-category', label: t('switchCategory'), chords: [['←', '→']] },
             ] : []),
             ...localShortcuts
               .filter(({ action, binding }) => action !== 'preview' && Boolean(binding))
