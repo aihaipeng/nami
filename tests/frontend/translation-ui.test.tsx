@@ -9,10 +9,15 @@ import { readFileSync } from 'node:fs';
 const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
 const resultRow = (item: 'primary' | 'secondary' | 'source') => document.querySelector<HTMLButtonElement>(`.translation-result-row[data-item="${item}"]`)!;
 const detailPanel = () => document.querySelector<HTMLElement>('.translation-detail')!;
+const detailToolbar = () => document.querySelector<HTMLElement>('.translation-detail-toolbar')!;
+const detailFooter = () => document.querySelector<HTMLElement>('.translation-detail-footer')!;
 const footerBar = () => document.querySelector<HTMLElement>('.translation-footer')!;
-const detailLangButton = () => footerBar().querySelector<HTMLButtonElement>('[data-action="language"] button')!;
-const engineButton = () => footerBar().querySelector<HTMLButtonElement>('.translation-footer-meta[data-action="engine"] button.translation-footer-engine')!;
-const shortcutsButton = () => footerBar().querySelector<HTMLButtonElement>('.history-shortcuts')!;
+const detailLangButton = () => detailToolbar().querySelector<HTMLButtonElement>('[data-action="language"] button.translation-detail-select')!;
+const engineButton = () => detailToolbar().querySelector<HTMLButtonElement>('[data-action="engine"] button.translation-detail-select')!;
+const toolbarCopyButton = () => detailToolbar().querySelector<HTMLButtonElement>('[data-action="copy"]')!;
+const toolbarPasteButton = () => detailToolbar().querySelector<HTMLButtonElement>('[data-action="paste"]')!;
+const shortcutsButton = () => document.querySelector<HTMLButtonElement>('.translation-panel .history-shortcuts')!;
+const summaryPills = (side: 'source' | 'primary' | 'secondary') => document.querySelector<HTMLElement>(`.translation-language-summary-row[data-side="${side}"] .translation-language-summary-pills`)!;
 
 async function triggerAutoTranslate(text: string) {
   fireEvent.change(source(), { target: { value: text } });
@@ -28,7 +33,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     try {
       expect(calls('translation_chrome_update')).toHaveLength(0);
       expect(document.querySelector('.history-trigger')).toBeNull();
-      expect(screen.getByRole('button', { name: 'Source language: Auto-Detect' })).toBeTruthy();
+      expect(document.querySelector('.source-bar-controls > .language-picker')).toBeNull();
       const pinBtn = screen.getByRole('button', { name: 'Pin translation window' });
       expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
       fireEvent.click(pinBtn);
@@ -36,7 +41,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       await windowState({ translationPinned: true });
       expect(screen.getByRole('button', { name: 'Unpin translation window' }).getAttribute('aria-pressed')).toBe('true');
 
-      // Blank open shows the header, clean empty canvas, and permanent minimal footer (engine + HotKey).
+      // Blank open shows the clean header (input + Pin), centered empty canvas, and shortcuts-only footer.
       const empty = document.querySelector<HTMLElement>('.translation-empty');
       expect(empty).toBeTruthy();
       expect(empty?.dataset.state).toBe('empty');
@@ -47,8 +52,8 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(document.querySelectorAll('.translation-result-row')).toHaveLength(0);
       expect(document.querySelector('.translation-detail')).toBeNull();
       expect(footerBar()).toBeTruthy();
-      expect(engineButton()).toBeTruthy();
       expect(shortcutsButton()).toBeTruthy();
+      expect(footerBar().querySelector('[data-action="engine"]')).toBeNull();
       expect(footerBar().querySelector('[data-action="language"]')).toBeNull();
       expect(footerBar().querySelector('[data-action="copy"]')).toBeNull();
       expect(footerBar().querySelector('[data-action="paste"]')).toBeNull();
@@ -60,33 +65,48 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(document.querySelector('.translation-empty-label')?.textContent).toBe('Translating…');
       expect(document.querySelector('.translation-body')).toBeNull();
 
-      // Completing auto-translate reveals the pure-text master-detail layout and keeps the same footer mounted.
-      const footerBeforeResults = footerBar();
+      // Completing auto-translate reveals the master-detail layout with fixed role tags, language summary, detail top toolbar, and merged bottom row.
       await act(async () => { await vi.advanceTimersByTimeAsync(460); });
-      expect(footerBar()).toBe(footerBeforeResults);
       expect(document.querySelector('.translation-empty')).toBeNull();
-      expect(detailPanel().querySelector('.translation-detail-toolbar')).toBeNull();
+      expect(document.querySelector('.translation-footer')).toBeNull();
+      expect(detailToolbar()).toBeTruthy();
+      expect(detailFooter()).toBeTruthy();
       expect(detailPanel().querySelector('.clipboard-detail-metadata')).toBeNull();
       const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('.translation-result-row'));
       expect(rows.map((row) => row.dataset.item)).toEqual(['primary', 'secondary', 'source']);
       expect(rows[0].dataset.selected).toBe('true');
-      expect(rows.map((row) => row.querySelector('.translation-result-lang')?.textContent)).toEqual(['English', 'Chinese (Simplified)', 'Original']);
+      expect(rows.map((row) => row.querySelector('.translation-result-lang')?.textContent)).toEqual(['Primary', 'Secondary', 'Source']);
 
-      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Translate');
-      expect(engineButton().querySelector('.translation-footer-engine-chevron')).toBeTruthy();
-      expect(detailLangButton()).toBeTruthy();
-      expect(engineButton()).toBeTruthy();
-      expect(footerBar().querySelector('.translation-footer-actions [data-action="engine"]')).toBeNull();
-      expect(footerBar().querySelector('[data-action="copy"]')).toBeNull();
-      expect(footerBar().querySelector('[data-action="paste"]')).toBeNull();
+      // Bottom-left read-only language summary renders Source, Primary, Secondary pills without buttons.
+      const summary = document.querySelector<HTMLElement>('.translation-language-summary')!;
+      expect(summary).toBeTruthy();
+      expect(summary.querySelectorAll('button')).toHaveLength(0);
+      expect(Array.from(summary.querySelectorAll('.translation-language-summary-label')).map((el) => el.textContent)).toEqual(['Source', 'Primary', 'Secondary']);
+      expect(summaryPills('source').textContent).toBe('Auto-Detect');
+      expect(summaryPills('primary').textContent).toBe('English');
+      expect(summaryPills('secondary').textContent).toBe('Chinese (Simplified)');
+
+      // Right detail top toolbar has Service + Language on left (single downward chevron) and Copy + Paste on right.
+      expect(engineButton().querySelector('.translation-detail-select-text')?.textContent).toBe('Microsoft Translate');
+      expect(engineButton().querySelector('.translation-detail-select-chevron')).toBeTruthy();
+      expect(detailLangButton().querySelector('.translation-detail-select-icon')).toBeTruthy();
+      expect(detailLangButton().querySelector('.translation-detail-select-text')?.textContent).toBe('English');
+      expect(detailLangButton().querySelector('.translation-detail-select-chevron')).toBeTruthy();
+      expect(toolbarCopyButton().disabled).toBe(false);
+      expect(toolbarPasteButton().disabled).toBe(false);
+
+      // Merged right bottom row displays Unicode character count on left and keyboard shortcuts button on right.
+      expect(detailFooter().querySelector('.translation-detail-meta')?.textContent).toBe('23 characters');
       expect(shortcutsButton().querySelector('[data-symbol="keyboard"]')).toBeTruthy();
 
-      // Viewing Original keeps the footer showing the fixed translation engine without character count.
+      // Viewing Source keeps the fixed translation service, switches language dropdown to Source, and updates character count to source text.
       fireEvent.click(resultRow('source'));
-      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Translate');
+      expect(engineButton().querySelector('.translation-detail-select-text')?.textContent).toBe('Microsoft Translate');
+      expect(detailLangButton().querySelector('.translation-detail-select-text')?.textContent).toBe('Auto-Detect');
+      expect(detailFooter().querySelector('.translation-detail-meta')?.textContent).toBe('5 characters');
       fireEvent.click(resultRow('primary'));
 
-      // Editing non-empty text keeps the two-column layout with Original live and target rows in local loading.
+      // Editing non-empty text keeps the two-column layout with Source live and target rows in local loading (copy/paste disabled, char count hidden).
       fireEvent.change(source(), { target: { value: 'Hello world' } });
       expect(document.querySelector('.translation-body')).toBeTruthy();
       expect(resultRow('primary').dataset.pending).toBe('true');
@@ -94,13 +114,17 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(resultRow('source').querySelector('.translation-result-preview')?.textContent).toBe('Hello world');
       expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
       expect(document.querySelector('.translation-detail-loading .translation-empty-label')?.textContent).toBe('Translating…');
+      expect(toolbarCopyButton().disabled).toBe(true);
+      expect(toolbarPasteButton().disabled).toBe(true);
+      expect(detailFooter().querySelector('.translation-detail-meta')?.textContent).toBe('');
 
-      // Clearing the input back to empty returns cleanly to icon + Type to translate with permanent footer intact.
+      // Clearing the input back to empty returns cleanly to icon + Type to translate with shortcuts-only footer intact.
       fireEvent.change(source(), { target: { value: '' } });
       expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('empty');
       expect(document.querySelector('.translation-empty-label')?.textContent).toBe('Type to translate');
       expect(document.querySelector('.translation-body')).toBeNull();
-      expect(footerBar()).toBe(footerBeforeResults);
+      expect(footerBar()).toBeTruthy();
+      expect(shortcutsButton()).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }
@@ -179,9 +203,9 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(document.querySelector('.clipboard-feedback-toast[data-feedback-kind="copied"]')?.textContent).toBe('Copied');
       expect(document.activeElement).toBe(resultRow('secondary'));
 
-      // Bottom-bar Copy and Paste buttons are removed; double-clicking a result row pastes it.
-      expect(footerBar().querySelector('[data-action="copy"]')).toBeNull();
-      expect(footerBar().querySelector('[data-action="paste"]')).toBeNull();
+      // Bottom bar contains only character count and shortcuts (Copy/Paste live in detail top toolbar); double-clicking a result row pastes it.
+      expect(detailFooter().querySelector('[data-action="copy"]')).toBeNull();
+      expect(detailFooter().querySelector('[data-action="paste"]')).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
       await act(async () => {
         fireEvent.click(resultRow('secondary'));
@@ -313,7 +337,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
       expect(document.activeElement).toBe(resultRow('primary'));
 
-      // Temporary engine switch keeps the two-column layout with Original live, shows local centered loading on translations, preserves active item (primary), translates with google, and resets on hide.
+      // Switching engine on Primary only re-translates Primary (manualLocked, allowFallback: false), keeping Secondary & Source live.
       const baseInvoke = bridge.invoke.getMockImplementation()!;
       let resolveSwitch!: (value: unknown) => void;
       bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run'
@@ -322,13 +346,21 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       fireEvent.click(screen.getByRole('option', { name: 'Google Translate' }));
       expect(document.querySelector('.translation-body')).toBeTruthy();
       expect(resultRow('primary').dataset.pending).toBe('true');
-      expect(resultRow('secondary').dataset.pending).toBe('true');
+      expect(resultRow('secondary').dataset.pending).toBeUndefined();
       expect(resultRow('source').querySelector('.translation-result-preview')?.textContent).toBe('Translate this');
       expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
       expect(document.querySelector('.translation-detail-loading .translation-empty-art')).toBeTruthy();
       expect(document.querySelector('.translation-detail-loading .translation-empty-label')?.textContent).toBe('Translating…');
       await act(async () => { await Promise.resolve(); });
-      expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ retryEngine: 'google', scope: 'standalone' });
+      expect(calls('translation_run').at(-1)?.[1]).toEqual({
+        text: 'Translate this',
+        source: 'auto',
+        targets: ['en'],
+        scope: 'standalone',
+        lane: 'primary',
+        retryEngine: 'google',
+        allowFallback: false,
+      });
       expect(calls('translation_preferences_set')).toHaveLength(0);
       await act(async () => {
         resolveSwitch({
@@ -336,15 +368,15 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
           text: 'Translate this',
           sourceLanguage: 'en',
           translation: { requestedSource: 'auto', engine: 'google', strategyVersion: 1, detections: [] },
-          targetLanguages: ['en', 'zh-CN'],
-          translations: ['Google 1', 'Google 2'],
+          targetLanguages: ['en'],
+          translations: ['Google 1'],
         });
       });
       bridge.invoke.mockImplementation(baseInvoke);
       expect(document.querySelector('.translation-detail-loading')).toBeNull();
       expect(resultRow('primary').dataset.selected).toBe('true');
       expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Google 1');
-      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Google Translate');
+      expect(engineButton().querySelector('.translation-detail-select-text')?.textContent).toBe('Google Translate');
 
       // Enter after switching to Google pastes the active Google translation directly via clipboard_text_paste.
       await act(async () => {
@@ -387,11 +419,11 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
 
   it('dismisses the language picker on hide and preserves the translation draft', async () => {
     await mount();
-    fireEvent.change(source(), { target: { value: 'Preserved draft' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
-    expect(screen.getByRole('dialog', { name: 'Source language' })).toBeTruthy();
+    await submitSelection('Preserved draft');
+    fireEvent.click(detailLangButton());
+    expect(screen.getByRole('dialog', { name: 'Primary language' })).toBeTruthy();
     await windowState({ standaloneTranslationVisible: false, rightExtent: 0 });
-    expect(screen.queryByRole('dialog', { name: 'Source language' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Primary language' })).toBeNull();
     await windowState({ standaloneTranslationVisible: true, rightExtent: 760 });
     expect(source().value).toBe('Preserved draft');
   });
@@ -483,19 +515,20 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     vi.useFakeTimers();
     try {
       await triggerAutoTranslate('こんにちは');
-      const headerSourceBtn = () => within(document.querySelector('.source-bar-controls') as HTMLElement);
-      const detectedBtn = headerSourceBtn().getByRole('button', { name: 'Source language: Japanese' });
+      expect(Array.from(summaryPills('source').querySelectorAll('.translation-language-pill')).map((el) => el.textContent)).toEqual(['Auto-Detect', 'Japanese']);
+      fireEvent.click(resultRow('source'));
+      const detectedBtn = detailLangButton();
+      expect(detectedBtn.getAttribute('aria-label')).toBe('Source language: Auto-Detect · Japanese');
       expect(detectedBtn.getAttribute('title')).toBeNull();
       expect(detectedBtn.getAttribute('aria-description')).toBe('Detected: Japanese');
       expect(detectedBtn.hasAttribute('data-tooltip')).toBe(false);
       fireEvent.mouseOver(detectedBtn);
       expect(screen.queryByRole('tooltip')).toBeNull();
       fireEvent.mouseOut(detectedBtn);
-      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Microsoft Translate');
+      expect(engineButton().querySelector('.translation-detail-select-text')?.textContent).toBe('Microsoft Translate');
       fireEvent.change(source(), { target: { value: 'Bonjour le monde' } });
-      const autoBtn = headerSourceBtn().getByRole('button', { name: 'Source language: Auto-Detect' });
-      expect(autoBtn.getAttribute('title')).toBeNull();
-      expect(autoBtn.dataset.tooltip).toBeUndefined();
+      expect(summaryPills('source').textContent).toBe('Auto-Detect');
+      expect(detailLangButton().getAttribute('aria-label')).toBe('Source language: Auto-Detect');
       await act(async () => { await vi.advanceTimersByTimeAsync(460); });
       expect(calls('translation_run')).toHaveLength(2);
       expect(calls('translation_run')[1][1]?.source).toBe('auto');
@@ -516,6 +549,8 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     try {
       await triggerAutoTranslate('Bonjour');
       expect(calls('translation_run')).toHaveLength(1);
+      expect(summaryPills('source').textContent).toBe('French');
+      fireEvent.click(resultRow('source'));
       expect(screen.getByRole('button', { name: 'Source language: French' })).toBeTruthy();
     } finally {
       vi.useRealTimers();
@@ -528,6 +563,12 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     try {
       expect(source().value).toBe('');
       expect(source().getAttribute('placeholder')).toBe('⌘F to focus, ⌘⌫ to clear, type to translate');
+      const placeholderOverlay = document.querySelector<HTMLElement>('.source-input-placeholder');
+      expect(placeholderOverlay?.textContent).toBe('⌘F to focus, ⌘⌫ to clear, type to translate');
+      expect(placeholderOverlay?.getAttribute('aria-hidden')).toBe('true');
+      const styles = readFileSync('src/styles.css', 'utf8');
+      expect(styles).toMatch(/\.source-input-placeholder\s*\{[^}]*padding:\s*2px\s+8px\s+2px\s+13px;[^}]*font-size:\s*16px;[^}]*line-height:\s*26px;/);
+      expect(styles).toMatch(/\.source-input:placeholder-shown\s*\+\s*\.source-input-placeholder\s*\{\s*display:\s*block;/);
       await triggerAutoTranslate('x'.repeat(6000));
       expect(calls('translation_run')).toHaveLength(1);
       await triggerAutoTranslate('x'.repeat(100_001));
@@ -543,19 +584,20 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     await mount();
     vi.useFakeTimers();
     try {
-      fireEvent.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
-      fireEvent.keyDown(screen.getByRole('dialog', { name: 'Source language' }), { key: 'Escape' });
-      expect(screen.queryByRole('dialog')).toBeNull();
-      expect(calls('window_hide')).toHaveLength(0);
-      expect(document.activeElement).toBe(source());
-
       // Re-summoning while visible in blank state refocuses source input.
       await windowState({ standaloneTranslationVisible: true, standaloneFocus: 2 });
       expect(document.activeElement).toBe(source());
 
-      // Cmd+K toggles the shared HotKey popover without clearing draft, and closing returns focus to the active result row.
+      // Opening the detail language picker and pressing Escape dismisses it without hiding the window.
       await triggerAutoTranslate('Keep me');
       expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1');
+      fireEvent.click(detailLangButton());
+      fireEvent.keyDown(screen.getByRole('dialog', { name: 'Primary language' }), { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(calls('window_hide')).toHaveLength(0);
+      expect(document.activeElement).toBe(resultRow('primary'));
+
+      // Cmd+K toggles the shared HotKey popover without clearing draft, and closing returns focus to the active result row.
       fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
       expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
       fireEvent.keyDown(screen.getByRole('dialog', { name: 'Shortcuts' }), { key: 'k', code: 'KeyK', metaKey: true });
@@ -609,13 +651,16 @@ describe('language dropdown keyboard behavior and target swap', () => {
     const dialog = screen.getByRole('dialog', { name: 'Primary language' });
     expect(within(dialog).queryByRole('option', { name: 'None' })).toBeNull();
     await user.click(within(dialog).getByRole('option', { name: 'Chinese (Simplified)' }));
-    await waitFor(() => expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Chinese (Simplified)'));
-    expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('English');
+    await waitFor(() => expect(summaryPills('primary').textContent).toBe('Chinese (Simplified)'));
+    expect(summaryPills('secondary').textContent).toBe('English');
+    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Primary');
+    expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('Secondary');
   });
 
   it('does not restore the language trigger over an outside button receiving focus', async () => {
     const user = userEvent.setup(); await mount();
-    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
+    await submitSelection('Outside focus test');
+    await user.click(detailLangButton());
     const outside = document.createElement('button');
     outside.textContent = 'External target'; document.body.append(outside);
     try {
@@ -650,28 +695,30 @@ describe('language dropdown keyboard behavior and target swap', () => {
 
   it('searches languages, moves with arrows, chooses with Return, and Escape clears search', async () => {
     const user = userEvent.setup(); await mount();
-    const trigger = screen.getByRole('button', { name: 'Source language: Auto-Detect' });
-    await user.click(trigger);
+    await submitSelection('Search target');
+    fireEvent.click(resultRow('source'));
+    await user.click(detailLangButton());
     const search = screen.getByRole('combobox', { name: 'Search languages or codes…' });
     expect(document.activeElement).toBe(search);
     await user.type(search, 'French');
     await user.keyboard('{Escape}');
-    expect(document.activeElement).toBe(source());
+    expect(document.activeElement).toBe(resultRow('source'));
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    await submitSelection('Search target');
+    fireEvent.click(resultRow('primary'));
     await user.click(detailLangButton());
     const dialog = screen.getByRole('dialog');
     await user.type(within(dialog).getByRole('combobox'), 'Chinese');
     expect(within(dialog).getAllByRole('option').map((option) => option.textContent)).toEqual(['Chinese (Literary)', 'Chinese (Simplified)', 'Chinese (Traditional)']);
     await user.keyboard('{ArrowDown}{ArrowDown}{Enter}');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Chinese (Traditional)');
+    expect(summaryPills('primary').textContent).toBe('Chinese (Traditional)');
   });
 
   it('does not select a language while composing or when search has no matches', async () => {
     const user = userEvent.setup(); await mount();
-    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
+    await submitSelection('No match language test');
+    await user.click(detailLangButton());
     const search = screen.getByRole('combobox');
     fireEvent.keyDown(search, { key: 'Enter', isComposing: true });
     expect(screen.getByRole('dialog')).toBeTruthy();
@@ -725,10 +772,10 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await submitSelection('Focus continuity test');
     expect(document.activeElement).toBe(resultRow('primary'));
 
-    // Selecting from bottom Globe language picker returns focus directly to active result row.
+    // Selecting from detail toolbar language picker returns focus directly to active result row.
     await user.click(detailLangButton());
     await user.click(within(screen.getByRole('dialog', { name: 'Primary language' })).getByRole('option', { name: 'German' }));
-    await waitFor(() => expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('German'));
+    await waitFor(() => expect(summaryPills('primary').textContent).toBe('German'));
     expect(document.activeElement).toBe(resultRow('primary'));
 
     // Pressing ArrowDown then Enter pastes secondary translation without reopening language dropdown.
@@ -737,11 +784,13 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(document.activeElement).toBe(resultRow('secondary'));
     expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' });
 
-    // Selecting from top source language dropdown and bottom engine picker also returns focus to active result row.
-    await user.click(screen.getByRole('button', { name: /Source language:/ }));
+    // Switching to Source row and selecting source language via detail toolbar also returns focus to active result row.
+    fireEvent.click(resultRow('source'));
+    await user.click(detailLangButton());
     await user.click(within(screen.getByRole('dialog', { name: 'Source language' })).getByRole('option', { name: 'French' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Source language: French' })).toBeTruthy());
-    expect(document.activeElement).toBe(resultRow('secondary'));
+    await waitFor(() => expect(summaryPills('source').textContent).toBe('French'));
+    expect(document.activeElement).toBe(resultRow('source'));
+    fireEvent.click(resultRow('secondary'));
 
     const runsBeforeEngine = calls('translation_run').length;
     await user.click(engineButton());
@@ -799,14 +848,15 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(screen.queryByRole('dialog', { name: 'Primary language' })).toBeNull();
   });
 
-  it('keeps footer engine switcher and Cmd+K shortcuts available in blank state so users can pick Apple Translate before typing (H3)', async () => {
+  it('keeps Cmd+K shortcuts available in blank state and supports switching to Apple Translate from the detail toolbar (H3)', async () => {
     bridge.snapshot.capabilities.appleTranslation = true;
     await mount();
     vi.useFakeTimers();
     try {
       expect(document.querySelector('.translation-empty')).toBeTruthy();
       expect(footerBar()).toBeTruthy();
-      expect(engineButton()).toBeTruthy();
+      expect(footerBar().querySelector('[data-action="engine"]')).toBeNull();
+      expect(footerBar().querySelector('[data-action="language"]')).toBeNull();
 
       // Cmd+K works in empty state.
       fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
@@ -816,16 +866,14 @@ describe('language dropdown keyboard behavior and target swap', () => {
       expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
       expect(document.activeElement).toBe(source());
 
-      // Switching to Apple Translate in empty state sets session engine without calling network, then sends sensitive text only to Apple.
-      fireEvent.click(engineButton());
-      fireEvent.click(screen.getByRole('option', { name: 'Apple Translate' }));
-      expect(footerBar().querySelector('.translation-footer-meta-text')?.textContent).toBe('Apple Translate');
-      expect(calls('translation_run')).toHaveLength(0);
-      expect(document.activeElement).toBe(source());
-
       await triggerAutoTranslate('Sensitive on-device text');
       expect(calls('translation_run')).toHaveLength(1);
-      expect(calls('translation_run')[0][1]).toMatchObject({
+      fireEvent.click(engineButton());
+      fireEvent.click(screen.getByRole('option', { name: 'Apple Translate' }));
+      expect(engineButton().querySelector('.translation-detail-select-text')?.textContent).toBe('Apple Translate');
+      await act(async () => { await Promise.resolve(); });
+      expect(calls('translation_run')).toHaveLength(2);
+      expect(calls('translation_run')[1][1]).toMatchObject({
         text: 'Sensitive on-device text',
         retryEngine: 'apple',
         scope: 'standalone',
@@ -835,31 +883,45 @@ describe('language dropdown keyboard behavior and target swap', () => {
     }
   });
 
-  it('keeps source dropdown below header at 680x420 without covering trigger and protects narrow preview width (M2)', async () => {
+  it('keeps detail language dropdown below detail toolbar at 680x420 without covering trigger and protects narrow preview width (M2)', async () => {
     const prevWidth = window.innerWidth;
     const prevHeight = window.innerHeight;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 680 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 420 });
     try {
       await mount();
-      const trigger = screen.getByRole('button', { name: 'Source language: Auto-Detect' });
+      await submitSelection('Compact viewport test');
+      const trigger = detailLangButton();
       trigger.getBoundingClientRect = () => ({
-        x: 500, y: 10, left: 500, top: 10, right: 636, bottom: 38, width: 136, height: 28, toJSON() { return {}; },
+        x: 420, y: 56, left: 420, top: 56, right: 540, bottom: 82, width: 120, height: 26, toJSON() { return {}; },
       });
-      const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(360);
+      const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(320);
       try {
         fireEvent.click(trigger);
-        const panel = screen.getByRole('dialog', { name: 'Source language' });
+        const panel = screen.getByRole('dialog', { name: 'Primary language' });
         expect(panel.dataset.side).toBe('bottom');
-        expect(Number.parseFloat(panel.style.top)).toBeGreaterThanOrEqual(44);
-        expect(Number.parseFloat(panel.style.maxHeight)).toBeLessThanOrEqual(368);
+        expect(Number.parseFloat(panel.style.top)).toBeGreaterThanOrEqual(86);
+        expect(Number.parseFloat(panel.style.maxHeight)).toBeLessThanOrEqual(326);
       } finally {
         offsetHeightSpy.mockRestore();
       }
       const styles = readFileSync('src/styles.css', 'utf8');
-      expect(styles).toMatch(/\.translation-results-list\s*\{[^}]*min-width:\s*288px;[^}]*max-width:\s*340px/);
+      expect(styles).toMatch(/\.translation-sidebar\s*\{[^}]*min-width:\s*288px;[^}]*max-width:\s*520px/);
+      expect(styles).toMatch(/\.translation-detail\.history-panel\s*\{[^}]*min-width:\s*392px/);
+      expect(styles).toMatch(/data-translation-resize-pane="list"/);
+      expect(styles).toMatch(/\.history-divider\s*\{[^}]*pointer-events:\s*none/);
+      expect(styles).not.toMatch(/\.history-divider\s*\{[^}]*cursor:\s*col-resize/);
       expect(styles).toMatch(/\.translation-result-preview:not\(:empty\)\s*\{[^}]*min-width:\s*56px/);
       expect(styles).toMatch(/\.language-options\s*\{[^}]*flex:\s*1\s+1\s+auto;[^}]*min-height:\s*0/);
+
+      const shell = document.querySelector<HTMLElement>('.translation-shell')!;
+      expect(shell.style.getPropertyValue('--translation-list-width')).toBe('300px');
+      expect(shell.style.getPropertyValue('--translation-detail-width')).toBe('520px');
+      expect(shell.dataset.resizePane).toBe('detail');
+      await windowState({ translationListWidth: 410, translationDetailWidth: 520, translationWidth: 930, translationResizePane: 'list' });
+      expect(shell.style.getPropertyValue('--translation-list-width')).toBe('410px');
+      expect(shell.style.getPropertyValue('--translation-detail-width')).toBe('520px');
+      expect(shell.dataset.resizePane).toBe('list');
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth });
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight });
@@ -904,7 +966,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await user.click(openSettingsBtn);
     expect(calls('window_show').at(-1)?.[1]).toEqual({ target: 'settings', page: 'privacy' });
 
-    // L3: top-bar clear button absent when empty, appears as bare X when non-empty, and all three top-bar controls stay tooltip-free while keeping ARIA labels/descriptions.
+    // L3: top-bar clear button absent when empty, appears as bare X when non-empty, and top-bar controls stay tooltip-free while keeping ARIA labels.
     expect(document.querySelector('.source-clear')).toBeNull();
     await submitSelection('Clearable source text');
     const clearBtn = screen.getByRole('button', { name: 'Clear input' });
@@ -912,13 +974,11 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(clearBtn.querySelector('.history-symbol')).toBeNull();
     expect(clearBtn.getAttribute('title')).toBeNull();
     expect(clearBtn.hasAttribute('data-tooltip')).toBe(false);
-    const topSourcePicker = document.querySelector<HTMLButtonElement>('.source-bar-controls > .language-picker')!;
-    expect(topSourcePicker.getAttribute('aria-label')).toContain('Source language:');
-    expect(topSourcePicker.hasAttribute('data-tooltip')).toBe(false);
+    expect(document.querySelector('.source-bar-controls > .language-picker')).toBeNull();
     const pinBtn = document.querySelector<HTMLButtonElement>('.translation-pin')!;
     expect(pinBtn.getAttribute('aria-label')).toBe('Pin translation window');
     expect(pinBtn.hasAttribute('data-tooltip')).toBe(false);
-    for (const control of [clearBtn, topSourcePicker, pinBtn]) {
+    for (const control of [clearBtn, pinBtn]) {
       fireEvent.mouseOver(control);
       expect(screen.queryByRole('tooltip')).toBeNull();
       fireEvent.mouseOut(control);
@@ -958,19 +1018,19 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
     expect(liveRegion.textContent).toBe('Pasted');
 
-    // L2: left-column language label has no native title, uses overflow-only glass tooltip.
+    // L2: left-column role tag has no native title, uses overflow-only glass tooltip.
     const langTag = resultRow('secondary').querySelector<HTMLElement>('.translation-result-lang')!;
     expect(langTag.getAttribute('title')).toBeNull();
-    expect(langTag.dataset.tooltip).toBe('Chinese (Simplified)');
+    expect(langTag.dataset.tooltip).toBe('Secondary');
     expect(langTag.dataset.tooltipOverflow).toBe('true');
     Object.defineProperty(langTag, 'clientWidth', { configurable: true, value: 120 });
     Object.defineProperty(langTag, 'scrollWidth', { configurable: true, value: 120 });
     fireEvent.mouseOver(langTag);
     expect(screen.queryByRole('tooltip')).toBeNull();
-    Object.defineProperty(langTag, 'clientWidth', { configurable: true, value: 72 });
-    Object.defineProperty(langTag, 'scrollWidth', { configurable: true, value: 118 });
+    Object.defineProperty(langTag, 'clientWidth', { configurable: true, value: 40 });
+    Object.defineProperty(langTag, 'scrollWidth', { configurable: true, value: 78 });
     fireEvent.mouseOver(langTag);
-    expect(screen.getByRole('tooltip').textContent).toBe('Chinese (Simplified)');
+    expect(screen.getByRole('tooltip').textContent).toBe('Secondary');
     fireEvent.mouseOut(langTag);
 
     // L3: single-column target switch keeps unaffected primary visible, shows local centered loading on secondary, and restores focus to secondary.
@@ -991,8 +1051,8 @@ describe('language dropdown keyboard behavior and target swap', () => {
         text: 'Clearable source text',
         sourceLanguage: 'en',
         translation: { requestedSource: 'auto', engine: 'edge', strategyVersion: 1, detections: [] },
-        targetLanguages: ['en', 'fr'],
-        translations: ['Synthetic translation 1', 'Texte français'],
+        targetLanguages: ['fr'],
+        translations: ['Texte français'],
       });
     });
     bridge.invoke.mockImplementation(prevInvoke);
@@ -1001,11 +1061,11 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(resultRow('secondary').dataset.selected).toBe('true');
     expect(region.textContent).toBe('Texte français');
 
-    // L1: Chinese localization consistency (Pin window, footer actions, empty state).
+    // L1: Chinese localization consistency (Pin window, detail footer actions, empty state).
     await emit('locale_changed', 'zh-CN');
     expect(screen.getByRole('button', { name: '固定翻译窗口' })).toBeTruthy();
-    expect(footerBar().querySelector('[data-action="copy"]')).toBeNull();
-    expect(footerBar().querySelector('[data-action="paste"]')).toBeNull();
+    expect(detailFooter().querySelector('[data-action="copy"]')).toBeNull();
+    expect(detailFooter().querySelector('[data-action="paste"]')).toBeNull();
     await user.click(screen.getByRole('button', { name: '清空输入' }));
     const zhSource = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '原文' });
     expect(zhSource.value).toBe('');
@@ -1169,10 +1229,11 @@ describe('language dropdown keyboard behavior and target swap', () => {
 
     const user = userEvent.setup();
     await mount();
+    await submitSelection('Dropdown pointer test');
+    fireEvent.click(resultRow('source'));
 
     // Searchable source dropdown: real pointer movement transfers single data-active highlight without stealing combobox focus or ignoring window-moving guard.
-    const sourceTrigger = screen.getByRole('button', { name: 'Source language: Auto-Detect' });
-    await user.click(sourceTrigger);
+    await user.click(detailLangButton());
     const sourceDialog = screen.getByRole('dialog', { name: 'Source language' });
     const combobox = within(sourceDialog).getByRole('combobox');
     const autoOption = within(sourceDialog).getByRole('option', { name: 'Auto-Detect' });
@@ -1207,7 +1268,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    const engineTrigger = footerBar().querySelector<HTMLButtonElement>('.translation-footer-engine')!;
+    const engineTrigger = engineButton();
     await user.click(engineTrigger);
     const engineDialog = screen.getByRole('dialog', { name: 'Translation Service' });
     const engineList = within(engineDialog).getByRole('listbox');
@@ -1507,22 +1568,18 @@ describe('language dropdown keyboard behavior and target swap', () => {
     fireEvent.keyDown(menu, { key: 'Escape' });
   });
 
-  it('locks Tab/Shift+Tab and Cmd+O focus to translation result rows, supports blank-state Tab/Cmd+O, and shows copy feedback toast on success and failure', async () => {
+  it('locks Tab/Shift+Tab and Cmd+O focus to translation result rows, ignores Tab/Cmd+O in blank state, and shows copy feedback toast on success and failure', async () => {
     await mount();
 
-    // Blank state: Tab opens Translation Service picker and restores focus to source input; Cmd+O opens Source language picker.
+    // Blank state: Tab and Cmd+O stay no-op with focus preserved in source input (no dropdown triggers in empty state).
     expect(document.activeElement).toBe(source());
     const tabAllowed = fireEvent.keyDown(source(), { key: 'Tab', code: 'Tab' });
     expect(tabAllowed).toBe(false);
-    const blankEngineDialog = screen.getByRole('dialog', { name: 'Translation Service' });
-    fireEvent.keyDown(blankEngineDialog, { key: 'Tab', code: 'Tab' });
     expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
     expect(document.activeElement).toBe(source());
 
     const langAllowed = fireEvent.keyDown(source(), { key: 'o', code: 'KeyO', metaKey: true });
     expect(langAllowed).toBe(false);
-    expect(screen.getByRole('dialog', { name: 'Source language' })).toBeTruthy();
-    fireEvent.keyDown(window, { key: 'o', code: 'KeyO', metaKey: true });
     expect(screen.queryByRole('dialog', { name: 'Source language' })).toBeNull();
     expect(document.activeElement).toBe(source());
 
@@ -1678,12 +1735,12 @@ describe('language dropdown keyboard behavior and target swap', () => {
       expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ text: 'Recognized OCR text' });
       expect(inputEl.value).toBe('Recognized OCR text');
 
-      // 4th row below Original shows local HH:mm:ss · W×H · Size summary and Image tag.
+      // 4th row below Source shows pure YYYY-MM-DD HH:mm:ss timestamp and Image tag.
       const imageRow = document.querySelector<HTMLButtonElement>('.translation-result-row[data-item="image"]')!;
       expect(imageRow).toBeTruthy();
       const imagePreview = imageRow.querySelector<HTMLElement>('.translation-result-preview')!;
-      expect(imagePreview.textContent).toBe('15:42:08 · 1280×720 · 148 KB');
-      expect(imagePreview.dataset.tooltip).toBe('15:42:08 · 1280×720 · 148 KB');
+      expect(imagePreview.textContent).toBe('2026-12-08 15:42:08');
+      expect(imagePreview.dataset.tooltip).toBe('2026-12-08 15:42:08');
       expect(imagePreview.dataset.tooltipOverflow).toBe('true');
       expect(imageRow.querySelector('.translation-result-lang')?.textContent).toBe('Image');
 
@@ -1699,16 +1756,25 @@ describe('language dropdown keyboard behavior and target swap', () => {
       const imageRowAfterEdit = document.querySelector<HTMLButtonElement>('.translation-result-row[data-item="image"]')!;
       expect(imageRowAfterEdit).toBeTruthy();
 
-      // Original row displays the edited text in detail pane.
+      // Original row displays the edited text in detail pane and does not render the image Zoom toolbar button.
       fireEvent.click(resultRow('source'));
       expect(document.querySelector('.clipboard-detail-text')?.textContent).toBe('Edited OCR text');
+      expect(detailToolbar().querySelector('[data-action="zoom"]')).toBeNull();
 
-      // Selecting Image row renders the screenshot preview, hides language switcher, and supports Space/click zoom, copy, paste, and Zoom context menu.
+      // Selecting Image row renders the screenshot preview, hides service & language dropdowns, places Zoom immediately left of Copy, shows dimensions · size at bottom-left, and supports Copy/Paste + Space/click zoom.
       fireEvent.click(imageRowAfterEdit);
       expect(document.activeElement).toBe(imageRowAfterEdit);
-      expect(screen.queryByRole('button', { name: /Switch .* language/ })).toBeNull();
-      const zoomBtn = screen.getByRole('button', { name: 'Zoom' });
-      expect(zoomBtn.querySelector('img')?.getAttribute('src')).toBe('nami-media://localhost/translation-screenshot/shot-1');
+      expect(detailToolbar().querySelector('[data-action="engine"]')).toBeNull();
+      expect(detailToolbar().querySelector('[data-action="language"]')).toBeNull();
+      const rightActions = Array.from(detailToolbar().querySelectorAll<HTMLButtonElement>('.translation-detail-toolbar-right > button'));
+      expect(rightActions.map((btn) => btn.dataset.action)).toEqual(['zoom', 'copy', 'paste']);
+      const toolbarZoomBtn = rightActions[0];
+      expect(toolbarZoomBtn.disabled).toBe(false);
+      expect(toolbarCopyButton().disabled).toBe(false);
+      expect(toolbarPasteButton().disabled).toBe(false);
+      expect(detailFooter().querySelector('.translation-detail-meta')?.textContent).toBe('1280×720 · 148 KB');
+      const previewZoomBtn = document.querySelector<HTMLButtonElement>('.translation-screenshot-trigger')!;
+      expect(previewZoomBtn.querySelector('img')?.getAttribute('src')).toBe('nami-media://localhost/translation-screenshot/shot-1');
 
       // Pressing Space on the focused Image row triggers zoom.
       await act(async () => {
@@ -1722,9 +1788,11 @@ describe('language dropdown keyboard behavior and target swap', () => {
       fireEvent.keyDown(inputEl, { key: ' ', code: 'Space' });
       expect(calls('translation_screenshot_enlarge')).toHaveLength(1);
 
-      // Clicking the preview image also triggers zoom.
-      fireEvent.click(zoomBtn);
+      // Clicking the preview image and the toolbar Zoom button both trigger zoom.
+      fireEvent.click(previewZoomBtn);
       await waitFor(() => expect(calls('translation_screenshot_enlarge')).toHaveLength(2));
+      fireEvent.click(toolbarZoomBtn);
+      await waitFor(() => expect(calls('translation_screenshot_enlarge')).toHaveLength(3));
 
       // Cmd+C copies image, Enter pastes image.
       await act(async () => {
@@ -1916,7 +1984,10 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(4));
     expect(calls('translation_run')).toHaveLength(1);
     const imageRow = document.querySelector<HTMLButtonElement>('.translation-result-row[data-item="image"]')!;
-    expect(imageRow.querySelector('.translation-result-preview')?.textContent).toBe('10:05:09 · 1920×1080 · 2.2 MB');
+    expect(imageRow.querySelector('.translation-result-preview')?.textContent).toBe('2026-12-08 10:05:09');
+    fireEvent.click(imageRow);
+    expect(detailFooter().querySelector('.translation-detail-meta')?.textContent).toBe('1920×1080 · 2.2 MB');
+    fireEvent.click(resultRow('primary'));
 
     // Switch secondary language (zh-CN -> ja) while holding the request: primary, source, and image stay live and copyable; only secondary shows loading.
     let finishJa!: (value: unknown) => void;
@@ -1925,26 +1996,26 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await user.click(detailLangButton());
     await user.click(screen.getByRole('option', { name: 'Japanese' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
-    expect(calls('translation_run')[1]?.[1]).toMatchObject({ targets: ['en', 'ja'], reuseTargetIndex: 1 });
+    expect(calls('translation_run')[1]?.[1]).toMatchObject({ targets: ['ja'], lane: 'secondary' });
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('edge:en:Reuse me');
     expect(resultRow('secondary').dataset.pending).toBe('true');
     expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
     expect(document.querySelector<HTMLButtonElement>('.translation-result-row[data-item="image"]')).toBeTruthy();
 
-    // Copying the unaffected primary row while secondary is loading uses clipboard_text_copy with its retained text.
+    // Copying the unaffected primary row while secondary is loading succeeds without waiting for secondary.
     fireEvent.click(resultRow('primary'));
     expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('edge:en:Reuse me');
     await act(async () => { fireEvent.keyDown(resultRow('primary'), { key: 'c', code: 'KeyC', metaKey: true }); });
-    expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'edge:en:Reuse me' });
+    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
 
     await act(async () => {
       finishJa({
-        id: 'edge:en,ja',
+        id: 'edge:ja',
         text: 'Reuse me',
         sourceLanguage: 'en',
         translation: { requestedSource: 'auto', engine: 'edge', strategyVersion: 1, detections: [] },
-        targetLanguages: ['en', 'ja'],
-        translations: ['edge:en:Reuse me', 'edge:ja:Reuse me'],
+        targetLanguages: ['ja'],
+        translations: ['edge:ja:Reuse me'],
       });
     });
     expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('edge:ja:Reuse me');
@@ -2020,11 +2091,11 @@ describe('language dropdown keyboard behavior and target swap', () => {
     fireEvent.keyDown(source(), { key: ' ', code: 'Space' });
     expect(attempts).toBe(1);
 
-    // Pressing Space while focused on the failed result row triggers retry cleanly.
+    // Pressing Space while focused on the failed primary row retries primary cleanly.
     resultRow('primary').focus();
     fireEvent.keyDown(resultRow('primary'), { key: ' ', code: 'Space' });
     await waitFor(() => expect(attempts).toBe(2));
-    await waitFor(() => expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('空格重试成功'));
+    await waitFor(() => expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Retry via space'));
 
     // Shortcuts popover lists Cmd+Backspace Clear input.
     await user.click(shortcutsButton());
@@ -2045,5 +2116,188 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(source().value).toBe('Clear from input');
     fireEvent.keyDown(source(), { key: 'Delete', code: 'Delete', metaKey: true });
     expect(source().value).toBe('');
+  });
+
+  it('supports right detail toolbar Copy/Paste completion feedback, singular/Chinese character counts, and borderless layout styles', async () => {
+    const styles = readFileSync('src/styles.css', 'utf8');
+    expect(styles).not.toMatch(/\.translation-language-summary::before/);
+    expect(styles).not.toMatch(/\.translation-detail-toolbar::after/);
+    expect(styles).not.toMatch(/\.translation-detail-toolbar-sep/);
+
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        return Promise.resolve({
+          id: 'single-char',
+          text: '🚀',
+          sourceLanguage: 'fr',
+          translation: { requestedSource: 'auto', engine: 'edge', strategyVersion: 1, detections: [] },
+          targetLanguages: ['en', 'zh-CN'],
+          translations: ['A', '你好'],
+        });
+      }
+      return original(name, args);
+    });
+
+    await mount();
+    await submitSelection('🚀');
+
+    // Singular Unicode scalar count in English (1 character for 'A' and 1 character for surrogate-pair emoji '🚀').
+    expect(detailFooter().querySelector('.translation-detail-meta')?.textContent).toBe('1 character');
+    fireEvent.click(resultRow('source'));
+    expect(detailFooter().querySelector('.translation-detail-meta')?.textContent).toBe('1 character');
+    fireEvent.click(resultRow('primary'));
+
+    // Zero hover tooltips on any button inside the Quick Translate window.
+    expect(document.querySelectorAll('.translation-panel button[data-tooltip]')).toHaveLength(0);
+
+    // Clicking toolbar Copy button shows green checkmark completion state without duplicating toast.
+    await act(async () => { fireEvent.click(toolbarCopyButton()); });
+    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'primary' });
+    expect(toolbarCopyButton().classList.contains('record-copied')).toBe(true);
+    expect(document.querySelector('.clipboard-feedback-toast')).toBeNull();
+
+    // Clicking toolbar Paste button dispatches clipboard_text_paste and reflects completion state.
+    await act(async () => { fireEvent.click(toolbarPasteButton()); });
+    expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'A' });
+    expect(toolbarPasteButton().classList.contains('record-copied')).toBe(true);
+
+    // Simplified Chinese locale renders localized character count and labels.
+    await emit('locale_changed', 'zh-CN');
+    expect(detailFooter().querySelector('.translation-detail-meta')?.textContent).toBe('1 字符');
+    fireEvent.click(resultRow('secondary'));
+    expect(detailFooter().querySelector('.translation-detail-meta')?.textContent).toBe('2 字符');
+  });
+
+  it('supports independent per-slot engine switching (3 distinct engines), Source global switch, manual no-fallback recovery, and unsupported-source preservation', async () => {
+    const user = userEvent.setup();
+    bridge.snapshot.capabilities.appleTranslation = true;
+    bridge.snapshot.appleLanguages = [
+      { code: 'en', name: 'English', source: true, target: true },
+      { code: 'zh-CN', name: 'Chinese (Simplified)', source: true, target: true },
+      { code: 'ja', name: 'Japanese', source: true, target: true },
+    ];
+    bridge.snapshot.translationEngine = 'edge';
+    bridge.snapshot.translationPreferences.engine = 'edge';
+    bridge.snapshot.translationPreferences.autoFallback = true;
+    bridge.snapshot.translationPreferences.primaryLanguage = 'zh-CN';
+    bridge.snapshot.translationPreferences.secondaryLanguage = 'ja';
+
+    let failPrimaryGoogle = false;
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        const req = args as { text: string; source: string; targets: string[]; retryEngine?: string; allowFallback?: boolean; lane?: string };
+        const engine = req.retryEngine ?? bridge.snapshot.translationEngine;
+        if (failPrimaryGoogle && engine === 'google' && req.lane === 'primary') {
+          return Promise.reject('Google rate limited');
+        }
+        return Promise.resolve({
+          id: `${engine}:${req.targets.join(',')}`,
+          text: req.text,
+          sourceLanguage: req.source === 'auto' ? 'en' : req.source,
+          translation: { requestedSource: req.source, engine, strategyVersion: 1, detections: [] },
+          targetLanguages: req.targets,
+          translations: req.targets.map((target) => `${engine}:${target}:${req.text}`),
+        });
+      }
+      return original(name, args);
+    });
+
+    await mount();
+    await submitSelection('Independent engines');
+    await waitFor(() => expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('edge:zh-CN:Independent engines'));
+    expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('edge:ja:Independent engines');
+
+    // 1. Switch Primary -> Google: only Primary runs with lane='primary', allowFallback=false.
+    await user.click(engineButton());
+    await user.click(screen.getByRole('option', { name: 'Google Translate' }));
+    await waitFor(() => expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('google:zh-CN:Independent engines'));
+    expect(calls('translation_run').at(-1)?.[1]).toEqual({
+      text: 'Independent engines',
+      source: 'auto',
+      targets: ['zh-CN'],
+      scope: 'standalone',
+      lane: 'primary',
+      retryEngine: 'google',
+      allowFallback: false,
+    });
+
+    // 2. Switch Secondary -> Apple: only Secondary runs with lane='secondary', allowFallback=false.
+    fireEvent.click(resultRow('secondary'));
+    await user.click(engineButton());
+    await user.click(screen.getByRole('option', { name: 'Apple Translate' }));
+    await waitFor(() => expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('apple:ja:Independent engines'));
+    expect(calls('translation_run').at(-1)?.[1]).toEqual({
+      text: 'Independent engines',
+      source: 'auto',
+      targets: ['ja'],
+      scope: 'standalone',
+      lane: 'secondary',
+      retryEngine: 'apple',
+      allowFallback: false,
+    });
+
+    // Verify all 3 roles display 3 distinct engines: Primary=Google, Secondary=Apple, Source=Microsoft.
+    expect(engineButton().querySelector('.translation-detail-select-text')?.textContent).toBe('Apple Translate');
+    fireEvent.click(resultRow('primary'));
+    expect(engineButton().querySelector('.translation-detail-select-text')?.textContent).toBe('Google Translate');
+    fireEvent.click(resultRow('source'));
+    expect(engineButton().querySelector('.translation-detail-select-text')?.textContent).toBe('Microsoft Translate');
+
+    // 3. Unlocked Source lists fallback union (includes Esperanto), whereas locked Apple Secondary lists only Apple languages.
+    await user.click(detailLangButton());
+    expect(screen.getByRole('option', { name: 'Esperanto' })).toBeTruthy();
+    await user.keyboard('{Escape}');
+    fireEvent.click(resultRow('secondary'));
+    await user.click(detailLangButton());
+    expect(screen.queryByRole('option', { name: 'Esperanto' })).toBeNull();
+    await user.keyboard('{Escape}');
+
+    // 4. Switch engine on Source -> Google switches all 3; Primary hits cache while Secondary fetches google:ja.
+    fireEvent.click(resultRow('source'));
+    const runsBeforeSourceSwitch = calls('translation_run').length;
+    await user.click(engineButton());
+    await user.click(screen.getByRole('option', { name: 'Google Translate' }));
+    await waitFor(() => expect(calls('translation_run')).toHaveLength(runsBeforeSourceSwitch + 1));
+    expect(calls('translation_run').at(-1)?.[1]).toMatchObject({
+      targets: ['ja'],
+      lane: 'secondary',
+      retryEngine: 'google',
+      allowFallback: false,
+    });
+    expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('google:zh-CN:Independent engines');
+    expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('google:ja:Independent engines');
+
+    // 5. Manual switch failure when autoFallback=true does NOT fall back and offers Retry + Retry with other services.
+    failPrimaryGoogle = true;
+    fireEvent.click(resultRow('primary'));
+    await user.click(detailLangButton());
+    await user.click(screen.getByRole('option', { name: 'French' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Google rate limited'));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
+
+    // 6. Switching engine to Apple with unsupported source language ('lzh') preserves source and offers Auto-Detect + switch service.
+    failPrimaryGoogle = false;
+    fireEvent.click(resultRow('source'));
+    await user.click(engineButton());
+    await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
+    await waitFor(() => expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('edge:fr:Independent engines'));
+    await user.click(detailLangButton());
+    await user.click(screen.getByRole('option', { name: 'Chinese (Literary)' }));
+    await waitFor(() => expect(summaryPills('source').textContent).toBe('Chinese (Literary)'));
+
+    fireEvent.click(resultRow('primary'));
+    await user.click(engineButton());
+    await user.click(screen.getByRole('option', { name: 'Apple Translate' }));
+    expect(summaryPills('source').textContent).toBe('Chinese (Literary)');
+    expect(screen.getByRole('status').textContent).toContain('does not support this source language');
+    expect(screen.getByRole('button', { name: 'Switch to Auto-Detect' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
+
+    // Hiding standalone window releases cache and clears backend session.
+    await windowState({ standaloneTranslationVisible: false });
+    expect(calls('translation_cancel').at(-1)?.[1]).toEqual({ scope: 'standalone', clearSession: true });
   });
 });
