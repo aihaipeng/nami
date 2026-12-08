@@ -514,9 +514,21 @@ describe('translation engine settings', () => {
     expect(screen.queryByRole('region', { name: 'Shortcuts' })).toBeNull();
 
     const masterToggle = within(quickRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Enable Quick Translate' });
+    const rows = Array.from(quickRegion.querySelectorAll<HTMLElement>('.settings-search-row'));
+    expect(rows[0]?.dataset.settingKey).toBe('translation.windowPosition');
+    expect(rows[1]?.dataset.settingKey).toBe('translation.autofillSelectedText');
+    const windowPositionPicker = within(quickRegion).getByRole<HTMLButtonElement>('button', { name: /^Window Position:/i });
     const autofillToggle = within(quickRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Autofill Selected Text' });
     expect(masterToggle.checked).toBe(true);
+    expect(windowPositionPicker.textContent).toContain('Screen Center');
+    expect(windowPositionPicker.disabled).toBe(false);
     expect(autofillToggle.checked).toBe(true);
+
+    // Changing Quick Translate window position persists via translation_preferences_set.
+    await user.click(windowPositionPicker);
+    await user.click(screen.getByRole('option', { name: 'Follow Mouse' }));
+    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ windowPositionMode: 'mouse' });
+    await waitFor(() => expect(within(quickRegion).getByRole('button', { name: /^Window Position:/i }).textContent).toContain('Follow Mouse'));
 
     // Accessibility prompt shows when autofill is enabled and permission is missing.
     const requestBtn = within(quickRegion).getByRole('button', { name: 'Request permission' });
@@ -538,6 +550,7 @@ describe('translation engine settings', () => {
     await user.click(masterToggle);
     await waitFor(() => expect(masterToggle.checked).toBe(false));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ quickTranslateEnabled: false });
+    expect(within(quickRegion).getByRole<HTMLButtonElement>('button', { name: /^Window Position:/i }).disabled).toBe(true);
     expect(autofillToggle.disabled).toBe(true);
     expect(within(quickRegion).queryByRole('button', { name: 'Request permission' })).toBeNull();
 

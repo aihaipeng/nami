@@ -102,6 +102,7 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
       soundFeedbackAvailable={snapshot.capabilities.soundFeedback}
       storageUnavailable={storageUnavailable}
       locale={resolveLanguage(snapshot.locale)}
+      windowPositionMode={snapshot.windowPositionMode ?? 'mouse'}
       recordsOpenFocus={snapshot.clipboardControls.recordsOpenFocus ?? 'search'}
       imageHeight={normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight)}
       search={snapshot.clipboardControls.search ?? defaultClipboardSearch}

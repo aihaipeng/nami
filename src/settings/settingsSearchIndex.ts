@@ -68,13 +68,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     keywords: ['menu bar', 'menubar', 'tray', 'status bar', 'icon', '菜单栏', '托盘', '状态栏', '图标'],
   },
   {
-    key: 'general.windowPosition',
-    page: 'general',
-    sectionTitleKey: 'settingsAppHeading',
-    titleKey: 'windowPosition',
-    extraKeys: ['windowPositionLast', 'windowPositionCenter', 'windowPositionMouse', 'windowPositionCursor'],
-  },
-  {
     key: 'general.theme',
     page: 'general',
     sectionTitleKey: 'appearance',
@@ -173,6 +166,13 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
 
   // Clipboard — Display & Preview
+  {
+    key: 'clipboard.windowPosition',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardDisplayPreview',
+    titleKey: 'windowPosition',
+    extraKeys: ['windowPositionLast', 'windowPositionCenter', 'windowPositionMouse', 'windowPositionCursor'],
+  },
   {
     key: 'clipboard.imageHeight',
     page: 'clipboard',
@@ -284,6 +284,13 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     titleKey: 'quickTranslate',
     extraKeys: ['enableQuickTranslate'],
     keywords: ['quick translate', 'selection', '快速翻译', '选字翻译', '划词翻译'],
+  },
+  {
+    key: 'translation.windowPosition',
+    page: 'translation',
+    sectionTitleKey: 'quickTranslate',
+    titleKey: 'windowPosition',
+    extraKeys: ['windowPositionLast', 'windowPositionCenter', 'windowPositionMouse', 'windowPositionCursor'],
   },
   {
     key: 'translation.autofillSelectedText',

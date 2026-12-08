@@ -1,10 +1,11 @@
 import { useEffect, useId, useState } from 'react';
 import type { ViewProps } from '../App';
+import type { WindowPositionMode } from '../shared/contracts';
 import { autoDetectOption, languageName, providerLanguages, supportsLanguage, supportsTranslation } from '../shared/languages';
 import { availableTranslationServices, translationServices } from '../shared/translationServices';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { type Translate } from '../shared/i18n';
-import { SettingsField } from './SettingsField';
+import { SettingsField, windowPositionItems } from './SettingsField';
 
 export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewProps, 'activity'>) {
   const id = useId();
@@ -12,12 +13,13 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
   const autoFallback = preferences.autoFallback ?? true;
   const quickTranslateEnabled = preferences.quickTranslateEnabled ?? true;
   const autofillSelectedText = preferences.autofillSelectedText ?? true;
+  const quickTranslateWindowPosition = preferences.windowPositionMode ?? 'center';
   const appleSelected = preferences.engine === 'apple';
   const appleAvailable = snapshot.capabilities.appleTranslation;
   const selectionAvailable = snapshot.capabilities.selection;
   const storageUnavailable = native && Boolean(snapshot.storageError);
   const unavailableLabel = storageUnavailable ? t('storageUnavailable') : undefined;
-  const [open, setOpen] = useState<'engine' | 'source' | 'primary' | 'secondary' | null>(null);
+  const [open, setOpen] = useState<'engine' | 'source' | 'primary' | 'secondary' | 'windowPosition' | null>(null);
   const sourceItems = providerLanguages(preferences.engine, 'source', t);
   const targetItems = providerLanguages(preferences.engine, 'target', t);
   const languagesAvailable = supportsTranslation(preferences.engine, preferences.sourceLanguage, [preferences.primaryLanguage, preferences.secondaryLanguage]);
@@ -29,6 +31,9 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
     && !snapshot.accessibility;
 
   useEffect(() => { setOpen(null); }, [snapshot.locale]);
+  useEffect(() => {
+    if (!quickTranslateEnabled && open === 'windowPosition') setOpen(null);
+  }, [quickTranslateEnabled, open]);
 
   return <div className="settings-sections">
     <section aria-labelledby="translation-languages-heading">
@@ -142,6 +147,28 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
       </div>
       <div className="clipboard-capture-cards" data-dimmed={!quickTranslateEnabled || undefined}>
         <div className="settings-group">
+          <div className="settings-search-row" data-setting-key="translation.windowPosition">
+            <SettingsField htmlFor="translation-window-position-mode" label={t('windowPosition')} t={t}>
+              {unavailableLabel ? (
+                <span className="settings-badge">{unavailableLabel}</span>
+              ) : (
+                <SearchableDropdown
+                  id="translation-window-position-mode"
+                  value={quickTranslateWindowPosition}
+                  disabled={!quickTranslateEnabled}
+                  onChange={(mode) => void command('translation_preferences_set', { windowPositionMode: mode as WindowPositionMode })}
+                  label={t('windowPosition')}
+                  items={windowPositionItems(t)}
+                  open={open === 'windowPosition'}
+                  onOpenChange={(value) => setOpen(value ? 'windowPosition' : null)}
+                  t={t}
+                  side="bottom"
+                  searchable={false}
+                  settings
+                />
+              )}
+            </SettingsField>
+          </div>
           <div className="settings-search-row" data-setting-key="translation.autofillSelectedText">
             <SettingsField
               label={t('autofillSelectedText')}

@@ -1,5 +1,15 @@
 import { useState, type ReactNode } from 'react';
+import type { WindowPositionMode } from '../shared/contracts';
 import type { Translate } from '../shared/i18n';
+
+export function windowPositionItems(t: Translate): readonly { code: WindowPositionMode; name: string }[] {
+  return [
+    { code: 'lastPosition', name: t('windowPositionLast') },
+    { code: 'center', name: t('windowPositionCenter') },
+    { code: 'mouse', name: t('windowPositionMouse') },
+    { code: 'cursor', name: t('windowPositionCursor') },
+  ];
+}
 
 /** Shared row layout enforcing uniform alignment, subtitles, and dimmed states across settings pages. */
 export function SettingsField({

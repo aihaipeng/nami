@@ -72,6 +72,12 @@ describe('settingsSearchIndex', () => {
     expect(searchSettingsIndex('网页信息', zh)[0]?.sectionTitle).toBe('显示与预览');
     expect(searchSettingsIndex('Search Rule', en)[0]?.sectionTitle).toBe('Window & Search');
     expect(searchSettingsIndex('搜索规则', zh)[0]?.sectionTitle).toBe('窗口与搜索');
+
+    const zhWindowPosition = searchSettingsIndex('窗口位置', zh);
+    expect(zhWindowPosition.map((item) => item.key)).toEqual(['clipboard.windowPosition', 'translation.windowPosition']);
+    expect(zhWindowPosition[0]?.sectionTitle).toBe('显示与预览');
+    expect(zhWindowPosition[1]?.sectionTitle).toBe('快速翻译');
+    expect(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.key === 'general.windowPosition')).toBe(false);
   });
 
   it('ranks exact title matches ahead of subtitle and section matches', () => {

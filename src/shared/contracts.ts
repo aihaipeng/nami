@@ -111,6 +111,7 @@ export interface TranslationPreferences {
   proxyScopes?: ProxyScopes;
   quickTranslateEnabled: boolean;
   autofillSelectedText: boolean;
+  windowPositionMode?: WindowPositionMode;
   disabledShortcuts: ShortcutAction[];
   shortcuts: TranslationShortcuts;
 }
@@ -184,6 +185,7 @@ export const initialSnapshot: AppSnapshot = {
     proxyScopes: { translation: true, linkPreview: true },
     quickTranslateEnabled: true,
     autofillSelectedText: true,
+    windowPositionMode: 'center',
     disabledShortcuts: [],
     shortcuts: defaultTranslationShortcuts('control'),
   },
