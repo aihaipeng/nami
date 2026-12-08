@@ -2013,7 +2013,7 @@ it('keeps clipboard shortcuts working after clicking inside the detail pane whil
   // Clicking detail again and pressing ⌘K opens the shortcuts popover.
   act(() => detail.focus());
   expect(fireEvent.keyDown(detail, { key: 'k', code: 'KeyK', metaKey: true })).toBe(false);
-  expect(await screen.findByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+  expect(await screen.findByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
   fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
 
   // Opening the detail note editor blocks shortcut forwarding until closed.

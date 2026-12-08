@@ -86,7 +86,7 @@ describe('unified records workspace', () => {
   it('pins, toggles shortcut help, and focuses search in the clipboard view', async () => {
     await mount('clipboard');
     const toolbar = within(panel().querySelector<HTMLElement>('.history-toolbar')!);
-    const help = () => within(panel()).queryByRole('dialog', { name: 'HotKey' });
+    const help = () => within(panel()).queryByRole('dialog', { name: 'Shortcuts' });
     const key = (code: string, key: string, shiftKey = false, repeat = false) => fireEvent.keyDown(document.activeElement!, { code, key, metaKey: true, shiftKey, repeat });
     toolbar.getByRole('button', { name: 'Pin records' }).focus();
     key('KeyP', 'P');
@@ -97,7 +97,7 @@ describe('unified records workspace', () => {
     await windowState({ clipboardPinned: false });
     key('KeyK', 'k');
     expect(help()?.textContent).toContain('Focus Input');
-    expect(screen.getAllByRole('dialog', { name: 'HotKey' })).toHaveLength(1);
+    expect(screen.getAllByRole('dialog', { name: 'Shortcuts' })).toHaveLength(1);
     key('KeyK', 'k', false, true);
     expect(help()).toBeTruthy();
     key('KeyK', 'k');
@@ -120,7 +120,7 @@ describe('unified records workspace', () => {
     fireEvent.keyDown(row, { key: 'ArrowDown', code: 'ArrowDown', metaKey: true });
     expect(document.activeElement).toBe(search());
     fireEvent.keyDown(search(), { key: 'W', code: 'KeyW', metaKey: true, shiftKey: true });
-    expect(within(panel()).getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    expect(within(panel()).getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     expect(calls('window_hide')).toHaveLength(0);
   });
 
@@ -129,7 +129,7 @@ describe('unified records workspace', () => {
     preferences.shortcuts.focusSearch = { code: 'KeyJ', modifiers: ['alt'] };
     preferences.disabledShortcuts = ['showShortcuts'];
     await mount('clipboard');
-    const button = within(panel()).getByRole('button', { name: 'HotKey' });
+    const button = within(panel()).getByRole('button', { name: 'Shortcuts' });
     button.focus();
     fireEvent.keyDown(button, { key: 'k', code: 'KeyK', metaKey: true });
     expect(button.getAttribute('aria-expanded')).toBe('false');
@@ -473,7 +473,7 @@ describe('unified records workspace', () => {
     const first = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
     const trigger = filterTrigger();
     const detailsToggle = within(panel()).getByRole('button', { name: 'Expand preview' });
-    const shortcutsBtn = within(panel()).getByRole('button', { name: 'HotKey' });
+    const shortcutsBtn = within(panel()).getByRole('button', { name: 'Shortcuts' });
     await waitFor(() => expect(document.activeElement).toBe(first));
 
     // Plain Tab opens the filter group menu and focuses the active filter option; Shift-Tab is not swallowed.
