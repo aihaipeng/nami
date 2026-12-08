@@ -1558,6 +1558,8 @@ mod tests {
             .unwrap();
         src.preference_set("window_position_mode", "cursor")
             .unwrap();
+        src.preference_set("translation_window_position_mode", "lastPosition")
+            .unwrap();
 
         let backup_path = root.join("export.namibak");
         let summary = src.export_backup(&src_images, &backup_path).unwrap();
@@ -1665,6 +1667,12 @@ mod tests {
         assert_eq!(
             dst.preference("window_position_mode").unwrap().as_deref(),
             Some("cursor")
+        );
+        assert_eq!(
+            dst.preference("translation_window_position_mode")
+                .unwrap()
+                .as_deref(),
+            Some("lastPosition")
         );
 
         // Invalid / garbage file is rejected without touching destination DB.

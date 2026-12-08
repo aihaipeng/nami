@@ -1,3 +1,4 @@
+use crate::model::WindowPositionMode;
 use crate::shortcuts::{self, KeyBinding, TranslationShortcuts};
 use serde::{Deserialize, Serialize};
 
@@ -5,6 +6,10 @@ use super::{engine_available, known_language, languages, supports_language, STRA
 
 const fn default_true() -> bool {
     true
+}
+
+const fn default_translation_window_position_mode() -> WindowPositionMode {
+    WindowPositionMode::Center
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +47,8 @@ pub struct Preferences {
     pub quick_translate_enabled: bool,
     #[serde(default = "default_true")]
     pub autofill_selected_text: bool,
+    #[serde(default = "default_translation_window_position_mode")]
+    pub window_position_mode: WindowPositionMode,
     #[serde(default)]
     pub disabled_shortcuts: Vec<shortcuts::ShortcutAction>,
     pub shortcuts: TranslationShortcuts,
@@ -68,6 +75,7 @@ impl Preferences {
             proxy_scopes: ProxyScopes::default(),
             quick_translate_enabled: true,
             autofill_selected_text: true,
+            window_position_mode: WindowPositionMode::Center,
             disabled_shortcuts: Vec::new(),
             shortcuts: TranslationShortcuts::defaults(primary),
         }
@@ -129,6 +137,10 @@ impl Preferences {
             shortcuts::resolve_quick_translate_state(&read, &preferences.disabled_shortcuts);
         preferences.quick_translate_enabled = quick_translate_enabled;
         preferences.autofill_selected_text = autofill_selected_text;
+        preferences.window_position_mode = WindowPositionMode::parse_with_default(
+            read("translation_window_position_mode").as_deref(),
+            WindowPositionMode::Center,
+        );
         // Fixed window shortcuts are always enabled; OpenTranslation uses quick_translate_enabled.
         preferences.disabled_shortcuts.clear();
         preferences.shortcuts = TranslationShortcuts::from_store(read, primary);
@@ -215,6 +227,9 @@ impl Preferences {
         if let Some(enabled) = patch.autofill_selected_text {
             self.autofill_selected_text = enabled;
         }
+        if let Some(mode) = patch.window_position_mode {
+            self.window_position_mode = mode;
+        }
         Ok(engine_changed)
     }
 
@@ -286,6 +301,10 @@ impl Preferences {
                 .into(),
             ),
             (
+                "translation_window_position_mode",
+                self.window_position_mode.as_str().into(),
+            ),
+            (
                 "translation_disabled_shortcuts",
                 serde_json::to_string(&self.disabled_shortcuts).unwrap_or_else(|_| "[]".into()),
             ),
@@ -310,6 +329,7 @@ pub struct PreferencePatch {
     pub proxy_scopes: Option<ProxyScopes>,
     pub quick_translate_enabled: Option<bool>,
     pub autofill_selected_text: Option<bool>,
+    pub window_position_mode: Option<WindowPositionMode>,
 }
 
 pub fn reusable_results(
@@ -463,6 +483,7 @@ mod tests {
     #[test]
     fn disabled_shortcuts_and_quick_translate_settings_round_trip() {
         let mut preferences = Preferences::defaults("meta");
+        assert_eq!(preferences.window_position_mode, WindowPositionMode::Center);
         let bindings = preferences.shortcuts.clone();
         assert_eq!(
             preferences.set_shortcut_enabled("pin", false),
@@ -474,6 +495,7 @@ mod tests {
         preferences
             .apply(PreferencePatch {
                 autofill_selected_text: Some(false),
+                window_position_mode: Some(WindowPositionMode::Cursor),
                 ..PreferencePatch::default()
             })
             .unwrap();
@@ -488,6 +510,7 @@ mod tests {
             "meta",
         );
         assert_eq!(loaded, preferences);
+        assert_eq!(loaded.window_position_mode, WindowPositionMode::Cursor);
         assert!(loaded.disabled_shortcuts.is_empty());
         assert!(!loaded.quick_translate_enabled);
         assert!(!loaded.autofill_selected_text);

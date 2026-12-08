@@ -86,13 +86,53 @@ impl WindowPositionMode {
         }
     }
 
-    pub fn parse(value: Option<&str>) -> Self {
+    pub fn parse_with_default(value: Option<&str>, default: Self) -> Self {
         match value {
             Some("lastPosition") => Self::LastPosition,
             Some("center") => Self::Center,
             Some("mouse") => Self::Mouse,
             Some("cursor") => Self::Cursor,
-            _ => Self::Mouse,
+            _ => default,
+        }
+    }
+
+    pub fn parse(value: Option<&str>) -> Self {
+        Self::parse_with_default(value, Self::Mouse)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowKind {
+    Clipboard,
+    Translation,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowPositionMemory {
+    pub active_kind: Option<WindowKind>,
+    pub clipboard_origin: Option<ScreenPoint>,
+    pub translation_origin: Option<ScreenPoint>,
+}
+
+impl WindowPositionMemory {
+    pub fn origin(&self, kind: WindowKind) -> Option<ScreenPoint> {
+        match kind {
+            WindowKind::Clipboard => self.clipboard_origin,
+            WindowKind::Translation => self.translation_origin,
+        }
+    }
+
+    pub fn record_origin(&mut self, kind: WindowKind, origin: ScreenPoint) {
+        if !origin.x.is_finite() || !origin.y.is_finite() {
+            return;
+        }
+        let rounded = ScreenPoint {
+            x: origin.x.round(),
+            y: origin.y.round(),
+        };
+        match kind {
+            WindowKind::Clipboard => self.clipboard_origin = Some(rounded),
+            WindowKind::Translation => self.translation_origin = Some(rounded),
         }
     }
 }
@@ -116,6 +156,83 @@ pub struct PlacementAnchor {
     pub visible_frame: ScreenRect,
     pub mouse: Option<ScreenPoint>,
     pub caret: Option<ScreenRect>,
+}
+
+/// Clamps an existing window origin (bottom-left in AppKit coordinates, logical points)
+/// within `visible_frame`.
+pub fn clamp_window_origin(
+    origin: ScreenPoint,
+    width: f64,
+    height: f64,
+    visible_frame: ScreenRect,
+) -> Option<ScreenPoint> {
+    if !origin.x.is_finite()
+        || !origin.y.is_finite()
+        || !width.is_finite()
+        || !height.is_finite()
+        || !visible_frame.x.is_finite()
+        || !visible_frame.y.is_finite()
+        || !visible_frame.width.is_finite()
+        || !visible_frame.height.is_finite()
+        || visible_frame.width <= 0.0
+        || visible_frame.height <= 0.0
+    {
+        return None;
+    }
+    let clamped_w = width.max(0.0).min(visible_frame.width);
+    let clamped_h = height.max(0.0).min(visible_frame.height);
+    let max_x = (visible_frame.x + visible_frame.width - clamped_w).max(visible_frame.x);
+    let max_y = (visible_frame.y + visible_frame.height - clamped_h).max(visible_frame.y);
+    Some(ScreenPoint {
+        x: origin.x.clamp(visible_frame.x, max_x).round(),
+        y: origin.y.clamp(visible_frame.y, max_y).round(),
+    })
+}
+
+/// Resolves the target origin for a window becoming visible or switching modes.
+///
+/// - For `LastPosition`: restores `saved_origin` clamped to `saved_visible_frame` (or
+///   `fallback_visible_frame`), or falls back to centering inside `fallback_visible_frame` when
+///   this window kind has no saved origin yet.
+/// - For `Center` / `Mouse` / `Cursor`: computes from `anchor` via `compute_window_origin`.
+pub fn resolve_window_origin(
+    mode: WindowPositionMode,
+    width: f64,
+    height: f64,
+    anchor: Option<PlacementAnchor>,
+    saved_origin: Option<ScreenPoint>,
+    saved_visible_frame: Option<ScreenRect>,
+    fallback_visible_frame: Option<ScreenRect>,
+) -> Option<ScreenPoint> {
+    match mode {
+        WindowPositionMode::LastPosition => {
+            if let Some(origin) = saved_origin {
+                if let Some(frame) = saved_visible_frame.or(fallback_visible_frame) {
+                    clamp_window_origin(origin, width, height, frame)
+                } else if origin.x.is_finite() && origin.y.is_finite() {
+                    Some(ScreenPoint {
+                        x: origin.x.round(),
+                        y: origin.y.round(),
+                    })
+                } else {
+                    None
+                }
+            } else {
+                let frame = fallback_visible_frame.or_else(|| anchor.map(|a| a.visible_frame))?;
+                compute_window_origin(
+                    WindowPositionMode::Center,
+                    width,
+                    height,
+                    PlacementAnchor {
+                        visible_frame: frame,
+                        mouse: None,
+                        caret: None,
+                    },
+                )
+            }
+        }
+        _ => anchor.and_then(|a| compute_window_origin(mode, width, height, a)),
+    }
 }
 
 /// Computes the target window origin (bottom-left in AppKit coordinates, logical points)
@@ -147,13 +264,9 @@ pub fn compute_window_origin(
     }
     let clamped_w = width.max(0.0).min(screen.width);
     let clamped_h = height.max(0.0).min(screen.height);
-    let max_x = (screen.x + screen.width - clamped_w).max(screen.x);
-    let max_y = (screen.y + screen.height - clamped_h).max(screen.y);
 
-    let clamp = |x: f64, y: f64| ScreenPoint {
-        x: x.clamp(screen.x, max_x).round(),
-        y: y.clamp(screen.y, max_y).round(),
-    };
+    let clamp =
+        |x: f64, y: f64| clamp_window_origin(ScreenPoint { x, y }, clamped_w, clamped_h, screen);
     let center = || {
         clamp(
             screen.x + (screen.width - clamped_w) / 2.0,
@@ -169,8 +282,8 @@ pub fn compute_window_origin(
 
     match mode {
         WindowPositionMode::LastPosition => None,
-        WindowPositionMode::Center => Some(center()),
-        WindowPositionMode::Mouse => Some(anchor.mouse.map(from_mouse).unwrap_or_else(center)),
+        WindowPositionMode::Center => center(),
+        WindowPositionMode::Mouse => anchor.mouse.and_then(from_mouse).or_else(center),
         WindowPositionMode::Cursor => {
             if let Some(caret) = anchor.caret {
                 let below_y = caret.y - CARET_GAP - clamped_h;
@@ -182,9 +295,9 @@ pub fn compute_window_origin(
                 } else {
                     above_y
                 };
-                Some(clamp(caret.x, y))
+                clamp(caret.x, y)
             } else {
-                Some(anchor.mouse.map(from_mouse).unwrap_or_else(center))
+                anchor.mouse.and_then(from_mouse).or_else(center)
             }
         }
     }
@@ -1205,6 +1318,81 @@ mod tests {
         assert_eq!(
             compute_window_origin(WindowPositionMode::Cursor, 400.0, 500.0, anchor),
             Some(ScreenPoint { x: 400.0, y: 192.0 })
+        );
+    }
+
+    #[test]
+    fn window_position_mode_parse_with_default_and_independent_memory() {
+        assert_eq!(
+            WindowPositionMode::parse_with_default(None, WindowPositionMode::Center),
+            WindowPositionMode::Center
+        );
+        assert_eq!(
+            WindowPositionMode::parse_with_default(Some("invalid"), WindowPositionMode::Center),
+            WindowPositionMode::Center
+        );
+        assert_eq!(
+            WindowPositionMode::parse_with_default(Some("mouse"), WindowPositionMode::Center),
+            WindowPositionMode::Mouse
+        );
+
+        let mut memory = WindowPositionMemory::default();
+        assert_eq!(memory.origin(WindowKind::Clipboard), None);
+        assert_eq!(memory.origin(WindowKind::Translation), None);
+
+        memory.record_origin(WindowKind::Clipboard, ScreenPoint { x: 120.4, y: 310.6 });
+        memory.record_origin(WindowKind::Translation, ScreenPoint { x: 840.2, y: 205.8 });
+        // Recording one kind does not overwrite the other, and non-finite coordinates are ignored.
+        memory.record_origin(
+            WindowKind::Clipboard,
+            ScreenPoint {
+                x: f64::NAN,
+                y: 10.0,
+            },
+        );
+        assert_eq!(
+            memory.origin(WindowKind::Clipboard),
+            Some(ScreenPoint { x: 120.0, y: 311.0 })
+        );
+        assert_eq!(
+            memory.origin(WindowKind::Translation),
+            Some(ScreenPoint { x: 840.0, y: 206.0 })
+        );
+
+        let primary = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 900.0,
+        };
+        // LastPosition with saved origin restores and clamps inside the target screen.
+        assert_eq!(
+            resolve_window_origin(
+                WindowPositionMode::LastPosition,
+                400.0,
+                500.0,
+                None,
+                Some(ScreenPoint {
+                    x: 1300.0,
+                    y: -50.0
+                }),
+                Some(primary),
+                Some(primary),
+            ),
+            Some(ScreenPoint { x: 1040.0, y: 0.0 })
+        );
+        // LastPosition without a saved origin yet falls back to centering.
+        assert_eq!(
+            resolve_window_origin(
+                WindowPositionMode::LastPosition,
+                400.0,
+                500.0,
+                None,
+                None,
+                None,
+                Some(primary),
+            ),
+            Some(ScreenPoint { x: 520.0, y: 200.0 })
         );
     }
 

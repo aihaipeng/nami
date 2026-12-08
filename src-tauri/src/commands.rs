@@ -844,9 +844,16 @@ async fn reset_clipboard_display_preview(app: &AppHandle, state: &AppState) -> R
         database.preferences_set_batch(&entries)
     })
     .await?;
+    let default_window_position = nami::model::WindowPositionMode::Mouse;
+    *nami::lock_or_recover(&state.window_position_mode) = default_window_position;
     nami::lock_or_recover(&state.clipboard_options).apply_display_preview_reset();
     state.link_preview.reset_favicon_state();
     crate::clipboard_preferences::publish_controls(app, state);
+    for label in ["translation", "clipboard", "settings"] {
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.emit("window_position_mode_changed", default_window_position);
+        }
+    }
     Ok(())
 }
 
@@ -1659,6 +1666,7 @@ pub async fn translation_preferences_set(
     proxy_scopes: Option<crate::translation::ProxyScopes>,
     quick_translate_enabled: Option<bool>,
     autofill_selected_text: Option<bool>,
+    window_position_mode: Option<nami::model::WindowPositionMode>,
 ) -> Result<(), String> {
     authorize(&window, &["settings", "translation"])?;
     let patch = crate::translation::PreferencePatch {
@@ -1672,6 +1680,7 @@ pub async fn translation_preferences_set(
         proxy_scopes,
         quick_translate_enabled,
         autofill_selected_text,
+        window_position_mode,
     };
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;

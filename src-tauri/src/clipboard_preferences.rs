@@ -471,6 +471,10 @@ pub(crate) fn paste_actions_reset_entries(
 
 pub(crate) fn display_preview_reset_entries() -> Vec<(&'static str, String)> {
     vec![
+        (
+            "window_position_mode",
+            nami::model::WindowPositionMode::Mouse.as_str().to_owned(),
+        ),
         ("clipboard_image_height", DEFAULT_IMAGE_HEIGHT.to_string()),
         ("clipboard_show_invisible_characters", "false".into()),
         ("clipboard_hover_preview_enabled", "true".into()),
@@ -3114,10 +3118,15 @@ mod tests {
         options.apply_paste_actions_reset(true, true);
         assert!(!options.sound_feedback_enabled);
 
-        // 2. Display & Preview reset resets display/preview fields while keeping Window & Search untouched.
+        // 2. Display & Preview reset resets display/preview fields (including window position) while keeping Window & Search untouched.
+        db.preference_set("window_position_mode", "center").unwrap();
         let display_entries = display_preview_reset_entries();
         db.preferences_set_batch(&display_entries).unwrap();
         options.apply_display_preview_reset();
+        assert_eq!(
+            db.preference("window_position_mode").unwrap().as_deref(),
+            Some("mouse")
+        );
         let after_display = ClipboardOptions::load(&db).unwrap();
         assert_eq!(after_display.image_height, DEFAULT_IMAGE_HEIGHT);
         assert!(!after_display.show_invisible_characters);
