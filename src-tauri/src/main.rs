@@ -82,9 +82,18 @@ pub struct ClipboardTranslationContext {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LaneTicket {
+    pub(crate) lane: model::TranslationLane,
+    pub(crate) epoch: u64,
+    pub(crate) lane_revision: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct TranslationSlot {
     pub(crate) revision: AtomicU64,
+    pub(crate) primary_revision: AtomicU64,
+    pub(crate) secondary_revision: AtomicU64,
     pub(crate) pending: Mutex<Option<commands::PendingTranslation>>,
     pub(crate) completed: Mutex<Option<TranslationOutput>>,
     pub(crate) cache: Mutex<commands::TranslationSessionCache>,
@@ -96,17 +105,52 @@ impl TranslationSlot {
         self.revision.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn reserve(&self, expected: Option<u64>) -> Result<u64, String> {
-        let next = match expected {
-            Some(revision) => self
-                .revision
-                .compare_exchange(revision, revision + 1, Ordering::SeqCst, Ordering::SeqCst)
-                .map(|_| revision + 1)
-                .map_err(|_| "cancelled".to_owned()),
-            None => Ok(self.revision.fetch_add(1, Ordering::SeqCst) + 1),
-        }?;
+    fn lane_counter(&self, lane: model::TranslationLane) -> Option<&AtomicU64> {
+        match lane {
+            model::TranslationLane::All => None,
+            model::TranslationLane::Primary => Some(&self.primary_revision),
+            model::TranslationLane::Secondary => Some(&self.secondary_revision),
+        }
+    }
+
+    pub(crate) fn reserve_lane(
+        &self,
+        lane: model::TranslationLane,
+        expected: Option<u64>,
+    ) -> Result<LaneTicket, String> {
+        let ticket = if let Some(counter) = self.lane_counter(lane) {
+            let epoch = self.revision.load(Ordering::SeqCst);
+            let lane_revision = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            LaneTicket {
+                lane,
+                epoch,
+                lane_revision,
+            }
+        } else {
+            let next = match expected {
+                Some(revision) => self
+                    .revision
+                    .compare_exchange(revision, revision + 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .map(|_| revision + 1)
+                    .map_err(|_| "cancelled".to_owned()),
+                None => Ok(self.revision.fetch_add(1, Ordering::SeqCst) + 1),
+            }?;
+            LaneTicket {
+                lane,
+                epoch: next,
+                lane_revision: next,
+            }
+        };
         self.revision_notify.notify_waiters();
-        Ok(next)
+        Ok(ticket)
+    }
+
+    pub(crate) fn is_active(&self, ticket: LaneTicket) -> bool {
+        if self.revision.load(Ordering::SeqCst) != ticket.epoch {
+            return false;
+        }
+        self.lane_counter(ticket.lane)
+            .is_none_or(|counter| counter.load(Ordering::SeqCst) == ticket.lane_revision)
     }
 
     pub(crate) fn bump_revision(&self) -> u64 {
@@ -114,6 +158,15 @@ impl TranslationSlot {
         nami::lock_or_recover(&self.pending).take();
         self.revision_notify.notify_waiters();
         next
+    }
+
+    pub(crate) fn bump_lane(&self, lane: model::TranslationLane) {
+        if let Some(counter) = self.lane_counter(lane) {
+            counter.fetch_add(1, Ordering::SeqCst);
+            self.revision_notify.notify_waiters();
+        } else {
+            self.bump_revision();
+        }
     }
 
     pub(crate) fn clear(&self) {

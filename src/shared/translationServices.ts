@@ -1,8 +1,8 @@
 import appleIcon from '../assets/translation/apple-translate.svg?url';
 import edgeIcon from '../assets/translation/microsoft-translate.svg?url';
 import googleIcon from '../assets/translation/google-translate.svg?url';
-import type { Translate } from './i18n';
-import { supportsLanguage, supportsTranslation, type LanguageSide, type TranslationEngine } from './languages';
+import type { ResolvedLocale, Translate } from './i18n';
+import { providerLanguages, providerLanguagesForEngines, supportsLanguage, supportsTranslation, type LanguageOption, type LanguageSide, type TranslationEngine } from './languages';
 
 export const translationServices = {
   edge: { code: 'edge', name: 'Microsoft Translate', icon: edgeIcon, retry: 'retryWithEdge' },
@@ -35,12 +35,36 @@ export function supportsLanguageWithFallback(
   return translationFallbackChain(engine, appleAvailable).some((candidate) => supportsLanguage(candidate, side, code));
 }
 
+export function unsupportedLanguageReason(
+  engine: TranslationEngine,
+  allowFallback: boolean,
+  appleAvailable: boolean,
+  source: string,
+  target: string,
+): 'source' | 'target' | null {
+  if (!supportsLanguageWithFallback(engine, 'source', source, allowFallback, appleAvailable)) return 'source';
+  if (!supportsLanguageWithFallback(engine, 'target', target, allowFallback, appleAvailable)) return 'target';
+  return null;
+}
+
+export function providerLanguagesWithFallback(
+  engine: TranslationEngine,
+  side: LanguageSide,
+  autoFallback: boolean,
+  appleAvailable: boolean,
+  localeOrT?: ResolvedLocale | Translate,
+): readonly LanguageOption[] {
+  if (!autoFallback) return providerLanguages(engine, side, localeOrT);
+  return providerLanguagesForEngines(translationFallbackChain(engine, appleAvailable), side, localeOrT);
+}
+
 export function translationRetryServices(appleAvailable: boolean, current: TranslationEngine, source: string, targets: string[]) {
   return availableTranslationServices(appleAvailable).filter(({ code }) => code !== current && supportsTranslation(code, source, targets));
 }
 
 export function translationRecoveryServices({
   autoFallback,
+  allowFallback,
   appleAvailable,
   currentEngine,
   source,
@@ -48,7 +72,8 @@ export function translationRecoveryServices({
   partialErrors,
   slotIndices,
 }: {
-  autoFallback: boolean;
+  autoFallback?: boolean;
+  allowFallback?: boolean;
   appleAvailable: boolean;
   currentEngine: TranslationEngine | null | undefined;
   source: string | undefined;
@@ -56,7 +81,8 @@ export function translationRecoveryServices({
   partialErrors?: readonly (string | null)[];
   slotIndices?: readonly number[];
 }) {
-  if (autoFallback || !currentEngine || !source || !targets) return [];
+  const effectiveAllowFallback = allowFallback ?? autoFallback ?? false;
+  if (effectiveAllowFallback || !currentEngine || !source || !targets) return [];
   const failedTargets = partialErrors
     ? targets.filter((_, index) => Boolean(partialErrors[slotIndices?.[index] ?? index]))
     : [...targets];
