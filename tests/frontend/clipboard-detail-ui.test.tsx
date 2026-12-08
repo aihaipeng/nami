@@ -4404,7 +4404,7 @@ it('renders record title in detail metadata with decorative app icon, dims inert
   const leftPanel = document.querySelector<HTMLElement>('.clipboard-panel')!;
   await waitFor(() => expect(leftPanel.hasAttribute('inert')).toBe(true));
   expect(leftPanel.style.opacity).toBe('');
-  const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
+  const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
   expect(clipboardCss).toMatch(/\.clipboard-panel\.history-panel\s*\{[^}]*transition:\s*opacity 140ms ease-out;/);
   expect(clipboardCss).toMatch(/\.clipboard-panel\.history-panel\[inert\]\s*\{\s*opacity:\s*0\.55;\s*\}/);
   fireEvent.click(within(deleteDialog).getByRole('button', { name: 'Cancel' }));

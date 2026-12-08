@@ -6289,8 +6289,8 @@ describe('clipboard open target', () => {
   });
 
   it('disables text selection across .history-panel while preserving selectable search and note editor inputs', () => {
-    const stylesCss = readFileSync('/Users/apple/Work/Nami/src/styles.css', 'utf8');
-    const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
     expect(stylesCss).toMatch(/\.history-panel\s*\{[^}]*user-select:\s*none;\s*-webkit-user-select:\s*none;/);
     expect(stylesCss).toMatch(/\.history-search input\s*\{[^}]*user-select:\s*text;\s*-webkit-user-select:\s*text;/);
     expect(clipboardCss).toMatch(/\.clipboard-editor input,\s*\.clipboard-editor textarea\s*\{[^}]*user-select:\s*text;\s*-webkit-user-select:\s*text;/);

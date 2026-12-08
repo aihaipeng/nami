@@ -18,9 +18,9 @@ SUBTLE_HORIZONTAL = (
 
 
 def test_detail_metadata_and_pane_seams_match_the_pinned_divider():
-    styles = (ROOT / 'src/styles.css').read_text()
-    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
-    native = (ROOT / 'src-tauri/src/windows.rs').read_text()
+    styles = (ROOT / 'src/styles.css').read_text(encoding='utf-8')
+    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
+    native = (ROOT / 'src-tauri/src/windows.rs').read_text(encoding='utf-8')
     assert '--hairline: 1px;' in styles
     assert '--hairline: .5px;' in styles
     assert '--divider-thickness: 1px;' in styles
@@ -48,9 +48,9 @@ def test_detail_metadata_and_pane_seams_match_the_pinned_divider():
 
 
 def test_record_labels_share_the_theme_secondary_color():
-    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
-    heading = (ROOT / 'src/shared/RecordHeading.tsx').read_text()
-    styles = (ROOT / 'src/styles.css').read_text()
+    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
+    heading = (ROOT / 'src/shared/RecordHeading.tsx').read_text(encoding='utf-8')
+    styles = (ROOT / 'src/styles.css').read_text(encoding='utf-8')
     assert '.clipboard-panel .history-row .history-languages' not in clipboard
     assert 'brightLabel' not in heading
     assert '.history-row-heading' in styles and 'color: var(--history-secondary)' in styles
@@ -58,9 +58,9 @@ def test_record_labels_share_the_theme_secondary_color():
 
 
 def test_translation_results_use_the_clipboard_detail_font():
-    styles = (ROOT / 'src/styles.css').read_text()
-    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
-    translation = (ROOT / 'src/translation/Translation.tsx').read_text()
+    styles = (ROOT / 'src/styles.css').read_text(encoding='utf-8')
+    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
+    translation = (ROOT / 'src/translation/Translation.tsx').read_text(encoding='utf-8')
     family = "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif"
     detail = next(block for block in clipboard.split('}') if block.lstrip().startswith('.clipboard-detail-text {'))
     records = next(block for block in styles.split('}') if block.lstrip().startswith('.history-panel {'))
@@ -72,7 +72,7 @@ def test_translation_results_use_the_clipboard_detail_font():
 
 
 def test_detail_metadata_height_stays_four_rows():
-    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
+    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
     assert 'height: calc(10px + 16px * 4 + 5px * 3)' in clipboard
     assert '.clipboard-detail-metadata { position: relative; flex: 0 0 auto;' in clipboard
     assert '.clipboard-detail-metadata .history-row-heading time { display: none; }' in clipboard
@@ -86,7 +86,7 @@ def test_detail_metadata_height_stays_four_rows():
 
 
 def test_detail_key_value_fields_use_shared_grid_with_left_aligned_keys_and_values():
-    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
+    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
     assert '.clipboard-smart-rows { display: grid; grid-template-columns: minmax(52px, max-content) minmax(0, 1fr) auto;' in clipboard
     assert '.clipboard-smart-section { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;' in clipboard
     assert '.clipboard-smart-rows .clipboard-smart-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;' in clipboard
@@ -97,7 +97,7 @@ def test_detail_key_value_fields_use_shared_grid_with_left_aligned_keys_and_valu
 
 
 def test_detail_content_uses_consistent_stack_spacing_and_responsive_palette_grid():
-    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
+    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
     assert '.clipboard-detail-content { display: flex; flex-direction: column; gap: 10px; min-width: 0; }' in clipboard
     smart_card = next(block for block in clipboard.split('}') if '.clipboard-smart-card {' in block)
     assert 'margin-top:' not in smart_card
@@ -105,7 +105,7 @@ def test_detail_content_uses_consistent_stack_spacing_and_responsive_palette_gri
 
 
 def test_loading_glow_sweeps_with_six_blur_layers_and_reduced_motion_stops_it():
-    styles = (ROOT / 'src/styles.css').read_text()
+    styles = (ROOT / 'src/styles.css').read_text(encoding='utf-8')
     beam = next(block for block in styles.split('}') if block.lstrip().startswith('.activity-beam {'))
     visible = next(block for block in styles.split('}') if block.lstrip().startswith('.activity-beam[data-visible=true] {'))
     sweep_rule = next(block for block in styles.split('}') if block.lstrip().startswith('.activity-beam-sweep {'))
@@ -153,13 +153,13 @@ def test_loading_glow_sweeps_with_six_blur_layers_and_reduced_motion_stops_it():
 def test_theme_palette_is_unified_across_css_and_native():
     import json
 
-    styles = (ROOT / 'src/styles.css').read_text()
-    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
-    settings = (ROOT / 'src/settings/settings.css').read_text()
-    windows = (ROOT / 'src-tauri/src/windows.rs').read_text()
-    macos = (ROOT / 'src-tauri/src/platform/macos.rs').read_text()
-    rust_theme = (ROOT / 'src-tauri/src/theme.rs').read_text()
-    nebula = json.loads((ROOT / 'src/themes/nebula.json').read_text())
+    styles = (ROOT / 'src/styles.css').read_text(encoding='utf-8')
+    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
+    settings = (ROOT / 'src/settings/settings.css').read_text(encoding='utf-8')
+    windows = (ROOT / 'src-tauri/src/windows.rs').read_text(encoding='utf-8')
+    macos = (ROOT / 'src-tauri/src/platform/macos.rs').read_text(encoding='utf-8')
+    rust_theme = (ROOT / 'src-tauri/src/theme.rs').read_text(encoding='utf-8')
+    nebula = json.loads((ROOT / 'src/themes/nebula.json').read_text(encoding='utf-8'))
     theme_files = sorted((ROOT / 'src/themes').glob('*.json'))
 
     assert len(theme_files) >= 6
@@ -217,7 +217,7 @@ def test_theme_palette_is_unified_across_css_and_native():
 
 
 def test_detail_image_preview_clips_zoom_and_focus_ring_inside_layout_bounds():
-    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text()
+    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
     preview = next(block for block in clipboard.split('}') if '.clipboard-detail .clipboard-image-preview {' in block)
     trigger = next(block for block in clipboard.split('}') if '.clipboard-image-trigger {' in block)
     focus = next(block for block in clipboard.split('}') if '.clipboard-image-trigger:focus-visible {' in block)

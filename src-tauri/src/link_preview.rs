@@ -4558,10 +4558,14 @@ mod tests {
         let sensitive_target_hits = Arc::new(AtomicUsize::new(0));
         let sensitive_hits_server = sensitive_target_hits.clone();
 
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = stop.clone();
+
         let server = std::thread::spawn(move || {
-            // Serve requests until test finishes (exact count: 2 loop + 6 too-many + 1 sensitive + 1 204 + 2 slow = 12).
-            for _ in 0..12 {
-                let (mut stream, _) = listener.accept().unwrap();
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stop_server.load(Ordering::SeqCst) {
+                    break;
+                }
                 let (path, _) = read_mock_http_request(&mut stream);
                 let resp = match path.as_str() {
                     "/loop-a" => {
@@ -4590,11 +4594,11 @@ mod tests {
                         "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
                     }
                     "/slow-1" => {
-                        std::thread::sleep(Duration::from_millis(160));
+                        std::thread::sleep(Duration::from_millis(100));
                         "HTTP/1.1 302 Found\r\nLocation: /slow-2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
                     }
                     "/slow-2" => {
-                        std::thread::sleep(Duration::from_millis(200));
+                        std::thread::sleep(Duration::from_millis(300));
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
                     }
                     _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -4653,7 +4657,7 @@ mod tests {
             assert_eq!(no_content_err, FetchErrorKind::Structural("http_status"));
 
             let tight_opts = RedirectOptions {
-                total_timeout: Duration::from_millis(240),
+                total_timeout: Duration::from_millis(260),
                 ..opts.clone()
             };
             let timeout_err = get_following_safe_redirects(
@@ -4667,6 +4671,8 @@ mod tests {
             assert_eq!(timeout_err, FetchErrorKind::Transient("timeout"));
         });
 
+        stop.store(true, Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(addr);
         server.join().unwrap();
     }
 

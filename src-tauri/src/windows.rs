@@ -4578,19 +4578,34 @@ mod stage_layout_tests {
 
     #[test]
     fn theme_surface_gradient_and_ink_colors_match_palette() {
-        assert_eq!(palette_ink_rgb(false), (18.0 / 255.0, 0.0, 50.0 / 255.0));
-        assert_eq!(palette_ink_rgb(true), (250.0 / 255.0, 240.0 / 255.0, 1.0));
+        assert_eq!(
+            palette_ink_rgb(false),
+            (17.0 / 255.0, 18.0 / 255.0, 20.0 / 255.0)
+        );
+        assert_eq!(
+            palette_ink_rgb(true),
+            (244.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0)
+        );
         let (light_top, light_bottom) = translation_surface_gradient_rgba(false, false);
-        assert_eq!(light_top, [1.0, 241.0 / 255.0, 247.0 / 255.0, 0.72]);
-        assert_eq!(light_bottom, [208.0 / 255.0, 193.0 / 255.0, 1.0, 0.72]);
+        assert_eq!(
+            light_top,
+            [250.0 / 255.0, 249.0 / 255.0, 247.0 / 255.0, 0.72]
+        );
+        assert_eq!(
+            light_bottom,
+            [231.0 / 255.0, 229.0 / 255.0, 224.0 / 255.0, 0.72]
+        );
         let (light_top_opaque, light_bottom_opaque) =
             translation_surface_gradient_rgba(false, true);
         assert_eq!(light_top_opaque[3], 1.0);
         assert_eq!(light_bottom_opaque[3], 1.0);
 
         let (dark_top, dark_bottom) = translation_surface_gradient_rgba(true, false);
-        assert_eq!(dark_top, [7.0 / 255.0, 0.0, 52.0 / 255.0, 0.72]);
-        assert_eq!(dark_bottom, [17.0 / 255.0, 0.0, 91.0 / 255.0, 0.72]);
+        assert_eq!(dark_top, [17.0 / 255.0, 18.0 / 255.0, 20.0 / 255.0, 0.72]);
+        assert_eq!(
+            dark_bottom,
+            [29.0 / 255.0, 31.0 / 255.0, 36.0 / 255.0, 0.72]
+        );
         let (dark_top_opaque, dark_bottom_opaque) = translation_surface_gradient_rgba(true, true);
         assert_eq!(dark_top_opaque[3], 1.0);
         assert_eq!(dark_bottom_opaque[3], 1.0);

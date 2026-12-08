@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import type { Translate } from '../shared/i18n';
 
 export const SETTINGS_AUTO_SAVE_DELAY_MS = 2000;
@@ -132,7 +132,7 @@ export function useAutoSaveNumberSetting({
     }
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (prevSavedRef.current === saved) return;
     prevSavedRef.current = saved;
     if (activeSaveValueRef.current === saved) {
@@ -145,7 +145,7 @@ export function useAutoSaveNumberSetting({
     reset();
   }, [saved]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (prevResetTokenRef.current === resetToken) return;
     prevResetTokenRef.current = resetToken;
     reset();
