@@ -3399,6 +3399,7 @@ impl HistoryDatabase {
             "translation_selection_enabled",
             "translation_quick_translate_enabled",
             "translation_autofill_selected_text",
+            "translation_window_position_mode",
             "translation_shortcuts",
             "translation_disabled_shortcuts",
         ];
@@ -3465,6 +3466,7 @@ impl HistoryDatabase {
                 "translation_selection_enabled",
                 "translation_quick_translate_enabled",
                 "translation_autofill_selected_text",
+                "translation_window_position_mode",
                 "translation_shortcuts",
                 "translation_disabled_shortcuts",
             ];
