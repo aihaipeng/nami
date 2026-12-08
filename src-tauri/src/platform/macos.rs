@@ -3943,6 +3943,13 @@ unsafe fn focused_caret_rect() -> Option<nami::model::ScreenRect> {
     })
 }
 
+pub fn visible_frame_for_point(point: nami::model::ScreenPoint) -> Option<nami::model::ScreenRect> {
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return None;
+    }
+    unsafe { screen_visible_frame_for_point(Some(NSPoint::new(point.x, point.y))) }
+}
+
 pub fn capture_window_anchor(
     mode: nami::model::WindowPositionMode,
 ) -> Option<nami::model::PlacementAnchor> {

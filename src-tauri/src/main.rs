@@ -130,7 +130,14 @@ pub struct AppState {
     storage_error: Mutex<Option<String>>,
     windows: Mutex<WindowState>,
     window_position_mode: Mutex<model::WindowPositionMode>,
-    pending_window_anchor: Mutex<Option<model::PlacementAnchor>>,
+    pending_window_anchor: Mutex<
+        Option<(
+            model::WindowKind,
+            model::WindowPositionMode,
+            model::PlacementAnchor,
+        )>,
+    >,
+    window_position_memory: Mutex<model::WindowPositionMemory>,
     locale: Mutex<String>,
     show_in_menu_bar: AtomicBool,
     appearance: Mutex<model::AppearanceMode>,
@@ -157,6 +164,51 @@ pub struct AppState {
     storage_task_active: AtomicUsize,
     quit_cleanup_done: AtomicBool,
     last_heavy_retention_sweep: Mutex<Option<std::time::Instant>>,
+}
+
+impl AppState {
+    pub(crate) fn window_position_mode_for(
+        &self,
+        kind: model::WindowKind,
+    ) -> model::WindowPositionMode {
+        match kind {
+            model::WindowKind::Clipboard => *nami::lock_or_recover(&self.window_position_mode),
+            model::WindowKind::Translation => {
+                nami::lock_or_recover(&self.translation_preferences).window_position_mode
+            }
+        }
+    }
+
+    pub(crate) fn capture_pending_window_anchor(
+        &self,
+        app: &tauri::AppHandle,
+        kind: model::WindowKind,
+        overwrite_same: bool,
+    ) {
+        let mode = self.window_position_mode_for(kind);
+        if mode == model::WindowPositionMode::LastPosition {
+            return;
+        }
+        let hidden = app
+            .get_window("translation")
+            .and_then(|window| window.is_visible().ok())
+            != Some(true);
+        let active_kind = nami::lock_or_recover(&self.window_position_memory).active_kind;
+        if !hidden && active_kind == Some(kind) {
+            return;
+        }
+        let mut slot = nami::lock_or_recover(&self.pending_window_anchor);
+        if !overwrite_same
+            && slot
+                .as_ref()
+                .is_some_and(|(captured_kind, captured_mode, _)| {
+                    *captured_kind == kind && *captured_mode == mode
+                })
+        {
+            return;
+        }
+        *slot = platform::capture_window_anchor(mode).map(|anchor| (kind, mode, anchor));
+    }
 }
 
 pub(crate) struct StorageTaskGuard(tauri::AppHandle);
@@ -246,6 +298,7 @@ impl Default for AppState {
             windows: Mutex::new(windows),
             window_position_mode: Mutex::new(model::WindowPositionMode::default()),
             pending_window_anchor: Mutex::new(None),
+            window_position_memory: Mutex::new(model::WindowPositionMemory::default()),
             locale: Mutex::new("en".into()),
             show_in_menu_bar: AtomicBool::new(true),
             appearance: Mutex::new(model::AppearanceMode::default()),

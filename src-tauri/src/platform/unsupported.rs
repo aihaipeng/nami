@@ -342,6 +342,11 @@ pub(crate) fn pick_storage_directory(
     Err(UNAVAILABLE.into())
 }
 
+#[allow(dead_code)]
+pub fn visible_frame_for_point(_: nami::model::ScreenPoint) -> Option<nami::model::ScreenRect> {
+    None
+}
+
 pub fn capture_window_anchor(
     _: nami::model::WindowPositionMode,
 ) -> Option<nami::model::PlacementAnchor> {
