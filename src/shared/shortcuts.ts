@@ -1,12 +1,12 @@
 import type { Translate } from './i18n';
 
 export const recordWindowActions = ['pin', 'showShortcuts', 'focusSearch', 'openSettings'] as const;
-export const globalTranslationActions = ['openTranslation'] as const;
+export const globalTranslationActions = ['openTranslation', 'screenshotTranslation'] as const;
 export const generalShortcutActions = [...globalTranslationActions, ...recordWindowActions] as const;
 export const shortcutActions = [...globalTranslationActions, ...recordWindowActions] as const;
 
 export const shortcutTitles = {
-  openTranslation: 'quickTranslate', pin: 'pinWindow', showShortcuts: 'showShortcuts', focusSearch: 'focusSearch', openSettings: 'openSettings',
+  openTranslation: 'quickTranslate', screenshotTranslation: 'screenshotTranslate', pin: 'pinWindow', showShortcuts: 'showShortcuts', focusSearch: 'focusSearch', openSettings: 'openSettings',
 } as const;
 export type ShortcutAction = typeof shortcutActions[number];
 export type ShortcutModifier = 'control' | 'alt' | 'shift' | 'meta';
@@ -26,6 +26,7 @@ export function defaultTranslationShortcuts(primary: 'meta' | 'control'): Transl
   const key = (code: string, ...extra: ShortcutModifier[]): KeyBinding => ({ code, modifiers: normalizeModifiers([primary, ...extra]) });
   return {
     openTranslation: { code: 'KeyT', modifiers: ['alt'] },
+    screenshotTranslation: { code: 'KeyS', modifiers: ['alt'] },
     pin: key('KeyP'),
     showShortcuts: key('KeyK'),
     focusSearch: key('KeyF'),

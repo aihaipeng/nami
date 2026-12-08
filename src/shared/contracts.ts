@@ -76,6 +76,7 @@ export interface PlatformCapabilities {
   nativeMaterial: boolean;
   selection: boolean;
   imageOcr: boolean;
+  screenshotTranslation: boolean;
   appleTranslation: boolean;
   clipboardWrite: boolean;
   autoPaste: boolean;
@@ -110,6 +111,7 @@ export interface TranslationPreferences {
   proxyEnabled: boolean;
   proxyScopes?: ProxyScopes;
   quickTranslateEnabled: boolean;
+  screenshotTranslateEnabled?: boolean;
   autofillSelectedText: boolean;
   windowPositionMode?: WindowPositionMode;
   disabledShortcuts: ShortcutAction[];
@@ -117,7 +119,9 @@ export interface TranslationPreferences {
 }
 
 export function translationShortcutEnabled(preferences: TranslationPreferences, action: ShortcutAction) {
-  return action === 'openTranslation' ? preferences.quickTranslateEnabled : !preferences.disabledShortcuts.includes(action);
+  if (action === 'openTranslation') return preferences.quickTranslateEnabled;
+  if (action === 'screenshotTranslation') return preferences.screenshotTranslateEnabled ?? true;
+  return !preferences.disabledShortcuts.includes(action);
 }
 
 export interface AppSnapshot {
@@ -166,7 +170,7 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, soundFeedback: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, soundFeedback: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,
@@ -184,6 +188,7 @@ export const initialSnapshot: AppSnapshot = {
     proxyEnabled: false,
     proxyScopes: { translation: true, linkPreview: true },
     quickTranslateEnabled: true,
+    screenshotTranslateEnabled: true,
     autofillSelectedText: true,
     windowPositionMode: 'center',
     disabledShortcuts: [],
@@ -231,8 +236,8 @@ export const initialSnapshot: AppSnapshot = {
     clipboardPinned: false,
     clipboardWidth: 380,
     clipboardDetailWidth: 500,
-    translationWidth: 760,
+    translationWidth: 820,
     clipboardExtent: 0,
-    rightExtent: 760,
+    rightExtent: 820,
   },
 };

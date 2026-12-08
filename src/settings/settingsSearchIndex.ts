@@ -322,6 +322,13 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     titleKey: 'quickTranslate',
   },
   {
+    key: 'shortcuts.screenshotTranslation',
+    page: 'shortcuts',
+    sectionTitleKey: 'hotkeyGroupGlobal',
+    titleKey: 'screenshotTranslate',
+    keywords: ['screenshot', 'capture', 'ocr', 'image', '截图', '框选', '截图翻译', '识图'],
+  },
+  {
     key: 'shortcuts.closeWindow',
     page: 'shortcuts',
     sectionTitleKey: 'hotkeyGroupWindow',

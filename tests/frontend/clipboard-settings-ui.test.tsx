@@ -139,9 +139,9 @@ describe('clipboard recording settings', () => {
     const globalEl = screen.getByRole('group', { name: 'Global' });
     const globalGroup = within(globalEl);
     expect(globalGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual([
-      'Open Clipboard History', 'Quick Translate',
+      'Open Clipboard History', 'Quick Translate', 'Screenshot Translate',
     ]);
-    expect(allRowKeys(globalEl)).toEqual(['⌃`', '⌥T']);
+    expect(allRowKeys(globalEl)).toEqual(['⌃`', '⌥T', '⌥S']);
 
     const windowEl = screen.getByRole('group', { name: 'Window' });
     expect(within(windowEl).queryAllByRole('checkbox')).toHaveLength(0);
