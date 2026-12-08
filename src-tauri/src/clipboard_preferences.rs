@@ -2013,7 +2013,7 @@ pub(crate) async fn set_recording(app: &AppHandle, enabled: Option<bool>) -> Res
             .store(platform::clipboard_version(), Ordering::SeqCst);
         state.clipboard_enabled.store(enabled, Ordering::SeqCst);
         crate::tray_menu::sync(&app);
-        for label in ["clipboard", "translation", "settings"] {
+        for label in crate::ALL_WEBVIEWS {
             if let Some(view) = app.get_webview(label) {
                 let _ = view.emit("clipboard_capture_changed", enabled);
             }

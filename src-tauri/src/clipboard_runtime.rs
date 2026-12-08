@@ -16,7 +16,7 @@ pub(crate) fn sync_bookmark_groups(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     *nami::lock_or_recover(&state.bookmark_groups) = groups.clone();
-    for label in ["clipboard", "translation", "settings"] {
+    for label in crate::ALL_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             view.emit("bookmark_groups_changed", &groups)
                 .map_err(|_| "event_emit")?;
@@ -43,10 +43,7 @@ pub(crate) async fn database<T: Send + 'static>(
 }
 
 pub(crate) fn visibility(app: &AppHandle, visible: bool) -> Result<(), String> {
-    if let Some(view) = app
-        .get_webview("clipboard")
-        .or_else(|| app.get_webview("translation"))
-    {
+    if let Some(view) = app.get_webview("clipboard") {
         view.emit(
             "window://visibility",
             serde_json::json!({"label":"clipboard","visible":visible}),
@@ -79,7 +76,7 @@ fn emit_changed(app: &AppHandle, immediate: bool) -> Result<(), String> {
         .fetch_add(1, Ordering::SeqCst)
         + 1;
     let payload = changed_payload(revision, immediate);
-    for label in ["clipboard", "translation"] {
+    for label in crate::CLIPBOARD_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             view.emit("clipboard_changed", &payload)
                 .map_err(|_| "event_emit")?;

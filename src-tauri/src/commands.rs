@@ -52,15 +52,27 @@ enum PinnedPasteSession {
     StandaloneTranslation(u64),
 }
 
-fn pinned_paste_session(window: &WindowState) -> Option<PinnedPasteSession> {
-    if window.clipboard_visible && window.clipboard_pinned && !window.records_editor_open {
-        Some(PinnedPasteSession::Clipboard(window.records_session))
-    } else if window.standalone_translation_visible && window.translation_pinned {
-        Some(PinnedPasteSession::StandaloneTranslation(
-            window.standalone_focus,
-        ))
-    } else {
-        None
+fn pinned_paste_session_for(
+    window: &WindowState,
+    kind: nami::model::WindowKind,
+) -> Option<PinnedPasteSession> {
+    match kind {
+        nami::model::WindowKind::Clipboard => {
+            if window.clipboard_visible && window.clipboard_pinned && !window.records_editor_open {
+                Some(PinnedPasteSession::Clipboard(window.records_session))
+            } else {
+                None
+            }
+        }
+        nami::model::WindowKind::Translation => {
+            if window.standalone_translation_visible && window.translation_pinned {
+                Some(PinnedPasteSession::StandaloneTranslation(
+                    window.standalone_focus,
+                ))
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -73,7 +85,11 @@ struct PasteFocusReturn {
 
 impl PasteFocusReturn {
     fn still_owned(self, window: &WindowState, operation: u64, activation: u64) -> bool {
-        pinned_paste_session(window) == Some(self.session)
+        let kind = match self.session {
+            PinnedPasteSession::Clipboard(_) => nami::model::WindowKind::Clipboard,
+            PinnedPasteSession::StandaloneTranslation(_) => nami::model::WindowKind::Translation,
+        };
+        pinned_paste_session_for(window, kind) == Some(self.session)
             && self.operation == operation
             && self.activation == activation
     }
@@ -117,7 +133,7 @@ pub struct Snapshot {
 
 #[tauri::command]
 pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String> {
-    authorize(&window, &["translation", "clipboard", "settings"])?;
+    authorize(&window, crate::ALL_WEBVIEWS)?;
     let state = app.state::<AppState>();
     let clipboard_shortcut = nami::lock_or_recover(&state.clipboard_shortcut).clone();
     let initial_settings_page = if window.label() == "settings" {
@@ -188,7 +204,7 @@ pub async fn show_in_menu_bar_set(
         .await;
         return Err(error);
     }
-    for label in ["translation", "clipboard", "settings"] {
+    for label in crate::ALL_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             view.emit("show_in_menu_bar_changed", visible)
                 .map_err(|_| "event_emit")?;
@@ -223,7 +239,7 @@ pub fn window_show(
     target: String,
     page: Option<String>,
 ) -> Result<(), String> {
-    authorize(&window, &["translation", "clipboard", "settings"])?;
+    authorize(&window, crate::ALL_WEBVIEWS)?;
     if target == "settings" {
         return crate::records_runtime::open_settings_page(&app, page.as_deref());
     }
@@ -235,14 +251,18 @@ pub fn window_hide(window: Webview, app: AppHandle, region: String) -> Result<()
     if region == "settings" {
         authorize(&window, &["settings"])?;
         return windows::request_settings_close(&app);
-    } else if ["translation", "clipboard"].contains(&region.as_str()) {
-        authorize(&window, &["translation", "clipboard"])?;
+    } else if region == "translation" {
+        authorize(&window, &["translation"])?;
+    } else if region == "clipboard" {
+        authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     } else {
         return Err("invalid_argument".into());
     }
     let state = app.state::<AppState>();
-    state.image_text_operation.fetch_add(1, Ordering::SeqCst);
-    state.operation.fetch_add(1, Ordering::SeqCst);
+    if region == "clipboard" {
+        state.image_text_operation.fetch_add(1, Ordering::SeqCst);
+        state.operation.fetch_add(1, Ordering::SeqCst);
+    }
     windows::hide(&app, &region)
 }
 
@@ -363,7 +383,7 @@ pub fn window_pin(
             windows::update_translation_level(&app)
         }
         "clipboard" => {
-            authorize(&window, &["clipboard", "translation"])?;
+            authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
             nami::lock_or_recover(&state.windows).clipboard_pinned = pinned;
             windows::update_translation_level(&app)
         }
@@ -377,7 +397,7 @@ pub(crate) fn restore_record_focus(
 ) -> Result<(), String> {
     let view = app
         .get_webview("clipboard")
-        .or_else(|| app.get_webview("translation"))
+        .or_else(|| app.get_webview("clipboard-detail"))
         .ok_or("window_unavailable")?;
     windows::focus_records(app)?;
     view.emit("clipboard_focus_requested", record_id)
@@ -391,7 +411,7 @@ pub fn records_details_toggle(
     record_id: Option<String>,
     return_focus: Option<bool>,
 ) -> Result<(), String> {
-    authorize(&window, &["translation", "clipboard"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if record_id
         .as_ref()
         .is_some_and(|id| id.is_empty() || id.len() > 160)
@@ -425,7 +445,7 @@ pub fn clipboard_details_select(
     record_id: Option<String>,
     browsing: Option<bool>,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if record_id
         .as_ref()
         .is_some_and(|id| id.is_empty() || id.len() > 160)
@@ -482,7 +502,7 @@ pub fn clipboard_key_forward(
     app: AppHandle,
     event: ForwardedClipboardKey,
 ) -> Result<(), String> {
-    authorize(&window, &["translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if !matches!(event.event_type.as_str(), "keydown" | "keyup")
         || event.key.is_empty()
         || event.key.len() > 32
@@ -495,10 +515,7 @@ pub fn clipboard_key_forward(
         let regions = nami::lock_or_recover(&state.windows);
         let is_modifier_release = event.event_type == "keyup"
             && matches!(event.key.as_str(), "Meta" | "Control" | "Alt" | "Shift");
-        if !regions.clipboard_visible
-            || regions.standalone_translation_visible
-            || (regions.records_editor_open && !is_modifier_release)
-        {
+        if !regions.clipboard_visible || (regions.records_editor_open && !is_modifier_release) {
             return Ok(());
         }
     }
@@ -518,7 +535,7 @@ pub fn clipboard_note_open(
     app: AppHandle,
     record_id: String,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if record_id.is_empty() || record_id.len() > 160 {
         return Err("invalid_argument".into());
     }
@@ -534,7 +551,7 @@ pub fn clipboard_note_open(
     }
     let view = app
         .get_webview("clipboard")
-        .or_else(|| app.get_webview("translation"))
+        .or_else(|| app.get_webview("clipboard-detail"))
         .ok_or("window_unavailable")?;
     view.emit("clipboard_note_requested", record_id)
         .map_err(|_| "event_emit")?;
@@ -548,7 +565,7 @@ pub fn records_editor_set(
     dirty: bool,
     open: Option<bool>,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let state = app.state::<AppState>();
     state.records_dirty.store(dirty, Ordering::SeqCst);
     if let Some(open) = open {
@@ -581,13 +598,13 @@ pub fn records_navigation_resolve(
     app: AppHandle,
     proceed: bool,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     crate::records_runtime::resolve_navigation(&app, proceed)
 }
 
 #[tauri::command]
 pub fn records_editor_escape(window: Webview, app: AppHandle) -> Result<bool, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let state = app.state::<AppState>();
     if !nami::lock_or_recover(&state.windows).records_editor_open {
         return Ok(false);
@@ -597,7 +614,7 @@ pub fn records_editor_escape(window: Webview, app: AppHandle) -> Result<bool, St
         .as_deref()
         .and_then(|label| app.get_webview(label))
         .or_else(|| app.get_webview("clipboard"))
-        .or_else(|| app.get_webview("translation"))
+        .or_else(|| app.get_webview("clipboard-detail"))
         .ok_or("window_unavailable")?;
     view.emit("records_escape_requested", ())
         .map_err(|_| "event_emit")?;
@@ -607,7 +624,7 @@ pub fn records_editor_escape(window: Webview, app: AppHandle) -> Result<bool, St
 
 #[tauri::command]
 pub fn clipboard_detail_mode_exit(window: Webview, app: AppHandle) -> Result<bool, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let state = app.state::<AppState>();
     let exited_translate = {
         let mut regions = nami::lock_or_recover(&state.windows);
@@ -634,7 +651,7 @@ pub fn clipboard_detail_preview_set(
     app: AppHandle,
     open: bool,
 ) -> Result<bool, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let state = app.state::<AppState>();
     let changed = {
         let mut regions = nami::lock_or_recover(&state.windows);
@@ -652,7 +669,7 @@ pub fn clipboard_detail_mode_forget(
     app: AppHandle,
     record_ids: Vec<String>,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if record_ids.len() > 64 || record_ids.iter().any(|id| id.is_empty() || id.len() > 160) {
         return Err("invalid_argument".into());
     }
@@ -689,7 +706,7 @@ pub fn clipboard_width_set(
     width: f64,
     initialize: bool,
 ) -> Result<(), String> {
-    authorize(&window, &["translation", "clipboard"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     windows::resize_clipboard(&app, width, initialize)
 }
 
@@ -712,7 +729,7 @@ pub async fn locale_set(window: Webview, app: AppHandle, locale: String) -> Resu
         windows::sync_settings_title(&app);
     })
     .await?;
-    for label in ["translation", "clipboard", "settings"] {
+    for label in crate::ALL_WEBVIEWS {
         if let Some(window) = app.get_webview(label) {
             window
                 .emit("locale_changed", &locale)
@@ -741,7 +758,7 @@ pub async fn appearance_set(
         platform::apply_app_appearance(mode);
     })
     .await?;
-    for label in ["translation", "clipboard", "settings"] {
+    for label in crate::ALL_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             view.emit("appearance_changed", mode)
                 .map_err(|_| "event_emit")?;
@@ -774,7 +791,7 @@ pub async fn theme_set(
         crate::windows::sync_theme(&sync_app);
     })
     .await?;
-    for label in ["translation", "clipboard", "settings"] {
+    for label in crate::ALL_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             view.emit("theme_changed", theme)
                 .map_err(|_| "event_emit")?;
@@ -798,7 +815,7 @@ pub async fn window_position_mode_set(
     })
     .await?;
     *nami::lock_or_recover(&state.window_position_mode) = mode;
-    for label in ["translation", "clipboard", "settings"] {
+    for label in crate::ALL_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             view.emit("window_position_mode_changed", mode)
                 .map_err(|_| "event_emit")?;
@@ -849,7 +866,7 @@ async fn reset_clipboard_display_preview(app: &AppHandle, state: &AppState) -> R
     nami::lock_or_recover(&state.clipboard_options).apply_display_preview_reset();
     state.link_preview.reset_favicon_state();
     crate::clipboard_preferences::publish_controls(app, state);
-    for label in ["translation", "clipboard", "settings"] {
+    for label in crate::ALL_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             let _ = view.emit("window_position_mode_changed", default_window_position);
         }
@@ -1019,7 +1036,7 @@ pub async fn clipboard_record_use(
     record_id: String,
     action: String,
 ) -> Result<OperationResult, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     use crate::clipboard_runtime::PayloadMode;
     let is_paste_ocr = action == "pasteOcr";
     let mode = if is_paste_ocr {
@@ -1140,7 +1157,10 @@ pub async fn clipboard_record_use(
         let return_session = if platform::capabilities().native_history
             && window.window().is_focused().unwrap_or(false)
         {
-            pinned_paste_session(&nami::lock_or_recover(&state.windows))
+            pinned_paste_session_for(
+                &nami::lock_or_recover(&state.windows),
+                nami::model::WindowKind::Clipboard,
+            )
         } else {
             None
         };
@@ -1299,7 +1319,7 @@ pub async fn clipboard_record_copy(
     app: AppHandle,
     record_id: String,
 ) -> Result<OperationResult, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     match clipboard_record_copy_inner(&app, record_id).await {
         Ok(result) => {
             if should_play_copy_sound(&result) {
@@ -1472,12 +1492,13 @@ async fn deliver_pasted_keys(
                 && platform::target_focused(target)
                 && platform::clipboard_version() == version
             {
-                let preferred = match session {
-                    PinnedPasteSession::Clipboard(_) => None,
-                    PinnedPasteSession::StandaloneTranslation(_) => Some("translation"),
+                let result = match session {
+                    PinnedPasteSession::Clipboard(_) => windows::focus_records(&app),
+                    PinnedPasteSession::StandaloneTranslation(_) => {
+                        windows::focus_translation(&app)
+                    }
                 };
-                let _ = windows::focus_records_view(&app, preferred)
-                    .inspect_err(|error| eprintln!("Nami paste focus return: {error}"));
+                let _ = result.inspect_err(|error| eprintln!("Nami paste focus return: {error}"));
             }
         })
         .await?;
@@ -1509,7 +1530,7 @@ async fn reveal_failure(
             }
             if let Some(view) = app
                 .get_webview("clipboard")
-                .or_else(|| app.get_webview("translation"))
+                .or_else(|| app.get_webview("clipboard-detail"))
             {
                 view.emit("clipboard_use_failed", &failure)
                     .map_err(|_| "event_emit")?;
@@ -1527,11 +1548,6 @@ pub fn selection_take(
 ) -> Result<Option<crate::selection::SelectionContext>, String> {
     authorize(&window, &["translation"])?;
     let state = app.state::<AppState>();
-    if state.records_dirty.load(Ordering::SeqCst)
-        || nami::lock_or_recover(&state.records_navigation).is_some()
-    {
-        return Ok(None);
-    }
     let context = nami::lock_or_recover(&state.selection).take();
     Ok(context)
 }
@@ -1552,7 +1568,7 @@ pub fn translation_cancel(
     app: AppHandle,
     scope: Option<nami::model::TranslationScope>,
 ) -> Result<(), String> {
-    authorize(&window, &["translation", "clipboard"])?;
+    authorize(&window, crate::FLOATING_WEBVIEWS)?;
     let state = app.state::<AppState>();
     let scope = scope.unwrap_or(nami::model::TranslationScope::Standalone);
     state.translation_slot(scope).bump_revision();
@@ -1574,14 +1590,12 @@ fn publish_preferences(
     app: &AppHandle,
     preferences: &crate::translation::Preferences,
 ) -> Result<(), String> {
-    for label in ["translation", "settings", "clipboard"] {
+    for label in crate::ALL_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             view.emit("translation_preferences_changed", preferences)
                 .map_err(|_| "event_emit")?;
-            if matches!(label, "translation" | "settings") {
-                view.emit("translation_engine_changed", &preferences.engine)
-                    .map_err(|_| "event_emit")?;
-            }
+            view.emit("translation_engine_changed", &preferences.engine)
+                .map_err(|_| "event_emit")?;
         }
     }
     Ok(())
@@ -1668,7 +1682,7 @@ pub async fn translation_preferences_set(
     autofill_selected_text: Option<bool>,
     window_position_mode: Option<nami::model::WindowPositionMode>,
 ) -> Result<(), String> {
-    authorize(&window, &["settings", "translation"])?;
+    authorize(&window, crate::ALL_WEBVIEWS)?;
     let patch = crate::translation::PreferencePatch {
         engine,
         auto_fallback,
@@ -1994,7 +2008,7 @@ pub async fn translation_shortcut_capture(
 
 #[tauri::command]
 pub fn translation_language_settings_open(window: Webview) -> Result<(), String> {
-    authorize(&window, &["translation", "clipboard", "settings"])?;
+    authorize(&window, crate::ALL_WEBVIEWS)?;
     platform::open_translation_language_settings()
 }
 
@@ -2017,7 +2031,7 @@ pub async fn translation_engine_set(
     *nami::lock_or_recover(&state.translation_engine) = engine.clone();
     state.standalone_translation.bump_revision();
     state.clipboard_side_translation.bump_revision();
-    for label in ["translation", "settings"] {
+    for label in crate::ALL_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             view.emit("translation_engine_changed", &engine)
                 .map_err(|_| "event_emit")?;
@@ -2081,11 +2095,15 @@ pub async fn translation_run(
     retry_id: Option<String>,
     retry_engine: Option<String>,
 ) -> Result<TranslationRunOutput, String> {
-    authorize(&window, &["translation"])?;
+    authorize(&window, crate::FLOATING_WEBVIEWS)?;
     if retry_id.is_some() && reuse_target_index.is_some() {
         return Err("invalid_argument".into());
     }
     let scope = scope.unwrap_or(nami::model::TranslationScope::Standalone);
+    match scope {
+        nami::model::TranslationScope::Standalone => authorize(&window, &["translation"])?,
+        nami::model::TranslationScope::Clipboard => authorize(&window, crate::CLIPBOARD_WEBVIEWS)?,
+    }
     run_translation(
         app,
         scope,
@@ -2559,7 +2577,7 @@ pub async fn clipboard_query(
     kind: Option<String>,
     cursor: Option<nami::clipboard::ClipboardCursor>,
 ) -> Result<nami::clipboard::ClipboardQueryResult, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let search = nami::lock_or_recover(&app.state::<AppState>().clipboard_options).search;
     crate::clipboard_runtime::database(&app, move |database| {
         let mut page = database.clipboard_page_with_bookmark(
@@ -2586,7 +2604,7 @@ pub async fn clipboard_record_detail(
     app: AppHandle,
     record_id: String,
 ) -> Result<nami::clipboard::ClipboardDetail, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let record_id_for_db = record_id.clone();
     let record_id_for_backfill = record_id.clone();
     let (mut detail, needs_image_index_status, measure_files, image_file_paths, directory_paths) =
@@ -2705,7 +2723,7 @@ pub async fn clipboard_file_text_preview(
     app: AppHandle,
     record_id: String,
 ) -> Result<nami::clipboard::FileTextPreview, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let detail = crate::clipboard_runtime::database(&app, move |database| {
         database.clipboard_detail(&record_id)
     })
@@ -2734,7 +2752,7 @@ pub async fn clipboard_record_drag(
     app: AppHandle,
     record_id: String,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if !platform::capabilities().clipboard_drag {
         return Err("platform_unavailable".into());
     }
@@ -2757,11 +2775,8 @@ pub async fn clipboard_record_drag(
             move || {
                 let state = end_app.state::<AppState>();
                 state.clipboard_dragging.store(false, Ordering::SeqCst);
-                if let Some(win) = end_app.get_window("translation") {
-                    if win.is_focused().ok() == Some(false) {
-                        nami::lock_or_recover(&state.windows).blur();
-                        let _ = windows::apply_translation(&end_app);
-                    }
+                if !platform::app_is_active() {
+                    let _ = windows::blur_unpinned_windows(&end_app);
                 }
             },
             move |outcome| {
@@ -2790,7 +2805,7 @@ pub async fn clipboard_image_qr_codes(
     app: AppHandle,
     record_id: String,
 ) -> Result<Vec<String>, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if !platform::capabilities().image_ocr {
         return Ok(Vec::new());
     }
@@ -2818,7 +2833,6 @@ fn begin_enlarged_preview_ticket(
     let regions = nami::lock_or_recover(&state.windows);
     if !regions.clipboard_visible
         || !regions.clipboard_detail_visible
-        || regions.standalone_translation_visible
         || regions.records_editor_open
         || regions.clipboard_detail_translate
     {
@@ -2846,7 +2860,6 @@ fn is_enlarged_preview_ticket_current(app: &AppHandle, ticket: &EnlargedPreviewT
     let regions = nami::lock_or_recover(&state.windows);
     regions.clipboard_visible
         && regions.clipboard_detail_visible
-        && !regions.standalone_translation_visible
         && !regions.records_editor_open
         && !regions.clipboard_detail_translate
         && regions.records_session == ticket.session
@@ -2864,10 +2877,13 @@ fn should_blur_host_on_enlarged_dismiss(
 fn enlarged_preview_dismiss_callback(app: AppHandle) -> impl Fn(bool) + Send + Sync + 'static {
     move |clicked_outside| {
         if !clicked_outside {
-            if let Some(win) = app.get_window("translation") {
+            if let Some(win) = app.get_window("clipboard") {
                 let _ = win.set_focus();
             }
-            if let Some(view) = app.get_webview("translation") {
+            if let Some(view) = app
+                .get_webview("clipboard-detail")
+                .or_else(|| app.get_webview("clipboard"))
+            {
                 let _ = view.set_focus();
             }
             return;
@@ -2875,21 +2891,16 @@ fn enlarged_preview_dismiss_callback(app: AppHandle) -> impl Fn(bool) + Send + S
         let app_for_main = app.clone();
         // Defer strictly to the next main-queue turn so AppKit finishes transitioning
         // key window (resignKeyWindow -> becomeKeyWindow / applicationDidResignActive)
-        // before we inspect whether Nami's own main window received focus.
+        // before we inspect whether Nami remained active.
         platform::defer_on_main(move || {
             if platform::enlarged_qr_visible() {
                 return;
             }
             let state = app_for_main.state::<AppState>();
             let pinned = nami::lock_or_recover(&state.windows).clipboard_pinned;
-            let host_is_key = platform::app_is_active()
-                && app_for_main
-                    .get_window("translation")
-                    .and_then(|win| win.is_focused().ok())
-                    .unwrap_or(false);
-            if should_blur_host_on_enlarged_dismiss(true, pinned, host_is_key) {
-                nami::lock_or_recover(&state.windows).blur();
-                let _ = windows::apply_translation(&app_for_main);
+            let app_active = platform::app_is_active();
+            if should_blur_host_on_enlarged_dismiss(true, pinned, app_active) {
+                let _ = windows::blur_unpinned_windows(&app_for_main);
             }
         });
     }
@@ -2901,7 +2912,7 @@ pub async fn clipboard_image_enlarge(
     app: AppHandle,
     record_id: String,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if !platform::capabilities().native_chrome {
         return Err("platform_unavailable".into());
     }
@@ -2943,7 +2954,7 @@ pub async fn clipboard_data_image_enlarge(
     natural_height: Option<u32>,
     vector: bool,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if !platform::capabilities().native_chrome {
         return Err("platform_unavailable".into());
     }
@@ -3000,7 +3011,7 @@ pub async fn clipboard_text_copy(
     text: String,
     source_record_id: Option<String>,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::FLOATING_WEBVIEWS)?;
     if !platform::capabilities().clipboard_write {
         return Err("platform_unavailable".into());
     }
@@ -3053,7 +3064,12 @@ pub async fn clipboard_text_paste(
     text: String,
     source_record_id: Option<String>,
 ) -> Result<OperationResult, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::FLOATING_WEBVIEWS)?;
+    let caller_kind = if window.label() == "translation" {
+        nami::model::WindowKind::Translation
+    } else {
+        nami::model::WindowKind::Clipboard
+    };
     let caps = platform::capabilities();
     if !caps.auto_paste || !caps.clipboard_write {
         return Err("platform_unavailable".into());
@@ -3124,20 +3140,26 @@ pub async fn clipboard_text_paste(
         let return_session = if platform::capabilities().native_history
             && window.window().is_focused().unwrap_or(false)
         {
-            pinned_paste_session(&nami::lock_or_recover(&state.windows))
+            pinned_paste_session_for(&nami::lock_or_recover(&state.windows), caller_kind)
         } else {
             None
         };
         let pinned = {
             let windows = nami::lock_or_recover(&state.windows);
-            if windows.standalone_translation_visible {
-                windows.translation_pinned
-            } else {
-                windows.clipboard_pinned
+            match caller_kind {
+                nami::model::WindowKind::Translation => windows.translation_pinned,
+                nami::model::WindowKind::Clipboard => windows.clipboard_pinned,
             }
         };
         if !pinned {
-            let _ = windows::hide_after_clipboard_use(&app);
+            match caller_kind {
+                nami::model::WindowKind::Translation => {
+                    let _ = windows::hide_after_translation_use(&app);
+                }
+                nami::model::WindowKind::Clipboard => {
+                    let _ = windows::hide_after_clipboard_use(&app);
+                }
+            }
         }
         if !platform::activate(target) {
             return Err(OperationResult::failed(
@@ -3192,7 +3214,7 @@ pub async fn clipboard_open_url(
     url: String,
 ) -> Result<(), String> {
     use nami::clipboard::open_target::{self, OpenTarget};
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if !platform::capabilities().clipboard_open_target {
         return Err("platform_unavailable".into());
     }
@@ -3211,7 +3233,7 @@ pub async fn clipboard_open_target(
     execute: bool,
 ) -> Result<Option<&'static str>, String> {
     use nami::clipboard::open_target::{self, OpenTarget};
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if !platform::capabilities().clipboard_open_target {
         return Err("platform_unavailable".into());
     }
@@ -3269,7 +3291,7 @@ pub async fn clipboard_record_has_text(
     app: AppHandle,
     record_id: String,
 ) -> Result<bool, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     crate::clipboard_text::has_text(&app, record_id).await
 }
 
@@ -3280,7 +3302,7 @@ pub async fn clipboard_record_process(
     record_id: String,
     action: String,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     app.state::<AppState>()
         .operation
         .fetch_add(1, Ordering::SeqCst);
@@ -3300,7 +3322,7 @@ pub fn clipboard_translation_take(
     window: Webview,
     app: AppHandle,
 ) -> Result<Option<crate::ClipboardTranslationContext>, String> {
-    authorize(&window, &["translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let state = app.state::<AppState>();
     let context = nami::lock_or_recover(&state.clipboard_translation).take();
     Ok(context)
@@ -3473,7 +3495,7 @@ pub async fn clipboard_record_update(
     text: Option<String>,
     bookmark_id: Option<String>,
 ) -> Result<ClipboardRecordUpdateResult, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let emit_error = action != "edit";
     match clipboard_record_update_inner(&app, record_id, action, title, text, bookmark_id).await {
         Ok((result, feedback)) => {
@@ -3500,7 +3522,7 @@ pub async fn clipboard_record_reorder(
     before_id: Option<String>,
     after_id: Option<String>,
 ) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let parsed_scope = nami::clipboard::ClipboardReorderScope::parse(&scope)?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
@@ -3532,7 +3554,7 @@ pub async fn bookmark_group_create(
     name: String,
     color: String,
 ) -> Result<nami::clipboard::BookmarkGroup, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let (group, groups) = crate::clipboard_runtime::database(&app, move |database| {
@@ -3553,7 +3575,7 @@ pub async fn bookmark_group_update(
     name: String,
     color: String,
 ) -> Result<nami::clipboard::BookmarkGroup, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let (group, groups) = crate::clipboard_runtime::database(&app, move |database| {
@@ -3572,7 +3594,7 @@ pub async fn bookmark_group_record_count(
     app: AppHandle,
     id: String,
 ) -> Result<usize, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     crate::clipboard_runtime::database(&app, move |database| {
         database.bookmark_group_record_count(&id)
     })
@@ -3586,7 +3608,7 @@ pub async fn bookmark_group_delete(
     id: String,
     delete_records: bool,
 ) -> Result<BookmarkGroupDeleteResult, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let root = crate::clipboard_runtime::image_root(&app)?;
@@ -3665,7 +3687,7 @@ pub async fn clipboard_link_favicons_prefetch(
     app: AppHandle,
     hosts: Vec<String>,
 ) -> Result<crate::link_preview::FaviconPrefetchResult, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     Ok(crate::link_preview::prefetch_favicons(&app, hosts))
 }
 
@@ -3675,7 +3697,7 @@ pub async fn clipboard_link_preview_get(
     app: AppHandle,
     record_id: String,
 ) -> Result<crate::link_preview::LinkPreviewResult, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if record_id.is_empty() || record_id.len() > 160 {
         return Err("invalid_argument".into());
     }
@@ -3691,12 +3713,13 @@ pub async fn clipboard_link_preview_get(
 
 #[tauri::command]
 pub fn clipboard_link_preview_cancel(window: Webview, app: AppHandle) -> Result<(), String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     app.state::<AppState>().link_preview.cancel_detail();
     Ok(())
 }
 
-const RECORDING_TYPES_TARGETS: [&str; 3] = ["clipboard", "translation", "settings"];
+const RECORDING_TYPES_TARGETS: [&str; 4] =
+    ["translation", "clipboard", "clipboard-detail", "settings"];
 
 #[tauri::command]
 pub async fn clipboard_recording_type_set(
@@ -3863,7 +3886,7 @@ pub async fn clipboard_files(
     app: AppHandle,
     record_id: String,
 ) -> Result<nami::clipboard::FilesPreviewSummary, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let record_id_for_backfill = record_id.clone();
     let (record, directory_paths) = crate::clipboard_runtime::database(&app, move |database| {
         let record = database.clipboard_record(&record_id)?;
@@ -3915,7 +3938,7 @@ pub async fn clipboard_image(
     record_id: String,
     max_pixels: Option<u32>,
 ) -> Result<tauri::ipc::Response, String> {
-    authorize(&window, &["clipboard", "translation"])?;
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let max_pixels = max_pixels.unwrap_or(1024);
     let bytes = crate::media::load_image_preview(&app, record_id, max_pixels, None).await?;
     Ok(tauri::ipc::Response::new(bytes))
@@ -4854,11 +4877,8 @@ mod tests {
     }
 
     #[test]
-    fn recording_types_broadcast_targets_all_three_windows() {
-        assert_eq!(
-            super::RECORDING_TYPES_TARGETS,
-            ["clipboard", "translation", "settings"]
-        );
+    fn recording_types_broadcast_targets_all_webviews() {
+        assert_eq!(super::RECORDING_TYPES_TARGETS, crate::ALL_WEBVIEWS);
     }
 
     #[test]

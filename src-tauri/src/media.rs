@@ -1241,10 +1241,16 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
 fn authorize_media_request(webview_label: &str, route: &MediaRoute) -> bool {
     match route {
         MediaRoute::Image { .. } | MediaRoute::Favicon { .. } | MediaRoute::LinkPreview { .. } => {
-            matches!(webview_label, "clipboard" | "translation")
+            matches!(
+                webview_label,
+                "clipboard" | "clipboard-detail" | "translation"
+            )
         }
         MediaRoute::Icon { .. } => {
-            matches!(webview_label, "clipboard" | "translation" | "settings")
+            matches!(
+                webview_label,
+                "clipboard" | "clipboard-detail" | "translation" | "settings"
+            )
         }
     }
 }

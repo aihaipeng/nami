@@ -2914,7 +2914,7 @@ async fn fetch_favicon_bytes(
 fn emit_favicon_updated(app: &AppHandle, host: String, ready: bool) {
     if let Some(view) = app
         .get_webview("clipboard")
-        .or_else(|| app.get_webview("translation"))
+        .or_else(|| app.get_webview("clipboard-detail"))
     {
         let _ = view.emit(
             "clipboard_favicon_updated",
@@ -2924,16 +2924,15 @@ fn emit_favicon_updated(app: &AppHandle, host: String, ready: bool) {
 }
 
 fn emit_detail_preview_updated(app: &AppHandle, payload: LinkPreviewUpdatedEvent) {
-    if let Some(view) = app.get_webview("translation") {
-        let _ = view.emit("clipboard_link_preview_updated", payload.clone());
-    }
-    if let Some(view) = app.get_webview("clipboard") {
-        let _ = view.emit("clipboard_link_preview_updated", payload);
+    for label in crate::CLIPBOARD_WEBVIEWS {
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.emit("clipboard_link_preview_updated", payload.clone());
+        }
     }
 }
 
 pub(crate) fn emit_cache_cleared(app: &AppHandle) {
-    for label in ["translation", "clipboard"] {
+    for label in crate::CLIPBOARD_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             let _ = view.emit("clipboard_cache_cleared", ());
         }

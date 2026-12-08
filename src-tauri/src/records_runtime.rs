@@ -18,7 +18,7 @@ pub(crate) fn defer_navigation_with_target(
     paste_target: Option<Option<crate::platform::Target>>,
 ) -> Result<bool, String> {
     let state = app.state::<AppState>();
-    if !state.records_dirty.load(Ordering::SeqCst) {
+    if target == "translation" || !state.records_dirty.load(Ordering::SeqCst) {
         return Ok(false);
     }
     *nami::lock_or_recover(&state.records_navigation) = Some(PendingNavigation {
@@ -30,7 +30,7 @@ pub(crate) fn defer_navigation_with_target(
         .as_deref()
         .and_then(|label| app.get_webview(label))
         .or_else(|| app.get_webview("clipboard"))
-        .or_else(|| app.get_webview("translation"))
+        .or_else(|| app.get_webview("clipboard-detail"))
         .ok_or("window_unavailable")?;
     view.emit("records_navigation_requested", ())
         .map_err(|_| "event_emit")?;
@@ -84,6 +84,9 @@ pub(crate) fn finish_open_settings_page(app: &AppHandle, page: Option<&str>) -> 
 }
 
 pub(crate) fn dismiss_records_window(app: &AppHandle, region: &str) -> Result<(), String> {
+    if region == "translation" {
+        return windows::hide(app, "translation");
+    }
     if defer_navigation(app, "close:records")? {
         return Ok(());
     }
@@ -114,7 +117,7 @@ pub(crate) fn resolve_navigation(app: &AppHandle, proceed: bool) -> Result<(), S
         state.operation.fetch_add(1, Ordering::SeqCst);
     }
     match action {
-        Some("close:records") => dismiss_records_window(app, "translation"),
+        Some("close:records") => dismiss_records_window(app, "clipboard"),
         Some("settings") => {
             let requested = nami::lock_or_recover(&state.pending_settings_page).clone();
             if requested.as_deref() == Some("storage") {
