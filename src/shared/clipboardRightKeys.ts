@@ -62,7 +62,6 @@ export function classifyClipboardRightKey(
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Dead') return null;
   if (!snapshot.window.clipboardVisible
     || !snapshot.window.clipboardDetailVisible
-    || snapshot.window.standaloneTranslationVisible
     || snapshot.window.recordsEditorOpen) return null;
   if (isBlockedTarget(event.target, snapshot.capabilities.nativeHistory)) return null;
 
@@ -257,7 +256,6 @@ export function useClipboardRightKeyBridge({
     if (copyKeydownHandled.current) return;
     if (!snapshot.window.clipboardVisible
       || !snapshot.window.clipboardDetailVisible
-      || snapshot.window.standaloneTranslationVisible
       || snapshot.window.recordsEditorOpen
       || snapshot.window.clipboardDetailTranslate) return;
     if (!native || snapshot.storageError || !snapshot.capabilities.clipboardWrite) return;

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
@@ -7,7 +7,6 @@ import type { MessageKey } from '../shared/i18n';
 import type { ViewProps } from '../App';
 import { ClipboardFeedbackToast, type ClipboardFeedbackNotice } from '../clipboard/ClipboardFeedbackToast';
 import type { ClipboardFeedbackKind } from '../clipboard/clipboardFeedback';
-import { RecordsWorkspace as LazyRecordsWorkspace } from '../shared/lazyView';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { createOutsideInteractionSwallower, ShortcutsPopover, type ShortcutEntry, type ShortcutGroup } from '../shared/HistoryFooter';
@@ -22,13 +21,7 @@ import { inputWithinLimits } from '../shared/input';
 import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from '../shared/source';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
 import { translationShortcutEnabled, type ClipboardResult, type TranslationOutput, type TranslationPreferences } from '../shared/contracts';
-import { cn } from '../lib/utils';
-import { useClipboardRightKeyBridge } from '../shared/clipboardRightKeys';
-import { useRecordsPreviewShortcut } from '../shared/recordPreviewShortcut';
-import { HistoryDivider } from './HistoryDivider';
 import { HistoryIcon } from './HistoryIcon';
-
-const LazyClipboardDetail = lazy(() => import('../clipboard/ClipboardDetail').then((module) => ({ default: module.ClipboardDetail })));
 
 type Popup = 'source' | 'detailLanguage' | 'engine';
 type ResultItem = 'primary' | 'secondary' | 'source';
@@ -215,24 +208,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const standaloneVisible = state.standaloneTranslationVisible;
   const standaloneVisibleRef = useRef(standaloneVisible);
   standaloneVisibleRef.current = standaloneVisible;
-  const clipboardRightVisible = state.clipboardVisible && state.clipboardDetailVisible;
-  const [detailEverOpened, setDetailEverOpened] = useState(() => clipboardRightVisible);
-  const [cacheClearEpoch, setCacheClearEpoch] = useState(0);
-  if (clipboardRightVisible && !detailEverOpened) {
-    setDetailEverOpened(true);
-  }
-  useEffect(() => {
-    if (!native) return;
-    let disposed = false;
-    const subscription = listen('clipboard_cache_cleared', () => {
-      if (!disposed) setCacheClearEpoch((value) => value + 1);
-    });
-    return () => {
-      disposed = true;
-      void subscription.then((unlisten) => unlisten()).catch(() => {});
-    };
-  }, [native]);
-  const rightVisible = standaloneVisible || clipboardRightVisible;
   const reduceMotion = useReducedMotion();
   const capabilities = snapshot.capabilities;
   const mac = capabilities.platform === 'macos';
@@ -402,27 +377,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       }, 1000);
     }
   }
-
-  useRecordsPreviewShortcut({
-    active: clipboardRightVisible,
-    blocked: state.recordsEditorOpen,
-    includedContainer: snapshot.capabilities.nativeHistory ? undefined : '.clipboard-right-panes',
-    excludedContainers: '.translation-panel, .preview-bar',
-    snapshot,
-    native,
-    onPreview: () => {
-      void command('records_details_toggle', { returnFocus: true });
-    },
-  });
-  useClipboardRightKeyBridge({
-    active: clipboardRightVisible,
-    snapshot,
-    native,
-  });
-
-  const committedClipboardWidth = useRef(state.clipboardWidth);
-  const clipboardWidthChanged = committedClipboardWidth.current !== state.clipboardWidth;
-  useLayoutEffect(() => { committedClipboardWidth.current = state.clipboardWidth; }, [state.clipboardWidth]);
 
   const autoFallback = snapshot.translationPreferences.autoFallback ?? true;
   const effectiveEngine: Engine = sessionEngine ?? snapshot.translationEngine;
@@ -1598,27 +1552,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   ] satisfies ShortcutGroup[]).filter((group) => group.items.length > 0);
 
   const shellStyle = {
-    '--history-width': `${state.clipboardWidth}px`,
     '--translation-width': `${state.translationWidth}px`,
-    '--history-extent': `${state.clipboardExtent}px`,
-    '--translation-extent': `${state.rightExtent}px`,
-    '--clipboard-detail-width': `${state.clipboardDetailWidth}px`,
   } as CSSProperties;
 
-  return <div className={cn('translation-shell', state.clipboardVisible && 'with-history', !rightVisible && 'history-only')} data-detail-side={state.clipboardDetailSide ?? 'right'} style={shellStyle}>
-    {!capabilities.nativeHistory && <div className="history-clip" style={clipboardWidthChanged ? { transition: 'none' } : undefined} hidden={!state.clipboardVisible && state.clipboardExtent === 0} aria-hidden={!state.clipboardVisible} inert={!state.clipboardVisible}>
-      <Suspense fallback={null}>
-        <LazyRecordsWorkspace t={t} snapshot={snapshot} command={command} native={native} activity={activity} />
-      </Suspense>
-    </div>}
-    <div className="translation-clip" hidden={!capabilities.nativeHistory && !rightVisible && state.rightExtent === 0} aria-hidden={!rightVisible} inert={!rightVisible}>
-      <div hidden={!clipboardRightVisible} className="clipboard-right-panes">
-        <div hidden={!state.clipboardDetailVisible} className="clipboard-detail-slot">
-          {detailEverOpened && <Suspense fallback={null}>
-            <LazyClipboardDetail t={t} snapshot={snapshot} command={command} native={native} activity={activity} cacheClearEpoch={cacheClearEpoch} />
-          </Suspense>}
-        </div>
-      </div>
+  return <div className="translation-shell" style={shellStyle}>
+    <div className="translation-clip" aria-hidden={!standaloneVisible} inert={!standaloneVisible}>
       <section hidden={!standaloneVisible} className="translation-panel" data-pinned={state.translationPinned || undefined} data-tauri-drag-region="deep" aria-label={t('translation')} tabIndex={-1}
         onKeyDown={keydown}
         onKeyDownCapture={(event) => {
@@ -1943,8 +1881,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         <ActionTooltipHost />
       </section>
     </div>
-    {!capabilities.nativeHistory && state.clipboardVisible && clipboardRightVisible && <HistoryDivider t={t} width={state.clipboardWidth} detailSide={state.clipboardDetailSide} command={command}
-      onStart={() => closePopup(true)} />}
   </div>;
 }
 
