@@ -859,7 +859,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     openNamiToTranslate: t('openNamiToTranslate'),
     clipboardReadError: t('clipboardReadError'),
   });
-  const translateBusy = Boolean(translateActive && translationSession.entry?.translating);
+  const translateBusy = Boolean(translateActive && translationSession.entry?.slots.some((slot) => slot.pending));
   const ocrText = current?.kind === 'image' ? (current.ocrText ?? '') : '';
   const hasOcrText = Boolean(ocrText.trim());
   const showingImageText = Boolean(current?.kind === 'image' && hasOcrText && imageViewMode === 'text');

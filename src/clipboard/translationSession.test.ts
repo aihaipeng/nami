@@ -7,6 +7,8 @@ import {
   type CachedClipboardTranslation,
 } from './translationSession';
 
+import { createTargetSlot } from '../shared/translationCache';
+
 function makeEntry(recordId: string, draft = 'Hello world', primary = '你好世界'): Omit<CachedClipboardTranslation, 'bytes'> {
   return {
     recordId,
@@ -16,24 +18,16 @@ function makeEntry(recordId: string, draft = 'Hello world', primary = '你好世
     detectedSource: 'en',
     primary: 'zh-CN',
     secondary: 'en',
-    cachedResults: [primary, draft],
-    completedOutput: {
-      id: `out-${recordId}`,
-      text: draft,
-      sourceLanguage: 'en',
-      translation: { requestedSource: 'auto', engine: 'edge', strategyVersion: 1, detections: [] },
-      targetLanguages: ['zh-CN', 'en'],
-      translations: [primary, draft],
-    },
-    partial: null,
-    partialEngine: null,
-    partialTicket: null,
-    failedRequest: null,
+    sourceEngine: 'edge',
+    sessionBaseEngine: null,
+    sourceManualLocked: false,
+    slots: [
+      { ...createTargetSlot('zh-CN', 'edge'), actualEngine: 'edge', text: primary },
+      { ...createTargetSlot('en', 'edge'), actualEngine: 'edge', text: draft },
+    ],
+    retryingSlots: [false, false],
     notice: null,
     serviceError: null,
-    sessionEngine: null,
-    translating: false,
-    retrying: false,
     syncedPreferences: { sourceLanguage: 'auto', primaryLanguage: 'zh-CN', secondaryLanguage: 'en' },
   };
 }
