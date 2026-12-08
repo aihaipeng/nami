@@ -12,6 +12,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 
+mod screenshot_overlay;
 mod selection;
 pub(super) use selection::send_copy;
 pub use selection::{
@@ -4301,6 +4302,95 @@ pub(crate) fn has_system_proxy() -> bool {
         }
     }
     false
+}
+
+static ACTIVE_SCREENCAPTURE_PID: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(0);
+
+struct TempScreenshotDir(std::path::PathBuf);
+
+impl Drop for TempScreenshotDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn cancel_interactive_screenshot() {
+    screenshot_overlay::cancel_active_selection();
+    let pid = ACTIVE_SCREENCAPTURE_PID.swap(0, Ordering::SeqCst);
+    if pid > 0 {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        unsafe {
+            let _ = kill(pid, 15);
+        }
+    }
+}
+
+pub fn capture_interactive_screenshot() -> Result<Option<super::CapturedScreenshot>, &'static str> {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::process::{Command, Stdio};
+
+    let Some(rect) = screenshot_overlay::select_screen_rect() else {
+        return Ok(None);
+    };
+    // Give WindowServer a couple of frames to composite the dismissed overlay before capturing.
+    std::thread::sleep(std::time::Duration::from_millis(45));
+
+    let dir_path = std::env::temp_dir().join(format!("nami-shot-{}", uuid::Uuid::new_v4()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir_path)
+        .map_err(|_| "screenshot_capture_failed")?;
+    let _cleanup = TempScreenshotDir(dir_path.clone());
+    let output_path = dir_path.join("capture.png");
+    let region_arg = format!("{},{},{},{}", rect.x, rect.y, rect.width, rect.height);
+
+    let mut child = Command::new("/usr/sbin/screencapture")
+        .arg("-R")
+        .arg(&region_arg)
+        .arg("-x")
+        .arg("-t")
+        .arg("png")
+        .arg(&output_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "screenshot_capture_failed")?;
+
+    let pid = i32::try_from(child.id()).unwrap_or(0);
+    ACTIVE_SCREENCAPTURE_PID.store(pid, Ordering::SeqCst);
+    let status = child.wait();
+    let _ = ACTIVE_SCREENCAPTURE_PID.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+
+    let status = status.map_err(|_| "screenshot_capture_failed")?;
+    if !status.success() || !output_path.exists() {
+        return Ok(None);
+    }
+    let metadata = std::fs::metadata(&output_path).map_err(|_| "screenshot_capture_failed")?;
+    let len = metadata.len();
+    if len == 0 {
+        return Ok(None);
+    }
+    if len > nami::clipboard::MAX_IMAGE_BYTES as u64 {
+        return Err("screenshot_image_limit");
+    }
+    let bytes = std::fs::read(&output_path).map_err(|_| "screenshot_capture_failed")?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let (width, height) =
+        super::image_dimensions(&bytes).map_err(|_| "screenshot_invalid_image")?;
+    if width == 0 || height == 0 {
+        return Err("screenshot_invalid_image");
+    }
+    Ok(Some(super::CapturedScreenshot {
+        bytes,
+        width,
+        height,
+    }))
 }
 
 #[cfg(test)]

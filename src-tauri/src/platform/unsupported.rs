@@ -361,3 +361,9 @@ pub(crate) fn start_clipboard_drag(
 ) -> Result<(), String> {
     Err(UNAVAILABLE.into())
 }
+
+pub fn cancel_interactive_screenshot() {}
+
+pub fn capture_interactive_screenshot() -> Result<Option<super::CapturedScreenshot>, &'static str> {
+    Err(UNAVAILABLE)
+}

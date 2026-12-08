@@ -71,6 +71,13 @@ pub struct DecodedEnlargedImage {
     pub has_transparency: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapturedScreenshot {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkPreviewImageKind {
     Favicon,
@@ -167,6 +174,7 @@ pub struct Capabilities {
     pub native_material: bool,
     pub selection: bool,
     pub image_ocr: bool,
+    pub screenshot_translation: bool,
     pub apple_translation: bool,
     pub clipboard_write: bool,
     pub auto_paste: bool,
@@ -199,6 +207,7 @@ pub fn capabilities() -> Capabilities {
         native_material: native,
         selection: native,
         image_ocr: native,
+        screenshot_translation: native,
         apple_translation: crate::translation::apple_available(),
         clipboard_write: native,
         auto_paste: native,
