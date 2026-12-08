@@ -249,9 +249,9 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
 
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
       await act(async () => { fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true }); });
-      const hotkeyDialog = screen.getByRole('dialog', { name: 'HotKey' });
+      const hotkeyDialog = screen.getByRole('dialog', { name: 'Shortcuts' });
       await act(async () => { fireEvent.keyDown(hotkeyDialog, { key: 'Escape' }); });
-      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
       const pastesAfterShortcuts = calls('clipboard_text_paste').length;
       await act(async () => { fireEvent.doubleClick(resultRow('primary')); });
       expect(calls('clipboard_text_paste')).toHaveLength(pastesAfterShortcuts);
@@ -292,12 +292,12 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
 
       // Clicking the clipboard-style keyboard button opens the shared ShortcutsPopover.
       fireEvent.click(shortcutsButton());
-      const shortcutsDialog = screen.getByRole('dialog', { name: 'HotKey' });
+      const shortcutsDialog = screen.getByRole('dialog', { name: 'Shortcuts' });
       const shortcutRows = Array.from(shortcutsDialog.querySelectorAll<HTMLElement>('.history-shortcuts-row')).map((row) => ({
         label: row.querySelector('.history-shortcut-label')?.textContent,
         keys: Array.from(row.querySelectorAll('kbd')).map((el) => el.textContent),
       }));
-      expect(Array.from(shortcutsDialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Window & Global', 'Quick Translate']);
+      expect(Array.from(shortcutsDialog.querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['Quick Translate', 'Window & Global']);
       expect(shortcutsDialog.querySelectorAll('.history-shortcut-sep')).toHaveLength(0);
       expect(shortcutRows).toContainEqual({ label: 'Switch Item', keys: ['↑', '↓'] });
       expect(shortcutRows).toContainEqual({ label: 'Paste', keys: ['↵'] });
@@ -307,7 +307,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(shortcutRows).toContainEqual({ label: 'Switch Language', keys: ['⌘', 'O'] });
       expect(shortcutsDialog.textContent).toContain('Pin / Unpin Window');
       fireEvent.keyDown(shortcutsDialog, { key: 'Escape' });
-      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
       expect(document.activeElement).toBe(resultRow('primary'));
 
       // Temporary engine switch shows icon + Translating… while pending (no empty skeleton), translates with google, and resets on hide.
@@ -550,9 +550,9 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       await triggerAutoTranslate('Keep me');
       expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1');
       fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
-      expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
-      fireEvent.keyDown(screen.getByRole('dialog', { name: 'HotKey' }), { key: 'k', code: 'KeyK', metaKey: true });
-      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
+      fireEvent.keyDown(screen.getByRole('dialog', { name: 'Shortcuts' }), { key: 'k', code: 'KeyK', metaKey: true });
+      expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
       expect(document.activeElement).toBe(resultRow('primary'));
       expect(source().value).toBe('Keep me');
 
@@ -564,7 +564,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       const pinsBefore = calls('window_pin').length;
       fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
       expect(calls('window_pin')).toHaveLength(pinsBefore + 1);
-      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
       expect(source().value).toBe('Keep me');
 
       // Cmd+W does not close Quick Translate; only Escape closes the window.
@@ -763,7 +763,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     // Opening ShortcutsPopover via Cmd+K moves focus out of source input onto the popover.
     source().focus();
     fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
-    const dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
     expect(document.activeElement).toBe(dialog);
 
     // Pressing Enter while popover is open does not mutate source text or wipe results.
@@ -780,15 +780,15 @@ describe('language dropdown keyboard behavior and target swap', () => {
     const pinBtn = screen.getByRole('button', { name: 'Pin translation window' });
     const pinsBefore = calls('window_pin').length;
     await user.click(pinBtn);
-    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
     expect(calls('window_pin')).toHaveLength(pinsBefore);
     expect(document.activeElement).toBe(resultRow('primary'));
 
     // Reopening via keyboard icon button and clicking outside over language picker does not open language dropdown.
     await user.click(shortcutsButton());
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     await user.click(detailLangButton());
-    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
     expect(screen.queryByRole('dialog', { name: 'Primary language' })).toBeNull();
   });
 
@@ -803,10 +803,10 @@ describe('language dropdown keyboard behavior and target swap', () => {
 
       // Cmd+K works in empty state.
       fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
-      const hotkeyDialog = screen.getByRole('dialog', { name: 'HotKey' });
+      const hotkeyDialog = screen.getByRole('dialog', { name: 'Shortcuts' });
       expect(hotkeyDialog.textContent).toContain('Close Window');
       fireEvent.keyDown(hotkeyDialog, { key: 'Escape' });
-      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
       expect(document.activeElement).toBe(source());
 
       // Switching to Apple Translate in empty state sets session engine without calling network, then sends sensitive text only to Apple.
@@ -1109,9 +1109,9 @@ describe('language dropdown keyboard behavior and target swap', () => {
     // Opening ShortcutsPopover from a keyboard-focused result row and clicking another result row swallows the click without switching rows or stranding focus.
     act(() => resultRow('primary').focus());
     fireEvent.keyDown(resultRow('primary'), { key: 'k', code: 'KeyK', metaKey: true });
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     await user.click(resultRow('secondary'));
-    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
     expect(resultRow('primary').dataset.selected).toBe('true');
     expect(resultRow('secondary').dataset.selected).toBeUndefined();
     expect(document.activeElement).toBe(resultRow('primary'));
@@ -1321,7 +1321,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
   it('updates ShortcutsPopover scrollbar thumb imperatively via rAF without React state re-renders on scroll (AP-10)', async () => {
     await mount();
     fireEvent.click(shortcutsButton());
-    const dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
     const scroller = dialog.querySelector<HTMLElement>('.history-shortcuts-scroll')!;
     Object.defineProperties(scroller, {
       clientHeight: { configurable: true, value: 160 },
@@ -1330,7 +1330,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     scroller.scrollTop = 0;
     fireEvent.scroll(scroller);
 
-    const scrollbar = within(dialog).getByRole('scrollbar', { name: 'Scroll HotKey' });
+    const scrollbar = within(dialog).getByRole('scrollbar', { name: 'Scroll Shortcuts' });
     const thumb = scrollbar.querySelector<HTMLElement>('.history-scrollbar-thumb')!;
     const firstRow = dialog.querySelector('.history-shortcuts-row')!;
 
@@ -1356,7 +1356,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     };
     await mount();
     fireEvent.click(shortcutsButton());
-    const dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
     const rows = Array.from(dialog.querySelectorAll<HTMLElement>('.history-shortcuts-row')).map((row) => ({
       label: row.querySelector('.history-shortcut-label')?.textContent,
       keys: Array.from(row.querySelectorAll('kbd')).map((el) => el.textContent),

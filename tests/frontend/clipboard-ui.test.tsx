@@ -216,21 +216,21 @@ describe('clipboard type filters', () => {
   it('shows shared and relevant shortcuts for each record view', () => {
     const props = { t: translator('en'), snapshot: bridge.snapshot, command: vi.fn(), native: true, active: true, search: { current: null }, total: 1 };
     const view = render(<HistoryFooter {...props} clipboard />);
-    const helpButton = screen.getByRole('button', { name: 'HotKey' });
+    const helpButton = screen.getByRole('button', { name: 'Shortcuts' });
     expect(helpButton.hasAttribute('data-tooltip')).toBe(false);
     expect(helpButton.getAttribute('title')).toBeNull();
     fireEvent.mouseOver(helpButton);
     expect(screen.queryByRole('tooltip')).toBeNull();
     fireEvent.click(helpButton);
     expect(screen.queryByRole('tooltip')).toBeNull();
-    expect(within(screen.getByRole('dialog', { name: 'HotKey' })).getByText('HotKey')).toBeTruthy();
-    const entries = (name = 'HotKey') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
+    expect(within(screen.getByRole('dialog', { name: 'Shortcuts' })).getByText('Shortcuts')).toBeTruthy();
+    const entries = (name = 'Shortcuts') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Group Menu': 'Tab', 'Switch Type': '← →', 'Paste one of first 10 items': '⌘ 1-0', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Close Window': 'Esc' });
+    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Group Menu': 'Tab', 'Switch Type': '← →', 'Quick Paste Top 10': '⌘ 1-0', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Close Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
-    const dialog = screen.getByRole('dialog', { name: 'HotKey' });
-    expect(dialog.querySelector('.history-shortcuts-header strong')?.textContent).toBe('HotKey');
+    const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
+    expect(dialog.querySelector('.history-shortcuts-header strong')?.textContent).toBe('Shortcuts');
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-header .history-shortcut-keycap'), (node) => node.textContent)).toEqual(['⌘', 'K']);
     expect(dialog.querySelectorAll('.history-shortcuts-group-title')).toHaveLength(0);
     expect(dialog.querySelectorAll('.history-shortcut-sep')).toHaveLength(0);
@@ -238,20 +238,22 @@ describe('clipboard type filters', () => {
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
       [
-        'Paste one of first 10 items', 'Preview', 'Open Group Menu', 'Switch Type',
-        'Paste as Plain Text', 'Translate', 'Open Link, Send Email or Locate File', 'Pin/Unpin', 'Bookmark/Remove bookmark', 'Add/Remove Note', 'Delete',
+        'Paste', 'Copy', 'Quick Paste Top 10', 'Preview', 'Open Group Menu', 'Switch Type',
+        'Paste as Plain Text', 'Translate', 'Open Link, Email, or File', 'Pin / Unpin', 'Bookmark / Unbookmark', 'Add / Remove Note', 'Delete',
       ],
       ['Delete Bookmark in Menu', 'Edit Bookmark in Menu'],
-      ['Open Clipboard History', 'Switch Item', 'Paste', 'Copy', 'Focus Input', 'Close Window', 'Pin / Unpin Window', 'Open Settings'],
+      ['Open Clipboard History', 'Close Window', 'Focus Input', 'Switch Item', 'Pin / Unpin Window', 'Open Settings'],
     ]);
-    const quickPaste = within(dialog).getByText('Paste one of first 10 items').nextElementSibling!;
+    const quickPaste = within(dialog).getByText('Quick Paste Top 10').nextElementSibling!;
     const quickCaps = Array.from(quickPaste.querySelectorAll<HTMLElement>('.history-shortcut-keycap'));
     expect(quickCaps.map((node) => node.textContent)).toEqual(['⌘', '1-0']);
     expect(quickCaps.map((node) => node.dataset.single)).toEqual(['true', undefined]);
+    const previewCap = within(dialog).getByText('Preview').nextElementSibling!.querySelector<HTMLElement>('.history-shortcut-keycap')!;
+    expect([previewCap.textContent, previewCap.dataset.single]).toEqual(['Space', undefined]);
     const navKeys = within(dialog).getByText('Switch Item').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': 'Tab', '切换类型': '← →', '粘贴前 10 条之一': '⌘ 1-0', '打开链接、发送邮件或定位文件': '⌘ O', '关闭窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': 'Tab', '切换类型': '← →', '快速粘贴前 10 条': '⌘ 1-0', '打开链接、邮件或文件': '⌘ O', '关闭窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['剪贴板', '书签与分组', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
@@ -277,8 +279,8 @@ describe('clipboard type filters', () => {
       const props = { t: translator('en'), snapshot: bridge.snapshot, command: vi.fn(), native: true, active: true, search: { current: null }, total: 1 };
       for (const clipboard of [true, false]) {
         const view = render(<HistoryFooter {...props} clipboard={clipboard} />);
-        fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
-        const dialog = screen.getByRole('dialog', { name: 'HotKey' });
+        fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
+        const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
         const scroller = dialog.querySelector<HTMLElement>('.history-shortcuts-scroll')!;
         expect(scroller.dataset.scrollable).toBe('false');
         expect(within(dialog).queryByRole('scrollbar')).toBeNull();
@@ -290,7 +292,7 @@ describe('clipboard type filters', () => {
         scroller.scrollTop = 0;
         fireEvent.scroll(scroller);
 
-        const scrollbar = within(dialog).getByRole('scrollbar', { name: 'Scroll HotKey' });
+        const scrollbar = within(dialog).getByRole('scrollbar', { name: 'Scroll Shortcuts' });
         expect(scroller.dataset.scrollable).toBe('true');
         expect(scrollbar.getAttribute('aria-valuemax')).toBe('300');
         expect(scrollbar.getAttribute('aria-valuenow')).toBe('0');
@@ -348,7 +350,7 @@ describe('clipboard type filters', () => {
       document.body.appendChild(searchInput);
       const props = { t: translator('en'), snapshot: bridge.snapshot, command: vi.fn(), native: true, active: true, search: { current: searchInput }, total: 1 };
       const view = render(<HistoryFooter {...props} clipboard />);
-      const button = screen.getByRole('button', { name: 'HotKey' });
+      const button = screen.getByRole('button', { name: 'Shortcuts' });
 
       // Active dismiss enters closing state (hidden from ARIA dialog role) for 120ms, then unmounts.
       fireEvent.click(button);
@@ -359,7 +361,7 @@ describe('clipboard type filters', () => {
 
       fireEvent.click(button);
       expect(button.getAttribute('aria-expanded')).toBe('false');
-      expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
       const closing = view.container.querySelector<HTMLElement>('.history-shortcuts-panel')!;
       expect(closing.dataset.closing).toBe('true');
       expect(closing.getAttribute('aria-hidden')).toBe('true');
@@ -367,10 +369,10 @@ describe('clipboard type filters', () => {
       // Reopening mid-close cancels the unmount timer and restores the dialog role.
       act(() => vi.advanceTimersByTime(60));
       fireEvent.click(button);
-      expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+      expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
       expect(view.container.querySelector<HTMLElement>('.history-shortcuts-panel')?.dataset.closing).toBeUndefined();
       act(() => vi.advanceTimersByTime(200));
-      expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+      expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
 
       // Complete animated close on Escape.
       fireEvent.keyDown(window, { key: 'Escape' });
@@ -1773,7 +1775,7 @@ describe('database clipboard history', () => {
     expect((await screen.findByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe('');
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     selectFooterFilter('bookmark:bm-1');
-    fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     await windowState({ recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -2227,7 +2229,7 @@ describe('database clipboard history', () => {
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     const pin = () => screen.getByRole('button', { name: 'Pin records' });
-    const keys = () => screen.getByRole('button', { name: 'HotKey' });
+    const keys = () => screen.getByRole('button', { name: 'Shortcuts' });
     const searchIcon = () => document.querySelector('.history-search > .history-symbol, .history-search > .history-command-hint');
     const search = screen.getByRole('searchbox');
     expect(pin().querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('pin');
@@ -2263,7 +2265,7 @@ describe('database clipboard history', () => {
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Meta', code: 'MetaLeft', metaKey: true });
     expect(document.querySelector('.history-search > .history-symbol')?.getAttribute('data-symbol')).toBe('magnifyingglass');
     expect(screen.getByRole('button', { name: 'Pin records' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('pin');
-    expect(screen.getByRole('button', { name: 'HotKey' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('keyboard');
+    expect(screen.getByRole('button', { name: 'Shortcuts' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('keyboard');
     preferences.shortcuts.focusSearch = { code: 'KeyJ', modifiers: ['meta'] };
     bridge.snapshot.clipboardControls.shortcuts.favorite.binding = { code: 'KeyD', modifiers: ['meta'] };
     await emit('clipboard_controls_changed', bridge.snapshot.clipboardControls);
@@ -2676,10 +2678,10 @@ describe('database clipboard history', () => {
     fireEvent.keyDown(target, { key: 'j', code: 'KeyJ', altKey: true });
     await waitFor(() => expect(row('first').classList.contains('pinned')).toBe(true));
     expect(document.activeElement).toBe(row('first').querySelector('.history-row-select'));
-    fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
-    const help = screen.getByRole('dialog', { name: 'HotKey' });
+    fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    const help = screen.getByRole('dialog', { name: 'Shortcuts' });
     expect(help.textContent).toContain('Paste↵');
-    expect(help.textContent).toContain('Pin/Unpin⌥ J');
+    expect(help.textContent).toContain('Pin / Unpin⌥ J');
     expect(help.textContent).not.toContain('Bookmark');
   });
 
@@ -2700,9 +2702,9 @@ describe('database clipboard history', () => {
 
   it('toggles shortcut help, closes it before hiding the card, and dismisses outside', async () => {
     const user = userEvent.setup(); await mount('clipboard');
-    const keyboard = screen.getByRole('button', { name: 'HotKey' });
+    const keyboard = screen.getByRole('button', { name: 'Shortcuts' });
     await user.click(keyboard);
-    expect(screen.getByRole('dialog', { name: 'HotKey' }).textContent).toContain('Paste↵');
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' }).textContent).toContain('Paste↵');
     expect(keyboard.querySelector('[data-symbol="keyboard"]')).toBeTruthy();
     fireEvent.keyDown(keyboard, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -5081,7 +5083,7 @@ describe('clipboard open target', () => {
     await emit('locale_changed', 'en');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Pin records' }).hasAttribute('data-tooltip')).toBe(false));
 
-    const helpButton = screen.getByRole('button', { name: 'HotKey' });
+    const helpButton = screen.getByRole('button', { name: 'Shortcuts' });
     fireEvent.mouseOut(pinButton, { relatedTarget: helpButton });
     expect(screen.queryByRole('tooltip')).toBeNull();
 
@@ -5120,9 +5122,9 @@ describe('clipboard open target', () => {
     const rowButton = row('img-1').querySelector<HTMLButtonElement>('.history-row-select')!;
     act(() => rowButton.focus());
     fireEvent.keyDown(rowButton, { key: 'k', code: 'KeyK', metaKey: true });
-    expect(await screen.findByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull());
     expect(document.activeElement).toBe(rowButton);
 
     // 2) Holding ⌘ shows quick-paste badges, and recordsEditorOpen immediately suppresses them.
@@ -5184,10 +5186,10 @@ describe('clipboard open target', () => {
     expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true });
     expect(screen.queryByRole('listbox')).toBeNull();
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     expect(screen.queryByRole('tooltip')).toBeNull();
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull());
 
     // 6) Pressing ⌘⌫ from the search box on a marked record returns focus to the search box on cancel.
     const searchInput = screen.getByRole('searchbox');
@@ -5404,32 +5406,32 @@ describe('clipboard open target', () => {
     ];
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
-    const helpButton = screen.getByRole('button', { name: 'HotKey' });
+    const helpButton = screen.getByRole('button', { name: 'Shortcuts' });
 
     // Clicking inside the popover keeps it open.
     await user.click(helpButton);
-    const dialog = screen.getByRole('dialog', { name: 'HotKey' });
+    const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
     await user.click(within(dialog).getByText('Paste'));
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
 
     // Clicking the footer filter trigger outside the card closes the card without opening the filter menu.
     const trigger = filterTrigger();
     await user.click(trigger);
-    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
 
     // Clicking the footer record count closes the card.
     await user.click(helpButton);
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     await user.click(document.querySelector('.history-record-count')!);
-    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
 
     // Clicking a record row while the card is open closes the card without pasting; the next click pastes normally.
     await user.click(helpButton);
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     const rowButton = row('first').querySelector<HTMLButtonElement>('.history-row-select')!;
     await user.click(rowButton);
-    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
     expect(calls('clipboard_record_use')).toHaveLength(0);
 
     await user.click(rowButton);
@@ -5450,7 +5452,7 @@ describe('clipboard open target', () => {
       const dragStrip = panel.querySelector<HTMLElement>('.drag-strip')!;
       const wordmark = panel.querySelector<HTMLElement>('.history-wordmark')!;
       const pinButton = screen.getByRole('button', { name: 'Pin records' });
-      const helpButton = screen.getByRole('button', { name: 'HotKey' });
+      const helpButton = screen.getByRole('button', { name: 'Shortcuts' });
       const firstRow = row('first');
 
       // Clipboard icons never show hover tooltip bubbles.
@@ -6046,11 +6048,11 @@ describe('clipboard open target', () => {
     const footerBefore = document.querySelector<HTMLElement>('footer.history-footer');
     expect(footerBefore).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: 'HotKey' }));
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
 
     await windowState({ recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1, clipboardVisible: true });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull());
     expect(document.querySelector('footer.history-footer')).toBe(footerBefore);
   });
 
@@ -6069,10 +6071,10 @@ describe('clipboard open target', () => {
     expect(document.activeElement).toBe(searchInput);
 
     // Same for HotKey popover: clicking search input closes it and focuses search cleanly.
-    await user.click(screen.getByRole('button', { name: 'HotKey' }));
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     await user.click(searchInput);
-    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
     expect(document.activeElement).toBe(searchInput);
 
     // Opening ClipboardEditor and right-clicking its backdrop must NOT close it; primary click still closes it.
@@ -6121,8 +6123,8 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(listRows()).toHaveLength(1));
 
     // Right-clicking a record while HotKey popover is open closes the popover without swallowing the context menu event.
-    await user.click(screen.getByRole('button', { name: 'HotKey' }));
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     const targetRow = row('row-1');
     const rightDown = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 2 });
     targetRow.dispatchEvent(rightDown);
@@ -6198,8 +6200,8 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_record_use')).toHaveLength(0);
 
     // Case 2: pointerdown on button itself, mouseup drifts onto descendant span inside button, click fires on button.
-    await user.click(screen.getByRole('button', { name: 'HotKey' }));
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     fireEvent.pointerDown(rowBtn, { button: 0 });
     fireEvent.mouseUp(restSpan, { button: 0 });
     fireEvent.click(rowBtn, { button: 0 });
@@ -6966,14 +6968,14 @@ describe('clipboard open target', () => {
     // Open transient overlays (HotKey + commandHeld) before hiding.
     fireEvent.keyDown(window, { key: 'Meta', code: 'MetaLeft', metaKey: true });
     expect(row('img-alpha').querySelector('.clipboard-quick-paste-hint')?.textContent).toBe('1');
-    fireEvent.click(screen.getByRole('button', { name: 'HotKey' }));
-    expect(screen.getByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
 
     await windowState({ clipboardVisible: false, recordsSession: (bridge.snapshot.window.recordsSession ?? 0) + 1 });
     await windowState({ clipboardVisible: true, recordsFocus: (bridge.snapshot.window.recordsFocus ?? 0) + 1 });
     expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('Alpha');
     expect(filterTrigger().dataset.filter).toBe('all');
-    expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
     expect(row('img-alpha').querySelector('.clipboard-quick-paste-hint')).toBeNull();
     await waitFor(() => expect(listRows()).toHaveLength(2));
 

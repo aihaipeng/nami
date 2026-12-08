@@ -918,9 +918,9 @@ describe('clipboard detail translate view', () => {
 
     act(() => pane.focus());
     expect(fireEvent.keyDown(pane, { key: 'k', code: 'KeyK', metaKey: true })).toBe(false);
-    expect(await screen.findByRole('dialog', { name: 'HotKey' })).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'HotKey' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull());
 
     act(() => pane.focus());
     expect(fireEvent.keyDown(pane, { key: 'ArrowDown', code: 'ArrowDown' })).toBe(false);

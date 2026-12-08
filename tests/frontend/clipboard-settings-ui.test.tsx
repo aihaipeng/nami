@@ -147,9 +147,9 @@ describe('clipboard recording settings', () => {
     expect(within(windowEl).queryAllByRole('checkbox')).toHaveLength(0);
     expect(within(windowEl).queryAllByRole('button')).toHaveLength(0);
     expect(allRowTitles(windowEl)).toEqual([
-      'Switch Item', 'Close Window', 'Paste', 'Copy', 'Focus Input', 'Pin / Unpin Window', 'Show Shortcuts', 'Open Settings',
+      'Close Window', 'Focus Input', 'Switch Item', 'Pin / Unpin Window', 'Show Shortcuts', 'Open Settings',
     ]);
-    expect(allRowKeys(windowEl)).toEqual(['↑↓', 'Esc', '↵', '⌘C', '⌘F', '⌘P', '⌘K', '⌘,']);
+    expect(allRowKeys(windowEl)).toEqual(['Esc', '⌘F', '↑↓', '⌘P', '⌘K', '⌘,']);
     expect(document.querySelectorAll('.settings-shortcut-sep')).toHaveLength(0);
 
     for (const retired of ['Switch Group', 'Switch Record View', 'Open Translation History', 'Focus Record List', 'Navigate Up', 'Navigate Down', 'Previous Category', 'Next Category', 'Paste (Context Menu)', 'Copy Primary Translation', 'Copy Secondary Translation']) {
@@ -159,23 +159,23 @@ describe('clipboard recording settings', () => {
     const quickTranslateEl = screen.getByRole('group', { name: 'Quick Translate' });
     expect(within(quickTranslateEl).queryAllByRole('checkbox')).toHaveLength(0);
     expect(within(quickTranslateEl).queryAllByRole('button')).toHaveLength(0);
-    expect(allRowTitles(quickTranslateEl)).toEqual(['Switch Translation Service', 'Switch Language']);
-    expect(allRowKeys(quickTranslateEl)).toEqual(['Tab', '⌘O']);
+    expect(allRowTitles(quickTranslateEl)).toEqual(['Paste', 'Copy', 'Switch Translation Service', 'Switch Language']);
+    expect(allRowKeys(quickTranslateEl)).toEqual(['↵', '⌘C', 'Tab', '⌘O']);
 
     const clipboardEl = screen.getByRole('group', { name: 'Clipboard' });
     const clipboardGroup = within(clipboardEl);
     const customizableOrder = [
-      'Paste as Plain Text', 'Translate', 'Pin/Unpin', 'Bookmark/Remove bookmark', 'Delete',
+      'Paste as Plain Text', 'Translate', 'Pin / Unpin', 'Bookmark / Unbookmark', 'Delete',
     ];
     expect(clipboardGroup.getAllByRole<HTMLInputElement>('checkbox').map(rowTitle)).toEqual(customizableOrder);
     expect(allRowTitles(clipboardEl)).toEqual([
       ...customizableOrder,
-      'Paste one of first 10 items', 'Preview', 'Open Link, Send Email or Locate File',
-      'Add/Remove Note', 'Open Group Menu', 'Switch Type',
+      'Paste', 'Copy', 'Quick Paste Top 10', 'Preview', 'Open Link, Email, or File',
+      'Add / Remove Note', 'Open Group Menu', 'Switch Type',
     ]);
     expect(allRowKeys(clipboardEl)).toEqual([
       '⌘↵', '⌘T', '⌥⌘P', '⌘D', '⌘⌫',
-      '⌘1-0', '␣', '⌘O', '⌘N', 'Tab', '←→',
+      '↵', '⌘C', '⌘1-0', 'Space', '⌘O', '⌘N', 'Tab', '←→',
     ]);
     for (const name of customizableOrder) {
       expect(clipboardGroup.getByRole('button', { name: `${name} shortcut` })).toBeTruthy();
@@ -246,7 +246,7 @@ describe('clipboard recording settings', () => {
     expect(screen.queryByRole('checkbox', { name: '备注/取消备注' })).toBeNull();
   });
 
-  it.each([['Paste as Plain Text', 'pastePlain', '⌘↵'], ['Translate', 'translate', '⌘T'], ['Pin/Unpin', 'pin', '⌥⌘P'], ['Bookmark/Remove bookmark', 'favorite', '⌘D'], ['Delete', 'delete', '⌘⌫']])(
+  it.each([['Paste as Plain Text', 'pastePlain', '⌘↵'], ['Translate', 'translate', '⌘T'], ['Pin / Unpin', 'pin', '⌥⌘P'], ['Bookmark / Unbookmark', 'favorite', '⌘D'], ['Delete', 'delete', '⌘⌫']])(
     'edits %s while unchecked and scopes Clipboard restore to its own group', async (title, action, defaultKeys) => {
       const user = userEvent.setup(); await mount('settings');
       await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
@@ -418,8 +418,8 @@ describe('clipboard recording settings', () => {
   it('keeps panel shortcut changes separate and rejects a collision with another panel action', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    const pin = screen.getByRole('button', { name: 'Pin/Unpin shortcut' });
-    const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Pin/Unpin' });
+    const pin = screen.getByRole('button', { name: 'Pin / Unpin shortcut' });
+    const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Pin / Unpin' });
     await user.click(toggle);
     await user.click(pin);
     fireEvent.keyDown(window, { key: 'd', code: 'KeyD', metaKey: true });
