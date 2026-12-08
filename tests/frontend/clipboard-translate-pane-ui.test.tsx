@@ -103,7 +103,7 @@ beforeEach(() => {
 
 describe('clipboard detail translate view', () => {
   it('shares the single detail card with no third pane or divider, toggles back to preview, and switches cleanly between records', async () => {
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     // List-only + Translate (via context menu) -> opens single Detail card directly in translate mode (no third pane or divider)
@@ -178,7 +178,7 @@ describe('clipboard detail translate view', () => {
   });
 
   it('preserves per-record translate state and cached results across hover/arrow switching and detail collapse, and resets on clipboard hide', async () => {
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
@@ -256,7 +256,7 @@ describe('clipboard detail translate view', () => {
       return baseInvoke(name, args);
     });
 
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('rec-1')).toBeTruthy());
 
     // Start translating rec-1, hover rec-2 BEFORE translation resolves -> rec-2 shows normal preview without aborting rec-1.
@@ -315,7 +315,7 @@ describe('clipboard detail translate view', () => {
       ocrText: 'Recognized banner text',
       sourceApp: { name: 'Preview', iconDataUrl: null },
     };
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     // Enter normal detail: Image tab hides Translate, switching to Text tab reveals Translate.
@@ -349,7 +349,7 @@ describe('clipboard detail translate view', () => {
 
   it('shows Primary/Secondary/Original tabs, exact 6-button single-row toolbar, targeted language switching, and read-only source', async () => {
     const user = userEvent.setup();
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
@@ -470,7 +470,7 @@ describe('clipboard detail translate view', () => {
       return baseInvoke(name, args);
     });
 
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(translateView()).toBeTruthy());
@@ -559,7 +559,7 @@ describe('clipboard detail translate view', () => {
 
   it('steps back layer by layer on Escape (dropdown -> translate -> hide clipboard) and blocks Command-W', async () => {
     const user = userEvent.setup();
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
@@ -601,7 +601,7 @@ describe('clipboard detail translate view', () => {
 
   it('collapses detail card and restores list focus when pressing the preview key inside translate view', async () => {
     bridge.snapshot.clipboardControls.shortcuts.preview = { enabled: true, binding: { code: 'KeyY', modifiers: ['meta'] } };
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
@@ -617,7 +617,7 @@ describe('clipboard detail translate view', () => {
     const user = userEvent.setup();
     bridge.snapshot.translationEngine = 'google';
     bridge.snapshot.translationPreferences.engine = 'google';
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
@@ -688,7 +688,7 @@ describe('clipboard detail translate view', () => {
     bridge.snapshot.translationPreferences.sourceLanguage = 'eo';
     bridge.snapshot.translationPreferences.secondaryLanguage = 'eo';
     const user = userEvent.setup();
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
@@ -720,7 +720,7 @@ describe('clipboard detail translate view', () => {
     bridge.snapshot.translationPreferences.sourceLanguage = 'eo';
     bridge.snapshot.translationPreferences.primaryLanguage = 'zh-CN';
     bridge.snapshot.translationPreferences.secondaryLanguage = 'eo';
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
@@ -774,7 +774,7 @@ describe('clipboard detail translate view', () => {
       if (name === 'translation_run') return new Promise(() => {});
       return baseInvoke(name, args);
     });
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(translateView()).toBeTruthy());
@@ -789,7 +789,7 @@ describe('clipboard detail translate view', () => {
   });
 
   it('shows hover tooltip bubbles only on toolbar icon buttons (not segmented tabs) in EN and zh-CN and hides them while dropdowns open', async () => {
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
@@ -885,7 +885,7 @@ describe('clipboard detail translate view', () => {
       }
       return baseInvoke(name, args);
     });
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(translateView()).toBeTruthy());
@@ -895,7 +895,7 @@ describe('clipboard detail translate view', () => {
   });
 
   it('routes clipboard navigation and window shortcuts after clicking inside detail translate view without triggering quick-paste ⌘1/⌘2', async () => {
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
@@ -958,7 +958,7 @@ describe('clipboard detail translate view', () => {
     bridge.snapshot.translationPreferences.autoFallback = false;
     bridge.snapshot.translationPreferences.primaryLanguage = 'en';
     bridge.snapshot.translationPreferences.secondaryLanguage = 'sv';
-    const firstView = await mount('translation');
+    const firstView = await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
@@ -995,7 +995,7 @@ describe('clipboard detail translate view', () => {
       }
       return baseInvoke(name, args);
     });
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByRole('alert').textContent).toBe('All translation services failed'));
@@ -1018,7 +1018,7 @@ describe('clipboard detail translate view', () => {
       imageIndexStatus: 'indexed',
       ocrText: 'Recognized banner text',
     };
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     // 1. Image row and context menu omit Translate; expanding detail defaults to Image preview without Translate,
@@ -1098,7 +1098,7 @@ describe('clipboard detail translate view', () => {
   it('suppresses translate toolbar action tooltips during window drag/move until real pointer motion', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      await mount('translation');
+      await mount('clipboard');
       await waitFor(() => expect(listRow('first')).toBeTruthy());
       clickRowMenu('first', 'Translate');
       await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
@@ -1162,7 +1162,7 @@ describe('clipboard detail translate view', () => {
       return baseInvoke(name, args);
     });
 
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     const zhTranslateView = () => {
@@ -1202,7 +1202,7 @@ describe('clipboard detail translate view', () => {
 
   it('swallows outside clicks on translate dropdowns and aligns them to the trigger right edge', async () => {
     const user = userEvent.setup();
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
@@ -1272,7 +1272,7 @@ describe('clipboard detail translate view', () => {
       return baseInvoke(name, args);
     });
 
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
@@ -1327,7 +1327,7 @@ describe('clipboard detail translate view', () => {
       return baseInvoke(name, args);
     });
 
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
@@ -1366,7 +1366,7 @@ describe('clipboard detail translate view', () => {
   });
 
   it('supports Primary/Secondary/Original tablist keyboard navigation with roving tabindex and focus retention', async () => {
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
@@ -1425,7 +1425,7 @@ describe('clipboard detail translate view', () => {
   it('announces copy, paste, favorite, and pin completion via sr-only aria-live regions without .record-feedback (UX-09)', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      await mount('translation');
+      await mount('clipboard');
       await waitFor(() => expect(listRow('first')).toBeTruthy());
 
       clickRowMenu('first', 'Translate');

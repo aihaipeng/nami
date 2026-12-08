@@ -84,7 +84,7 @@ const search = () => within(panel()).getByRole('searchbox', { hidden: true }) as
 
 describe('unified records workspace', () => {
   it('pins, toggles shortcut help, and focuses search in the clipboard view', async () => {
-    await mount('translation');
+    await mount('clipboard');
     const toolbar = within(panel().querySelector<HTMLElement>('.history-toolbar')!);
     const help = () => within(panel()).queryByRole('dialog', { name: 'HotKey' });
     const key = (code: string, key: string, shiftKey = false, repeat = false) => fireEvent.keyDown(document.activeElement!, { code, key, metaKey: true, shiftKey, repeat });
@@ -114,7 +114,7 @@ describe('unified records workspace', () => {
     const preferences = bridge.snapshot.translationPreferences;
     preferences.shortcuts.focusSearch = { code: 'ArrowDown', modifiers: ['meta'] };
     preferences.shortcuts.showShortcuts = { code: 'KeyW', modifiers: ['shift', 'meta'] };
-    await mount('translation');
+    await mount('clipboard');
     const row = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
     row.focus();
     fireEvent.keyDown(row, { key: 'ArrowDown', code: 'ArrowDown', metaKey: true });
@@ -469,7 +469,7 @@ describe('unified records workspace', () => {
   it('opens and closes the filter group menu with Tab from list or search while Shift-Tab and arrows remain responsive', async () => {
     bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
     const user = userEvent.setup();
-    await mount('translation');
+    await mount('clipboard');
     const first = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
     const trigger = filterTrigger();
     const detailsToggle = within(panel()).getByRole('button', { name: 'Expand preview' });
@@ -787,7 +787,7 @@ describe('unified records workspace', () => {
   });
 
   it('has one ordered toolbar with icon-only filter trigger left of pin and a clean footer without filter buttons', async () => {
-    await mount('translation');
+    await mount('clipboard');
     const toolbar = panel().querySelector<HTMLElement>('.history-toolbar')!;
     expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All Types', 'Pin records', 'Expand preview']);
     expect(within(toolbar).queryByRole('button', { name: 'Clipboard' })).toBeNull();
@@ -802,7 +802,7 @@ describe('unified records workspace', () => {
   });
 
   it('retains clipboard search and active filter by default on session change and clears them when disabled', async () => {
-    await mount('translation');
+    await mount('clipboard');
     fireEvent.change(search(), { target: { value: 'text' } });
     selectFilter('bookmark:bm-1');
     expect(search().value).toBe('text');
@@ -824,7 +824,7 @@ describe('unified records workspace', () => {
   });
 
   it('restores each filter scroll position and resets it when the search changes', async () => {
-    await mount('translation');
+    await mount('clipboard');
     const list = panel().querySelector<HTMLElement>('.history-list')!;
     Object.defineProperties(list, { clientHeight: { configurable: true, value: 100 }, scrollHeight: { configurable: true, value: 1000 } });
     list.scrollTop = 260; fireEvent.scroll(list);
@@ -849,7 +849,7 @@ describe('unified records workspace', () => {
 
   it.each(['search', 'list'] as const)('restores the %s opening target on explicit clipboard entry without stealing focus during normal updates', async (openingFocus) => {
     bridge.snapshot.clipboardControls.recordsOpenFocus = openingFocus;
-    await mount('translation');
+    await mount('clipboard');
     const target = () => openingFocus === 'list'
       ? panel().querySelector<HTMLButtonElement>('[data-record-id="clip-first"] .history-row-select')
       : search();
@@ -862,7 +862,7 @@ describe('unified records workspace', () => {
   });
 
   it('keeps clipboard text unchanged and pastes clicked records', async () => {
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Clipboard: Saved text' })).toBeTruthy());
     fireEvent.click(within(panel()).getByRole('button', { name: 'Clipboard: Saved text' }));
     expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'clip-first', action: 'activate' });
@@ -1019,7 +1019,7 @@ describe('unified records workspace', () => {
       return original(name, args);
     });
 
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(panel().querySelector('[data-record-id="clip-0"]')).not.toBeNull());
     const clipList = panel().querySelector<HTMLElement>('.history-list')!;
     const clipItems = panel().querySelector<HTMLElement>('.history-items')!;
@@ -1064,7 +1064,7 @@ describe('unified records workspace', () => {
       return original(name, args);
     });
 
-    await mount('translation');
+    await mount('clipboard');
     const rowButton = (id: string) => panel().querySelector<HTMLButtonElement>(`[data-record-id="${id}"] .history-row-select`);
     await waitFor(() => expect(document.activeElement).toBe(rowButton('unpin-text-1')));
 
@@ -1143,7 +1143,7 @@ describe('unified records workspace', () => {
       return original(name, args);
     });
 
-    await mount('translation');
+    await mount('clipboard');
     await waitFor(() => expect(panel().querySelector('[data-record-id="clip-0"]')).toBeTruthy());
 
     // Scroll deep into the virtualized list so clip-0 is unmounted.

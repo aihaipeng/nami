@@ -115,9 +115,9 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         let mut regions = state.windows.lock().unwrap();
         regions.clipboard_detail_visible = true;
     }
-    windows::apply_translation(app)?;
+    windows::apply_clipboard(app)?;
     if app
-        .get_window("translation")
+        .get_window("clipboard")
         .ok_or("missing test window")?
         .is_focused()
         .map_err(|_| "window_focus")?
@@ -139,7 +139,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
             if finished.load(Ordering::SeqCst) {
                 return;
             }
-            if let Some(view) = owned.get_webview("translation") {
+            if let Some(view) = owned.get_webview("clipboard") {
                 if let Err(error) = view.eval(SCRIPT) {
                     finish(
                         &owned,
@@ -274,7 +274,7 @@ const SCRIPT: &str = r#"
       pass(currentCase);
 
       currentCase = 'portable clipboard layout preserves list across widths and details toggle';
-      for (const width of [320, 440, 280, 520, 360]) {
+      for (const width of [320, 440, 360, 520, 380]) {
         await invoke('clipboard_width_set', {width, initialize:false});
         await waitFor(() => document.querySelector('.history-divider')?.getAttribute('aria-valuenow') === String(width), 'clipboard width event did not reach React');
         await new Promise(requestAnimationFrame);

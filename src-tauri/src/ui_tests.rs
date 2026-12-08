@@ -424,11 +424,31 @@ fn view_layer(app: &AppHandle, label: &str) -> Result<Option<LayerSample>, Strin
 }
 
 fn geometry(app: &AppHandle) -> Result<Geometry, String> {
-    let window = app.get_window("translation").ok_or("missing_test_window")?;
-    let frame = native_translation_frame(&window)?;
-    let h = view_frame(app, "history")?;
-    let t = view_frame(app, "translation")?;
     let state = app.state::<AppState>().windows.lock().unwrap().clone();
+    if !state.clipboard_visible && state.standalone_translation_visible {
+        let window = app.get_window("translation").ok_or("missing_test_window")?;
+        let frame = native_window_frame(&window)?;
+        let t = view_frame(app, "translation")?;
+        return Ok(Geometry {
+            stage: "after_command",
+            window_left: frame.origin.x,
+            window_right: frame.origin.x + frame.size.width,
+            window_width: frame.size.width,
+            history_x: 0.0,
+            history_width: 0.0,
+            translation_x: t.origin.x,
+            translation_width: t.size.width,
+            history_state_width: state.clipboard_width,
+            translation_state_width: state.translation_width,
+            detail_side: ClipboardDetailSide::Right,
+            history_layer: None,
+            translation_layer: view_layer(app, "translation")?,
+        });
+    }
+    let window = app.get_window("clipboard").ok_or("missing_test_window")?;
+    let frame = native_window_frame(&window)?;
+    let h = view_frame(app, "clipboard")?;
+    let t = view_frame(app, "clipboard-detail")?;
     Ok(Geometry {
         stage: "after_command",
         window_left: frame.origin.x,
@@ -440,19 +460,25 @@ fn geometry(app: &AppHandle) -> Result<Geometry, String> {
         translation_width: t.size.width,
         history_state_width: state.clipboard_width,
         translation_state_width: state.right_target_width(),
-        detail_side: if state.standalone_translation_visible {
-            ClipboardDetailSide::Right
-        } else {
-            state.clipboard_detail_side
-        },
-        history_layer: view_layer(app, "history")?,
-        translation_layer: view_layer(app, "translation")?,
+        detail_side: state.clipboard_detail_side,
+        history_layer: view_layer(app, "clipboard")?,
+        translation_layer: view_layer(app, "clipboard-detail")?,
     })
 }
 
 fn set_native_width(app: &AppHandle, width: f64, fixed_right: bool) -> Result<(), String> {
-    let window = app.get_window("translation").ok_or("missing_test_window")?;
-    let mut frame = native_translation_frame(&window)?;
+    let standalone_only = {
+        let state = app.state::<AppState>();
+        let windows = state.windows.lock().unwrap();
+        !windows.clipboard_visible && windows.standalone_translation_visible
+    };
+    let label = if standalone_only {
+        "translation"
+    } else {
+        "clipboard"
+    };
+    let window = app.get_window(label).ok_or("missing_test_window")?;
+    let mut frame = native_window_frame(&window)?;
     if fixed_right {
         frame.origin.x += frame.size.width - width;
     }
@@ -464,12 +490,16 @@ fn set_native_width(app: &AppHandle, width: f64, fixed_right: bool) -> Result<()
             .cast::<objc2::runtime::AnyObject>();
         let _: () = objc2::msg_send![native, setFrame: frame, display: false];
     }
-    translation_stage(&window)?.finish_layout();
+    if standalone_only {
+        standalone_translation_stage(&window)?.finish_layout();
+    } else {
+        clipboard_stage(&window)?.finish_layout();
+    }
     Ok(())
 }
 
 fn reset(app: &AppHandle, clipboard: f64, right: f64) -> Result<(), String> {
-    let window = app.get_window("translation").ok_or("missing_test_window")?;
+    let window = app.get_window("clipboard").ok_or("missing_test_window")?;
     let scale = window.scale_factor().map_err(|_| "window_geometry")?;
     let left = window
         .current_monitor()
@@ -534,17 +564,6 @@ fn reset_standalone(app: &AppHandle, translation: f64) -> Result<(), String> {
 
 fn reset_standalone_size(app: &AppHandle, translation: f64, height: f64) -> Result<(), String> {
     let window = app.get_window("translation").ok_or("missing_test_window")?;
-    let scale = window.scale_factor().map_err(|_| "window_geometry")?;
-    let left = window
-        .current_monitor()
-        .map_err(|_| "window_geometry")?
-        .map(|monitor| monitor.work_area().position.x as f64 / scale + 20.0)
-        .unwrap_or(20.0);
-    let top = window
-        .outer_position()
-        .map_err(|_| "window_geometry")?
-        .to_logical::<f64>(scale)
-        .y;
     let state = WindowState {
         standalone_translation_visible: true,
         clipboard_visible: false,
@@ -553,39 +572,18 @@ fn reset_standalone_size(app: &AppHandle, translation: f64, height: f64) -> Resu
         clipboard_pinned: true,
         translation_pinned: true,
         translation_width: translation,
-        right_extent: translation,
+        preferred_translation_width: Some(translation),
+        translation_height: height,
+        preferred_translation_height: Some(height),
+        right_extent: 0.0,
         clipboard_extent: 0.0,
         clipboard_width_initialized: true,
-        motion_revision: 1,
-        motion_anchor: Some(left),
         ..WindowState::default()
     };
     *app.state::<AppState>().windows.lock().unwrap() = state;
-    window
-        .set_min_size(Some(LogicalSize::new(
-            1.0,
-            crate::model::STANDALONE_TRANSLATION_MIN_HEIGHT,
-        )))
-        .map_err(|_| "window_geometry")?;
-    window
-        .set_max_size::<LogicalSize<f64>>(None)
-        .map_err(|_| "window_geometry")?;
-    set_panel_frame(
-        app,
-        &window,
-        1,
-        (
-            PanelFrame {
-                left,
-                clipboard: 0.0,
-                right: translation,
-            },
-            PanelFrame::default(),
-        ),
-        top,
-        height,
-        true,
-    )?;
+    layout_clipboard(app, false)?;
+    layout_standalone_translation(app)?;
+    window.show().map_err(|_| "window_show")?;
     Ok(())
 }
 
@@ -593,9 +591,7 @@ fn owner(app: &AppHandle, left_edge: bool) -> Result<(), String> {
     let geometry = {
         let state = app.state::<AppState>();
         let mut state = state.windows.lock().unwrap();
-        let pane = if state.standalone_translation_visible {
-            NativeResizePane::Detail
-        } else if !state.clipboard_detail_visible {
+        let pane = if !state.clipboard_detail_visible {
             NativeResizePane::Clipboard
         } else {
             let left_detail = state.clipboard_detail_side == ClipboardDetailSide::Left;
@@ -615,14 +611,13 @@ fn owner(app: &AppHandle, left_edge: bool) -> Result<(), String> {
             right_width: state.right_target_width(),
             clipboard_visible: state.clipboard_visible,
             right_visible: state.right_visible(),
-            standalone_translation: state.standalone_translation_visible,
             detail_side: state.clipboard_detail_side,
             resize_pane: pane,
         }
     };
-    let window = app.get_window("translation").ok_or("missing_test_window")?;
-    update_translation_stage(&window, geometry)?;
-    update_size_limits(app, &window)
+    let window = app.get_window("clipboard").ok_or("missing_test_window")?;
+    update_clipboard_stage(&window, geometry)?;
+    update_clipboard_size_limits(app, &window)
 }
 
 fn record_case(
@@ -641,11 +636,11 @@ fn record_case(
 }
 
 fn anchor_right_on_screen(app: &AppHandle) -> Result<(), String> {
-    let window = app.get_window("translation").ok_or("window")?;
+    let window = app.get_window("clipboard").ok_or("window")?;
     let scale = window.scale_factor().map_err(|_| "scale")?;
     if let Some(monitor) = window.current_monitor().map_err(|_| "monitor")? {
         let area = monitor.work_area();
-        let mut frame = native_translation_frame(&window)?;
+        let mut frame = native_window_frame(&window)?;
         // Keep fixed-right sweeps inside the work area, outside AppKit's off-screen constraints.
         frame.origin.x =
             (area.position.x as f64 + area.size.width as f64) / scale - 20.0 - frame.size.width;
@@ -678,8 +673,8 @@ fn run(app: &AppHandle) -> Vec<Case> {
                     set_native_width(app, h + 700.0, true)?;
                     let mut before = geometry(app)?;
                     before.stage = "before_callback";
-                    let window = app.get_window("translation").unwrap();
-                    track_translation_resize(app, &window)?;
+                    let window = app.get_window("clipboard").unwrap();
+                    track_clipboard_resize(app, &window)?;
                     let mut after = geometry(app)?;
                     after.stage = "after_callback";
                     Ok((before, after))
@@ -757,8 +752,8 @@ fn run(app: &AppHandle) -> Vec<Case> {
                     owner(app, true)?;
                     let baseline = geometry(app)?;
                     set_native_width(app, h + baseline.translation_width, true)?;
-                    let window = app.get_window("translation").unwrap();
-                    track_translation_resize(app, &window)?;
+                    let window = app.get_window("clipboard").unwrap();
+                    track_clipboard_resize(app, &window)?;
                     Ok((baseline, geometry(app)?))
                 })?;
                 samples.push(current);
@@ -819,8 +814,8 @@ fn run(app: &AppHandle) -> Vec<Case> {
                     set_native_width(app, 360.0 + t, false)?;
                     let mut before = geometry(app)?;
                     before.stage = "before_callback";
-                    let window = app.get_window("translation").unwrap();
-                    track_translation_resize(app, &window)?;
+                    let window = app.get_window("clipboard").unwrap();
+                    track_clipboard_resize(app, &window)?;
                     let mut after = geometry(app)?;
                     after.stage = "after_callback";
                     Ok((before, after))
@@ -851,7 +846,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
             })?;
             let min = on_main(app, |app| {
                 set_native_width(app, crate::model::STANDALONE_TRANSLATION_MIN_WIDTH, false)?;
-                track_translation_resize(app, &app.get_window("translation").unwrap())?;
+                track_clipboard_resize(app, &app.get_window("clipboard").unwrap())?;
                 geometry(app)
             })?;
             samples.push(min);
@@ -875,7 +870,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
                         .lock()
                         .unwrap()
                         .toggle_clipboard_details();
-                    layout_translation(app, false)?;
+                    layout_clipboard(app, false)?;
                     geometry(app)
                 })?;
                 samples.push(current);
@@ -1043,13 +1038,13 @@ fn run(app: &AppHandle) -> Vec<Case> {
                     .lock()
                     .unwrap()
                     .clipboard_detail_visible = false;
-                layout_translation(app, false)?;
+                layout_clipboard(app, false)?;
                 anchor_right_on_screen(app)?;
                 owner(app, true)
             })?;
             let h_only = on_main(app, |app| {
                 set_native_width(app, 500.0, true)?;
-                track_translation_resize(app, &app.get_window("translation").unwrap())?;
+                track_clipboard_resize(app, &app.get_window("clipboard").unwrap())?;
                 geometry(app)
             })?;
             samples.push(h_only);
@@ -1061,7 +1056,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
                 state.clipboard_detail_visible = true;
                 state.native_resizing = false;
                 drop(state);
-                layout_translation(app, false)?;
+                layout_clipboard(app, false)?;
                 geometry(app)
             })?;
             samples.push(restored);
@@ -1088,7 +1083,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
                             .lock()
                             .unwrap()
                             .clipboard_detail_visible = false;
-                        layout_translation(app, false)?;
+                        layout_clipboard(app, false)?;
                     }
                     anchor_right_on_screen(app)?;
                     owner(app, true)?;
@@ -1102,7 +1097,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
                     };
                     let current = on_main(app, move |app| {
                         set_native_width(app, width, true)?;
-                        track_translation_resize(app, &app.get_window("translation").unwrap())?;
+                        track_clipboard_resize(app, &app.get_window("clipboard").unwrap())?;
                         geometry(app)
                     })?;
                     samples.push(current);
@@ -1139,7 +1134,7 @@ fn run(app: &AppHandle) -> Vec<Case> {
                     windows.right_extent = 0.0;
                     windows.preferred_clipboard_detail_width = Some(480.0);
                 }
-                layout_translation(app, false)?;
+                layout_clipboard(app, false)?;
                 anchor_right_on_screen(app)?;
                 sync_predicted_detail_side(app);
                 let before = geometry(app)?;
@@ -1153,27 +1148,27 @@ fn run(app: &AppHandle) -> Vec<Case> {
                     let state = app.state::<AppState>();
                     state.windows.lock().unwrap().toggle_clipboard_details();
                 }
-                layout_translation(app, false)?;
+                layout_clipboard(app, false)?;
                 let opened = geometry(app)?;
                 {
                     let state = app.state::<AppState>();
                     state.windows.lock().unwrap().toggle_clipboard_details();
                 }
-                layout_translation(app, false)?;
+                layout_clipboard(app, false)?;
                 let closed = geometry(app)?;
                 // Re-open on left, then dismiss to verify hidden NSWindow parks back at list X.
                 {
                     let state = app.state::<AppState>();
                     state.windows.lock().unwrap().toggle_clipboard_details();
                 }
-                layout_translation(app, false)?;
+                layout_clipboard(app, false)?;
                 {
                     let state = app.state::<AppState>();
                     state.windows.lock().unwrap().dismiss();
                 }
-                layout_translation(app, false)?;
-                let window = app.get_window("translation").ok_or("missing_test_window")?;
-                let parked_left = native_translation_frame(&window)?.origin.x;
+                layout_clipboard(app, false)?;
+                let window = app.get_window("clipboard").ok_or("missing_test_window")?;
+                let parked_left = native_window_frame(&window)?.origin.x;
                 reset(app, 360.0, 700.0)?;
                 Ok((before, opened, closed, parked_left))
             })?;
@@ -1278,7 +1273,7 @@ fn run_visible_paced(app: &AppHandle) -> Vec<Case> {
                             .lock()
                             .unwrap()
                             .clipboard_detail_visible = false;
-                        layout_translation(app, false)?;
+                        layout_clipboard(app, false)?;
                     }
                     anchor_right_on_screen(app)?;
                     owner(app, true)?;
@@ -1295,7 +1290,7 @@ fn run_visible_paced(app: &AppHandle) -> Vec<Case> {
                     let pair = on_main(app, move |app| {
                         let before = geometry(app)?;
                         set_native_width(app, width, true)?;
-                        track_translation_resize(app, &app.get_window("translation").unwrap())?;
+                        track_clipboard_resize(app, &app.get_window("clipboard").unwrap())?;
                         Ok((before, geometry(app)?))
                     })?;
                     samples.extend([pair.0, pair.1]);
@@ -2050,17 +2045,16 @@ fn check_right_control_dom(app: &AppHandle, width: f64) -> Result<serde_json::Va
 }
 
 fn clipboard_host(app: &AppHandle) -> Result<Window, String> {
-    create(app, "translation")?;
+    create(app, "clipboard")?;
     {
         let state = app.state::<AppState>();
         state.windows.lock().unwrap().show_clipboard();
     }
-    apply_translation(app)?;
+    apply_clipboard(app)?;
     Ok(app
         .get_webview("clipboard")
         .ok_or("missing clipboard view")?
-        .window()
-        .clone())
+        .window())
 }
 
 fn wait_motion(app: &AppHandle) -> Result<(), String> {
@@ -2086,8 +2080,8 @@ fn run_resize_hit_targets(app: &AppHandle) -> DomCase {
     let result = (|| {
         on_main(app, |app| reset(app, 360.0, 920.0))?;
         let sample = on_main(app, |app| {
-            let window = app.get_window("translation").ok_or("window_unavailable")?;
-            let stage = translation_stage(&window)?;
+            let window = app.get_window("clipboard").ok_or("window_unavailable")?;
+            let stage = clipboard_stage(&window)?;
             unsafe {
                 let bounds: objc2_foundation::NSRect = objc2::msg_send![&*stage, bounds];
                 let divider: *mut AnyObject = objc2::msg_send![&*stage, viewWithTag: 206isize];
@@ -2148,11 +2142,17 @@ fn run_resize_hit_targets(app: &AppHandle) -> DomCase {
                             .lock()
                             .unwrap()
                             .clipboard_detail_visible = false;
-                        layout_translation(app, false)?;
+                        layout_clipboard(app, false)?;
                     }
                 }
                 let before = geometry(app)?;
-                let window = app.get_window("translation").ok_or("window_unavailable")?;
+                let window = app
+                    .get_window(if mode == 2 {
+                        "translation"
+                    } else {
+                        "clipboard"
+                    })
+                    .ok_or("window_unavailable")?;
                 native_resize::test_drag(&window, objc2_foundation::NSPoint::new(6.0,100.0), objc2_foundation::NSPoint::new(48.0,0.0))?;
                 let after = geometry(app)?;
                 equal(after.window_right,before.window_right,"grab band preserves opposite edge")?;
@@ -2163,18 +2163,29 @@ fn run_resize_hit_targets(app: &AppHandle) -> DomCase {
                     after.adjacent()?;
                 }
                 if mode == 1 { equal(after.history_width,after.window_width,"clipboard-only grab band uses full width")?; }
-                let stage=translation_stage(&window)?;
-                unsafe {
-                    let bounds: objc2_foundation::NSRect=objc2::msg_send![&*stage,bounds];
-                    let hit:*mut AnyObject=objc2::msg_send![&*stage,hitTest:objc2_foundation::NSPoint::new(bounds.size.width-6.0,100.0)];
-                    let edge:bool=!hit.is_null() && objc2::msg_send![hit,respondsToSelector:objc2::sel!(resizeDirectionAtPoint:)];
-                    if !edge { return Err("resize hit target did not follow the new window bounds".into()); }
-                    let _:()=objc2::msg_send![&*stage,resetCursorRects];
-                    let _:()=objc2::msg_send![hit,resetCursorRects];
-                    if mode != 0 {
-                        let seam:*mut AnyObject=objc2::msg_send![&*stage,viewWithTag:206isize];
-                        let hit:*mut AnyObject=objc2::msg_send![&*stage,hitTest:objc2_foundation::NSPoint::new(300.0,100.0)];
-                        if hit == seam { return Err("hidden divider still captures input".into()); }
+                if mode == 2 {
+                    let stage = standalone_translation_stage(&window)?;
+                    unsafe {
+                        let bounds: objc2_foundation::NSRect=objc2::msg_send![&*stage,bounds];
+                        let hit:*mut AnyObject=objc2::msg_send![&*stage,hitTest:objc2_foundation::NSPoint::new(bounds.size.width-6.0,100.0)];
+                        let edge:bool=!hit.is_null() && objc2::msg_send![hit,respondsToSelector:objc2::sel!(resizeDirectionAtPoint:)];
+                        if !edge { return Err("resize hit target did not follow the new window bounds".into()); }
+                        let _:()=objc2::msg_send![hit,resetCursorRects];
+                    }
+                } else {
+                    let stage=clipboard_stage(&window)?;
+                    unsafe {
+                        let bounds: objc2_foundation::NSRect=objc2::msg_send![&*stage,bounds];
+                        let hit:*mut AnyObject=objc2::msg_send![&*stage,hitTest:objc2_foundation::NSPoint::new(bounds.size.width-6.0,100.0)];
+                        let edge:bool=!hit.is_null() && objc2::msg_send![hit,respondsToSelector:objc2::sel!(resizeDirectionAtPoint:)];
+                        if !edge { return Err("resize hit target did not follow the new window bounds".into()); }
+                        let _:()=objc2::msg_send![&*stage,resetCursorRects];
+                        let _:()=objc2::msg_send![hit,resetCursorRects];
+                        if mode != 0 {
+                            let seam:*mut AnyObject=objc2::msg_send![&*stage,viewWithTag:206isize];
+                            let hit:*mut AnyObject=objc2::msg_send![&*stage,hitTest:objc2_foundation::NSPoint::new(300.0,100.0)];
+                            if hit == seam { return Err("hidden divider still captures input".into()); }
+                        }
                     }
                 }
                 Ok(serde_json::json!({"mode":mode,"beforeWidth":before.window_width,"afterWidth":after.window_width}))
@@ -2383,7 +2394,7 @@ clear.focus({preventScroll:true});
 const clearFocus=getComputedStyle(clear);
 const focusVisible=clear.matches(':focus-visible');
 if(document.activeElement!==clear||clearFocus.backgroundColor!==transparent||clearFocus.borderTopColor!==transparent||(focusVisible&&(clearFocus.opacity!=='1'||clearFocus.outlineStyle==='none')))throw Error('clear action must keep a keyboard focus indicator without a button surface');
-const long=document.querySelector('[aria-label="Pin/Unpin shortcut"]');
+const long=document.querySelector('[aria-label="Pin / Unpin shortcut"]');
 const bounds=button=>button.getBoundingClientRect(), keyWidth=button=>bounds(button.querySelector('.keycaps')).width;
 const shortWidth=bounds(recorder).width, longWidth=bounds(long).width;
 if(shortWidth-keyWidth(recorder)>34||Math.abs((longWidth-shortWidth)-(keyWidth(long)-keyWidth(recorder)))>.1||longWidth<=shortWidth)throw Error('shortcut controls do not fit their keycaps');
@@ -4391,7 +4402,7 @@ fn run_records_geometry(app: &AppHandle) -> DomCase {
                 reset(app, 360.0, 700.0)?;
                 let state = app.state::<AppState>();
                 state.windows.lock().unwrap().clipboard_detail_visible = false;
-                layout_translation(app, false)?;
+                layout_clipboard(app, false)?;
                 let window = app.get_window("translation").ok_or("window")?;
                 window.show().map_err(|_| "window_show")?;
                 Ok(())
@@ -4899,7 +4910,7 @@ return true;
                 state.clipboard_width = width;
                 state.clipboard_extent = width;
                 drop(state);
-                layout_translation(app, false)?;
+                layout_clipboard(app, false)?;
                 let child = view_frame(app, "history")?;
                 equal(child.size.width, width, "native record child width")?;
                 Ok(())
@@ -9226,24 +9237,24 @@ return {{ready:true,deleteAvailableWith:{action:?}}};
         initial.adjacent()?;
         equal(
             initial.translation_width,
-            480.0,
+            500.0,
             "detail default minimum width",
         )?;
         samples.push(on_main(app, |app| {
-            let history = view_frame(app, "history")?;
-            let detail = view_frame(app, "translation")?;
+            let history = view_frame(app, "clipboard")?;
+            let detail = view_frame(app, "clipboard-detail")?;
             equal(detail.origin.y, history.origin.y, "detail top matches records")?;
             equal(detail.size.height, history.size.height, "detail height matches records")?;
-            let window = app.get_window("translation").ok_or("missing_test_window")?;
+            let window = app.get_window("clipboard").ok_or("missing_test_window")?;
             let native = window.ns_window().map_err(|_| "window_geometry")?.cast::<objc2::runtime::AnyObject>();
             let minimum: objc2_foundation::NSSize = unsafe { objc2::msg_send![native, contentMinSize] };
-            equal(minimum.width, history.size.width + 360.0, "detail shrink limit")?;
-            let native_frame = native_translation_frame(&window)?;
+            equal(minimum.width, history.size.width + 400.0, "detail shrink limit")?;
+            let native_frame = native_window_frame(&window)?;
             native_resize::test_drag(&window, objc2_foundation::NSPoint::new(native_frame.size.width - 1.0, native_frame.size.height / 2.0), objc2_foundation::NSPoint::new(-200.0, 0.0))?;
             let resized = geometry(app)?;
-            equal(resized.translation_width, 360.0, "detail cannot shrink below minimum")?;
+            equal(resized.translation_width, 400.0, "detail cannot shrink below minimum")?;
             equal(resized.history_width, history.size.width, "minimum drag preserves records width")?;
-            Ok(serde_json::json!({"detailWidth":resized.translation_width,"historyHeight":history.size.height,"detailHeight":detail.size.height,"sameTop":detail.origin.y==history.origin.y,"minimumWidth":360}))
+            Ok(serde_json::json!({"detailWidth":resized.translation_width,"historyHeight":history.size.height,"detailHeight":detail.size.height,"sameTop":detail.origin.y==history.origin.y,"minimumWidth":400}))
         })?);
         let baseline_after_shrink = on_main(app, geometry)?;
         for _ in 0..3 {
@@ -9957,14 +9968,14 @@ fn run_clipboard_kind_text(app: &AppHandle) -> DomCase {
             r#"const p=document.querySelector('.clipboard-panel'),rows=[...p.querySelectorAll('.history-row:not([hidden])')].map(row=>row.dataset.recordId),total=p.querySelector('.history-record-count')?.textContent;return {ready:rows.length===8&&total==='8 records',rows,total,query:p.querySelector('.history-search input')?.value,filter:p.querySelector('.history-filter-trigger')?.dataset.filter,visible:!!p.getClientRects().length&&!p.closest('[hidden]'),loading:!!p.querySelector('[role=progressbar]'),error:p.querySelector('[role=alert]')?.textContent};"#,
         )?;
 
-        for width in [454.0, 280.0, 360.0] {
+        for width in [454.0, 320.0, 380.0] {
             on_main(app, move |app| {
                 let state = app.state::<AppState>();
                 let mut windows = state.windows.lock().unwrap();
                 windows.clipboard_width = width;
                 windows.clipboard_extent = width;
                 drop(windows);
-                layout_translation(app, false)
+                layout_clipboard(app, false)
             })?;
             let sample = wait_records(
                 app,
@@ -12764,28 +12775,33 @@ fn run_memory_reclaim(app: &AppHandle) -> DomCase {
                     };
                     let (t_pool, t_store, t_pers, t_wc, t_gpu) = inspect("translation")?;
                     let (c_pool, c_store, c_pers, c_wc, c_gpu) = inspect("clipboard")?;
+                    let (d_pool, d_store, d_pers, d_wc, d_gpu) = inspect("clipboard-detail")?;
                     let (s_pool, s_store, s_pers, s_wc, s_gpu) = inspect("settings")?;
-                    if t_pers || c_pers || s_pers {
+                    if t_pers || c_pers || d_pers || s_pers {
                         return Err("expected nonPersistentDataStore for all webviews".into());
                     }
-                    if t_gpu <= 0 || t_gpu != c_gpu || t_gpu != s_gpu {
+                    if t_gpu <= 0 || t_gpu != c_gpu || t_gpu != d_gpu || t_gpu != s_gpu {
                         return Err(format!(
-                            "expected single shared GPU process across webviews: {t_gpu}/{c_gpu}/{s_gpu}"
+                            "expected single shared GPU process across webviews: {t_gpu}/{c_gpu}/{d_gpu}/{s_gpu}"
                         ));
                     }
-                    if t_wc <= 0 || t_wc != c_wc || t_wc != s_wc {
+                    if t_wc <= 0 || t_wc != c_wc || t_wc != d_wc || t_wc != s_wc {
                         return Err(format!(
-                            "expected single shared WebContent PID across translation/clipboard/settings: {t_wc}/{c_wc}/{s_wc}"
+                            "expected single shared WebContent PID across translation/clipboard/clipboard-detail/settings: {t_wc}/{c_wc}/{d_wc}/{s_wc}"
                         ));
                     }
-                    if t_pool == 0 || t_pool != c_pool || t_pool != s_pool {
+                    if t_pool == 0 || t_pool != c_pool || t_pool != d_pool || t_pool != s_pool {
                         return Err(format!(
-                            "expected shared WKProcessPool across translation/clipboard/settings: {t_pool:#x}/{c_pool:#x}/{s_pool:#x}"
+                            "expected shared WKProcessPool across translation/clipboard/clipboard-detail/settings: {t_pool:#x}/{c_pool:#x}/{d_pool:#x}/{s_pool:#x}"
                         ));
                     }
-                    if t_store == 0 || t_store != c_store || t_store != s_store {
+                    if t_store == 0
+                        || t_store != c_store
+                        || t_store != d_store
+                        || t_store != s_store
+                    {
                         return Err(format!(
-                            "expected shared WKWebsiteDataStore across translation/clipboard/settings: {t_store:#x}/{c_store:#x}/{s_store:#x}"
+                            "expected shared WKWebsiteDataStore across translation/clipboard/clipboard-detail/settings: {t_store:#x}/{c_store:#x}/{d_store:#x}/{s_store:#x}"
                         ));
                     }
                     Ok(())
