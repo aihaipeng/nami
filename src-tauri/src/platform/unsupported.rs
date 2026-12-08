@@ -101,6 +101,10 @@ pub fn save_clipboard_height(_: f64) {}
 #[allow(dead_code)]
 pub fn save_translation_width(_: f64) {}
 #[allow(dead_code)]
+pub fn save_translation_list_width(_: f64) {}
+#[allow(dead_code)]
+pub fn save_translation_detail_width(_: f64) {}
+#[allow(dead_code)]
 pub fn save_translation_height(_: f64) {}
 pub fn accessibility() -> bool {
     false

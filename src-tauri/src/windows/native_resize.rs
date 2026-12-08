@@ -183,7 +183,10 @@ impl ResizeTarget {
                 begin_clipboard_resize_for_direction(&self.ivars().app, Some(direction))?;
             }
             ResizeHost::Translation => {
-                begin_standalone_translation_resize(&self.ivars().app)?;
+                begin_standalone_translation_resize_for_direction(
+                    &self.ivars().app,
+                    Some(direction),
+                )?;
             }
         }
         let window: *mut AnyObject = unsafe { objc2::msg_send![self, window] };

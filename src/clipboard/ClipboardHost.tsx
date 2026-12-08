@@ -6,7 +6,7 @@ import { HistoryDivider } from '../translation/HistoryDivider';
 import { ClipboardDetailHost } from './ClipboardDetailHost';
 
 export function ClipboardHost(props: ViewProps) {
-  const { t, snapshot, command } = props;
+  const { snapshot } = props;
   const state = snapshot.window;
   const clipboardRightVisible = state.clipboardVisible && state.clipboardDetailVisible;
   const committedClipboardWidth = useRef(state.clipboardWidth);
@@ -47,14 +47,7 @@ export function ClipboardHost(props: ViewProps) {
       >
         <ClipboardDetailHost {...props} embedded />
       </div>
-      {clipboardRightVisible && (
-        <HistoryDivider
-          t={t}
-          width={state.clipboardWidth}
-          detailSide={state.clipboardDetailSide}
-          command={command}
-        />
-      )}
+      {clipboardRightVisible && <HistoryDivider />}
     </div>
   );
 }

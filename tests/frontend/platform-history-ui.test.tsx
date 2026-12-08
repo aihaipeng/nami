@@ -48,10 +48,14 @@ function portableClipboard(platform: 'windows' | 'linux' = 'windows') {
 const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
 
 describe('shared clipboard host and platform capabilities', () => {
-  it.each(['windows', 'linux'] as const)('renders portable clipboard list and details divider in a %s Tauri host', async (platform) => {
+  it.each(['windows', 'linux'] as const)('renders portable clipboard list and static non-draggable divider in a %s Tauri host', async (platform) => {
     portableClipboard(platform); await mount('clipboard');
     await screen.findByRole('button', { name: 'Clipboard: Portable clip' });
-    expect(screen.getByRole('separator', { name: 'Resize clipboard list' })).toBeTruthy();
+    const divider = document.querySelector<HTMLElement>('.history-divider')!;
+    expect(divider).toBeTruthy();
+    expect(divider.getAttribute('aria-hidden')).toBe('true');
+    expect(divider.getAttribute('role')).toBe('presentation');
+    expect(divider.hasAttribute('tabindex')).toBe(false);
     expect(calls('selection_take')).toHaveLength(0);
     expect(document.documentElement.dataset.nativeMaterial).toBe('false');
     expect(document.documentElement.dataset.nativeHistory).toBe('false');
@@ -64,12 +68,10 @@ describe('shared clipboard host and platform capabilities', () => {
     expect(document.documentElement.dataset.nativeHistory).toBe('true');
   });
 
-  it('applies divider widths immediately and leaves visibility changes eligible for opening animation', async () => {
+  it('applies width updates immediately and leaves visibility changes eligible for opening animation', async () => {
     portableClipboard(); await mount('clipboard');
     const clip = document.querySelector<HTMLElement>('.history-clip')!;
     expect(clip.style.transition).toBe('');
-    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize clipboard list' }), { key: 'ArrowRight' });
-    expect(calls('clipboard_width_set').at(-1)?.[1]).toEqual({ width: 404, initialize: false });
     await windowState({ clipboardWidth: 404, clipboardExtent: 404 });
     expect(clip.style.transition).toBe('none');
     await windowState({ clipboardWidth: 440, clipboardExtent: 440 });
@@ -132,42 +134,18 @@ describe('shared clipboard host and platform capabilities', () => {
     await waitFor(() => expect(calls('selection_present').at(-1)?.[1]).toEqual({ presentationId: 7 }));
   });
 
-  it('previews portable divider drags locally via CSS custom properties in rAF and commits clipboard_width_set once on pointerup or pointercancel (AP-06)', async () => {
+  it('keeps the center divider non-interactive on pointer and keyboard events', async () => {
     portableClipboard(); await mount('clipboard');
-    const divider = screen.getByRole('separator', { name: 'Resize clipboard list' });
+    const divider = document.querySelector<HTMLElement>('.history-divider')!;
     const shell = document.querySelector<HTMLElement>('.translation-shell')!;
-    const workspace = document.querySelector<HTMLElement>('.records-workspace')!;
+    expect(divider).toBeTruthy();
 
-    expect(calls('clipboard_width_set')).toHaveLength(0);
     fireEvent.pointerDown(divider, { button: 0, screenX: 380, pointerId: 1 });
-    fireEvent.pointerMove(divider, { screenX: 430, pointerId: 1 });
     fireEvent.pointerMove(divider, { screenX: 450, pointerId: 1 });
-    expect(calls('clipboard_width_set')).toHaveLength(0);
-
-    await flushFrames();
-    expect(calls('clipboard_width_set')).toHaveLength(0);
-    expect(shell.dataset.resizing).toBe('true');
-    expect(shell.style.getPropertyValue('--history-extent')).toBe('450px');
-    expect(shell.style.getPropertyValue('--history-width')).toBe('450px');
-    expect(workspace.style.getPropertyValue('--history-extent')).toBe('450px');
-    expect(divider.getAttribute('aria-valuenow')).toBe('450');
-
     fireEvent.pointerUp(divider, { screenX: 465, pointerId: 1 });
-    expect(calls('clipboard_width_set')).toHaveLength(1);
-    expect(calls('clipboard_width_set')[0][1]).toEqual({ width: 465, initialize: false });
-    expect(shell.dataset.resizing).toBeUndefined();
-    await windowState({ clipboardWidth: 465, clipboardExtent: 465 });
-
-    // pointercancel also commits once without per-frame IPC calls during pointermove.
-    fireEvent.pointerDown(divider, { button: 0, screenX: 465, pointerId: 2 });
-    fireEvent.pointerMove(divider, { screenX: 420, pointerId: 2 });
+    fireEvent.keyDown(divider, { key: 'ArrowRight' });
     await flushFrames();
-    expect(calls('clipboard_width_set')).toHaveLength(1);
-    expect(shell.style.getPropertyValue('--history-extent')).toBe('420px');
-
-    fireEvent.pointerCancel(divider, { screenX: 410, pointerId: 2 });
-    expect(calls('clipboard_width_set')).toHaveLength(2);
-    expect(calls('clipboard_width_set')[1][1]).toEqual({ width: 410, initialize: false });
+    expect(calls('clipboard_width_set')).toHaveLength(0);
     expect(shell.dataset.resizing).toBeUndefined();
   });
 

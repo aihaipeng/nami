@@ -41,6 +41,15 @@ pub enum TranslationScope {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum TranslationLane {
+    #[default]
+    All,
+    Primary,
+    Secondary,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum AppearanceMode {
     #[default]
     System,
@@ -309,8 +318,15 @@ pub const CLIPBOARD_DEFAULT_HEIGHT: f64 = 640.0;
 pub const CLIPBOARD_MIN_HEIGHT: f64 = 480.0;
 pub const CLIPBOARD_DETAIL_MIN_WIDTH: f64 = 400.0;
 pub const CLIPBOARD_DETAIL_DEFAULT_WIDTH: f64 = 500.0;
-pub const STANDALONE_TRANSLATION_DEFAULT_WIDTH: f64 = 820.0;
-pub const STANDALONE_TRANSLATION_MIN_WIDTH: f64 = 680.0;
+pub const STANDALONE_TRANSLATION_LIST_DEFAULT_WIDTH: f64 = 300.0;
+pub const STANDALONE_TRANSLATION_LIST_MIN_WIDTH: f64 = 288.0;
+pub const STANDALONE_TRANSLATION_LIST_MAX_WIDTH: f64 = 520.0;
+pub const STANDALONE_TRANSLATION_DETAIL_DEFAULT_WIDTH: f64 = 520.0;
+pub const STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH: f64 = 392.0;
+pub const STANDALONE_TRANSLATION_DEFAULT_WIDTH: f64 =
+    STANDALONE_TRANSLATION_LIST_DEFAULT_WIDTH + STANDALONE_TRANSLATION_DETAIL_DEFAULT_WIDTH;
+pub const STANDALONE_TRANSLATION_MIN_WIDTH: f64 =
+    STANDALONE_TRANSLATION_LIST_MIN_WIDTH + STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH;
 pub const STANDALONE_TRANSLATION_DEFAULT_HEIGHT: f64 = 520.0;
 pub const STANDALONE_TRANSLATION_MIN_HEIGHT: f64 = 420.0;
 pub const WINDOW_SAVED_DIMENSION_MAX: f64 = 4096.0;
@@ -332,12 +348,22 @@ pub enum NativeResizePane {
     Clipboard,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TranslationResizePane {
+    List,
+    #[default]
+    Detail,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SavedWindowSizes {
     pub clipboard_width: Option<f64>,
     pub clipboard_detail_width: Option<f64>,
     pub clipboard_height: Option<f64>,
     pub translation_width: Option<f64>,
+    pub translation_list_width: Option<f64>,
+    pub translation_detail_width: Option<f64>,
     pub translation_height: Option<f64>,
 }
 
@@ -407,6 +433,9 @@ pub struct WindowState {
     pub clipboard_width: f64,
     pub clipboard_detail_width: f64,
     pub translation_width: f64,
+    pub translation_list_width: f64,
+    pub translation_detail_width: f64,
+    pub translation_resize_pane: TranslationResizePane,
     #[serde(skip)]
     pub clipboard_height: f64,
     #[serde(skip)]
@@ -431,6 +460,8 @@ pub struct WindowState {
     pub native_resizing: bool,
     #[serde(skip)]
     pub native_resize_pane: NativeResizePane,
+    #[serde(skip)]
+    pub translation_resizing: bool,
     #[serde(skip)]
     pub clipboard_width_initialized: bool,
 }
@@ -459,6 +490,9 @@ impl Default for WindowState {
             clipboard_width: CLIPBOARD_DEFAULT_WIDTH,
             clipboard_detail_width: CLIPBOARD_DETAIL_DEFAULT_WIDTH,
             translation_width: STANDALONE_TRANSLATION_DEFAULT_WIDTH,
+            translation_list_width: STANDALONE_TRANSLATION_LIST_DEFAULT_WIDTH,
+            translation_detail_width: STANDALONE_TRANSLATION_DETAIL_DEFAULT_WIDTH,
+            translation_resize_pane: TranslationResizePane::Detail,
             clipboard_height: CLIPBOARD_DEFAULT_HEIGHT,
             translation_height: STANDALONE_TRANSLATION_DEFAULT_HEIGHT,
             preferred_clipboard_detail_width: None,
@@ -472,6 +506,7 @@ impl Default for WindowState {
             motion_velocity: PanelFrame::default(),
             native_resizing: false,
             native_resize_pane: NativeResizePane::Detail,
+            translation_resizing: false,
             clipboard_width_initialized: false,
         }
     }
@@ -525,12 +560,42 @@ impl WindowState {
             saved.clipboard_height,
             CLIPBOARD_MIN_HEIGHT,
         );
-        apply_preferred(
-            &mut self.translation_width,
-            &mut self.preferred_translation_width,
-            saved.translation_width,
-            STANDALONE_TRANSLATION_MIN_WIDTH,
-        );
+        if let Some(list_w) = saved.translation_list_width.filter(|v| v.is_finite()) {
+            self.translation_list_width = list_w
+                .clamp(
+                    STANDALONE_TRANSLATION_LIST_MIN_WIDTH,
+                    STANDALONE_TRANSLATION_LIST_MAX_WIDTH,
+                )
+                .round();
+        }
+        if let Some(detail_w) = saved.translation_detail_width.filter(|v| v.is_finite()) {
+            self.translation_detail_width = detail_w
+                .clamp(
+                    STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH,
+                    WINDOW_SAVED_DIMENSION_MAX,
+                )
+                .round();
+        }
+        if saved.translation_list_width.is_some() || saved.translation_detail_width.is_some() {
+            let total = (self.translation_list_width + self.translation_detail_width)
+                .clamp(STANDALONE_TRANSLATION_MIN_WIDTH, WINDOW_SAVED_DIMENSION_MAX)
+                .round();
+            self.translation_width = total;
+            self.preferred_translation_width = Some(total);
+        } else if let Some(total) = saved.translation_width.filter(|v| v.is_finite()) {
+            let clamped = total
+                .clamp(STANDALONE_TRANSLATION_MIN_WIDTH, WINDOW_SAVED_DIMENSION_MAX)
+                .round();
+            self.translation_list_width = STANDALONE_TRANSLATION_LIST_DEFAULT_WIDTH.min(
+                (clamped - STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH)
+                    .max(STANDALONE_TRANSLATION_LIST_MIN_WIDTH),
+            );
+            self.translation_detail_width = (clamped - self.translation_list_width)
+                .max(STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH)
+                .round();
+            self.translation_width = self.translation_list_width + self.translation_detail_width;
+            self.preferred_translation_width = Some(self.translation_width);
+        }
         apply_preferred(
             &mut self.translation_height,
             &mut self.preferred_translation_height,
@@ -600,8 +665,35 @@ impl WindowState {
     }
 
     pub fn resize_translation_size(&mut self, visible_width: f64, visible_height: f64) {
+        let pane = self.translation_resize_pane;
+        self.resize_translation_size_for_pane(visible_width, visible_height, pane);
+    }
+
+    pub fn resize_translation_size_for_pane(
+        &mut self,
+        visible_width: f64,
+        visible_height: f64,
+        pane: TranslationResizePane,
+    ) {
         if visible_width.is_finite() && visible_width > 0.0 {
-            let next_w = visible_width.max(self.standalone_translation_min_width());
+            match pane {
+                TranslationResizePane::List => {
+                    let next_list = (visible_width - self.translation_detail_width)
+                        .clamp(
+                            STANDALONE_TRANSLATION_LIST_MIN_WIDTH,
+                            STANDALONE_TRANSLATION_LIST_MAX_WIDTH,
+                        )
+                        .round();
+                    self.translation_list_width = next_list;
+                }
+                TranslationResizePane::Detail => {
+                    let next_detail = (visible_width - self.translation_list_width)
+                        .max(STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH)
+                        .round();
+                    self.translation_detail_width = next_detail;
+                }
+            }
+            let next_w = self.translation_list_width + self.translation_detail_width;
             self.translation_width = next_w;
             self.preferred_translation_width = Some(next_w);
         }
@@ -882,7 +974,21 @@ impl WindowState {
         if self.preferred_translation_width.is_none() && desired > max_total_width {
             self.preferred_translation_width = Some(desired);
         }
-        self.translation_width = desired.min(max_total_width).max(min_width).round();
+        let target_total = desired.min(max_total_width).max(min_width).round();
+        let max_list_for_target = (target_total - STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH)
+            .clamp(
+                STANDALONE_TRANSLATION_LIST_MIN_WIDTH,
+                STANDALONE_TRANSLATION_LIST_MAX_WIDTH,
+            )
+            .round();
+        self.translation_list_width = self
+            .translation_list_width
+            .clamp(STANDALONE_TRANSLATION_LIST_MIN_WIDTH, max_list_for_target)
+            .round();
+        self.translation_detail_width = (target_total - self.translation_list_width)
+            .max(STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH)
+            .round();
+        self.translation_width = self.translation_list_width + self.translation_detail_width;
     }
 
     pub fn resize_clipboard_width(&mut self, visible_width: f64) {
@@ -1239,6 +1345,11 @@ mod tests {
         assert_eq!(state.translation_width, 820.0);
         assert_eq!(state.translation_height, 520.0);
         state.resize_translation_size(300.0, 200.0);
+        assert_eq!(
+            state.translation_width,
+            STANDALONE_TRANSLATION_LIST_DEFAULT_WIDTH + STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH
+        );
+        state.resize_translation_size_for_pane(300.0, 200.0, TranslationResizePane::List);
         assert_eq!(state.translation_width, STANDALONE_TRANSLATION_MIN_WIDTH);
         assert_eq!(state.translation_height, STANDALONE_TRANSLATION_MIN_HEIGHT);
 
@@ -1678,6 +1789,7 @@ mod tests {
             clipboard_height: Some(740.0),
             translation_width: Some(900.0),
             translation_height: Some(560.0),
+            ..Default::default()
         });
         assert_eq!(state.clipboard_width, 420.0);
         assert_eq!(state.clipboard_detail_width, 640.0);
@@ -1845,5 +1957,65 @@ mod tests {
             prev_right = sample.right;
             prev_end = end;
         }
+    }
+
+    #[test]
+    fn standalone_translation_pane_resize_bounds_clamping_and_legacy_migration() {
+        let mut state = WindowState::default();
+        assert_eq!(state.translation_list_width, 300.0);
+        assert_eq!(state.translation_detail_width, 520.0);
+        assert_eq!(state.translation_width, 820.0);
+
+        // Left-edge drag modifies only translation_list_width within [288, 520].
+        state.resize_translation_size_for_pane(920.0, 560.0, TranslationResizePane::List);
+        assert_eq!(state.translation_list_width, 400.0);
+        assert_eq!(state.translation_detail_width, 520.0);
+        assert_eq!(state.translation_width, 920.0);
+
+        state.resize_translation_size_for_pane(1500.0, 560.0, TranslationResizePane::List);
+        assert_eq!(state.translation_list_width, 520.0);
+        assert_eq!(state.translation_detail_width, 520.0);
+        assert_eq!(state.translation_width, 1040.0);
+
+        state.resize_translation_size_for_pane(600.0, 560.0, TranslationResizePane::List);
+        assert_eq!(state.translation_list_width, 288.0);
+        assert_eq!(state.translation_detail_width, 520.0);
+        assert_eq!(state.translation_width, 808.0);
+
+        // Right-edge drag modifies only translation_detail_width >= 392.
+        state.resize_translation_size_for_pane(1000.0, 600.0, TranslationResizePane::Detail);
+        assert_eq!(state.translation_list_width, 288.0);
+        assert_eq!(state.translation_detail_width, 712.0);
+        assert_eq!(state.translation_width, 1000.0);
+
+        state.resize_translation_size_for_pane(400.0, 600.0, TranslationResizePane::Detail);
+        assert_eq!(state.translation_list_width, 288.0);
+        assert_eq!(state.translation_detail_width, 392.0);
+        assert_eq!(state.translation_width, 680.0);
+
+        // Available display clamping shrinks detail first, then list down to 288.
+        let mut wide = WindowState::default();
+        wide.apply_saved_window_sizes(SavedWindowSizes {
+            translation_list_width: Some(460.0),
+            translation_detail_width: Some(600.0),
+            ..Default::default()
+        });
+        assert_eq!(wide.translation_width, 1060.0);
+        wide.clamp_standalone_translation_to_available(900.0);
+        assert_eq!(wide.translation_list_width, 460.0);
+        assert_eq!(wide.translation_detail_width, 440.0);
+        wide.clamp_standalone_translation_to_available(760.0);
+        assert_eq!(wide.translation_list_width, 368.0);
+        assert_eq!(wide.translation_detail_width, 392.0);
+
+        // Legacy saved translation_width without separate pane widths migrates cleanly.
+        let mut legacy = WindowState::default();
+        legacy.apply_saved_window_sizes(SavedWindowSizes {
+            translation_width: Some(960.0),
+            ..Default::default()
+        });
+        assert_eq!(legacy.translation_list_width, 300.0);
+        assert_eq!(legacy.translation_detail_width, 660.0);
+        assert_eq!(legacy.translation_width, 960.0);
     }
 }

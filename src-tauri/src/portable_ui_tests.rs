@@ -276,7 +276,7 @@ const SCRIPT: &str = r#"
       currentCase = 'portable clipboard layout preserves list across widths and details toggle';
       for (const width of [320, 440, 360, 520, 380]) {
         await invoke('clipboard_width_set', {width, initialize:false});
-        await waitFor(() => document.querySelector('.history-divider')?.getAttribute('aria-valuenow') === String(width), 'clipboard width event did not reach React');
+        await waitFor(() => document.querySelector('.translation-shell')?.style.getPropertyValue('--history-width') === width + 'px', 'clipboard width event did not reach React');
         await new Promise(requestAnimationFrame);
         await waitFor(() => {
           const left = document.querySelector('.history-clip').getBoundingClientRect();
