@@ -180,11 +180,10 @@ describe('native view connection and feedback', () => {
     expect(bridge.listeners.get('theme_changed')?.size).toBe(1);
     expect(bridge.listeners.get('window_position_mode_changed')?.size).toBe(1);
     expect(bridge.listeners.get('translation_preferences_changed')?.size).toBe(2);
-    expect(bridge.listeners.get('clipboard_cache_cleared')?.size).toBe(1);
     expect(bridge.listeners.get('bookmark_groups_changed')?.size).toBe(1);
     expect(bridge.moved).toHaveBeenCalledTimes(1);
     expect(bridge.resized).toHaveBeenCalledTimes(1);
-    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(19);
+    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(18);
     view.unmount(); await act(async () => {});
     expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(0);
     expect(document.documentElement.dataset.windowMoving).toBeUndefined();
@@ -196,7 +195,7 @@ describe('native view connection and feedback', () => {
     let finish!: (snapshot: typeof stale) => void;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'app_snapshot'
       ? new Promise((resolve) => { finish = resolve; }) : original(name, args));
-    await mount();
+    await mount('clipboard-detail');
     await windowState({ standaloneTranslationVisible: false, clipboardVisible: true, clipboardDetailVisible: true, clipboardExtent: 360, rightExtent: 480 });
     await act(async () => { finish(stale); });
     await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard preview' })).toBeTruthy());

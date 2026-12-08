@@ -33,7 +33,6 @@ const frames = new Map<number, FrameRequestCallback>();
 let nextFrame = 0;
 
 function rightExtentFor(window: WindowState) {
-  if (window.standaloneTranslationVisible) return window.translationWidth;
   if (!window.clipboardVisible) return 0;
   return window.clipboardDetailVisible ? window.clipboardDetailWidth : 0;
 }
@@ -91,7 +90,7 @@ beforeEach(() => {
   bridge.snapshot.window.clipboardDetailVisible = false;
   bridge.snapshot.window.clipboardDetailTranslate = false;
   bridge.snapshot.window.clipboardExtent = 0;
-  bridge.snapshot.window.rightExtent = bridge.snapshot.window.translationWidth;
+  bridge.snapshot.window.rightExtent = 0;
   bridge.listeners.clear(); frames.clear(); reducedMotion = false;
   bridge.invoke.mockReset().mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'selection_take' || name === 'clipboard_translation_take') return null;
@@ -216,7 +215,6 @@ beforeEach(() => {
       const state = bridge.snapshot.window;
       state.recordsBrowsing = true;
       state.clipboardVisible = true;
-      state.standaloneTranslationVisible = false;
       state.clipboardDetailVisible = !state.clipboardDetailVisible || Boolean(recordId && state.clipboardDetailId !== recordId);
       if (recordId) state.clipboardDetailId = recordId;
       applyDetailMode(state);
@@ -546,10 +544,9 @@ export async function windowState(patch: Partial<WindowState>) {
   await emit('window_state', structuredClone(bridge.snapshot.window));
 }
 
-export async function mount(label: 'translation' | 'clipboard' | 'settings' = 'translation') {
+export async function mount(label: 'translation' | 'clipboard' | 'clipboard-detail' | 'settings' = 'translation') {
   bridge.label = label;
-  if (label === 'clipboard') {
-    bridge.snapshot.window.standaloneTranslationVisible = false;
+  if (label === 'clipboard' || label === 'clipboard-detail') {
     bridge.snapshot.window.clipboardVisible = true;
     bridge.snapshot.window.clipboardExtent = bridge.snapshot.window.clipboardWidth;
     bridge.snapshot.window.rightExtent = rightExtentFor(bridge.snapshot.window);
