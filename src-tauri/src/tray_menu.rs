@@ -14,6 +14,7 @@ pub(crate) const DISK_USAGE_REFRESH_INTERVAL: Duration = Duration::from_secs(5 *
 pub(crate) struct TrayMenu {
     clipboard: MenuItem<tauri::Wry>,
     quick_translate: MenuItem<tauri::Wry>,
+    screenshot_translate: Option<MenuItem<tauri::Wry>>,
     settings: MenuItem<tauri::Wry>,
     recording: Option<MenuItem<tauri::Wry>>,
     disk_usage: MenuItem<tauri::Wry>,
@@ -196,6 +197,8 @@ struct TraySnapshot {
     clipboard_acc: Option<String>,
     quick_translate_acc: Option<String>,
     quick_translate_enabled: bool,
+    screenshot_translate_acc: Option<String>,
+    screenshot_translate_enabled: bool,
     settings_acc: Option<String>,
     recording_enabled: bool,
     storage_available: bool,
@@ -212,11 +215,18 @@ fn snapshot(state: &AppState) -> TraySnapshot {
             .flatten()
             .and_then(binding_accelerator)
     };
-    let (quick_translate_enabled, quick_translate_acc, settings_acc) = {
+    let (
+        quick_translate_enabled,
+        quick_translate_acc,
+        screenshot_translate_enabled,
+        screenshot_translate_acc,
+        settings_acc,
+    ) = {
         let prefs = nami::lock_or_recover(&state.translation_preferences);
         let enabled_binding = |action: ShortcutAction| -> Option<String> {
             let enabled = match action {
                 ShortcutAction::OpenTranslation => prefs.quick_translate_enabled,
+                ShortcutAction::ScreenshotTranslation => prefs.screenshot_translate_enabled,
                 _ => !prefs.disabled_shortcuts.contains(&action),
             };
             if !enabled {
@@ -227,6 +237,8 @@ fn snapshot(state: &AppState) -> TraySnapshot {
         (
             prefs.quick_translate_enabled,
             enabled_binding(ShortcutAction::OpenTranslation),
+            prefs.screenshot_translate_enabled,
+            enabled_binding(ShortcutAction::ScreenshotTranslation),
             enabled_binding(ShortcutAction::OpenSettings),
         )
     };
@@ -238,6 +250,8 @@ fn snapshot(state: &AppState) -> TraySnapshot {
         clipboard_acc,
         quick_translate_acc,
         quick_translate_enabled,
+        screenshot_translate_acc,
+        screenshot_translate_enabled,
         settings_acc,
         recording_enabled,
         storage_available,
@@ -248,16 +262,18 @@ fn snapshot(state: &AppState) -> TraySnapshot {
 pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let state = app.state::<AppState>();
     let snap = snapshot(&state);
-    let (clipboard_text, quick_translate_text, settings_text, quit_text) = if snap.is_zh {
-        ("拷贝记录", "快速翻译", "偏好设置", "退出 Nami")
-    } else {
-        (
-            "Clipboard History",
-            "Quick Translate",
-            "Settings",
-            "Quit Nami",
-        )
-    };
+    let (clipboard_text, quick_translate_text, screenshot_translate_text, settings_text, quit_text) =
+        if snap.is_zh {
+            ("拷贝记录", "快速翻译", "截图翻译", "偏好设置", "退出 Nami")
+        } else {
+            (
+                "Clipboard History",
+                "Quick Translate",
+                "Screenshot Translate",
+                "Settings",
+                "Quit Nami",
+            )
+        };
 
     let clipboard = MenuItem::with_id(
         app,
@@ -273,6 +289,17 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         snap.quick_translate_enabled,
         snap.quick_translate_acc.as_deref(),
     )?;
+    let screenshot_translate = if platform::capabilities().screenshot_translation {
+        Some(MenuItem::with_id(
+            app,
+            "screenshot_translate",
+            screenshot_translate_text,
+            snap.screenshot_translate_enabled,
+            snap.screenshot_translate_acc.as_deref(),
+        )?)
+    } else {
+        None
+    };
     let sep_primary = PredefinedMenuItem::separator(app)?;
     let settings = MenuItem::with_id(
         app,
@@ -308,19 +335,24 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let sep_quit = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", quit_text, true, Some(quit_accelerator()))?;
 
-    let menu = Menu::with_items(
-        app,
-        &[&clipboard, &quick_translate, &sep_primary, &settings],
-    )?;
-    let disk_usage_index = if recording.is_some() { 5 } else { 4 };
+    let menu = Menu::with_items(app, &[&clipboard, &quick_translate])?;
+    let mut disk_usage_index = 2;
+    if let Some(screenshot_item) = &screenshot_translate {
+        menu.append(screenshot_item)?;
+        disk_usage_index += 1;
+    }
+    menu.append_items(&[&sep_primary, &settings])?;
+    disk_usage_index += 2;
     if let Some(recording_item) = &recording {
         menu.append(recording_item)?;
+        disk_usage_index += 1;
     }
     menu.append_items(&[&disk_usage, &sep_quit, &quit])?;
 
     *nami::lock_or_recover(&state.tray_menu) = Some(TrayMenu {
         clipboard,
         quick_translate,
+        screenshot_translate,
         settings,
         recording,
         disk_usage,
@@ -336,16 +368,18 @@ pub(crate) fn sync(app: &AppHandle) {
         return;
     };
     let snap = snapshot(&state);
-    let (clipboard_text, quick_translate_text, settings_text, quit_text) = if snap.is_zh {
-        ("拷贝记录", "快速翻译", "偏好设置", "退出 Nami")
-    } else {
-        (
-            "Clipboard History",
-            "Quick Translate",
-            "Settings",
-            "Quit Nami",
-        )
-    };
+    let (clipboard_text, quick_translate_text, screenshot_translate_text, settings_text, quit_text) =
+        if snap.is_zh {
+            ("拷贝记录", "快速翻译", "截图翻译", "偏好设置", "退出 Nami")
+        } else {
+            (
+                "Clipboard History",
+                "Quick Translate",
+                "Screenshot Translate",
+                "Settings",
+                "Quit Nami",
+            )
+        };
     let _ = menu.clipboard.set_text(clipboard_text);
     let _ = menu
         .clipboard
@@ -357,6 +391,11 @@ pub(crate) fn sync(app: &AppHandle) {
     let _ = menu
         .quick_translate
         .set_accelerator(snap.quick_translate_acc.as_deref());
+    if let Some(screenshot_translate) = &menu.screenshot_translate {
+        let _ = screenshot_translate.set_text(screenshot_translate_text);
+        let _ = screenshot_translate.set_enabled(snap.screenshot_translate_enabled);
+        let _ = screenshot_translate.set_accelerator(snap.screenshot_translate_acc.as_deref());
+    }
     let _ = menu.settings.set_text(settings_text);
     let _ = menu.settings.set_accelerator(snap.settings_acc.as_deref());
     if let Some(recording) = &menu.recording {

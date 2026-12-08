@@ -66,7 +66,8 @@ pub fn blur_unpinned_windows(app: &AppHandle) -> Result<(), String> {
         )
     };
     if left_standalone {
-        state.standalone_translation.bump_revision();
+        state.standalone_translation.clear();
+        crate::selection::clear_screenshot_session(app);
         layout_standalone_translation(app)?;
     }
     if left_clipboard {
@@ -667,7 +668,8 @@ pub fn hide_after_clipboard_use(app: &AppHandle) -> Result<(), String> {
 
 pub fn hide_after_translation_use(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    state.standalone_translation.bump_revision();
+    state.standalone_translation.clear();
+    crate::selection::clear_screenshot_session(app);
     nami::lock_or_recover(&state.windows).hide_standalone_translation();
     layout_standalone_translation(app)
 }
@@ -680,7 +682,8 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
     match region {
         "translation" => {
             let state = app.state::<AppState>();
-            state.standalone_translation.bump_revision();
+            state.standalone_translation.clear();
+            crate::selection::clear_screenshot_session(app);
             let clipboard_still_visible = {
                 let mut windows = nami::lock_or_recover(&state.windows);
                 windows.hide_standalone_translation();

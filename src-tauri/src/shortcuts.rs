@@ -6,6 +6,7 @@ pub const CLIPBOARD_SHORTCUT_CODE: &str = "Backquote";
 #[serde(rename_all = "camelCase")]
 pub enum ShortcutAction {
     OpenTranslation,
+    ScreenshotTranslation,
     Pin,
     ShowShortcuts,
     FocusSearch,
@@ -24,6 +25,7 @@ impl ShortcutAction {
     pub fn parse(value: &str) -> Result<Self, String> {
         Ok(match value {
             "openTranslation" => Self::OpenTranslation,
+            "screenshotTranslation" => Self::ScreenshotTranslation,
             "pin" => Self::Pin,
             "showShortcuts" => Self::ShowShortcuts,
             "focusSearch" => Self::FocusSearch,
@@ -33,7 +35,7 @@ impl ShortcutAction {
     }
 
     pub fn is_global_translation(self) -> bool {
-        matches!(self, Self::OpenTranslation)
+        matches!(self, Self::OpenTranslation | Self::ScreenshotTranslation)
     }
 
     pub fn is_global(self) -> bool {
@@ -41,7 +43,7 @@ impl ShortcutAction {
     }
 
     pub fn is_customizable(self) -> bool {
-        matches!(self, Self::OpenTranslation)
+        matches!(self, Self::OpenTranslation | Self::ScreenshotTranslation)
     }
 
     fn shared_with_clipboard(self) -> bool {
@@ -55,6 +57,7 @@ impl ShortcutAction {
     fn as_str(self) -> &'static str {
         match self {
             Self::OpenTranslation => "openTranslation",
+            Self::ScreenshotTranslation => "screenshotTranslation",
             Self::Pin => "pin",
             Self::ShowShortcuts => "showShortcuts",
             Self::FocusSearch => "focusSearch",
@@ -87,6 +90,8 @@ impl KeyBinding {
 pub struct TranslationShortcuts {
     #[serde(default)]
     pub open_translation: Option<KeyBinding>,
+    #[serde(default)]
+    pub screenshot_translation: Option<KeyBinding>,
     pub pin: Option<KeyBinding>,
     #[serde(default)]
     pub show_shortcuts: Option<KeyBinding>,
@@ -100,6 +105,7 @@ impl TranslationShortcuts {
     pub fn defaults(primary: &str) -> Self {
         Self {
             open_translation: Some(KeyBinding::new("KeyT", &["alt"])),
+            screenshot_translation: Some(KeyBinding::new("KeyS", &["alt"])),
             pin: Some(KeyBinding::new("KeyP", &[primary])),
             show_shortcuts: Some(KeyBinding::new("KeyK", &[primary])),
             focus_search: Some(KeyBinding::new("KeyF", &[primary])),
@@ -119,6 +125,7 @@ impl TranslationShortcuts {
             stored.unwrap_or_else(|| (serde_json::Value::Null, defaults.clone()));
         let mut shortcuts = defaults.clone();
         shortcuts.open_translation = stored_shortcuts.open_translation;
+        shortcuts.screenshot_translation = stored_shortcuts.screenshot_translation;
         let legacy_selection = keys
             .get("selection")
             .and_then(|value| serde_json::from_value::<Option<KeyBinding>>(value.clone()).ok());
@@ -140,6 +147,28 @@ impl TranslationShortcuts {
                     .is_err()
         }) {
             shortcuts.open_translation = None;
+        }
+        if keys.get("screenshotTranslation").is_none() {
+            shortcuts.screenshot_translation = defaults.screenshot_translation;
+        }
+        if shortcuts
+            .screenshot_translation
+            .as_ref()
+            .is_some_and(|binding| {
+                normalize_binding(binding.clone()).is_err()
+                    || is_native_close_binding(binding)
+                    || validate_global_binding(binding).is_err()
+                    || validate_quick_paste_reservation(binding).is_err()
+                    || validate_fixed_builtin_reservation(binding, true).is_err()
+                    || translation_conflict(
+                        &shortcuts,
+                        Some(ShortcutAction::ScreenshotTranslation),
+                        binding,
+                    )
+                    .is_err()
+            })
+        {
+            shortcuts.screenshot_translation = None;
         }
         shortcuts
     }
@@ -202,6 +231,7 @@ impl TranslationShortcuts {
     pub fn get(&self, action: ShortcutAction) -> Option<&KeyBinding> {
         match action {
             ShortcutAction::OpenTranslation => self.open_translation.as_ref(),
+            ShortcutAction::ScreenshotTranslation => self.screenshot_translation.as_ref(),
             ShortcutAction::Pin => self.pin.as_ref(),
             ShortcutAction::ShowShortcuts => self.show_shortcuts.as_ref(),
             ShortcutAction::FocusSearch => self.focus_search.as_ref(),
@@ -212,6 +242,7 @@ impl TranslationShortcuts {
     pub fn set(&mut self, action: ShortcutAction, binding: Option<KeyBinding>) {
         let slot = match action {
             ShortcutAction::OpenTranslation => &mut self.open_translation,
+            ShortcutAction::ScreenshotTranslation => &mut self.screenshot_translation,
             ShortcutAction::Pin => &mut self.pin,
             ShortcutAction::ShowShortcuts => &mut self.show_shortcuts,
             ShortcutAction::FocusSearch => &mut self.focus_search,
@@ -701,6 +732,34 @@ pub fn reconcile_fixed_shortcut_collisions(
         translation.open_translation = candidate;
     }
 
+    // Heal Screenshot Translate global shortcut if it collides with fixed shortcuts, clipboard, or Quick Translate.
+    if translation
+        .screenshot_translation
+        .as_ref()
+        .is_some_and(|binding| {
+            assign_shortcut(
+                translation,
+                ShortcutAction::ScreenshotTranslation,
+                Some(binding.clone()),
+                clipboard.as_ref(),
+            )
+            .is_err()
+                || records.conflicts_with_fixed(binding)
+        })
+    {
+        let candidate = default_translation.screenshot_translation.filter(|key| {
+            assign_shortcut(
+                translation,
+                ShortcutAction::ScreenshotTranslation,
+                Some(key.clone()),
+                clipboard.as_ref(),
+            )
+            .is_ok()
+                && !records.conflicts(key, None)
+        });
+        translation.screenshot_translation = candidate;
+    }
+
     // Heal customizable clipboard record shortcuts if any collide with fixed or global shortcuts.
     for action in CUSTOMIZABLE_RECORD_ACTIONS {
         let current = records.slot(action).binding.clone();
@@ -755,8 +814,9 @@ pub fn normalize_binding(binding: KeyBinding) -> Result<KeyBinding, String> {
     Ok(KeyBinding { code, modifiers })
 }
 
-const TRANSLATION_ACTIONS: [ShortcutAction; 5] = [
+const TRANSLATION_ACTIONS: [ShortcutAction; 6] = [
     ShortcutAction::OpenTranslation,
+    ShortcutAction::ScreenshotTranslation,
     ShortcutAction::Pin,
     ShortcutAction::ShowShortcuts,
     ShortcutAction::FocusSearch,
@@ -936,11 +996,13 @@ pub fn blocked_pin_paste_letters(
         })
         .unwrap_or_default();
     let (quick_translate_enabled, _) = resolve_quick_translate_state(&read, &disabled);
+    let screenshot_translate_enabled =
+        read("translation_screenshot_translate_enabled").as_deref() != Some("false");
     for action in TRANSLATION_ACTIONS {
-        let enabled = if action == ShortcutAction::OpenTranslation {
-            quick_translate_enabled
-        } else {
-            true
+        let enabled = match action {
+            ShortcutAction::OpenTranslation => quick_translate_enabled,
+            ShortcutAction::ScreenshotTranslation => screenshot_translate_enabled,
+            _ => true,
         };
         if enabled {
             if let Some(letter) = translation.get(action).and_then(pin_paste_letter) {
@@ -2000,5 +2062,71 @@ mod tests {
             _ => None,
         });
         assert!(!blocked.contains(&'B'));
+    }
+
+    #[test]
+    fn screenshot_translation_defaults_rebind_conflict_and_upgrade() {
+        let defaults = TranslationShortcuts::defaults("meta");
+        assert_eq!(
+            defaults.screenshot_translation,
+            Some(KeyBinding::new("KeyS", &["alt"]))
+        );
+        // Conflicts with Quick Translate default (Alt+KeyT) are rejected.
+        assert!(assign_shortcut(
+            &defaults,
+            ShortcutAction::ScreenshotTranslation,
+            defaults.open_translation.clone(),
+            None
+        )
+        .is_err());
+        // Customizing and restoring works independently of fixed shortcuts.
+        let custom = Some(KeyBinding::new("KeyX", &["alt", "shift"]));
+        let rebound = assign_shortcut(
+            &defaults,
+            ShortcutAction::ScreenshotTranslation,
+            custom.clone(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(rebound.screenshot_translation, custom);
+        let restored = rebound
+            .restore_actions(
+                &[
+                    ShortcutAction::OpenTranslation,
+                    ShortcutAction::ScreenshotTranslation,
+                ],
+                "meta",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            restored.screenshot_translation,
+            defaults.screenshot_translation
+        );
+        // Upgrading stored JSON without screenshotTranslation fills Alt+KeyS when free,
+        // or clears it if openTranslation already occupies Alt+KeyS.
+        let legacy_free = serde_json::json!({
+            "openTranslation": { "code": "KeyT", "modifiers": ["alt"] },
+            "pin": { "code": "KeyP", "modifiers": ["meta"] }
+        })
+        .to_string();
+        let upgraded_free = TranslationShortcuts::from_store(
+            |key| (key == "translation_shortcuts").then(|| legacy_free.clone()),
+            "meta",
+        );
+        assert_eq!(
+            upgraded_free.screenshot_translation,
+            Some(KeyBinding::new("KeyS", &["alt"]))
+        );
+        let legacy_taken = serde_json::json!({
+            "openTranslation": { "code": "KeyS", "modifiers": ["alt"] },
+            "pin": { "code": "KeyP", "modifiers": ["meta"] }
+        })
+        .to_string();
+        let upgraded_taken = TranslationShortcuts::from_store(
+            |key| (key == "translation_shortcuts").then(|| legacy_taken.clone()),
+            "meta",
+        );
+        assert_eq!(upgraded_taken.screenshot_translation, None);
     }
 }
