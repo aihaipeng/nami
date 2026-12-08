@@ -16,7 +16,7 @@ def test_certificate_pinned_identity_accepts_updates_and_rejects_replacements(lo
         (app / 'Contents/Resources').mkdir()
         shutil.copyfile('/usr/bin/true', app / 'Contents/MacOS/nami')
         (app / 'Contents/MacOS/nami').chmod(0o755)
-        (app / 'Contents/Resources/version').write_text(str(version))
+        (app / 'Contents/Resources/version').write_text(str(version), encoding='utf-8')
         (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
             'CFBundleIdentifier': local_app.BUNDLE_ID, 'CFBundleExecutable': 'nami',
             'CFBundlePackageType': 'APPL', 'CFBundleVersion': str(version),

@@ -1,4 +1,5 @@
 """Executable repository invariants replacing prose rules."""
+import ast
 import json
 from pathlib import Path
 import re
@@ -235,6 +236,147 @@ def test_no_duplicate_frontend_test_titles():
         if dups:
             duplicates.append(f'{path.relative_to(ROOT)}: {dups}')
     assert not duplicates, 'Duplicate frontend test titles found:\n' + '\n'.join(duplicates)
+
+
+def _extract_rust_test_fns(source):
+    """Yield (fn_name, body) for each #[test] function in a Rust source file."""
+    for match in re.finditer(r'#\[test\](?:\s*#\[[^\]]+\])*\s*(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\([^)]*\)[^{]*\{', source):
+        fn_name = match.group(1)
+        start = match.end()
+        depth = 1
+        idx = start
+        while idx < len(source) and depth > 0:
+            if source[idx] == '{':
+                depth += 1
+            elif source[idx] == '}':
+                depth -= 1
+            idx += 1
+        yield fn_name, source[start:idx - 1]
+
+
+def find_hardcoded_machine_path_fs_calls(text):
+    pattern = re.compile(
+        r'\b(?:readFileSync|writeFileSync|readFile|writeFile|existsSync|statSync|readdirSync|openSync)\s*\(\s*[\'"`](?:/Users/|/home/|[A-Za-z]:[/\\]Users[/\\])'
+    )
+    return [
+        f'line {line_no}: {line.strip()}'
+        for line_no, line in enumerate(text.splitlines(), 1)
+        if pattern.search(line)
+    ]
+
+
+def find_unencoded_python_text_io(text):
+    tree = ast.parse(text)
+    violations = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        method = node.func.attr
+        if method not in {'read_text', 'write_text'}:
+            continue
+        has_encoding_kw = any(kw.arg == 'encoding' for kw in node.keywords)
+        pos_threshold = 1 if method == 'read_text' else 2
+        if not has_encoding_kw and len(node.args) < pos_threshold:
+            violations.append(f'line {node.lineno}: .{method}() missing explicit encoding="utf-8"')
+    return violations
+
+
+def find_rust_test_portability_violations(text):
+    violations = []
+    posix_file_literal = re.compile(r'["\'](?:/tmp/|/synthetic/)')
+    file_api = re.compile(r'clipboard_insert|clipboard_set_directory_paths|ClipboardFileRepresentation')
+    for fn_name, body in _extract_rust_test_fns(text):
+        if 'kind' in body and '"files"' in body and file_api.search(body) and 'INSERT INTO' not in body:
+            if posix_file_literal.search(body):
+                violations.append(f'{fn_name}: hardcoded POSIX path in files-kind test record')
+        opens_disk_db = (
+            'HistoryDatabase::open(' in body
+            and 'Path::new(":memory:")' not in body
+        )
+        remove_match = re.search(r'\bremove_dir_all\([^)]*\)\s*\.unwrap\(\)', body)
+        if opens_disk_db and remove_match:
+            before_remove = body[:remove_match.start()]
+            has_drop = 'drop(' in before_remove
+            # Also allow DB opened exclusively inside an inner block that closed before remove_dir_all.
+            last_open = before_remove.rfind('HistoryDatabase::open(')
+            after_last_open = before_remove[last_open:]
+            closed_inner_scope = after_last_open.count('}') > after_last_open.count('{')
+            if not has_drop and not closed_inner_scope:
+                violations.append(f'{fn_name}: remove_dir_all().unwrap() without dropping file-backed HistoryDatabase first')
+    return violations
+
+
+def find_rust_mock_server_deadlock_risks(text):
+    violations = []
+    for fn_name, body in _extract_rust_test_fns(text):
+        if 'listener.accept()' not in body or 'thread::sleep' not in body or 'server.join()' not in body:
+            continue
+        if re.search(r'for\s+_\s+in\s+0\.\.\d+', body) and 'break' not in body and 'set_nonblocking' not in body:
+            violations.append(f'{fn_name}: fixed-count listener.accept() loop with thread::sleep can deadlock on timeout')
+    return violations
+
+
+def test_frontend_fs_calls_never_hardcode_machine_paths():
+    violations = []
+    files = list((ROOT / 'src').rglob('*')) + list((ROOT / 'tests/frontend').rglob('*'))
+    for path in sorted(files):
+        if not path.is_file() or path.suffix not in {'.ts', '.tsx', '.js', '.mjs'}:
+            continue
+        rel = path.relative_to(ROOT)
+        for hit in find_hardcoded_machine_path_fs_calls(path.read_text(encoding='utf-8')):
+            violations.append(f'{rel}: {hit}')
+    assert not violations, 'Hardcoded machine paths in frontend fs calls:\n' + '\n'.join(violations)
+    assert find_hardcoded_machine_path_fs_calls("readFileSync('/Users/apple/Work/Nami/src/styles.css', 'utf8')")
+
+
+def test_python_files_specify_utf8_encoding_for_text_io():
+    violations = []
+    files = sorted(list((ROOT / 'tests/python').glob('*.py')) + list((ROOT / 'tools').glob('*.py')))
+    for path in files:
+        rel = path.relative_to(ROOT)
+        for hit in find_unencoded_python_text_io(path.read_text(encoding='utf-8')):
+            violations.append(f'{rel}: {hit}')
+    assert not violations, 'Python text IO missing explicit encoding:\n' + '\n'.join(violations)
+    assert find_unencoded_python_text_io("p.read_text()\np.write_text('x')") == [
+        'line 1: .read_text() missing explicit encoding="utf-8"',
+        'line 2: .write_text() missing explicit encoding="utf-8"',
+    ]
+
+
+def test_rust_tests_use_portable_paths_and_drop_db_handles_before_cleanup():
+    violations = []
+    for path in sorted((ROOT / 'src-tauri/src').rglob('*.rs')):
+        rel = path.relative_to(ROOT)
+        for hit in find_rust_test_portability_violations(path.read_text(encoding='utf-8')):
+            violations.append(f'{rel}: {hit}')
+    assert not violations, 'Rust test Windows-portability violations:\n' + '\n'.join(violations)
+    sample = (
+        '#[test]\nfn bad_case() {\n'
+        '    let mut db = HistoryDatabase::open(&path).unwrap();\n'
+        '    rec.kind = "files".into();\n'
+        '    db.clipboard_insert(&record("id", r#"["/tmp/a.txt"]"#)).unwrap();\n'
+        '    std::fs::remove_dir_all(root).unwrap();\n'
+        '}\n'
+    )
+    assert len(find_rust_test_portability_violations(sample)) == 2
+
+
+def test_rust_mock_tcp_servers_with_sleep_avoid_fixed_count_deadlocks():
+    violations = []
+    for path in sorted((ROOT / 'src-tauri/src').rglob('*.rs')):
+        rel = path.relative_to(ROOT)
+        for hit in find_rust_mock_server_deadlock_risks(path.read_text(encoding='utf-8')):
+            violations.append(f'{rel}: {hit}')
+    assert not violations, 'Mock TCP server deadlock risks:\n' + '\n'.join(violations)
+    sample = (
+        '#[test]\nfn risky_server() {\n'
+        '    let server = std::thread::spawn(move || {\n'
+        '        for _ in 0..4 { let _ = listener.accept(); std::thread::sleep(d); }\n'
+        '    });\n'
+        '    server.join().unwrap();\n'
+        '}\n'
+    )
+    assert len(find_rust_mock_server_deadlock_risks(sample)) == 1
 
 
 def test_tauri_commands_enforce_webview_authorization():

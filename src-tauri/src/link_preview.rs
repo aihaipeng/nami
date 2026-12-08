@@ -4704,9 +4704,14 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
 
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = stop.clone();
+
         let server = std::thread::spawn(move || {
-            for _ in 0..4 {
-                let (mut stream, _) = listener.accept().unwrap();
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stop_server.load(Ordering::SeqCst) {
+                    break;
+                }
                 let (path, _) = read_mock_http_request(&mut stream);
                 match path.as_str() {
                     "/gbk" => {
@@ -4769,6 +4774,8 @@ mod tests {
             }
         });
 
+        stop.store(true, Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(addr);
         server.join().unwrap();
     }
 

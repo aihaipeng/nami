@@ -11,7 +11,7 @@ def test_setup_keeps_existing_identity(local_app, tmp_path, monkeypatch):
     monkeypatch.setattr(local_app, 'ROOT', tmp_path)
     config = tmp_path / '.nami-signing-identity'
     fingerprint = 'A' * 40
-    config.write_text(fingerprint)
+    config.write_text(fingerprint, encoding='utf-8')
     calls = []
 
     def run(*args, **kwargs):
@@ -28,7 +28,7 @@ def test_setup_keeps_existing_identity(local_app, tmp_path, monkeypatch):
 def test_setup_never_replaces_unavailable_configured_identity(local_app, tmp_path, monkeypatch, fingerprint):
     monkeypatch.setattr(local_app, 'ROOT', tmp_path)
     config = tmp_path / '.nami-signing-identity'
-    config.write_text(fingerprint)
+    config.write_text(fingerprint, encoding='utf-8')
     monkeypatch.setattr(local_app, 'run', lambda *args, **kwargs: SimpleNamespace(stdout=''))
     with pytest.raises(RuntimeError):
         local_app.setup()
