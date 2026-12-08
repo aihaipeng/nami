@@ -226,6 +226,14 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
         (state.clone(), anchor_right)
     };
     if !state.any_visible() {
+        let app_state = app.state::<AppState>();
+        let mut memory = nami::lock_or_recover(&app_state.window_position_memory);
+        if let Some(prev) = memory.active_kind.take() {
+            if let Some(pos) = position {
+                memory.record_origin(prev, nami::model::ScreenPoint { x: pos.x, y: pos.y });
+            }
+        }
+        drop(memory);
         window.hide().map_err(|_| "window_hide")?;
         return emit_state(app);
     }
@@ -403,9 +411,29 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     let window = create(app, target)?;
     let was_hidden = window.is_visible().ok() != Some(true);
     if target != "settings" {
+        let target_kind = if target == "translation" {
+            nami::model::WindowKind::Translation
+        } else {
+            nami::model::WindowKind::Clipboard
+        };
+        let app_state = app.state::<AppState>();
+        let prev_kind = nami::lock_or_recover(&app_state.window_position_memory).active_kind;
+        if !was_hidden {
+            if let Some(prev) = prev_kind.filter(|prev| *prev != target_kind) {
+                if let (Ok(scale), Ok(pos)) = (window.scale_factor(), window.outer_position()) {
+                    let logical = pos.to_logical::<f64>(scale);
+                    nami::lock_or_recover(&app_state.window_position_memory).record_origin(
+                        prev,
+                        nami::model::ScreenPoint {
+                            x: logical.x,
+                            y: logical.y,
+                        },
+                    );
+                }
+            }
+        }
         let left_standalone = {
-            let state = app.state::<AppState>();
-            let mut regions = nami::lock_or_recover(&state.windows);
+            let mut regions = nami::lock_or_recover(&app_state.windows);
             let was_standalone = regions.standalone_translation_visible;
             if target == "translation" {
                 regions.summon_standalone_translation();
@@ -416,17 +444,24 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
             was_standalone && !regions.standalone_translation_visible
         };
         if left_standalone {
-            app.state::<AppState>()
-                .standalone_translation
-                .bump_revision();
+            app_state.standalone_translation.bump_revision();
         }
         apply_translation(app)?;
-        if was_hidden {
-            let mode = *nami::lock_or_recover(&app.state::<AppState>().window_position_mode);
-            if mode != nami::model::WindowPositionMode::LastPosition {
+        if was_hidden || prev_kind != Some(target_kind) {
+            let mode = app_state.window_position_mode_for(target_kind);
+            if mode == nami::model::WindowPositionMode::LastPosition {
+                let saved =
+                    nami::lock_or_recover(&app_state.window_position_memory).origin(target_kind);
+                if let Some(origin) = saved {
+                    let _ = window.set_position(tauri::LogicalPosition::new(origin.x, origin.y));
+                } else {
+                    let _ = window.center();
+                }
+            } else {
                 let _ = window.center();
             }
         }
+        nami::lock_or_recover(&app_state.window_position_memory).active_kind = Some(target_kind);
     }
     window.show().map_err(|_| "window_show")?;
     #[cfg(feature = "ui-tests")]

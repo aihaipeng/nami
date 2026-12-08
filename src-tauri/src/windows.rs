@@ -1815,6 +1815,41 @@ fn create_on_main(
                 }
             }
         }
+        WindowEvent::Moved(_) if owned_label == "translation" => {
+            let state = handle.state::<AppState>();
+            let tracked = {
+                let windows = nami::lock_or_recover(&state.windows);
+                if windows.native_resizing
+                    || windows.motion_anchor.is_some()
+                    || !windows.any_visible()
+                {
+                    None
+                } else {
+                    let kind = if windows.standalone_translation_visible {
+                        nami::model::WindowKind::Translation
+                    } else {
+                        nami::model::WindowKind::Clipboard
+                    };
+                    Some((kind, clipboard_left_detail_shift(kind, &windows)))
+                }
+            };
+            if let Some((kind, left_shift)) = tracked {
+                if let Some(window) = handle.get_window("translation") {
+                    if let Ok(frame) = native_translation_frame(&window) {
+                        let mut memory = nami::lock_or_recover(&state.window_position_memory);
+                        if memory.active_kind == Some(kind) {
+                            memory.record_origin(
+                                kind,
+                                nami::model::ScreenPoint {
+                                    x: frame.origin.x + left_shift,
+                                    y: frame.origin.y,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
         WindowEvent::Focused(false) => {
             if handle
                 .state::<AppState>()
@@ -2715,6 +2750,17 @@ fn layout_translation(app: &AppHandle, animated: bool) -> Result<(), String> {
     layout_translation_with_visibility(app, animated, true)
 }
 
+fn clipboard_left_detail_shift(kind: nami::model::WindowKind, state: &WindowState) -> f64 {
+    if kind == nami::model::WindowKind::Clipboard
+        && state.clipboard_detail_side == ClipboardDetailSide::Left
+        && state.right_extent > 0.5
+    {
+        state.right_extent
+    } else {
+        0.0
+    }
+}
+
 fn layout_translation_with_visibility(
     app: &AppHandle,
     animated: bool,
@@ -2744,32 +2790,85 @@ fn layout_translation_with_visibility(
         });
     let native_visible_frame = window_visible_screen_rect(&window);
     let visible = window.is_visible().map_err(|_| "window_geometry")?;
-    let placement_anchor = if !visible {
-        let state = app.state::<AppState>();
-        let mode = *nami::lock_or_recover(&state.window_position_mode);
-        let pending_anchor = nami::lock_or_recover(&state.pending_window_anchor).take();
-        if mode != nami::model::WindowPositionMode::LastPosition {
-            pending_anchor
-                .or_else(|| platform::capture_window_anchor(mode))
-                .map(|anchor| (mode, anchor))
+    let current_ns_before = native_translation_frame(&window).ok();
+    let app_state = app.state::<AppState>();
+    let prev_kind = nami::lock_or_recover(&app_state.window_position_memory).active_kind;
+    let next_kind = {
+        let state = nami::lock_or_recover(&app_state.windows);
+        if !state.any_visible() {
+            None
+        } else if state.standalone_translation_visible {
+            Some(nami::model::WindowKind::Translation)
+        } else {
+            Some(nami::model::WindowKind::Clipboard)
+        }
+    };
+    let needs_reposition = next_kind.is_some() && (!visible || prev_kind != next_kind);
+    let (placement_mode, placement_anchor, saved_origin, saved_visible_frame) =
+        if let Some(target_kind) = next_kind.filter(|_| needs_reposition) {
+            let mode = app_state.window_position_mode_for(target_kind);
+            let pending_anchor = nami::lock_or_recover(&app_state.pending_window_anchor)
+                .take()
+                .and_then(|(kind, captured_mode, anchor)| {
+                    (kind == target_kind && captured_mode == mode).then_some(anchor)
+                });
+            if mode == nami::model::WindowPositionMode::LastPosition {
+                let saved =
+                    nami::lock_or_recover(&app_state.window_position_memory).origin(target_kind);
+                let saved_screen = saved.and_then(platform::visible_frame_for_point);
+                (Some(mode), None, saved, saved_screen)
+            } else {
+                let anchor = pending_anchor.or_else(|| platform::capture_window_anchor(mode));
+                (Some(mode), anchor, None, None)
+            }
+        } else {
+            (None, None, None, None)
+        };
+    let fallback_visible_frame = native_visible_frame.or_else(|| {
+        needs_reposition
+            .then(|| platform::capture_window_anchor(nami::model::WindowPositionMode::Center))
+            .flatten()
+            .map(|anchor| anchor.visible_frame)
+    });
+    let screen_visible = placement_anchor
+        .map(|anchor| anchor.visible_frame)
+        .or(saved_visible_frame)
+        .or(fallback_visible_frame);
+    let (
+        start,
+        velocity,
+        mut target,
+        target_height,
+        min_height,
+        revision,
+        left_detail,
+        prev_origin_to_record,
+    ) = {
+        let mut state = nami::lock_or_recover(&app_state.windows);
+        state.motion_revision += 1;
+        let prev_origin_to_record = if visible {
+            prev_kind
+                .filter(|prev| Some(*prev) != next_kind)
+                .and_then(|prev| {
+                    let frame = current_ns_before?;
+                    let left_shift = clipboard_left_detail_shift(prev, &state);
+                    Some((
+                        prev,
+                        nami::model::ScreenPoint {
+                            x: frame.origin.x + left_shift,
+                            y: frame.origin.y,
+                        },
+                    ))
+                })
         } else {
             None
-        }
-    } else {
-        None
-    };
-    let screen_visible = placement_anchor
-        .map(|(_, anchor)| anchor.visible_frame)
-        .or(native_visible_frame);
-    let (start, velocity, mut target, target_height, min_height, revision, left_detail) = {
-        let state = app.state::<AppState>();
-        let mut state = nami::lock_or_recover(&state.windows);
-        state.motion_revision += 1;
+        };
         if !state.any_visible() {
             // If the clipboard window was hidden while detail was open on the left, park the
             // hidden NSWindow back at the list's origin so reopening in LastPosition mode keeps
             // the list exactly where the user left it.
-            let restore_left_park = !state.standalone_translation_visible
+            let restore_left_park = prev_kind != Some(nami::model::WindowKind::Translation)
+                && !state.standalone_translation_visible
                 && state.clipboard_detail_side == ClipboardDetailSide::Left
                 && state.right_extent > 0.5;
             let park_shift = state.right_extent;
@@ -2781,6 +2880,13 @@ fn layout_translation_with_visibility(
                 state.clipboard_extent = park_width;
             }
             drop(state);
+            {
+                let mut memory = nami::lock_or_recover(&app_state.window_position_memory);
+                if let Some((prev, origin)) = prev_origin_to_record {
+                    memory.record_origin(prev, origin);
+                }
+                memory.active_kind = None;
+            }
             window.hide().map_err(|_| "window_hide")?;
             if restore_left_park {
                 if let (Ok(mut frame), Ok(native)) =
@@ -2876,18 +2982,44 @@ fn layout_translation_with_visibility(
             state.active_min_height(),
             state.motion_revision,
             left_detail,
+            prev_origin_to_record,
         )
     };
+    {
+        let mut memory = nami::lock_or_recover(&app_state.window_position_memory);
+        if let Some((prev, origin)) = prev_origin_to_record {
+            memory.record_origin(prev, origin);
+        }
+        memory.active_kind = next_kind;
+    }
     let mut top = position.y;
     let mut height = target_height;
     let mut ns_y_override: Option<f64> = None;
-    if let Some((mode, anchor)) = placement_anchor {
-        height = height.min(anchor.visible_frame.height);
-        if let Some(origin) = nami::model::compute_window_origin(
+    if let Some(mode) = placement_mode {
+        let target_width = target.clipboard + target.right;
+        let refined_saved_frame = saved_origin
+            .and_then(|saved| {
+                platform::visible_frame_for_point(nami::model::ScreenPoint {
+                    x: saved.x + target_width / 2.0,
+                    y: saved.y + height / 2.0,
+                })
+            })
+            .or(saved_visible_frame);
+        let active_visible_frame = placement_anchor
+            .map(|anchor| anchor.visible_frame)
+            .or(refined_saved_frame)
+            .or(fallback_visible_frame);
+        if let Some(vf) = active_visible_frame {
+            height = height.min(vf.height);
+        }
+        if let Some(origin) = nami::model::resolve_window_origin(
             mode,
-            target.clipboard + target.right,
+            target_width,
             height,
-            anchor,
+            placement_anchor,
+            saved_origin,
+            refined_saved_frame,
+            fallback_visible_frame,
         ) {
             target.left = origin.x;
             ns_y_override = Some(origin.y);
@@ -2920,6 +3052,22 @@ fn layout_translation_with_visibility(
     };
     target.left = target.left.round();
     let target_ns_y = ns_y.round();
+    if needs_reposition {
+        if let Some(kind) = next_kind {
+            let list_left = if kind == nami::model::WindowKind::Clipboard && left_detail {
+                target.left + target.right
+            } else {
+                target.left
+            };
+            nami::lock_or_recover(&app_state.window_position_memory).record_origin(
+                kind,
+                nami::model::ScreenPoint {
+                    x: list_left,
+                    y: target_ns_y,
+                },
+            );
+        }
+    }
     {
         let state = app.state::<AppState>();
         let mut windows = nami::lock_or_recover(&state.windows);
@@ -2940,6 +3088,7 @@ fn layout_translation_with_visibility(
     sync_translation_level(app, &window)?;
     if !animated
         || !visible
+        || needs_reposition
         || platform::reduce_motion()
         || (size.height - height).abs() >= 0.5
         || ((start.clipboard - target.clipboard).abs() < 0.5
@@ -3180,20 +3329,13 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         return Err("invalid_argument".into());
     }
     if target != "settings" {
-        let hidden = app
-            .get_window("translation")
-            .and_then(|window| window.is_visible().ok())
-            != Some(true);
-        if hidden {
-            let state = app.state::<AppState>();
-            let mode = *nami::lock_or_recover(&state.window_position_mode);
-            if mode != nami::model::WindowPositionMode::LastPosition {
-                let mut slot = nami::lock_or_recover(&state.pending_window_anchor);
-                if slot.is_none() {
-                    *slot = platform::capture_window_anchor(mode);
-                }
-            }
-        }
+        let target_kind = if target == "translation" {
+            nami::model::WindowKind::Translation
+        } else {
+            nami::model::WindowKind::Clipboard
+        };
+        app.state::<AppState>()
+            .capture_pending_window_anchor(app, target_kind, false);
     }
     let paste_target = (capture && target != "settings").then(platform::capture_target);
     if target != "settings"

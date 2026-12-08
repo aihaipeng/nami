@@ -24,16 +24,7 @@ pub fn prepare_selected(app: &AppHandle) {
         return;
     }
     let target = platform::capture_selection_target();
-    let mode = *nami::lock_or_recover(&state.window_position_mode);
-    if mode != nami::model::WindowPositionMode::LastPosition
-        && app
-            .get_window("translation")
-            .and_then(|window| window.is_visible().ok())
-            != Some(true)
-    {
-        *nami::lock_or_recover(&state.pending_window_anchor) =
-            platform::capture_window_anchor(mode);
-    }
+    state.capture_pending_window_anchor(app, nami::model::WindowKind::Translation, true);
     crate::record_lifecycle(
         app,
         if target.is_some() {
@@ -496,16 +487,7 @@ pub fn show_selected(app: &AppHandle, open_when_empty: bool) -> Result<(), Strin
         .take()
         .unwrap_or_else(|| {
             let target = platform::capture_selection_target();
-            let mode = *nami::lock_or_recover(&state.window_position_mode);
-            if mode != nami::model::WindowPositionMode::LastPosition
-                && app
-                    .get_window("translation")
-                    .and_then(|window| window.is_visible().ok())
-                    != Some(true)
-            {
-                *nami::lock_or_recover(&state.pending_window_anchor) =
-                    platform::capture_window_anchor(mode);
-            }
+            state.capture_pending_window_anchor(app, nami::model::WindowKind::Translation, true);
             SelectionOrigin { target }
         });
     let SelectionOrigin { target } = origin;
