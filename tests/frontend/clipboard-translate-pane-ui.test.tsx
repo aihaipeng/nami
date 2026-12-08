@@ -391,7 +391,7 @@ describe('clipboard detail translate view', () => {
     expect(within(translateView()).queryByRole('button', { name: 'Note' })).toBeNull();
     expect(within(translateView()).queryByRole('button', { name: 'Bookmark' })).toBeNull();
 
-    // Switch Primary language -> retranslates only Primary (reuseTargetIndex: 0)
+    // Switch Primary language -> retranslates only Primary on lane='primary'
     await user.click(within(translateView()).getByRole('button', { name: 'Primary language: English' }));
     expect(screen.getByRole('dialog', { name: 'Primary language' })).toBeTruthy();
     await user.click(screen.getByRole('option', { name: 'Japanese' }));
@@ -401,12 +401,12 @@ describe('clipboard detail translate view', () => {
     expect(calls('translation_run')[1][1]).toEqual({
       text: 'Hello world',
       source: 'auto',
-      targets: ['ja', 'zh-CN'],
+      targets: ['ja'],
       scope: 'clipboard',
-      reuseTargetIndex: 0,
+      lane: 'primary',
     });
 
-    // Switch to Secondary -> switch Secondary language (reuseTargetIndex: 1)
+    // Switch to Secondary -> switch Secondary language on lane='secondary'
     await user.click(secondaryTab());
     expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy();
     expect(metadataLabels()).toEqual(['Target', 'Characters', 'Service']);
@@ -417,9 +417,9 @@ describe('clipboard detail translate view', () => {
     expect(calls('translation_run')[2][1]).toEqual({
       text: 'Hello world',
       source: 'auto',
-      targets: ['ja', 'fr'],
+      targets: ['fr'],
       scope: 'clipboard',
-      reuseTargetIndex: 1,
+      lane: 'secondary',
     });
 
     // Switch to Source tab -> read-only source display with Auto-Detect · English
@@ -447,12 +447,12 @@ describe('clipboard detail translate view', () => {
       scope: 'clipboard',
     });
 
-    // Secondary language cannot be disabled (no None option), and picking the primary language swaps them.
+    // Secondary language cannot be disabled (no None option), and picking the primary language swaps them from cache with ZERO extra calls!
     await user.click(secondaryTab());
     await user.click(within(translateView()).getByRole('button', { name: 'Secondary language: French' }));
     expect(screen.queryByRole('option', { name: 'None' })).toBeNull();
     await user.click(screen.getByRole('option', { name: 'Japanese' }));
-    await waitFor(() => expect(calls('translation_run')).toHaveLength(5));
+    expect(calls('translation_run')).toHaveLength(4);
     expect(within(tabs).getAllByRole('tab').map((button) => button.dataset.tab)).toEqual(['primary', 'secondary', 'source']);
     expect(primaryTab().getAttribute('aria-description')).toBe('French');
     expect(secondaryTab().getAttribute('aria-description')).toBe('Japanese');
@@ -631,6 +631,7 @@ describe('clipboard detail translate view', () => {
     expect(within(engineDialog).getByRole('option', { name: 'Microsoft Translate' }).querySelector('img.language-option-icon')).toBeTruthy();
     expect(within(engineDialog).getByRole('option', { name: 'Google Translate' }).querySelector('img.language-option-icon')).toBeTruthy();
 
+    // Switching engine on Primary switches ONLY Primary with allowFallback: false; Secondary stays on Google.
     await user.click(within(engineDialog).getByRole('option', { name: 'Microsoft Translate' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
     expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
@@ -638,9 +639,11 @@ describe('clipboard detail translate view', () => {
     expect(calls('translation_run')[1][1]).toEqual({
       text: 'Hello world',
       source: 'auto',
-      targets: ['en', 'zh-CN'],
+      targets: ['en'],
       scope: 'clipboard',
+      lane: 'primary',
       retryEngine: 'edge',
+      allowFallback: false,
     });
     expect(calls('translation_preferences_set')).toHaveLength(0);
 
@@ -649,16 +652,31 @@ describe('clipboard detail translate view', () => {
     await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
     expect(calls('translation_run')).toHaveLength(2);
 
-    // Selecting Google switches back
+    // Selecting Google switches back from variant cache with ZERO extra translation_run calls!
     await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Microsoft Translate' }));
     await user.click(screen.getByRole('option', { name: 'Google Translate' }));
-    await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
+    expect(calls('translation_run')).toHaveLength(2);
     expect(within(metadata()).getByText('Google Translate')).toBeTruthy();
 
-    // Switch back to Edge temporarily, then translate another record -> resets to default Google Translate (with simulated backend Edge fallback)
+    // Switching back to Edge also hits variant cache with ZERO extra calls!
     await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Google Translate' }));
     await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
-    await waitFor(() => expect(calls('translation_run')).toHaveLength(4));
+    expect(calls('translation_run')).toHaveLength(2);
+
+    // Switching on Source tab switches ALL (Primary hits Edge cache, Secondary fetches Edge).
+    await user.click(within(translateView()).getByRole('tab', { name: 'Original' }));
+    await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Google Translate' }));
+    await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
+    await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
+    expect(calls('translation_run')[2][1]).toEqual({
+      text: 'Hello world',
+      source: 'auto',
+      targets: ['zh-CN'],
+      scope: 'clipboard',
+      lane: 'secondary',
+      retryEngine: 'edge',
+      allowFallback: false,
+    });
 
     const prevImpl = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -670,7 +688,7 @@ describe('clipboard detail translate view', () => {
     });
     clickRowMenu('second', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Edge fallback 1')).toBeTruthy());
-    expect(calls('translation_run')[4][1]).toEqual({
+    expect(calls('translation_run')[3][1]).toEqual({
       text: 'Good morning',
       source: 'auto',
       targets: ['en', 'zh-CN'],
@@ -680,7 +698,7 @@ describe('clipboard detail translate view', () => {
     expect(within(metadata()).getByText('Microsoft Translate')).toBeTruthy();
   });
 
-  it('switches a clipboard session to Apple and leaves an unsupported target isolated when auto-fallback is off', async () => {
+  it('switches a clipboard session to Apple, preserves unsupported source without silently mutating to auto, and isolates unsupported targets', async () => {
     bridge.snapshot.capabilities.appleTranslation = true;
     bridge.snapshot.translationEngine = 'google';
     bridge.snapshot.translationPreferences.engine = 'google';
@@ -692,24 +710,30 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+    // Switch on Original tab -> switches all slots to Apple; source 'eo' is preserved and reported unsupported.
+    await user.click(within(translateView()).getByRole('tab', { name: 'Original' }));
     await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Google Translate' }));
     const appleOptionIcon = screen.getByRole('option', { name: 'Apple Translate' }).querySelector('.language-option-icon');
     expect(appleOptionIcon?.classList.contains('history-symbol')).toBe(true);
     expect(appleOptionIcon?.getAttribute('style')).toContain('url(');
     await user.click(screen.getByRole('option', { name: 'Apple Translate' }));
-    await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toEqual({
-      text: 'Hello world', source: 'auto', targets: ['en'], scope: 'clipboard', retryEngine: 'apple',
-    }));
     const appleMetadata = translateView().querySelector<HTMLElement>('.clipboard-detail-metadata')!;
     await waitFor(() => expect(within(appleMetadata).getByText('Apple Translate')).toBeTruthy());
     const appleServiceIcon = appleMetadata.querySelector('.history-origin');
     expect(appleServiceIcon?.classList.contains('history-symbol')).toBe(true);
     expect(appleServiceIcon?.getAttribute('style')).toContain('url(');
+
+    // Primary shows unsupported source with Switch to Auto-Detect recovery; clicking it switches source to auto and translates Primary on Apple while Secondary stays unsupported!
+    await user.click(within(translateView()).getByRole('tab', { name: 'Primary' }));
+    expect(within(translateView()).getByText(/does not support this source language/i)).toBeTruthy();
+    await user.click(within(translateView()).getByRole('button', { name: 'Switch to Auto-Detect' }));
+    await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toEqual({
+      text: 'Hello world', source: 'auto', targets: ['en'], scope: 'clipboard', lane: 'primary', retryEngine: 'apple', allowFallback: false,
+    }));
     const appleSecondaryTab = within(translateView()).getByRole('tab', { name: 'Secondary' });
     expect(appleSecondaryTab.getAttribute('aria-description')).toBe('Esperanto (unavailable)');
     await user.click(appleSecondaryTab);
     expect(within(translateView()).getByText(/not supported/)).toBeTruthy();
-    expect(calls('translation_preferences_set')).toHaveLength(0);
   });
 
   it('keeps supported targets working when switching to Edge with a Google-only language when auto-fallback is off, and retranslates on Settings engine change', async () => {
@@ -717,7 +741,7 @@ describe('clipboard detail translate view', () => {
     bridge.snapshot.translationEngine = 'google';
     bridge.snapshot.translationPreferences.engine = 'google';
     bridge.snapshot.translationPreferences.autoFallback = false;
-    bridge.snapshot.translationPreferences.sourceLanguage = 'eo';
+    bridge.snapshot.translationPreferences.sourceLanguage = 'auto';
     bridge.snapshot.translationPreferences.primaryLanguage = 'zh-CN';
     bridge.snapshot.translationPreferences.secondaryLanguage = 'eo';
     await mount('clipboard');
@@ -726,6 +750,8 @@ describe('clipboard detail translate view', () => {
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
 
+    // Switch on Original tab -> switches all slots to Microsoft Translate; Primary translates zh-CN while Secondary (eo) shows unsupported.
+    await user.click(within(translateView()).getByRole('tab', { name: 'Original' }));
     await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Google Translate' }));
     await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
@@ -734,8 +760,11 @@ describe('clipboard detail translate view', () => {
       source: 'auto',
       targets: ['zh-CN'],
       scope: 'clipboard',
+      lane: 'primary',
       retryEngine: 'edge',
+      allowFallback: false,
     });
+    await user.click(within(translateView()).getByRole('tab', { name: 'Primary' }));
     expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy();
     expect(within(translateView()).queryByText(/not supported/)).toBeNull();
 
@@ -749,23 +778,19 @@ describe('clipboard detail translate view', () => {
     expect(calls('translation_run')[2][1]).toEqual({
       text: 'Hello world',
       source: 'auto',
-      targets: ['zh-CN', 'lzh'],
+      targets: ['lzh'],
       scope: 'clipboard',
-      reuseTargetIndex: 1,
+      lane: 'secondary',
       retryEngine: 'edge',
+      allowFallback: false,
     });
     expect(calls('translation_preferences_set')).toHaveLength(0);
 
+    // Changing global engine in Settings unlocks locks; both zh-CN and lzh are already cached on Edge!
     bridge.snapshot.translationEngine = 'edge';
     bridge.snapshot.translationPreferences.engine = 'edge';
     await emit('translation_engine_changed', 'edge');
-    await waitFor(() => expect(calls('translation_run')).toHaveLength(4));
-    expect(calls('translation_run')[3][1]).toEqual({
-      text: 'Hello world',
-      source: 'auto',
-      targets: ['zh-CN', 'lzh'],
-      scope: 'clipboard',
-    });
+    expect(calls('translation_run')).toHaveLength(3);
   });
 
   it('cancels pending clipboard translation and resets state when session ends', async () => {
@@ -785,7 +810,7 @@ describe('clipboard detail translate view', () => {
     const before = calls('translation_cancel').length;
     await windowState({ clipboardDetailVisible: false, clipboardDetailTranslate: false, recordsSession: 1 });
     expect(calls('translation_cancel').length).toBeGreaterThan(before);
-    expect(calls('translation_cancel').at(-1)?.[1]).toEqual({ scope: 'clipboard' });
+    expect(calls('translation_cancel').at(-1)?.[1]).toEqual({ scope: 'clipboard', clearSession: true });
   });
 
   it('shows hover tooltip bubbles only on toolbar icon buttons (not segmented tabs) in EN and zh-CN and hides them while dropdowns open', async () => {
@@ -963,14 +988,17 @@ describe('clipboard detail translate view', () => {
 
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Apple language pack missing')).toBeTruthy());
-    expect(within(translateView()).queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(within(translateView()).getByRole('button', { name: 'Retry' })).toBeTruthy();
     expect(within(translateView()).getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
     expect(within(translateView()).getByRole('button', { name: 'Retry with Google' })).toBeTruthy();
 
     fireEvent.click(within(translateView()).getByRole('button', { name: 'Retry with Microsoft' }));
     await waitFor(() => expect(within(translateView()).getByText('Edge:en')).toBeTruthy());
     expect(translateView().querySelector('.clipboard-detail-metadata')?.textContent).toContain('Microsoft Translate');
+    // Secondary (Swedish, unsupported by Apple) stays independent with unsupported status and direct switch-service recovery.
     fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
+    expect(within(translateView()).getByText(/not supported/i)).toBeTruthy();
+    fireEvent.click(within(translateView()).getByRole('button', { name: 'Retry with Microsoft' }));
     expect(await within(translateView()).findByText('Edge:sv')).toBeTruthy();
     firstView.unmount();
 
@@ -1279,15 +1307,17 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(within(translateView()).getByText('Apple engine failed')).toBeTruthy());
     expect(translateView().querySelector('.translation-error-actions button')).toBeTruthy();
 
-    // Switching to unsupported Secondary (Thai) shows unsupported status without leaking Primary's error or retry buttons.
+    // Switching to unsupported Secondary (Thai) shows unsupported status without leaking Primary's error, plus direct switch-service recovery.
     await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
     expect(within(translateView()).queryByText('Apple engine failed')).toBeNull();
-    expect(within(translateView()).queryByRole('button', { name: 'Retry with Microsoft' })).toBeNull();
+    expect(within(translateView()).getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
     expect(within(translateView()).getByText(/not supported/i)).toBeTruthy();
 
-    // Switch to Edge (both supported), trigger partial failure, then fail retry again.
+    // Switch on Original tab to Edge (both supported), trigger partial failure, then fail retry again.
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="source"]')!);
     await user.click(within(translateView()).getByRole('button', { name: /translation service/i }));
     await user.click(within(screen.getByRole('dialog', { name: 'Translation Service' })).getByRole('option', { name: 'Microsoft Translate' }));
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
     await waitFor(() => expect(within(translateView()).getByText('First secondary failure')).toBeTruthy());
     expect(translateView().querySelector('.result-error .translation-error-actions')).toBeTruthy();
 
@@ -1347,8 +1377,8 @@ describe('clipboard detail translate view', () => {
         id: 't-ok',
         text: 'Hello world',
         sourceLanguage: 'en',
-        targetLanguages: ['en', 'zh-CN'],
-        translations: ['Primary ready', 'Secondary ready'],
+        targetLanguages: ['zh-CN'],
+        translations: ['Secondary ready'],
         translation: { requestedSource: 'auto', engine: 'edge', strategyVersion: 1, detections: [] },
       });
     });
