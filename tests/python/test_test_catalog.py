@@ -11,7 +11,7 @@ pytestmark = pytest.mark.dfx_diagnostics
 
 @pytest.mark.parametrize('path_type', [PurePosixPath, PureWindowsPath], ids=['posix', 'windows'])
 def test_every_frontend_test_belongs_to_exactly_one_project(path_type):
-    configuration = (ROOT / 'vite.config.ts').read_text()
+    configuration = (ROOT / 'vite.config.ts').read_text(encoding='utf-8')
     paths = re.findall(r"'([^']+\.test\.tsx?)'", configuration)
     counts = Counter(paths)
     duplicates = [path for path, count in counts.items() if count != 1]
@@ -35,7 +35,7 @@ def test_public_suite_commands_match_the_python_runner():
     spec = importlib.util.spec_from_file_location('suite_runner', ROOT / 'tools/dev.py')
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
-    scripts = json.loads((ROOT / 'package.json').read_text())['scripts']
+    scripts = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))['scripts']
     for suite in runner.SUITES:
         name = 'test:' + suite.replace('-', ':')
         assert scripts[name] == f'python tools/dev.py {suite}'

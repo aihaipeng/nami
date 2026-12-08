@@ -29,9 +29,9 @@ def test_nami_artwork_is_white_outlines_without_runtime_fonts():
     sources = [ROOT / 'src-tauri/icons/app-icon.svg', ROOT / 'src/assets/history/reference/nami-flowing-outlined.svg', ROOT / 'src/assets/history/reference/nami-wordmark.svg']
     paths = []
     for source in sources:
-        root = ET.fromstring(source.read_text())
+        root = ET.fromstring(source.read_text(encoding='utf-8'))
         assert not root.findall('.//{http://www.w3.org/2000/svg}text')
-        assert 'font-' not in source.read_text()
+        assert 'font-' not in source.read_text(encoding='utf-8')
         group = root.find('{http://www.w3.org/2000/svg}g')
         assert group.attrib['fill'].lower() == '#ffffff'
         outlines = group.findall('{http://www.w3.org/2000/svg}path')

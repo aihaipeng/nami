@@ -124,7 +124,7 @@ def run_native_case(target, report, visible, selected):
         else:
             run = subprocess.run([str(executable)], cwd=ROOT, timeout=90, env=environment)
     assert report.is_file(), f'Native test process did not produce its report: {report}'
-    result = json.loads(report.read_text())
+    result = json.loads(report.read_text(encoding='utf-8'))
     if selected:
         check_selected_report(result, run_id, selected)
     else:
@@ -191,7 +191,7 @@ def check_session_host(executable, report, mode):
         return {'host': host, 'mode': mode}
     authorized = report.with_name('native-ui-cross-app-full-report.json')
     assert authorized.is_file(), 'Run full successfully before revoking the isolated host permission'
-    previous = json.loads(authorized.read_text())
+    previous = json.loads(authorized.read_text(encoding='utf-8'))
     assert previous.get('runId'), 'Missing authorized run identity'
     check_selected_report(previous, previous['runId'], 'cross-app')
     check_cross_app_permission_evidence(previous, 'full')

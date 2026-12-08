@@ -511,9 +511,14 @@ mod tests {
     #[test]
     fn migration_v12_to_v13_adds_directory_paths_column_and_preserves_records() {
         let fixture = Fixture::new();
+        let folder = std::env::temp_dir()
+            .join("nami-synthetic")
+            .join("folder")
+            .to_string_lossy()
+            .into_owned();
         {
             let mut db = HistoryDatabase::open(&fixture.0).unwrap();
-            let text = serde_json::to_string(&vec!["/synthetic/folder"]).unwrap();
+            let text = serde_json::to_string(&vec![&folder]).unwrap();
             db.clipboard_insert(&crate::clipboard::ClipboardRecord {
                 id: "legacy-dir".into(),
                 kind: "files".into(),
@@ -543,11 +548,11 @@ mod tests {
             .clipboard_directory_paths("legacy-dir")
             .unwrap()
             .is_empty());
-        db.clipboard_set_directory_paths("legacy-dir", &["/synthetic/folder".into()])
+        db.clipboard_set_directory_paths("legacy-dir", std::slice::from_ref(&folder))
             .unwrap();
         assert_eq!(
             db.clipboard_directory_paths("legacy-dir").unwrap(),
-            vec!["/synthetic/folder"]
+            vec![folder]
         );
     }
 

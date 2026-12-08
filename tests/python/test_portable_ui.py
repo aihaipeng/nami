@@ -43,7 +43,7 @@ def test_portable_shared_history_in_real_webview():
         **os.environ, 'NAMI_UI_TEST_REPORT': str(report), 'NAMI_UI_TEST_RUN_ID': run_id,
     })
     assert report.is_file(), 'Portable host did not produce a report'
-    result = json.loads(report.read_text())
+    result = json.loads(report.read_text(encoding='utf-8'))
     check_portable_report(result, run_id)
     assert run.returncode == 0, f'Portable host exited with {run.returncode}'
     for case in result['cases']:

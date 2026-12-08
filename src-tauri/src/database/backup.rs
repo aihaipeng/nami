@@ -1864,7 +1864,8 @@ mod tests {
         };
         src.clipboard_insert_capture(&jpg_record, None, None)
             .unwrap();
-        let folder_text = serde_json::to_string(&vec!["/synthetic/deleted-folder"]).unwrap();
+        let deleted_folder = root.join("deleted-folder").to_string_lossy().into_owned();
+        let folder_text = serde_json::to_string(&vec![&deleted_folder]).unwrap();
         let folder_record = clipboard::ClipboardRecord {
             id: "dir-backup".into(),
             kind: "files".into(),
@@ -1880,7 +1881,7 @@ mod tests {
             &folder_record,
             None,
             None,
-            Some(&["/synthetic/deleted-folder".into()]),
+            Some(std::slice::from_ref(&deleted_folder)),
         )
         .unwrap();
         let dir_backup_path = root.join("dir.namibak");
@@ -1893,13 +1894,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             dir_dst.clipboard_directory_paths("dir-backup").unwrap(),
-            vec!["/synthetic/deleted-folder"]
+            vec![deleted_folder]
         );
         assert_eq!(
             clipboard::read_image(&dir_dst_images, &rel_jpg).unwrap(),
             jpeg
         );
 
+        drop(dir_dst);
         drop(src);
         drop(dst);
         let _ = std::fs::remove_dir_all(root);

@@ -6951,8 +6951,8 @@ mod tests {
     #[test]
     fn directory_paths_persist_across_insert_dedup_duplicate_and_backfill() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
-        let folder = "/synthetic/projects".to_owned();
-        let file = "/synthetic/readme.md".to_owned();
+        let folder = file_path("projects");
+        let file = file_path("readme.md");
         let text = serde_json::to_string(&[&folder, &file]).unwrap();
         let mut rec = record("dir-rec", &text);
         rec.kind = "files".into();
@@ -6964,7 +6964,7 @@ mod tests {
 
         // Backfill via set_directory_paths and reject paths not belonging to the record.
         assert_eq!(
-            db.clipboard_set_directory_paths("dir-rec", &["/synthetic/unrelated".into()])
+            db.clipboard_set_directory_paths("dir-rec", &[file_path("unrelated")])
                 .unwrap_err(),
             "invalid_argument"
         );
@@ -7035,7 +7035,10 @@ mod tests {
         assert_eq!(removed, 1);
         assert!(!removed_files);
 
-        let mut file_rec = record("old-file", r#"["/tmp/a.txt"]"#);
+        let mut file_rec = record(
+            "old-file",
+            &serde_json::to_string(&[file_path("a.txt")]).unwrap(),
+        );
         file_rec.kind = "files".into();
         file_rec.date = "2026-11-10T00:00:00Z".into();
         db.clipboard_insert(&file_rec).unwrap();
@@ -7654,6 +7657,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(plain_fav_order, 0);
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 

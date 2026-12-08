@@ -288,7 +288,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     const deleteButtons = confirm1.querySelectorAll('.bookmark-delete-actions button');
     expect(deleteButtons).toHaveLength(2);
     expect(document.activeElement).toBe(within(confirm1).getByRole('button', { name: /Delete/i }));
-    const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
+    const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
     expect(clipboardCss).toMatch(/\.bookmark-delete-actions\s*\{[^}]*flex-wrap:\s*nowrap;/);
     const delCalls = calls('bookmark_group_delete').length;
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
@@ -339,7 +339,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
     const picker = await screen.findByRole('dialog', { name: 'Manage Bookmark' });
     expect(picker.querySelector('.bookmark-dialog-title [data-symbol="bookmark"]')).toBeTruthy();
-    const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
+    const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
     expect(clipboardCss).toMatch(/\.history-items:has\(>\s*\.history-empty\)\s*\{\s*position:\s*static;\s*\}/);
     expect(clipboardCss).not.toMatch(/\.bookmark-picker-list\s*\{[^}]*border:/);
     expect(clipboardCss).toMatch(/\.bookmark-picker-option:not\(\[data-active=true\]\):hover:not\(:disabled\)\s*\{\s*background:\s*transparent;\s*\}/);
@@ -475,8 +475,8 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(calls('clipboard_query').length - queriesBeforeDelete).toBeLessThanOrEqual(2);
 
     // Visual & contrast CSS invariants from UI/UX review.
-    const stylesCss = readFileSync('/Users/apple/Work/Nami/src/styles.css', 'utf8');
-    const clipboardCss = readFileSync('/Users/apple/Work/Nami/src/clipboard/clipboard.css', 'utf8');
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
     expect(stylesCss).toMatch(/--bookmark-color-amber:\s*#B28500;/);
     expect(stylesCss).toMatch(/--bookmark-color-brown:\s*#8A4F24;/);
     expect(stylesCss).toMatch(/--bookmark-color-slate:\s*#686D76;/);
@@ -510,7 +510,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(bookmarkCheckVar('violet')).toBe('var(--bookmark-check-violet)');
 
     // Every swatch has explicit light & dark color and check tokens defined in styles.css.
-    const stylesCss = readFileSync('/Users/apple/Work/Nami/src/styles.css', 'utf8');
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
     for (const option of BOOKMARK_COLORS) {
       const colorMatches = stylesCss.match(new RegExp(`--bookmark-color-${option.id}:\\s*#[0-9A-Fa-f]{6};`, 'g')) ?? [];
       const checkMatches = stylesCss.match(new RegExp(`--bookmark-check-${option.id}:\\s*#[0-9A-Fa-f]{6};`, 'g')) ?? [];

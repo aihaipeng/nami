@@ -2831,7 +2831,11 @@ mod tests {
             fingerprint: fingerprint("image", &png_regular),
         })
         .unwrap();
-        let files_json = serde_json::to_string(&vec!["/tmp/quit-cleanup-dummy.txt"]).unwrap();
+        let dummy_file = root
+            .join("quit-cleanup-dummy.txt")
+            .to_string_lossy()
+            .into_owned();
+        let files_json = serde_json::to_string(&vec![&dummy_file]).unwrap();
         db.clipboard_insert_capture(
             &ClipboardRecord {
                 id: "reg-files".into(),
@@ -2845,7 +2849,7 @@ mod tests {
                 fingerprint: fingerprint("files", files_json.as_bytes()),
             },
             Some(&ClipboardFileRepresentation {
-                paths: vec!["/tmp/quit-cleanup-dummy.txt".into()],
+                paths: vec![dummy_file],
                 image_path: regular_rel.clone(),
             }),
             None,
