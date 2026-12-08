@@ -74,21 +74,30 @@ describe('Settings', () => {
     expect(screen.queryByRole('button', { name: /^Interface language:/i })).toBeNull();
   });
 
-  it('persists window position strategy via window_position_mode_set and syncs events', async () => {
+  it('moves window position to Clipboard Display & Preview as first item, persists via window_position_mode_set, and syncs events', async () => {
     bridge.snapshot.windowPositionMode = 'mouse';
     const view = await mount('settings');
-    const picker = screen.getByRole('button', { name: /^Window Position:/i });
+    expect(screen.queryByRole('button', { name: /^Window Position:/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const displayPreview = screen.getByRole('region', { name: 'Display & Preview' });
+    const rows = Array.from(displayPreview.querySelectorAll<HTMLElement>('.settings-search-row'));
+    expect(rows[0]?.dataset.settingKey).toBe('clipboard.windowPosition');
+
+    const picker = within(displayPreview).getByRole('button', { name: /^Window Position:/i });
     expect(picker.textContent).toContain('Follow Mouse');
     fireEvent.click(picker);
     fireEvent.click(screen.getByRole('option', { name: 'Follow Text Cursor' }));
     expect(calls('window_position_mode_set').at(-1)?.[1]).toEqual({ mode: 'cursor' });
     await emit('window_position_mode_changed', 'center');
-    expect(screen.getByRole('button', { name: /^Window Position:/i }).textContent).toContain('Screen Center');
+    expect(within(displayPreview).getByRole('button', { name: /^Window Position:/i }).textContent).toContain('Screen Center');
     view.unmount();
 
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
-    expect(screen.queryByRole('button', { name: /^Window Position:/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const unavailableSection = screen.getByRole('region', { name: 'Display & Preview' });
+    expect(within(unavailableSection).queryByRole('button', { name: /^Window Position:/i })).toBeNull();
   });
 
   it('persists theme palette and appearance mode, syncs document attributes on events, and guards on storageError', async () => {
@@ -780,6 +789,6 @@ describe('Settings', () => {
     await mount('settings');
     const storageErrApp = screen.getByRole('region', { name: 'App' });
     expect(within(storageErrApp).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
-    expect(within(storageErrApp).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(3);
+    expect(within(storageErrApp).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(2);
   });
 });

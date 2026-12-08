@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ClipboardList, Contrast, Globe, HardDrive, Keyboard, Languages, Moon, Search, Settings2, ShieldCheck, Sun, X } from 'lucide-react';
 import type { ViewProps } from '../App';
-import type { AppearanceMode, Locale, ThemeId, WindowPositionMode } from '../shared/contracts';
+import type { AppearanceMode, Locale, ThemeId } from '../shared/contracts';
 import { resolveLanguage } from '../shared/i18n';
 import { normalizeThemeId, THEME_PRESETS, themeDisplayName } from '../themes';
 import './settings.css';
@@ -104,7 +104,7 @@ function ThemeSwatches({ activeTheme, locale, label, onSelect }: {
 export function Settings({ t, snapshot, command, native, activity, suppressActivityBeam }: ViewProps) {
   const searchListId = useId();
   const [page, setPage] = useState<SettingsPage>(() => resolveSettingsPage(snapshot.initialSettingsPage));
-  const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | 'windowPosition' | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | null>(null);
   const [savingLaunch, setSavingLaunch] = useState(false);
   const [launchError, setLaunchError] = useState(false);
   const [savingMenuBar, setSavingMenuBar] = useState(false);
@@ -411,20 +411,6 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
                 </SettingsField>
               </div>
               {menuBarError && <p className="settings-field-note" role="alert">{t('showInMenuBarFailed')}</p>}
-              <div className="settings-search-row" data-setting-key="general.windowPosition">
-                <SettingsField htmlFor="window-position-mode" label={t('windowPosition')} t={t}>
-                  {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                    <SearchableDropdown id="window-position-mode" value={snapshot.windowPositionMode ?? 'lastPosition'}
-                      onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
-                      label={t('windowPosition')} items={[
-                        { code: 'lastPosition', name: t('windowPositionLast') },
-                        { code: 'center', name: t('windowPositionCenter') },
-                        { code: 'mouse', name: t('windowPositionMouse') },
-                        { code: 'cursor', name: t('windowPositionCursor') },
-                      ]}
-                      open={openDropdown === 'windowPosition'} onOpenChange={(open) => setOpenDropdown(open ? 'windowPosition' : null)} t={t} side="bottom" searchable={false} settings />}
-                </SettingsField>
-              </div>
             </div>
           </section>
 

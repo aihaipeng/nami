@@ -5,7 +5,7 @@ import { AppWindow, Plus, RotateCcw, X } from 'lucide-react';
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
 import type { ViewProps } from '../App';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
-import type { ClipboardBehaviorSetParams, SettingsSectionId } from '../shared/contracts';
+import type { ClipboardBehaviorSetParams, SettingsSectionId, WindowPositionMode } from '../shared/contracts';
 import { defaultClipboardSearch, type ClipboardSearchOptions } from '../shared/clipboardSearch';
 import {
   DEFAULT_CLIPBOARD_IMAGE_HEIGHT,
@@ -33,7 +33,7 @@ import {
 } from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { ClipboardSearchRuleRow } from './ClipboardSearchSettings';
-import { SettingsField, SettingsSubrowCollapse } from './SettingsField';
+import { SettingsField, SettingsSubrowCollapse, windowPositionItems } from './SettingsField';
 import { errorCode } from './ShortcutCapture';
 import {
   SETTINGS_AUTO_SAVE_DELAY_MS,
@@ -953,6 +953,7 @@ export function ClipboardReuseSettings({
   soundFeedbackAvailable,
   storageUnavailable = false,
   locale,
+  windowPositionMode = 'mouse',
   recordsOpenFocus,
   imageHeight,
   search,
@@ -966,13 +967,14 @@ export function ClipboardReuseSettings({
   soundFeedbackAvailable?: boolean;
   storageUnavailable?: boolean;
   locale: string;
+  windowPositionMode?: WindowPositionMode;
   recordsOpenFocus: RecordsOpenFocus;
   imageHeight: number;
   search: ClipboardSearchOptions;
   initialHoverPreviewEnabled?: boolean;
   command: ViewProps['command'];
 }) {
-  const [openMenu, setOpenMenu] = useState<'focus' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'windowPosition' | 'focus' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | null>(null);
   const [savingField, setSavingField] = useState<'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters' | null>(null);
   const [pasteActionsError, setPasteActionsError] = useState(false);
   const [displayPreviewError, setDisplayPreviewError] = useState(false);
@@ -1030,6 +1032,7 @@ export function ClipboardReuseSettings({
     && (!canConfigureSoundFeedback || !soundFeedbackEnabled);
 
   const isDefaultDisplayPreview = Boolean(options)
+    && windowPositionMode === 'mouse'
     && !imageHeightNonDefault
     && !showInvisibleCharacters
     && hoverPreviewEnabled
@@ -1259,6 +1262,7 @@ export function ClipboardReuseSettings({
           disabled={!canConfigurePreview || !options || isDefaultDisplayPreview}
           onAfterReset={() => {
             setDisplayPreviewError(false);
+            setOpenMenu(null);
             setDisplayPreviewResetToken((value) => value + 1);
             state.refresh?.();
           }}
@@ -1266,6 +1270,24 @@ export function ClipboardReuseSettings({
         />
       </div>
       <div className="settings-group">
+        <div className="settings-search-row" data-setting-key="clipboard.windowPosition">
+          <SettingsField htmlFor="clipboard-window-position-mode" label={t('windowPosition')} t={t}>
+            {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+              <SearchableDropdown
+                id="clipboard-window-position-mode"
+                value={windowPositionMode}
+                onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
+                label={t('windowPosition')}
+                items={windowPositionItems(t)}
+                open={openMenu === 'windowPosition'}
+                onOpenChange={(next) => setOpenMenu(next ? 'windowPosition' : null)}
+                t={t}
+                side="bottom"
+                searchable={false}
+                settings
+              />}
+          </SettingsField>
+        </div>
         <ImageHeightField t={t} savedHeight={imageHeight} available={canConfigurePreview} locale={locale} resetToken={displayPreviewResetToken} onNonDefaultChange={setImageHeightNonDefault} />
         {renderBehaviorCheckbox(
           'clipboard.showInvisibleCharacters',

@@ -2640,9 +2640,11 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(captureSection).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
     const maxTextInput = await within(captureSection).findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
+    const windowPositionPicker = within(displayPreviewSection).getByRole('button', { name: /^Window Position:/i });
     const imageHeightInput = within(displayPreviewSection).getByRole<HTMLInputElement>('textbox', { name: 'Thumbnail Height' });
     expect(within(displayPreviewSection).queryByRole('textbox', { name: 'Preview Delay' })).toBeNull();
     expect(maxTextInput.value).toBe('12');
+    expect(windowPositionPicker.textContent).toContain('Follow Mouse');
     expect(imageHeightInput.value).toBe('140');
 
     const pasteResetBtn = within(pasteActionsSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
@@ -2677,7 +2679,13 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show Whitespace' }).checked).toBe(false);
     expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' }).checked).toBe(true);
 
-    // Display & Preview reset button is now disabled; typing a non-default draft re-enables it.
+    // Display & Preview reset button is now disabled; changing window position or typing a non-default draft re-enables it.
+    await waitFor(() => expect(displayResetBtn.disabled).toBe(true));
+    fireEvent.click(within(displayPreviewSection).getByRole('button', { name: /^Window Position:/i }));
+    fireEvent.click(screen.getByRole('option', { name: 'Screen Center' }));
+    await waitFor(() => expect(displayResetBtn.disabled).toBe(false));
+    fireEvent.click(within(displayPreviewSection).getByRole('button', { name: /^Window Position:/i }));
+    fireEvent.click(screen.getByRole('option', { name: 'Follow Mouse' }));
     await waitFor(() => expect(displayResetBtn.disabled).toBe(true));
     fireEvent.change(imageHeightInput, { target: { value: '96' } });
     expect(displayResetBtn.disabled).toBe(false);

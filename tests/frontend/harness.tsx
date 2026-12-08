@@ -479,6 +479,7 @@ beforeEach(() => {
         return;
       }
       if (section === 'clipboardDisplayPreview') {
+        bridge.snapshot.windowPositionMode = 'mouse';
         bridge.snapshot.clipboardControls = {
           ...bridge.snapshot.clipboardControls,
           imageHeight: 50,
@@ -488,6 +489,7 @@ beforeEach(() => {
           showInvisibleCharacters: false,
         };
         deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+        deliver('window_position_mode_changed', 'mouse');
         return;
       }
       if (section === 'clipboardWindowSearch') {
