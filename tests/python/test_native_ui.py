@@ -134,7 +134,7 @@ def run_native_case(target, report, visible, selected):
         check_cross_app_permission_evidence(result, mode)
         assert session_host_identity(executable) == pairing['host'], 'Test bundle or console account changed during the run'
         result['permissionPair'] = pairing
-        report.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+        report.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     for item in result['cases'] + result['domCases']:
         print(f"PASS {item['name']} ({len(item['samples'])} samples)")
     print(f"Native UI report: {report}\nScope: {result['scope']}")
@@ -289,11 +289,11 @@ def test_revocation_requires_positive_paste_and_matching_host(tmp_path, monkeypa
         'domCases': [{'name': CASE_NAMES['cross-app'], 'passed': True, 'samples': [{'axAuthorized': True}]}],
         'permissionPair': {'host': host.copy(), 'mode': 'full'},
     }
-    authorized.write_text(json.dumps(verdict))
+    authorized.write_text(json.dumps(verdict), encoding='utf-8')
     with pytest.raises(AssertionError):
         check_session_host(tmp_path / 'nami', report, 'denied')
     verdict['domCases'][0]['samples'].append({'actualExternalPasteReceived': True})
-    authorized.write_text(json.dumps(verdict))
+    authorized.write_text(json.dumps(verdict), encoding='utf-8')
     assert check_session_host(tmp_path / 'nami', report, 'denied')['authorizedRunId'] == 'authorized'
     for key in host:
         original = host[key]

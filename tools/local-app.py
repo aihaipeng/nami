@@ -23,7 +23,7 @@ def run(*args, **kwargs):
 
 
 def identity():
-    fingerprint = (ROOT / '.nami-signing-identity').read_text().strip()
+    fingerprint = (ROOT / '.nami-signing-identity').read_text(encoding='utf-8').strip()
     if not re.fullmatch(r'[0-9A-Fa-f]{40}', fingerprint):
         raise RuntimeError('Invalid local signing identity')
     identities = run('security', 'find-identity', '-p', 'codesigning', capture_output=True, text=True).stdout
@@ -49,7 +49,7 @@ def setup():
             settings = scratch / 'signing.cnf'
             settings.write_text('[req]\ndistinguished_name = name\n[name]\n[signing]\n'
                                 'basicConstraints = critical,CA:false\nkeyUsage = critical,digitalSignature\n'
-                                'extendedKeyUsage = critical,codeSigning\n')
+                                'extendedKeyUsage = critical,codeSigning\n', encoding='utf-8')
             key = scratch / 'Nami Local Development.key'
             run('/usr/bin/openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650',
                 '-subj', '/CN=Nami Local Development/O=Nami Local Development',
@@ -95,7 +95,7 @@ def verify(app, fingerprint):
 def build(fingerprint):
     with tempfile.TemporaryDirectory(prefix='nami-build-config-') as directory:
         config = Path(directory) / 'signing.json'
-        config.write_text(json.dumps({'bundle': {'macOS': {'signingIdentity': fingerprint}}}))
+        config.write_text(json.dumps({'bundle': {'macOS': {'signingIdentity': fingerprint}}}), encoding='utf-8')
         run('npm', 'run', 'tauri', '--', 'build', '--config', str(config), cwd=ROOT)
     verify(PRODUCT, fingerprint)
 
