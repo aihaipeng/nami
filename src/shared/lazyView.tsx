@@ -21,3 +21,5 @@ export function lazyView(loader: () => Promise<{ default: ComponentType<ViewProp
 }
 
 export const [RecordsWorkspace, loadRecordsWorkspace] = lazyView(() => import('./RecordsWorkspace').then((module) => ({ default: module.RecordsWorkspace })));
+export const [ClipboardDetailHost, loadClipboardDetailHost] = lazyView(() => import('../clipboard/ClipboardDetailHost').then((module) => ({ default: module.ClipboardDetailHost })));
+export const [ClipboardHost, loadClipboardHost] = lazyView(() => import('../clipboard/ClipboardHost').then((module) => ({ default: module.ClipboardHost })));

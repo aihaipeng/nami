@@ -13,7 +13,7 @@ import { resolveLanguage, translator } from './shared/i18n';
 import { Waves } from 'lucide-react';
 import { cn } from './lib/utils';
 import { ActivityBeam, type ActivityTracker } from './shared/ActivityBeam';
-import { lazyView, loadRecordsWorkspace, RecordsWorkspace } from './shared/lazyView';
+import { ClipboardDetailHost, ClipboardHost, lazyView, loadClipboardDetailHost, loadClipboardHost, loadRecordsWorkspace, RecordsWorkspace } from './shared/lazyView';
 
 const [Translation, loadTranslation] = lazyView(() => import('./translation/Translation').then((module) => ({ default: module.Translation })));
 const [Settings, loadSettings] = lazyView(() => import('./settings/Settings').then((module) => ({ default: module.Settings })));
@@ -21,6 +21,7 @@ const [Settings, loadSettings] = lazyView(() => import('./settings/Settings').th
 function preloadTarget(target: ViewTarget) {
   if (target === 'translation') return loadTranslation();
   if (target === 'clipboard') return loadRecordsWorkspace();
+  if (target === 'clipboard-detail') return loadClipboardDetailHost();
   return loadSettings();
 }
 
@@ -29,11 +30,11 @@ type ClipboardBindingChange = { binding: AppSnapshot['clipboardBinding']; enable
 export const native = isTauri();
 document.documentElement.dataset.native = String(native);
 
-type ViewTarget = WindowTarget;
+type ViewTarget = WindowTarget | 'clipboard-detail';
 
 function currentTarget(): ViewTarget {
   const value = native ? getCurrentWebview().label : new URLSearchParams(location.search).get('window');
-  return value === 'clipboard' || value === 'settings' ? value : 'translation';
+  return value === 'clipboard' || value === 'clipboard-detail' || value === 'settings' ? value : 'translation';
 }
 
 export default function App() {
@@ -154,8 +155,8 @@ export default function App() {
       try {
         await viewChunk;
         const data = await invoke<AppSnapshot>('app_snapshot');
-        if (currentTarget() === 'translation' && !data.capabilities.nativeHistory) {
-          await loadRecordsWorkspace();
+        if (currentTarget() === 'clipboard' && !data.capabilities.nativeHistory) {
+          await loadClipboardHost();
         }
         if (!disposed) {
           setRuntimeProviderLanguages('apple', data.appleLanguages);
@@ -182,7 +183,7 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.lang = resolveLanguage(snapshot.locale);
-    document.title = `Nami · ${t(target)}`;
+    document.title = `Nami · ${t(target === 'clipboard-detail' ? 'clipboard' : target)}`;
   }, [snapshot.locale, target, t]);
 
   useEffect(() => {
@@ -197,7 +198,6 @@ export default function App() {
     setError(false);
     if (!native) {
       const rightExtentFor = (window: WindowState) => {
-        if (window.standaloneTranslationVisible) return window.translationWidth;
         if (!window.clipboardVisible) return 0;
         return window.clipboardDetailVisible ? window.clipboardDetailWidth : 0;
       };
@@ -215,7 +215,7 @@ export default function App() {
       if (name === 'records_details_toggle') setSnapshot((value) => {
         const recordId = args?.recordId as string | undefined;
         const visible = !value.window.clipboardDetailVisible || Boolean(recordId && value.window.clipboardDetailId !== recordId);
-        const next: WindowState = { ...value.window, clipboardVisible: true, standaloneTranslationVisible: false, clipboardDetailVisible: visible, clipboardDetailTranslate: false, clipboardDetailPreview: false, clipboardExtent: value.window.clipboardWidth, recordsBrowsing: true, ...(recordId ? { clipboardDetailId: recordId } : {}) };
+        const next: WindowState = { ...value.window, clipboardVisible: true, clipboardDetailVisible: visible, clipboardDetailTranslate: false, clipboardDetailPreview: false, clipboardExtent: value.window.clipboardWidth, recordsBrowsing: true, ...(recordId ? { clipboardDetailId: recordId } : {}) };
         return { ...value, window: { ...next, rightExtent: rightExtentFor(next) } };
       });
       if (name === 'clipboard_detail_mode_exit') setSnapshot((value) => ({
@@ -265,12 +265,12 @@ export default function App() {
           setSnapshot((value) => ({ ...value, initialSettingsPage: requestedPage }));
         }
         setTarget(nextTarget);
-        if (nextTarget === 'translation') setSnapshot((value) => {
-          const next: WindowState = { ...value.window, standaloneTranslationVisible: true, clipboardVisible: false, clipboardDetailVisible: false, clipboardDetailTranslate: false, clipboardDetailPreview: false, clipboardExtent: 0 };
-          return { ...value, window: { ...next, rightExtent: rightExtentFor(next) } };
-        });
+        if (nextTarget === 'translation') setSnapshot((value) => ({
+          ...value,
+          window: { ...value.window, standaloneTranslationVisible: true },
+        }));
         if (nextTarget === 'clipboard') setSnapshot((value) => {
-          const next: WindowState = { ...value.window, standaloneTranslationVisible: false, clipboardVisible: true, clipboardExtent: value.window.clipboardWidth };
+          const next: WindowState = { ...value.window, clipboardVisible: true, clipboardExtent: value.window.clipboardWidth };
           return { ...value, window: { ...next, rightExtent: rightExtentFor(next) } };
         });
       }
@@ -299,8 +299,10 @@ export default function App() {
   }, []);
 
   const windowKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if ((snapshot.window.clipboardVisible || snapshot.window.standaloneTranslationVisible)
-      && matchesBinding({ code: 'KeyW', modifiers: ['meta'] }, event)) {
+    const windowVisible = target === 'translation'
+      ? snapshot.window.standaloneTranslationVisible
+      : snapshot.window.clipboardVisible;
+    if (windowVisible && matchesBinding({ code: 'KeyW', modifiers: ['meta'] }, event)) {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -335,7 +337,8 @@ export default function App() {
       <ActivityBeam label={t('working')} active={((!connected && !error) || pending > 0) && beamSuppressed === 0} />
       <Suspense fallback={null}>
         {connected && target === 'translation' && <Translation {...common} />}
-        {connected && target === 'clipboard' && <RecordsWorkspace {...common} />}
+        {connected && target === 'clipboard-detail' && <ClipboardDetailHost {...common} />}
+        {connected && target === 'clipboard' && (snapshot.capabilities.nativeHistory ? <RecordsWorkspace {...common} /> : <ClipboardHost {...common} />)}
         {connected && target === 'settings' && <Settings {...common} />}
       </Suspense>
     </main>
