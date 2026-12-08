@@ -70,6 +70,16 @@ impl Drop for CopyGuard {
             .state::<AppState>()
             .selection_copy_busy
             .store(false, Ordering::SeqCst);
+        let owned = self.0.clone();
+        platform::defer_on_main(move || {
+            let state = owned.state::<AppState>();
+            if !state.selection_busy.load(Ordering::SeqCst)
+                && !state.selection_copy_busy.load(Ordering::SeqCst)
+                && !platform::app_is_active()
+            {
+                let _ = windows::blur_unpinned_windows(&owned);
+            }
+        });
     }
 }
 
@@ -536,9 +546,6 @@ pub fn show_selected(app: &AppHandle, open_when_empty: bool) -> Result<(), Strin
 }
 
 pub(crate) fn dispatch(app: &AppHandle) -> Result<(), String> {
-    if crate::records_runtime::defer_navigation(app, "translation")? {
-        return Ok(());
-    }
     windows::prewarm_records(app)?;
     app.get_webview("translation")
         .ok_or("window_unavailable")?
@@ -549,9 +556,6 @@ pub(crate) fn dispatch(app: &AppHandle) -> Result<(), String> {
 pub(crate) fn present(app: &AppHandle, presentation_id: u64) -> Result<(), String> {
     let state = app.state::<AppState>();
     if *nami::lock_or_recover(&state.selection_presentation) != Some(presentation_id) {
-        return Ok(());
-    }
-    if crate::records_runtime::defer_navigation(app, "translation")? {
         return Ok(());
     }
     nami::lock_or_recover(&state.selection_presentation).take();

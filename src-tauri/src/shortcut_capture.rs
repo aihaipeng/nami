@@ -92,12 +92,7 @@ pub(crate) fn install_window_shortcuts(app: &AppHandle) {
             return event.as_ptr();
         };
         let result = if key.keyCode() == 13 {
-            if key.isARepeat()
-                || window.label() == "clipboard"
-                || (window.label() == "translation"
-                    && nami::lock_or_recover(&app.state::<crate::AppState>().windows)
-                        .clipboard_visible)
-            {
+            if key.isARepeat() || window.label() == "clipboard" {
                 return std::ptr::null_mut();
             }
             if window.label() == "settings" {
@@ -106,7 +101,7 @@ pub(crate) fn install_window_shortcuts(app: &AppHandle) {
                 }
                 crate::windows::request_settings_close(&app)
             } else {
-                crate::records_runtime::dismiss_records_window(&app, window.label())
+                crate::windows::hide(&app, "translation")
             }
         } else {
             if window.label() == "settings" {

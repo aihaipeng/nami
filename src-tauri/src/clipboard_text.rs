@@ -775,7 +775,10 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         *nami::lock_or_recover(&state.clipboard_translation) = Some(translation);
         let delivery =
             windows::open_clipboard_translation(&app, translated_record_id).and_then(|_| {
-                let view = app.get_webview("translation").ok_or("window_unavailable")?;
+                let view = app
+                    .get_webview("clipboard-detail")
+                    .or_else(|| app.get_webview("clipboard"))
+                    .ok_or("window_unavailable")?;
                 view.emit("clipboard_translation_ready", ())
                     .map_err(|_| "event_emit".to_string())
             });

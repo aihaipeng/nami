@@ -896,7 +896,7 @@ pub async fn backup_import_apply(
             "shortcutErrors": nami::lock_or_recover(&state.shortcut_errors).clone(),
         });
 
-        for label in ["translation", "clipboard", "settings"] {
+        for label in crate::ALL_WEBVIEWS {
             if let Some(view) = app.get_webview(label) {
                 let _ = view.emit("locale_changed", &ui_locale);
                 let _ = view.emit("show_in_menu_bar_changed", show_in_menu_bar);
@@ -908,7 +908,7 @@ pub async fn backup_import_apply(
                 let _ = view.emit("clipboard_capture_changed", capture_active);
                 let _ = view.emit("clipboard_controls_changed", &controls);
                 let _ = view.emit("clipboard_binding_changed", &binding_payload);
-                if label == "settings" {
+                if *label == "settings" {
                     let _ = view.emit("clipboard_recording_types_changed", recording_types);
                 }
             }
