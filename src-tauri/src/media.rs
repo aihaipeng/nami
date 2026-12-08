@@ -1119,6 +1119,9 @@ enum MediaRoute {
     LinkPreview {
         hash: String,
     },
+    TranslationScreenshot {
+        id: String,
+    },
 }
 
 fn percent_decode(input: &str) -> Option<String> {
@@ -1235,6 +1238,19 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
             hash: raw_hash.to_string(),
         });
     }
+    if let Some(raw_id) = path.strip_prefix("/translation-screenshot/") {
+        if raw_id.is_empty()
+            || raw_id.len() > 64
+            || !raw_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err(400);
+        }
+        return Ok(MediaRoute::TranslationScreenshot {
+            id: raw_id.to_string(),
+        });
+    }
     Err(404)
 }
 
@@ -1252,6 +1268,7 @@ fn authorize_media_request(webview_label: &str, route: &MediaRoute) -> bool {
                 "clipboard" | "clipboard-detail" | "translation" | "settings"
             )
         }
+        MediaRoute::TranslationScreenshot { .. } => webview_label == "translation",
     }
 }
 
@@ -1404,6 +1421,20 @@ pub(crate) fn handle_uri_scheme_request(
                 }
                 Err(_) => empty_response(500),
             },
+            MediaRoute::TranslationScreenshot { id } => {
+                let bytes = {
+                    let state = app.state::<AppState>();
+                    let guard = nami::lock_or_recover(&state.translation_screenshot);
+                    guard
+                        .as_ref()
+                        .filter(|session| session.id == id)
+                        .map(|session| session.bytes.as_ref().clone())
+                };
+                match bytes {
+                    Some(bytes) => png_response(bytes, "no-store"),
+                    None => empty_response(404),
+                }
+            }
         };
         responder.respond(response);
     });
@@ -2301,5 +2332,34 @@ mod tests {
         );
         drop(permits);
         assert!(sem.try_acquire().is_ok());
+    }
+
+    #[test]
+    fn translation_screenshot_route_validates_id_and_restricts_webview_access() {
+        let valid_uri: tauri::http::Uri =
+            "nami-media://localhost/translation-screenshot/550e8400-e29b-41d4-a716-446655440000"
+                .parse()
+                .unwrap();
+        let route = parse_media_route(&valid_uri).expect("valid screenshot route");
+        assert_eq!(
+            route,
+            MediaRoute::TranslationScreenshot {
+                id: "550e8400-e29b-41d4-a716-446655440000".into(),
+            }
+        );
+        assert!(authorize_media_request("translation", &route));
+        assert!(!authorize_media_request("clipboard", &route));
+        assert!(!authorize_media_request("clipboard-detail", &route));
+        assert!(!authorize_media_request("settings", &route));
+
+        for invalid in [
+            "nami-media://localhost/translation-screenshot/",
+            "nami-media://localhost/translation-screenshot/bad/slash",
+            "nami-media://localhost/translation-screenshot/..",
+            "nami-media://localhost/translation-screenshot/bad%20space",
+        ] {
+            let uri: tauri::http::Uri = invalid.parse().unwrap();
+            assert_eq!(parse_media_route(&uri), Err(400), "should reject {invalid}");
+        }
     }
 }

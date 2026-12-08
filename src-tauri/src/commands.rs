@@ -1567,11 +1567,17 @@ pub fn translation_cancel(
     window: Webview,
     app: AppHandle,
     scope: Option<nami::model::TranslationScope>,
+    clear_session: Option<bool>,
 ) -> Result<(), String> {
     authorize(&window, crate::FLOATING_WEBVIEWS)?;
     let state = app.state::<AppState>();
     let scope = scope.unwrap_or(nami::model::TranslationScope::Standalone);
-    state.translation_slot(scope).bump_revision();
+    let slot = state.translation_slot(scope);
+    if clear_session.unwrap_or(false) {
+        slot.clear();
+    } else {
+        slot.bump_revision();
+    }
     Ok(())
 }
 
@@ -1679,6 +1685,7 @@ pub async fn translation_preferences_set(
     proxy_enabled: Option<bool>,
     proxy_scopes: Option<crate::translation::ProxyScopes>,
     quick_translate_enabled: Option<bool>,
+    screenshot_translate_enabled: Option<bool>,
     autofill_selected_text: Option<bool>,
     window_position_mode: Option<nami::model::WindowPositionMode>,
 ) -> Result<(), String> {
@@ -1693,6 +1700,7 @@ pub async fn translation_preferences_set(
         proxy_enabled,
         proxy_scopes,
         quick_translate_enabled,
+        screenshot_translate_enabled,
         autofill_selected_text,
         window_position_mode,
     };
@@ -1700,8 +1708,10 @@ pub async fn translation_preferences_set(
     let _write = state.shortcut_writes.lock().await;
     let mut preferences = nami::lock_or_recover(&state.translation_preferences).clone();
     let previous_quick_translate_enabled = preferences.quick_translate_enabled;
+    let previous_screenshot_translate_enabled = preferences.screenshot_translate_enabled;
     let engine_changed = preferences.apply(patch)?;
-    let sync_shortcuts = preferences.quick_translate_enabled != previous_quick_translate_enabled;
+    let sync_shortcuts = preferences.quick_translate_enabled != previous_quick_translate_enabled
+        || preferences.screenshot_translate_enabled != previous_screenshot_translate_enabled;
     commit_preferences(&app, preferences, engine_changed, sync_shortcuts).await
 }
 
@@ -1820,7 +1830,10 @@ pub async fn translation_shortcuts_restore(
             let default_clipboard = clipboard_binding();
             let mut preferences = current_preferences.clone();
             preferences.shortcuts = preferences.shortcuts.restore_actions(
-                &[ShortcutAction::OpenTranslation],
+                &[
+                    ShortcutAction::OpenTranslation,
+                    ShortcutAction::ScreenshotTranslation,
+                ],
                 primary,
                 Some(&default_clipboard),
             )?;
@@ -1830,6 +1843,7 @@ pub async fn translation_shortcuts_restore(
                 .disabled_shortcuts
                 .retain(|action| !action.is_global_translation());
             preferences.quick_translate_enabled = true;
+            preferences.screenshot_translate_enabled = true;
             if preferences
                 .shortcuts
                 .conflicts_with_records(&current_records)
@@ -1840,6 +1854,13 @@ pub async fn translation_shortcuts_restore(
             stage_bindings.push(crate::binding_shortcut(&default_clipboard)?);
             if let Some(binding) = preferences.global_binding(ShortcutAction::OpenTranslation) {
                 stage_bindings.push(crate::binding_shortcut(binding)?);
+            }
+            if platform::capabilities().screenshot_translation {
+                if let Some(binding) =
+                    preferences.global_binding(ShortcutAction::ScreenshotTranslation)
+                {
+                    stage_bindings.push(crate::binding_shortcut(binding)?);
+                }
             }
             next_preferences = Some(preferences);
             next_clipboard = Some(crate::ClipboardShortcut {
@@ -1883,6 +1904,7 @@ pub async fn translation_shortcuts_restore(
                 .retain(|action| is_general_window_action(*action) != general);
             if !general {
                 preferences.quick_translate_enabled = true;
+                preferences.screenshot_translate_enabled = true;
                 update_quick_translate_enabled = true;
                 sync_globals = true;
             }
@@ -1900,6 +1922,13 @@ pub async fn translation_shortcuts_restore(
             if !general && platform::capabilities().selection {
                 if let Some(binding) = preferences.global_binding(ShortcutAction::OpenTranslation) {
                     stage_bindings.push(crate::binding_shortcut(binding)?);
+                }
+                if platform::capabilities().screenshot_translation {
+                    if let Some(binding) =
+                        preferences.global_binding(ShortcutAction::ScreenshotTranslation)
+                    {
+                        stage_bindings.push(crate::binding_shortcut(binding)?);
+                    }
                 }
             }
             next_preferences = Some(preferences);
@@ -1924,6 +1953,13 @@ pub async fn translation_shortcuts_restore(
                 .map(|value| value.quick_translate_enabled)
         })
         .flatten();
+    let screenshot_translate_enabled = update_quick_translate_enabled
+        .then(|| {
+            next_preferences
+                .as_ref()
+                .map(|value| value.screenshot_translate_enabled)
+        })
+        .flatten();
     let records_json = next_records
         .as_ref()
         .map(|value| json(serde_json::to_string(value)))
@@ -1939,6 +1975,7 @@ pub async fn translation_shortcuts_restore(
             bindings_json.as_deref(),
             disabled_json.as_deref(),
             quick_translate_enabled,
+            screenshot_translate_enabled,
             records_json.as_deref(),
             clipboard_json.as_deref(),
         )
@@ -2054,6 +2091,137 @@ pub struct PartialTranslationView {
     translations: Vec<String>,
     source_language: String,
     errors: Vec<Option<String>>,
+}
+
+const MAX_TRANSLATION_SESSION_CACHE_ENTRIES: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TranslationCacheKey {
+    requested_engine: String,
+    auto_fallback: bool,
+    requested_source: String,
+    target: String,
+    strategy_version: u32,
+    text: String,
+}
+
+#[derive(Clone, Debug)]
+struct CachedTargetTranslation {
+    translated_text: String,
+    actual_engine: String,
+    resolved_source: String,
+    detections: Vec<nami::model::LanguageDetection>,
+}
+
+#[derive(Default)]
+pub(crate) struct TranslationSessionCache {
+    entries: std::collections::VecDeque<(TranslationCacheKey, CachedTargetTranslation)>,
+}
+
+impl TranslationSessionCache {
+    fn get(&mut self, key: &TranslationCacheKey) -> Option<CachedTargetTranslation> {
+        let pos = self
+            .entries
+            .iter()
+            .position(|(existing, _)| existing == key)?;
+        let entry = self.entries.remove(pos)?;
+        let value = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: TranslationCacheKey, value: CachedTargetTranslation) {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|(existing, _)| existing == &key)
+        {
+            self.entries.remove(pos);
+        } else if self.entries.len() >= MAX_TRANSLATION_SESSION_CACHE_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((key, value));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+fn cache_target_translation(
+    cache: &mut TranslationSessionCache,
+    requested_engine: &str,
+    auto_fallback: bool,
+    requested_source: &str,
+    target: &str,
+    text: &str,
+    entry: CachedTargetTranslation,
+) {
+    let make_key = |engine: &str, source: &str| TranslationCacheKey {
+        requested_engine: engine.to_owned(),
+        auto_fallback,
+        requested_source: source.to_owned(),
+        target: target.to_owned(),
+        strategy_version: crate::translation::STRATEGY_VERSION,
+        text: text.to_owned(),
+    };
+    let concrete_source = (requested_source == "auto"
+        && !matches!(entry.resolved_source.as_str(), "" | "auto" | "und" | "mul"))
+    .then(|| entry.resolved_source.clone());
+    let actual_engine =
+        (entry.actual_engine != requested_engine).then(|| entry.actual_engine.clone());
+
+    cache.insert(make_key(requested_engine, requested_source), entry.clone());
+    if let Some(resolved) = concrete_source.as_deref() {
+        cache.insert(make_key(requested_engine, resolved), entry.clone());
+    }
+    if let Some(fallback_engine) = actual_engine.as_deref() {
+        cache.insert(make_key(fallback_engine, requested_source), entry.clone());
+        if let Some(resolved) = concrete_source.as_deref() {
+            cache.insert(make_key(fallback_engine, resolved), entry);
+        }
+    }
+}
+
+fn record_output_in_cache(
+    cache: &mut TranslationSessionCache,
+    requested_engine: &str,
+    auto_fallback: bool,
+    output: &crate::model::TranslationOutput,
+    errors: &[Option<String>],
+) {
+    for (index, target) in output.target_languages.iter().enumerate() {
+        if errors.get(index).is_some_and(Option::is_some) {
+            continue;
+        }
+        let Some(translated_text) = output
+            .translations
+            .get(index)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let actual_engine = output
+            .translation
+            .target_engines
+            .get(index)
+            .unwrap_or(&output.translation.engine)
+            .clone();
+        cache_target_translation(
+            cache,
+            requested_engine,
+            auto_fallback,
+            &output.translation.requested_source,
+            target,
+            &output.text,
+            CachedTargetTranslation {
+                translated_text: translated_text.clone(),
+                actual_engine,
+                resolved_source: output.source_language.clone(),
+                detections: output.translation.detections.clone(),
+            },
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -2320,23 +2488,72 @@ where
         .as_ref()
         .map(|draft| &draft.output)
         .or(previous_completed.as_ref());
-    let retained = if let Some(draft) = &retried {
+    let retained: Vec<Option<CachedTargetTranslation>> = if let Some(draft) = &retried {
         draft
             .output
             .translations
             .iter()
+            .enumerate()
             .zip(&draft.errors)
-            .map(|(text, error)| error.is_none().then(|| text.clone()))
+            .map(|((index, translated_text), error)| {
+                error.is_none().then(|| CachedTargetTranslation {
+                    translated_text: translated_text.clone(),
+                    actual_engine: draft
+                        .output
+                        .translation
+                        .target_engines
+                        .get(index)
+                        .unwrap_or(&draft.output.translation.engine)
+                        .clone(),
+                    resolved_source: draft.output.source_language.clone(),
+                    detections: draft.output.translation.detections.clone(),
+                })
+            })
             .collect()
     } else {
-        crate::translation::reusable_results(
+        let fallback_reusable = crate::translation::reusable_results(
             &engine,
             &text,
             &source,
             &targets,
             previous,
             reuse_target_index,
-        )
+        );
+        let mut cache = nami::lock_or_recover(&slot.cache);
+        targets
+            .iter()
+            .enumerate()
+            .zip(fallback_reusable)
+            .map(|((index, target), direct)| {
+                let key = TranslationCacheKey {
+                    requested_engine: engine.clone(),
+                    auto_fallback: preferences.auto_fallback,
+                    requested_source: source.clone(),
+                    target: target.clone(),
+                    strategy_version: crate::translation::STRATEGY_VERSION,
+                    text: text.clone(),
+                };
+                if let Some(hit) = cache.get(&key) {
+                    return Some(hit);
+                }
+                direct.map(|translated_text| {
+                    let metadata = previous.map(|record| &record.translation);
+                    CachedTargetTranslation {
+                        translated_text,
+                        actual_engine: metadata
+                            .and_then(|meta| meta.target_engines.get(index).or(Some(&meta.engine)))
+                            .cloned()
+                            .unwrap_or_else(|| engine.clone()),
+                        resolved_source: previous
+                            .map(|record| record.source_language.clone())
+                            .unwrap_or_else(|| source.clone()),
+                        detections: metadata
+                            .map(|meta| meta.detections.clone())
+                            .unwrap_or_default(),
+                    }
+                })
+            })
+            .collect()
     };
     let missing: Vec<String> = targets
         .iter()
@@ -2405,36 +2622,27 @@ where
         )
         .await?
     };
-    let previous_detection = retained.first().is_some_and(Option::is_some)
-        || (retained.iter().any(Option::is_some) && batch.errors.iter().all(Option::is_some));
-    let detections = if previous_detection {
-        previous
-            .map(|record| record.translation.detections.clone())
-            .unwrap_or_default()
+    let retained_detection = retained.first().and_then(Option::as_ref).or_else(|| {
+        (missing.is_empty() || batch.errors.iter().all(Option::is_some))
+            .then(|| retained.iter().flatten().next())
+            .flatten()
+    });
+    let detections = if let Some(hit) = retained_detection {
+        hit.detections.clone()
     } else {
         batch.detections
     };
-    let resolved_source = if previous_detection {
-        previous
-            .map(|record| record.source_language.clone())
-            .unwrap_or_else(|| source.clone())
+    let resolved_source = if let Some(hit) = retained_detection {
+        hit.resolved_source.clone()
     } else {
         batch.source_language
     };
     let mut fresh_engines = batch.engines.into_iter();
     let mut target_engines = retained
         .iter()
-        .enumerate()
-        .map(|(index, result)| {
-            if let Some(metadata) = previous
-                .map(|record| &record.translation)
-                .filter(|_| result.is_some())
-            {
-                metadata
-                    .target_engines
-                    .get(index)
-                    .unwrap_or(&metadata.engine)
-                    .clone()
+        .map(|result| {
+            if let Some(hit) = result {
+                hit.actual_engine.clone()
             } else {
                 fresh_engines.next().unwrap_or_else(|| engine.clone())
             }
@@ -2458,8 +2666,8 @@ where
     let (translated, errors): (Vec<String>, Vec<Option<String>>) = retained
         .into_iter()
         .map(|cached| {
-            if let Some(text) = cached {
-                Ok((text, None))
+            if let Some(hit) = cached {
+                Ok((hit.translated_text, None))
             } else {
                 fresh.next().ok_or("translation_result")
             }
@@ -2489,6 +2697,16 @@ where
         if slot.revision() != revision {
             return Err("cancelled".into());
         }
+        {
+            let mut cache = nami::lock_or_recover(&slot.cache);
+            record_output_in_cache(
+                &mut cache,
+                &engine,
+                preferences.auto_fallback,
+                &output,
+                &errors,
+            );
+        }
         let partial = PartialTranslationView {
             id: output.id.clone(),
             translations: output.translations.clone(),
@@ -2513,6 +2731,16 @@ where
         }
         pending.take();
         *nami::lock_or_recover(&slot.completed) = Some(output.clone());
+        {
+            let mut cache = nami::lock_or_recover(&slot.cache);
+            record_output_in_cache(
+                &mut cache,
+                &engine,
+                preferences.auto_fallback,
+                &output,
+                &errors,
+            );
+        }
         if let Some(mut guard) = retry_guard.take() {
             guard.disarm();
         }
@@ -2874,8 +3102,67 @@ fn should_blur_host_on_enlarged_dismiss(
     clicked_outside && !pinned && !host_is_key
 }
 
+const ENLARGED_PREVIEW_HOST_CLIPBOARD: u8 = 1;
+const ENLARGED_PREVIEW_HOST_TRANSLATION: u8 = 2;
+
+pub(crate) fn dismiss_translation_enlarged_preview(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.enlarged_preview_host.load(Ordering::SeqCst) != ENLARGED_PREVIEW_HOST_TRANSLATION {
+        return;
+    }
+    state
+        .enlarged_preview_operation
+        .fetch_add(1, Ordering::SeqCst);
+    state.enlarged_preview_host.store(0, Ordering::SeqCst);
+    if platform::enlarged_qr_visible() {
+        let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
+    }
+}
+
+fn translation_enlarged_preview_dismiss_callback(
+    app: AppHandle,
+) -> impl Fn(bool) + Send + Sync + 'static {
+    move |clicked_outside| {
+        let state = app.state::<AppState>();
+        let _ = state.enlarged_preview_host.compare_exchange(
+            ENLARGED_PREVIEW_HOST_TRANSLATION,
+            0,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        if !clicked_outside {
+            if let Some(win) = app.get_window("translation") {
+                let _ = win.set_focus();
+            }
+            if let Some(view) = app.get_webview("translation") {
+                let _ = view.set_focus();
+            }
+            return;
+        }
+        let app_for_main = app.clone();
+        platform::defer_on_main(move || {
+            if platform::enlarged_qr_visible() {
+                return;
+            }
+            let state = app_for_main.state::<AppState>();
+            let pinned = nami::lock_or_recover(&state.windows).translation_pinned;
+            let app_active = platform::app_is_active();
+            if should_blur_host_on_enlarged_dismiss(true, pinned, app_active) {
+                let _ = windows::blur_unpinned_windows(&app_for_main);
+            }
+        });
+    }
+}
+
 fn enlarged_preview_dismiss_callback(app: AppHandle) -> impl Fn(bool) + Send + Sync + 'static {
     move |clicked_outside| {
+        let state = app.state::<AppState>();
+        let _ = state.enlarged_preview_host.compare_exchange(
+            ENLARGED_PREVIEW_HOST_CLIPBOARD,
+            0,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
         if !clicked_outside {
             if let Some(win) = app.get_window("clipboard") {
                 let _ = win.set_focus();
@@ -2940,6 +3227,9 @@ pub async fn clipboard_image_enlarge(
         if !is_enlarged_preview_ticket_current(&app, &ticket) {
             return Ok(());
         }
+        app.state::<AppState>()
+            .enlarged_preview_host
+            .store(ENLARGED_PREVIEW_HOST_CLIPBOARD, Ordering::SeqCst);
         platform::show_enlarged_image(&decoded.png_bytes, options, Some(&host_window), dismiss)
     })
     .await?
@@ -2999,9 +3289,257 @@ pub async fn clipboard_data_image_enlarge(
         if !is_enlarged_preview_ticket_current(&app, &ticket) {
             return Ok(());
         }
+        app.state::<AppState>()
+            .enlarged_preview_host
+            .store(ENLARGED_PREVIEW_HOST_CLIPBOARD, Ordering::SeqCst);
         platform::show_enlarged_image(&decoded.png_bytes, options, Some(&host_window), dismiss)
     })
     .await?
+}
+
+#[tauri::command]
+pub async fn translation_screenshot_clear(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, &["translation"])?;
+    crate::selection::clear_screenshot_session(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn translation_screenshot_enlarge(
+    window: Webview,
+    app: AppHandle,
+    screenshot_id: String,
+) -> Result<(), String> {
+    authorize(&window, &["translation"])?;
+    if !platform::capabilities().native_chrome {
+        return Err("platform_unavailable".into());
+    }
+    if screenshot_id.is_empty() || screenshot_id.len() > 64 {
+        return Err("invalid_argument".into());
+    }
+    let state = app.state::<AppState>();
+    let op = state
+        .enlarged_preview_operation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let bytes = {
+        let windows = nami::lock_or_recover(&state.windows);
+        if !windows.standalone_translation_visible {
+            return Ok(());
+        }
+        let guard = nami::lock_or_recover(&state.translation_screenshot);
+        guard
+            .as_ref()
+            .filter(|session| session.id == screenshot_id)
+            .map(|session| std::sync::Arc::clone(&session.bytes))
+    };
+    let Some(bytes) = bytes else {
+        return Err("not_found".into());
+    };
+    let decoded = tauri::async_runtime::spawn_blocking(move || {
+        platform::clipboard_image_enlarge_from_bytes(&bytes, ENLARGED_IMAGE_MAX_PIXELS)
+            .map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "image_enlarge_failed")??;
+    let options = platform::EnlargedImageOptions {
+        natural_width: f64::from(decoded.pixel_width),
+        natural_height: f64::from(decoded.pixel_height),
+        vector: false,
+        backdrop: if decoded.has_transparency {
+            platform::EnlargedPreviewBackdrop::Checkerboard
+        } else {
+            platform::EnlargedPreviewBackdrop::AdaptiveNeutral
+        },
+    };
+    let host_window = window.window();
+    let dismiss = translation_enlarged_preview_dismiss_callback(app.clone());
+    on_main(&app, move |app| {
+        let state = app.state::<AppState>();
+        if state.enlarged_preview_operation.load(Ordering::SeqCst) != op {
+            return Ok(());
+        }
+        let visible = nami::lock_or_recover(&state.windows).standalone_translation_visible;
+        let current = nami::lock_or_recover(&state.translation_screenshot)
+            .as_ref()
+            .is_some_and(|session| session.id == screenshot_id);
+        if !visible || !current {
+            return Ok(());
+        }
+        state
+            .enlarged_preview_host
+            .store(ENLARGED_PREVIEW_HOST_TRANSLATION, Ordering::SeqCst);
+        platform::show_enlarged_image(&decoded.png_bytes, options, Some(&host_window), dismiss)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn translation_screenshot_copy(
+    window: Webview,
+    app: AppHandle,
+    screenshot_id: String,
+) -> Result<(), String> {
+    authorize(&window, &["translation"])?;
+    if !platform::capabilities().clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    if screenshot_id.is_empty() || screenshot_id.len() > 64 {
+        return Err("invalid_argument".into());
+    }
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let (bytes, ocr_text) = {
+        let guard = nami::lock_or_recover(&state.translation_screenshot);
+        let Some(session) = guard.as_ref().filter(|item| item.id == screenshot_id) else {
+            return Err("not_found".into());
+        };
+        (session.bytes.as_ref().clone(), session.ocr_text.clone())
+    };
+    let payload_bytes = bytes.clone();
+    on_main(&app, move |app| {
+        let version = platform::write_clipboard(&platform::ClipboardPayload::Image {
+            bytes: payload_bytes,
+            extension: "png".into(),
+        })
+        .map_err(|(code, _)| code.to_owned())?;
+        app.state::<AppState>()
+            .clipboard_version
+            .store(version, Ordering::SeqCst);
+        Ok::<_, String>(())
+    })
+    .await??;
+    if let Err(error) =
+        crate::clipboard_runtime::persist_screenshot_image_copy(&app, bytes, ocr_text).await
+    {
+        eprintln!("Nami clipboard history after screenshot copy: {error}");
+    }
+    crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn translation_screenshot_paste(
+    window: Webview,
+    app: AppHandle,
+    screenshot_id: String,
+) -> Result<OperationResult, String> {
+    authorize(&window, &["translation"])?;
+    let caps = platform::capabilities();
+    if !caps.auto_paste || !caps.clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    if screenshot_id.is_empty() || screenshot_id.len() > 64 {
+        return Err("invalid_argument".into());
+    }
+    let operation = on_main(&app, |app| {
+        let state = app.state::<AppState>();
+        let operation = state.operation.fetch_add(1, Ordering::SeqCst) + 1;
+        state.image_text_operation.fetch_add(1, Ordering::SeqCst);
+        operation
+    })
+    .await?;
+    let state = app.state::<AppState>();
+    let write = state.clipboard_writes.lock().await;
+    let bytes = {
+        let guard = nami::lock_or_recover(&state.translation_screenshot);
+        let Some(session) = guard.as_ref().filter(|item| item.id == screenshot_id) else {
+            return Err("not_found".into());
+        };
+        session.bytes.as_ref().clone()
+    };
+    let payload = platform::prepare_image_paste(platform::ClipboardPayload::Image {
+        bytes,
+        extension: "png".into(),
+    });
+    let initial = on_main(&app, move |app| {
+        let state = app.state::<AppState>();
+        if state.operation.load(Ordering::SeqCst) != operation {
+            return Err(OperationResult::failed(
+                "cancelled",
+                None,
+                platform::clipboard_version(),
+            ));
+        }
+        let Some(target) = *nami::lock_or_recover(&state.target) else {
+            return Err(OperationResult::failed(
+                "target_unavailable",
+                None,
+                platform::clipboard_version(),
+            ));
+        };
+        if !platform::accessibility() {
+            return Err(OperationResult::failed(
+                "permission_required",
+                None,
+                platform::clipboard_version(),
+            ));
+        }
+        if !platform::target_alive(target) {
+            return Err(OperationResult::failed(
+                "target_unavailable",
+                None,
+                platform::clipboard_version(),
+            ));
+        }
+        let version = match platform::write_clipboard(&payload) {
+            Ok(version) => version,
+            Err((code, version)) => {
+                return Err(OperationResult::failed(
+                    code,
+                    version,
+                    platform::clipboard_version(),
+                ));
+            }
+        };
+        state.clipboard_version.store(version, Ordering::SeqCst);
+        let written_at = std::time::Instant::now();
+        let return_session = if platform::capabilities().native_history
+            && window.window().is_focused().unwrap_or(false)
+        {
+            pinned_paste_session_for(
+                &nami::lock_or_recover(&state.windows),
+                nami::model::WindowKind::Translation,
+            )
+        } else {
+            None
+        };
+        let pinned = nami::lock_or_recover(&state.windows).translation_pinned;
+        if !pinned {
+            let _ = windows::hide_after_translation_use(&app);
+        }
+        if !platform::activate(target) {
+            return Err(OperationResult::failed(
+                "target_unavailable",
+                Some(version),
+                platform::clipboard_version(),
+            ));
+        }
+        Ok((target, version, written_at, return_session))
+    })
+    .await?;
+    let (target, version, written_at, return_session) = match initial {
+        Ok(values) => values,
+        Err(result) => {
+            drop(write);
+            return Ok(result);
+        }
+    };
+    drop(write);
+    let result = deliver_pasted_keys(
+        &app,
+        target,
+        version,
+        written_at,
+        false,
+        operation,
+        return_session,
+    )
+    .await?;
+    if should_play_paste_sound(&result) {
+        crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -5099,5 +5637,183 @@ mod tests {
             Some("true")
         );
         assert_eq!(db.clipboard_unprotected_count().unwrap(), 501);
+    }
+
+    #[test]
+    fn translation_session_cache_reuses_targets_swaps_engines_and_respects_clear_and_bounds() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let slot = crate::TranslationSlot::default();
+            let preferences = crate::translation::Preferences::defaults("meta");
+            let requests =
+                std::sync::Arc::new(std::sync::Mutex::new(
+                    Vec::<(String, String, Vec<String>)>::new(),
+                ));
+
+            let run = |engine: &str, source: &str, targets: Vec<&str>, reuse: Option<usize>| {
+                let reqs = std::sync::Arc::clone(&requests);
+                let slot_ref = &slot;
+                let prefs_ref = &preferences;
+                let engine_owned = engine.to_string();
+                let source_owned = source.to_string();
+                let targets_owned: Vec<String> = targets.into_iter().map(str::to_string).collect();
+                async move {
+                    super::run_translation_with_slot(
+                        slot_ref,
+                        prefs_ref,
+                        "Hello world".into(),
+                        source_owned,
+                        targets_owned,
+                        reuse,
+                        None,
+                        Some(engine_owned),
+                        move |run_engine, run_targets, _fallback, _text, run_source, _, _, _| {
+                            reqs.lock().unwrap().push((
+                                run_engine.clone(),
+                                run_source,
+                                run_targets.clone(),
+                            ));
+                            async move {
+                                let translations = run_targets
+                                    .iter()
+                                    .map(|target| format!("{run_engine}:{target}"))
+                                    .collect();
+                                let errors = vec![None; run_targets.len()];
+                                Ok(crate::translation::TranslationResult {
+                                    translations,
+                                    errors,
+                                    source_language: "en".into(),
+                                    detections: vec![nami::model::LanguageDetection {
+                                        raw_language: "en".into(),
+                                        language: "en".into(),
+                                        score: Some(0.99),
+                                    }],
+                                })
+                            }
+                        },
+                    )
+                    .await
+                    .unwrap()
+                }
+            };
+
+            // 1. Initial run requests both targets.
+            let first = run("edge", "auto", vec!["zh-CN", "ja"], None).await;
+            let super::TranslationRunOutput::Complete(first_out) = first else {
+                panic!("expected complete output");
+            };
+            assert_eq!(first_out.translations, vec!["edge:zh-CN", "edge:ja"]);
+            assert_eq!(requests.lock().unwrap().len(), 1);
+
+            // 2. Single-side switch (ja -> fr) only requests ["fr"] and reuses zh-CN.
+            let second = run("edge", "auto", vec!["zh-CN", "fr"], Some(1)).await;
+            let super::TranslationRunOutput::Complete(second_out) = second else {
+                panic!("expected complete output");
+            };
+            assert_eq!(second_out.translations, vec!["edge:zh-CN", "edge:fr"]);
+            assert_eq!(requests.lock().unwrap().len(), 2);
+            assert_eq!(requests.lock().unwrap()[1].2, vec!["fr"]);
+
+            // 3. Switching back to ja hits cache: zero provider calls.
+            let back = run("edge", "auto", vec!["zh-CN", "ja"], Some(1)).await;
+            let super::TranslationRunOutput::Complete(back_out) = back else {
+                panic!("expected complete output");
+            };
+            assert_eq!(back_out.translations, vec!["edge:zh-CN", "edge:ja"]);
+            assert_eq!(requests.lock().unwrap().len(), 2);
+
+            // 4. Swapping primary & secondary hits cache: zero provider calls and slot.completed updates order.
+            let swapped = run("edge", "auto", vec!["ja", "zh-CN"], None).await;
+            let super::TranslationRunOutput::Complete(swapped_out) = swapped else {
+                panic!("expected complete output");
+            };
+            assert_eq!(swapped_out.translations, vec!["edge:ja", "edge:zh-CN"]);
+            assert_eq!(requests.lock().unwrap().len(), 2);
+            assert_eq!(
+                nami::lock_or_recover(&slot.completed)
+                    .as_ref()
+                    .unwrap()
+                    .translations,
+                vec!["edge:ja", "edge:zh-CN"]
+            );
+
+            // 5. Explicitly switching source from auto -> detected "en" hits cache: zero provider calls.
+            let concrete = run("edge", "en", vec!["ja", "zh-CN"], None).await;
+            let super::TranslationRunOutput::Complete(concrete_out) = concrete else {
+                panic!("expected complete output");
+            };
+            assert_eq!(concrete_out.translations, vec!["edge:ja", "edge:zh-CN"]);
+            assert_eq!(requests.lock().unwrap().len(), 2);
+
+            // 6. Switching engine to google requests google; switching back to edge hits cache with zero calls.
+            let google = run("google", "auto", vec!["ja", "zh-CN"], None).await;
+            let super::TranslationRunOutput::Complete(google_out) = google else {
+                panic!("expected complete output");
+            };
+            assert_eq!(google_out.translations, vec!["google:ja", "google:zh-CN"]);
+            assert_eq!(requests.lock().unwrap().len(), 3);
+            let edge_again = run("edge", "auto", vec!["ja", "zh-CN"], None).await;
+            let super::TranslationRunOutput::Complete(edge_again_out) = edge_again else {
+                panic!("expected complete output");
+            };
+            assert_eq!(edge_again_out.translations, vec!["edge:ja", "edge:zh-CN"]);
+            assert_eq!(requests.lock().unwrap().len(), 3);
+
+            // 7. Clearing the slot evicts the session cache completely.
+            slot.clear();
+            let after_clear = run("edge", "auto", vec!["ja", "zh-CN"], None).await;
+            let super::TranslationRunOutput::Complete(_) = after_clear else {
+                panic!("expected complete output");
+            };
+            assert_eq!(requests.lock().unwrap().len(), 4);
+        });
+
+        // 8. Verify LRU eviction respects MAX_TRANSLATION_SESSION_CACHE_ENTRIES bound.
+        let mut cache = super::TranslationSessionCache::default();
+        for idx in 0..(super::MAX_TRANSLATION_SESSION_CACHE_ENTRIES + 5) {
+            cache.insert(
+                super::TranslationCacheKey {
+                    requested_engine: "edge".into(),
+                    auto_fallback: true,
+                    requested_source: "auto".into(),
+                    target: "zh-CN".into(),
+                    strategy_version: crate::translation::STRATEGY_VERSION,
+                    text: format!("text-{idx}"),
+                },
+                super::CachedTargetTranslation {
+                    translated_text: format!("tr-{idx}"),
+                    actual_engine: "edge".into(),
+                    resolved_source: "en".into(),
+                    detections: Vec::new(),
+                },
+            );
+        }
+        assert_eq!(
+            cache.entries.len(),
+            super::MAX_TRANSLATION_SESSION_CACHE_ENTRIES
+        );
+        assert!(cache
+            .get(&super::TranslationCacheKey {
+                requested_engine: "edge".into(),
+                auto_fallback: true,
+                requested_source: "auto".into(),
+                target: "zh-CN".into(),
+                strategy_version: crate::translation::STRATEGY_VERSION,
+                text: "text-0".into(),
+            })
+            .is_none());
+        assert!(cache
+            .get(&super::TranslationCacheKey {
+                requested_engine: "edge".into(),
+                auto_fallback: true,
+                requested_source: "auto".into(),
+                target: "zh-CN".into(),
+                strategy_version: crate::translation::STRATEGY_VERSION,
+                text: format!("text-{}", super::MAX_TRANSLATION_SESSION_CACHE_ENTRIES + 4),
+            })
+            .is_some());
     }
 }

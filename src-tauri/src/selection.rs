@@ -6,12 +6,44 @@ use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ScreenshotContext {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+    pub size_bytes: usize,
+    pub captured_at_ms: i64,
+    pub ocr_status: &'static str,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotOcrEvent {
+    pub id: String,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct ScreenshotSession {
+    pub id: String,
+    pub revision: u64,
+    pub bytes: Arc<Vec<u8>>,
+    pub ocr_text: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SelectionContext {
     pub text: String,
     pub source_app: Option<serde_json::Value>,
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presentation_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot: Option<ScreenshotContext>,
 }
 
 pub struct SelectionOrigin {
@@ -450,7 +482,7 @@ async fn capture_text(
 pub fn show_blank(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     nami::lock_or_recover(&state.selection_origin).take();
-    state.standalone_translation.bump_revision();
+    state.standalone_translation.clear();
     let revision = state.selection_revision.fetch_add(1, Ordering::SeqCst) + 1;
     queue_input(
         app,
@@ -461,6 +493,191 @@ pub fn show_blank(app: &AppHandle) -> Result<(), String> {
     )
 }
 
+pub(crate) fn clear_screenshot_session(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let had_screenshot = nami::lock_or_recover(&state.translation_screenshot)
+        .take()
+        .is_some();
+    if had_screenshot {
+        crate::commands::dismiss_translation_enlarged_preview(app);
+    }
+}
+
+struct ScreenshotCaptureGuard(AppHandle);
+impl Drop for ScreenshotCaptureGuard {
+    fn drop(&mut self) {
+        self.0
+            .state::<AppState>()
+            .screenshot_busy
+            .store(false, Ordering::SeqCst);
+    }
+}
+
+pub fn start_screenshot_translate(app: &AppHandle) -> Result<(), String> {
+    if !platform::capabilities().screenshot_translation {
+        return Err("platform_unavailable".into());
+    }
+    let state = app.state::<AppState>();
+    if state.screenshot_busy.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let target = platform::capture_selection_target();
+    state.capture_pending_window_anchor(app, nami::model::WindowKind::Translation, true);
+    let hide_unpinned = {
+        let windows = nami::lock_or_recover(&state.windows);
+        windows.standalone_translation_visible && !windows.translation_pinned
+    };
+    if hide_unpinned {
+        let _ = windows::hide(app, "translation");
+    }
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _guard = ScreenshotCaptureGuard(app_handle.clone());
+        let captured =
+            tauri::async_runtime::spawn_blocking(platform::capture_interactive_screenshot)
+                .await
+                .map_err(|_| "screenshot_capture_failed");
+        let platform::CapturedScreenshot {
+            bytes,
+            width,
+            height,
+        } = match captured {
+            Ok(Ok(Some(data))) => data,
+            Ok(Ok(None)) => return,
+            Ok(Err(code)) | Err(code) => {
+                eprintln!("Nami screenshot capture: {code}");
+                return;
+            }
+        };
+        let screenshot_id = uuid::Uuid::new_v4().to_string();
+        let captured_at_ms = chrono::Utc::now().timestamp_millis();
+        let size_bytes = bytes.len();
+        let bytes = Arc::new(bytes);
+        let bytes_for_session = Arc::clone(&bytes);
+        let id_for_main = screenshot_id.clone();
+        let queued = crate::commands::on_main(&app_handle, move |app| {
+            let state = app.state::<AppState>();
+            state.standalone_translation.clear();
+            let revision = state.selection_revision.fetch_add(1, Ordering::SeqCst) + 1;
+            *nami::lock_or_recover(&state.translation_screenshot) = Some(ScreenshotSession {
+                id: id_for_main.clone(),
+                revision,
+                bytes: bytes_for_session,
+                ocr_text: None,
+            });
+            queue_screenshot_input(
+                &app,
+                revision,
+                target,
+                ScreenshotContext {
+                    id: id_for_main,
+                    width,
+                    height,
+                    size_bytes,
+                    captured_at_ms,
+                    ocr_status: "pending",
+                },
+            )?;
+            Ok::<u64, String>(revision)
+        })
+        .await;
+        let revision = match queued {
+            Ok(Ok(rev)) => rev,
+            Ok(Err(code)) => {
+                eprintln!("Nami screenshot dispatch: {code}");
+                return;
+            }
+            Err(code) => {
+                eprintln!("Nami screenshot dispatch: {code}");
+                return;
+            }
+        };
+        // Release screenshot_busy before waiting for OCR so user can immediately start a new capture.
+        drop(_guard);
+        let ocr_app = app_handle.clone();
+        tauri::async_runtime::spawn(async move {
+            let vision_work = Arc::clone(&ocr_app.state::<AppState>().vision_work);
+            let _vision_lock = vision_work.lock().await;
+            let still_current = {
+                let state = ocr_app.state::<AppState>();
+                let guard = nami::lock_or_recover(&state.translation_screenshot);
+                guard.as_ref().is_some_and(|session| {
+                    session.id == screenshot_id && session.revision == revision
+                })
+            };
+            if !still_current {
+                return;
+            }
+            let bytes_for_ocr = Arc::clone(&bytes);
+            let ocr_result = tauri::async_runtime::spawn_blocking(move || {
+                platform::recognize_image_text(&bytes_for_ocr)
+            })
+            .await
+            .map_err(|_| "ocr_recognition_failed".to_owned())
+            .and_then(|res| res);
+            drop(_vision_lock);
+
+            let event = {
+                let state = ocr_app.state::<AppState>();
+                let mut guard = nami::lock_or_recover(&state.translation_screenshot);
+                let Some(session) = guard
+                    .as_mut()
+                    .filter(|s| s.id == screenshot_id && s.revision == revision)
+                else {
+                    return;
+                };
+                match ocr_result {
+                    Ok(text) if !text.trim().is_empty() => {
+                        session.ocr_text = Some(text.clone());
+                        ScreenshotOcrEvent {
+                            id: screenshot_id.clone(),
+                            status: "ready",
+                            text: Some(text),
+                            error: None,
+                        }
+                    }
+                    Ok(_) => ScreenshotOcrEvent {
+                        id: screenshot_id.clone(),
+                        status: "empty",
+                        text: None,
+                        error: None,
+                    },
+                    Err(code) => ScreenshotOcrEvent {
+                        id: screenshot_id.clone(),
+                        status: "failed",
+                        text: None,
+                        error: Some(code),
+                    },
+                }
+            };
+            if let Some(view) = ocr_app.get_webview("translation") {
+                let _ = view.emit("translation_screenshot_ocr_ready", event);
+            }
+        });
+    });
+    Ok(())
+}
+
+fn queue_screenshot_input(
+    app: &AppHandle,
+    revision: u64,
+    target: Option<platform::Target>,
+    screenshot: ScreenshotContext,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let source_app = target.and_then(platform::target_app_info);
+    *nami::lock_or_recover(&state.selection) = Some(SelectionContext {
+        text: String::new(),
+        source_app,
+        error: None,
+        presentation_id: Some(revision),
+        screenshot: Some(screenshot),
+    });
+    *nami::lock_or_recover(&state.selection_presentation) = Some(revision);
+    *nami::lock_or_recover(&state.selection_target) = target;
+    dispatch(app)
+}
+
 pub(crate) fn queue_input(
     app: &AppHandle,
     revision: u64,
@@ -468,6 +685,7 @@ pub(crate) fn queue_input(
     text: String,
     error: Option<String>,
 ) -> Result<(), String> {
+    clear_screenshot_session(app);
     let state = app.state::<AppState>();
     let source_app = if text.is_empty() {
         None
@@ -479,6 +697,7 @@ pub(crate) fn queue_input(
         source_app,
         error,
         presentation_id: Some(revision),
+        screenshot: None,
     });
     *nami::lock_or_recover(&state.selection_presentation) = Some(revision);
     *nami::lock_or_recover(&state.selection_target) = target;
@@ -536,7 +755,7 @@ pub fn show_selected(app: &AppHandle, open_when_empty: bool) -> Result<(), Strin
             if text.is_empty() && !open_when_empty && error.is_none() {
                 return;
             }
-            state.standalone_translation.bump_revision();
+            state.standalone_translation.clear();
             if let Err(code) = queue_input(&owned, revision, target, text, error) {
                 eprintln!("Nami selection dispatch: {code}");
             }
@@ -602,7 +821,7 @@ pub(crate) fn test_empty_summon(app: &AppHandle, open_when_empty: bool) -> Resul
             if !open_when_empty {
                 return;
             }
-            state.standalone_translation.bump_revision();
+            state.standalone_translation.clear();
             if let Err(code) = queue_input(&owned, revision, None, String::new(), None) {
                 eprintln!("Nami test selection dispatch: {code}");
             }

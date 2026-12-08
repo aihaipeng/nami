@@ -1107,6 +1107,55 @@ pub(crate) fn image_root(app: &AppHandle) -> Result<PathBuf, String> {
         .map(|root| root.join("resources").join("clipboard-images"))
 }
 
+pub(crate) async fn persist_screenshot_image_copy(
+    app: &AppHandle,
+    bytes: Vec<u8>,
+    ocr_text: Option<String>,
+) -> Result<(), String> {
+    let root = image_root(app)?;
+    let worker = app.clone();
+    let capture = platform::ClipboardCapture {
+        version: 0,
+        payload: platform::ClipboardPayload::Image {
+            bytes,
+            extension: "png".into(),
+        },
+        source_app: Some(serde_json::json!({ "name": "Nami" })),
+    };
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        persist_capture_with(
+            &root,
+            capture,
+            RecordingTypes::default(),
+            |record, representation, formatting, directory_paths| {
+                let state = worker.state::<AppState>();
+                if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
+                    return Err(error);
+                }
+                let mut database = nami::lock_or_recover(&state.database);
+                let db = database.as_mut().ok_or("storage_unavailable")?;
+                let persisted = db.clipboard_insert_capture_with_dirs(
+                    record,
+                    representation,
+                    formatting,
+                    directory_paths,
+                )?;
+                if let Some(text) = ocr_text.as_deref().filter(|value| !value.trim().is_empty()) {
+                    let _ = db.clipboard_index_image(&persisted.id, &persisted.fingerprint, text);
+                }
+                Ok(())
+            },
+        )
+    })
+    .await
+    .map_err(|_| "storage_worker".to_owned())??;
+    if saved {
+        crate::clipboard_preferences::enforce_history_live_capture_locked(app).await;
+        let _ = changed(app);
+    }
+    Ok(())
+}
+
 #[cfg(any(
     test,
     all(

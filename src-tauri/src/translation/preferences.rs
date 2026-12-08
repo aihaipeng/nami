@@ -46,6 +46,8 @@ pub struct Preferences {
     #[serde(default = "default_true")]
     pub quick_translate_enabled: bool,
     #[serde(default = "default_true")]
+    pub screenshot_translate_enabled: bool,
+    #[serde(default = "default_true")]
     pub autofill_selected_text: bool,
     #[serde(default = "default_translation_window_position_mode")]
     pub window_position_mode: WindowPositionMode,
@@ -74,6 +76,7 @@ impl Preferences {
             proxy_enabled: false,
             proxy_scopes: ProxyScopes::default(),
             quick_translate_enabled: true,
+            screenshot_translate_enabled: true,
             autofill_selected_text: true,
             window_position_mode: WindowPositionMode::Center,
             disabled_shortcuts: Vec::new(),
@@ -136,6 +139,9 @@ impl Preferences {
         let (quick_translate_enabled, autofill_selected_text) =
             shortcuts::resolve_quick_translate_state(&read, &preferences.disabled_shortcuts);
         preferences.quick_translate_enabled = quick_translate_enabled;
+        if let Some(enabled) = read("translation_screenshot_translate_enabled") {
+            preferences.screenshot_translate_enabled = enabled != "false";
+        }
         preferences.autofill_selected_text = autofill_selected_text;
         preferences.window_position_mode = WindowPositionMode::parse_with_default(
             read("translation_window_position_mode").as_deref(),
@@ -224,6 +230,9 @@ impl Preferences {
         if let Some(enabled) = patch.quick_translate_enabled {
             self.quick_translate_enabled = enabled;
         }
+        if let Some(enabled) = patch.screenshot_translate_enabled {
+            self.screenshot_translate_enabled = enabled;
+        }
         if let Some(enabled) = patch.autofill_selected_text {
             self.autofill_selected_text = enabled;
         }
@@ -249,6 +258,11 @@ impl Preferences {
             shortcuts::ShortcutAction::OpenTranslation if self.quick_translate_enabled => {
                 self.shortcuts.get(action)
             }
+            shortcuts::ShortcutAction::ScreenshotTranslation
+                if self.screenshot_translate_enabled =>
+            {
+                self.shortcuts.get(action)
+            }
             _ => None,
         }
     }
@@ -258,7 +272,13 @@ impl Preferences {
         if !action.is_customizable() {
             return Err("invalid_argument".into());
         }
-        self.quick_translate_enabled = enabled;
+        match action {
+            shortcuts::ShortcutAction::OpenTranslation => self.quick_translate_enabled = enabled,
+            shortcuts::ShortcutAction::ScreenshotTranslation => {
+                self.screenshot_translate_enabled = enabled;
+            }
+            _ => return Err("invalid_argument".into()),
+        }
         Ok(())
     }
 
@@ -285,6 +305,15 @@ impl Preferences {
             (
                 "translation_quick_translate_enabled",
                 if self.quick_translate_enabled {
+                    "true"
+                } else {
+                    "false"
+                }
+                .into(),
+            ),
+            (
+                "translation_screenshot_translate_enabled",
+                if self.screenshot_translate_enabled {
                     "true"
                 } else {
                     "false"
@@ -328,6 +357,7 @@ pub struct PreferencePatch {
     pub proxy_enabled: Option<bool>,
     pub proxy_scopes: Option<ProxyScopes>,
     pub quick_translate_enabled: Option<bool>,
+    pub screenshot_translate_enabled: Option<bool>,
     pub autofill_selected_text: Option<bool>,
     pub window_position_mode: Option<WindowPositionMode>,
 }
@@ -914,5 +944,33 @@ mod tests {
             ),
             [None, None]
         );
+    }
+
+    #[test]
+    fn screenshot_translate_enabled_round_trips_and_gates_global_binding() {
+        use crate::shortcuts::ShortcutAction::{OpenTranslation, ScreenshotTranslation};
+
+        let mut prefs = Preferences::defaults("meta");
+        assert!(prefs.screenshot_translate_enabled);
+        assert_eq!(
+            prefs.global_binding(ScreenshotTranslation),
+            Some(&KeyBinding::new("KeyS", &["alt"]))
+        );
+        prefs
+            .set_shortcut_enabled("screenshotTranslation", false)
+            .unwrap();
+        assert!(!prefs.screenshot_translate_enabled);
+        assert!(prefs.quick_translate_enabled);
+        assert_eq!(prefs.global_binding(ScreenshotTranslation), None);
+        assert!(prefs.global_binding(OpenTranslation).is_some());
+
+        let stored: std::collections::HashMap<String, String> = prefs
+            .entries()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let loaded = Preferences::from_store(|key| stored.get(key).cloned(), "meta");
+        assert!(!loaded.screenshot_translate_enabled);
+        assert!(loaded.quick_translate_enabled);
     }
 }

@@ -87,6 +87,7 @@ pub(crate) struct TranslationSlot {
     pub(crate) revision: AtomicU64,
     pub(crate) pending: Mutex<Option<commands::PendingTranslation>>,
     pub(crate) completed: Mutex<Option<TranslationOutput>>,
+    pub(crate) cache: Mutex<commands::TranslationSessionCache>,
     pub(crate) revision_notify: tokio::sync::Notify,
 }
 
@@ -118,6 +119,7 @@ impl TranslationSlot {
     pub(crate) fn clear(&self) {
         self.bump_revision();
         nami::lock_or_recover(&self.completed).take();
+        nami::lock_or_recover(&self.cache).clear();
     }
 }
 
@@ -155,6 +157,7 @@ pub struct AppState {
     vision_work: std::sync::Arc<tokio::sync::Mutex<clipboard_text::ImageTextCache>>,
     image_text_operation: AtomicU64,
     enlarged_preview_operation: AtomicU64,
+    enlarged_preview_host: std::sync::atomic::AtomicU8,
     image_index_jobs: Mutex<clipboard_text::IndexJobs>,
     clipboard_translation: Mutex<Option<ClipboardTranslationContext>>,
     bookmark_groups: Mutex<Vec<nami::clipboard::BookmarkGroup>>,
@@ -187,6 +190,8 @@ pub struct AppState {
     selection_busy: AtomicBool,
     selection_copy_busy: AtomicBool,
     selection_origin: Mutex<Option<selection::SelectionOrigin>>,
+    translation_screenshot: Mutex<Option<selection::ScreenshotSession>>,
+    screenshot_busy: AtomicBool,
     pending_backup_import: Mutex<Option<backup_runtime::PendingBackupImport>>,
     backup_image_gate: std::sync::Arc<backup_runtime::BackupImageGate>,
     storage_task_active: AtomicUsize,
@@ -318,6 +323,7 @@ impl Default for AppState {
             vision_work: Default::default(),
             image_text_operation: AtomicU64::new(0),
             enlarged_preview_operation: AtomicU64::new(0),
+            enlarged_preview_host: std::sync::atomic::AtomicU8::new(0),
             image_index_jobs: Mutex::default(),
             clipboard_translation: Mutex::new(None),
             bookmark_groups: Mutex::new(Vec::new()),
@@ -352,6 +358,8 @@ impl Default for AppState {
             selection_busy: AtomicBool::new(false),
             selection_copy_busy: AtomicBool::new(false),
             selection_origin: Mutex::new(None),
+            translation_screenshot: Mutex::new(None),
+            screenshot_busy: AtomicBool::new(false),
             pending_backup_import: Mutex::new(None),
             backup_image_gate: std::sync::Arc::new(backup_runtime::BackupImageGate::default()),
             storage_task_active: AtomicUsize::new(0),
@@ -486,21 +494,26 @@ pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
     let suspended = state
         .shortcuts_suspended
         .load(std::sync::atomic::Ordering::SeqCst);
-    use shortcuts::ShortcutAction::OpenTranslation;
+    use shortcuts::ShortcutAction::{OpenTranslation, ScreenshotTranslation};
     let previous = nami::lock_or_recover(&state.registered_shortcuts).clone();
     let mut desired = Vec::new();
     if !suspended {
         desired.extend(clipboard_shortcut(&state));
         let preferences = nami::lock_or_recover(&state.translation_preferences);
-        if let Some(shortcut) = preferences
-            .global_binding(OpenTranslation)
-            .and_then(|binding| binding_shortcut(binding).ok())
-        {
-            if !desired
-                .iter()
-                .any(|current| same_shortcut(current, &shortcut))
+        for action in [OpenTranslation, ScreenshotTranslation] {
+            if action == ScreenshotTranslation && !platform::capabilities().screenshot_translation {
+                continue;
+            }
+            if let Some(shortcut) = preferences
+                .global_binding(action)
+                .and_then(|binding| binding_shortcut(binding).ok())
             {
-                desired.push(shortcut);
+                if !desired
+                    .iter()
+                    .any(|current| same_shortcut(current, &shortcut))
+                {
+                    desired.push(shortcut);
+                }
             }
         }
     }
@@ -597,22 +610,39 @@ fn main() {
                         {
                             return;
                         }
-                        use shortcuts::ShortcutAction::OpenTranslation;
+                        use shortcuts::ShortcutAction::{OpenTranslation, ScreenshotTranslation};
                         let matches = |candidate: &Shortcut| {
                             candidate.key == key && candidate.mods == modifiers
                         };
-                        let (quick_translate, autofill) = {
+                        let (quick_translate, screenshot_translate, autofill) = {
                             let prefs = nami::lock_or_recover(&state.translation_preferences);
-                            let matched = prefs
+                            let matched_quick = prefs
                                 .global_binding(OpenTranslation)
                                 .and_then(|binding| binding_shortcut(binding).ok())
                                 .as_ref()
                                 .is_some_and(matches);
-                            (matched, prefs.autofill_selected_text)
+                            let matched_screenshot = platform::capabilities()
+                                .screenshot_translation
+                                && prefs
+                                    .global_binding(ScreenshotTranslation)
+                                    .and_then(|binding| binding_shortcut(binding).ok())
+                                    .as_ref()
+                                    .is_some_and(matches);
+                            (
+                                matched_quick,
+                                matched_screenshot,
+                                prefs.autofill_selected_text,
+                            )
                         };
                         let result = if clipboard_shortcut(&state).as_ref().is_some_and(matches) {
                             if pressed {
                                 windows::show(&owned, "clipboard")
+                            } else {
+                                Ok(())
+                            }
+                        } else if screenshot_translate {
+                            if pressed {
+                                selection::start_screenshot_translate(&owned)
                             } else {
                                 Ok(())
                             }
@@ -706,6 +736,10 @@ fn main() {
             commands::translation_run,
             commands::translation_cancel,
             commands::translation_copy,
+            commands::translation_screenshot_clear,
+            commands::translation_screenshot_enlarge,
+            commands::translation_screenshot_copy,
+            commands::translation_screenshot_paste,
             commands::translation_engine_set,
             commands::translation_language_settings_open,
             commands::translation_preferences_set,
@@ -1029,6 +1063,15 @@ fn main() {
                                 eprintln!("Nami tray quick translate: {code}");
                             }
                         }
+                    } else if id == "screenshot_translate" {
+                        let enabled =
+                            nami::lock_or_recover(&app.state::<AppState>().translation_preferences)
+                                .screenshot_translate_enabled;
+                        if enabled && platform::capabilities().screenshot_translation {
+                            if let Err(code) = selection::start_screenshot_translate(app) {
+                                eprintln!("Nami tray screenshot translate: {code}");
+                            }
+                        }
                     } else if id == "disk_usage" {
                         if let Err(code) = tray_menu::open_storage_settings(app) {
                             eprintln!("Nami tray disk usage: {code}");
@@ -1087,6 +1130,8 @@ fn main() {
             }
             tauri::RunEvent::Exit => {
                 perform_quit_cleanup(app);
+                platform::cancel_interactive_screenshot();
+                selection::clear_screenshot_session(app);
                 platform::close_enlarged_qr();
                 tray_menu::cleanup(app);
                 platform::shutdown_vision_worker();
