@@ -128,7 +128,7 @@ describe('native view connection and feedback', () => {
 
   it('updates labels immediately on native locale events and closes an open dropdown', async () => {
     const user = userEvent.setup(); await mount();
-    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     expect(screen.getByRole('dialog')).toBeTruthy();
     await emit('locale_changed', 'zh-CN');
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -139,15 +139,18 @@ describe('native view connection and feedback', () => {
 
   it.each(['resize', 'blur', 'nami:window-moved'])('closes a dropdown on %s', async (type) => {
     const user = userEvent.setup(); await mount();
-    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
+    await submit('Dropdown dismiss test');
+    await user.click(document.querySelector<HTMLButtonElement>('.translation-detail-toolbar [data-action="language"] button')!);
+    expect(screen.getByRole('dialog')).toBeTruthy();
     fireEvent(window, new Event(type));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('closes dropdowns when the clipboard width changes and keeps the translation source', async () => {
     const user = userEvent.setup(); await mount();
-    fireEvent.change(source(), { target: { value: 'Preserve during resize' } });
-    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
+    await submit('Preserve during resize');
+    await user.click(document.querySelector<HTMLButtonElement>('.translation-detail-toolbar [data-action="language"] button')!);
+    expect(screen.getByRole('dialog')).toBeTruthy();
     await windowState({ clipboardWidth: 430 });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect((source() as HTMLTextAreaElement).value).toBe('Preserve during resize');

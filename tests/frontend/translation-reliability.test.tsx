@@ -12,8 +12,9 @@ const detailRegion = (item: 'primary' | 'secondary' | 'source') => screen.getByR
   name: item === 'source' ? 'Source text' : item === 'secondary' ? 'Secondary language' : 'Primary language',
 });
 function openDetailLanguagePicker() {
-  fireEvent.click(document.querySelector<HTMLButtonElement>('.translation-footer [data-action="language"] button')!);
+  fireEvent.click(document.querySelector<HTMLButtonElement>('.translation-detail-toolbar [data-action="language"] button')!);
 }
+const summaryPill = (side: 'source' | 'primary' | 'secondary') => document.querySelector<HTMLElement>(`.translation-language-summary-row[data-side="${side}"] .translation-language-summary-pills`)!;
 
 const result = (text: string, id = 'translation-runtime'): TranslationOutput => ({
   id,
@@ -64,7 +65,7 @@ describe('translation reliability', () => {
     const changed = { ...next, secondaryLanguage: 'fr' };
     await emit('translation_preferences_changed', changed);
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
-    expect(calls('translation_run')[1][1]).toMatchObject({ text: 'Preference broadcast test', source: 'auto', targets: ['en', 'fr'], scope: 'standalone', reuseTargetIndex: 1 });
+    expect(calls('translation_run')[1][1]).toMatchObject({ text: 'Preference broadcast test', source: 'auto', targets: ['fr'], scope: 'standalone', lane: 'secondary' });
     await emit('translation_preferences_changed', changed);
     expect(calls('translation_run')).toHaveLength(2);
   });
@@ -101,10 +102,22 @@ describe('translation reliability', () => {
       expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Partial first');
       expect(resultRow('secondary').dataset.pending).toBe('true');
     }
-    expect(run.mock.calls[1]?.[0]).toEqual({ text: 'Keep this input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone', retryEngine: 'google', ...(partial ? { retryId: 'partial-test' } : {}) });
-    await act(async () => pending.resolve(result('Keep this input')));
-    fireEvent.click(resultRow('primary'));
-    expect(detailRegion('primary').textContent).toBe('Translated Keep this input');
+    expect(run.mock.calls[1]?.[0]).toEqual({
+      text: 'Keep this input',
+      source: 'auto',
+      targets: [partial ? 'zh-CN' : 'en'],
+      scope: 'standalone',
+      lane: partial ? 'secondary' : 'primary',
+      retryEngine: 'google',
+      allowFallback: false,
+    });
+    await act(async () => pending.resolve({
+      ...result('Keep this input'),
+      targetLanguages: [partial ? 'zh-CN' : 'en'],
+      translations: [partial ? 'Second google' : 'Translated Keep this input'],
+    }));
+    fireEvent.click(resultRow(partial ? 'secondary' : 'primary'));
+    expect(detailRegion(partial ? 'secondary' : 'primary').textContent).toBe(partial ? 'Second google' : 'Translated Keep this input');
     expect(calls('translation_preferences_set')).toHaveLength(0);
   });
 
@@ -135,9 +148,12 @@ describe('translation reliability', () => {
     expect(calls('translation_copy')).toEqual([['translation_copy', { scope: 'standalone', part: okItem }]]);
   });
 
-  it('retries the original captured request once at a time and accepts a refreshed partial ticket before completion', async () => {
+  it('retries a failed slot once at a time and handles repeated partial failure before completion', async () => {
     const pending = deferred<ReturnType<typeof partialResult>>();
-    const run = vi.fn().mockResolvedValueOnce(partialResult(1)).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(result('Captured input'));
+    const run = vi.fn()
+      .mockResolvedValueOnce(partialResult(1))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...result('Captured input'), targetLanguages: ['zh-CN'], translations: ['Second result'] });
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
       if (name === 'translation_run') return run(args);
@@ -152,14 +168,16 @@ describe('translation reliability', () => {
     fireEvent.click(retry); fireEvent.click(retry);
     expect(run.mock.calls).toEqual([
       [{ text: 'Captured input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone' }],
-      [{ text: 'Captured input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone', retryId: 'partial-test' }],
+      [{ text: 'Captured input', source: 'auto', targets: ['zh-CN'], scope: 'standalone', lane: 'secondary' }],
     ]);
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.getByRole('progressbar')).toBeTruthy();
     expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Partial first');
     expect(resultRow('secondary').dataset.pending).toBe('true');
-    await act(async () => pending.resolve(partialResult(1, 'partial-next', 'Still unavailable')));
+    await act(async () => pending.resolve({
+      partial: { id: 'partial-next', translations: [''], sourceLanguage: 'ja', errors: ['Still unavailable'] },
+    }));
     expect(screen.getByRole('alert').textContent).toBe('Still unavailable');
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Partial first');
 
@@ -171,14 +189,14 @@ describe('translation reliability', () => {
     fireEvent.click(resultRow('secondary'));
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(detailRegion('secondary').textContent).toBe('Second result'));
-    expect(run.mock.calls[2]).toEqual([{ ...run.mock.calls[0][0], retryId: 'partial-next' }]);
+    expect(run.mock.calls[2]).toEqual([{ text: 'Captured input', source: 'auto', targets: ['zh-CN'], scope: 'standalone', lane: 'secondary' }]);
     expect(calls('translation_cancel')).toHaveLength(cancellations);
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
-    expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'secondary' });
+    expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'Second result' });
   });
 
-  it('replaces only current results when changing a cached target, and omits reuse on retry', async () => {
+  it('replaces only current results when changing a cached target, and retries that slot cleanly', async () => {
     await mount();
     await submitSelection('Change cached target');
     fireEvent.click(resultRow('secondary'));
@@ -194,13 +212,13 @@ describe('translation reliability', () => {
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
     expect(resultRow('secondary').dataset.pending).toBe('true');
     expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
-    expect(run.mock.calls[0][0]).toMatchObject({ scope: 'standalone', reuseTargetIndex: 1 });
-    await act(async () => pending.resolve({ partial: { ...partialResult(1).partial, translations: ['Synthetic translation 1', ''] } }));
+    expect(run.mock.calls[0][0]).toEqual({ text: 'Change cached target', source: 'auto', targets: ['fr'], scope: 'standalone', lane: 'secondary' });
+    await act(async () => pending.resolve({ partial: { id: 'partial-test', sourceLanguage: 'ja', translations: [''], errors: ['Target unavailable'] } }));
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
     const retry = screen.getByRole('button', { name: 'Retry' });
     await user.click(retry);
     await screen.findByText('Retry request failed');
-    expect(run.mock.calls[1]).toEqual([{ text: 'Change cached target', source: 'auto', targets: ['en', 'fr'], scope: 'standalone', retryId: 'partial-test' }]);
+    expect(run.mock.calls[1]).toEqual([{ text: 'Change cached target', source: 'auto', targets: ['fr'], scope: 'standalone', lane: 'secondary' }]);
     expect((screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled).toBe(false);
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
     expect(screen.queryByText('Synthetic translation 2')).toBeNull();
@@ -220,7 +238,7 @@ describe('translation reliability', () => {
     if (change === 'engine') await emit('translation_engine_changed', 'google');
     if (change === 'language') {
       await emit('translation_preferences_changed', { ...bridge.snapshot.translationPreferences, secondaryLanguage: 'fr' });
-      expect(run.mock.calls[2]).toEqual([{ text: 'Expired input', source: 'auto', targets: ['en', 'fr'], scope: 'standalone', reuseTargetIndex: 1 }]);
+      await waitFor(() => expect(run.mock.calls[2]).toEqual([{ text: 'Expired input', source: 'auto', targets: ['fr'], scope: 'standalone', lane: 'secondary' }]));
     }
     await waitFor(() => expect(calls('translation_cancel')).toHaveLength(cancellations + 1));
     await act(async () => pending.resolve(partialResult(0, 'stale-ticket')));
@@ -231,9 +249,13 @@ describe('translation reliability', () => {
       expect(document.querySelector('.translation-detail-loading .translation-empty-label')?.textContent).toBe('Translating…');
       expect(resultRow('source').querySelector('.translation-result-preview')?.textContent).toBe('New text');
       expect(screen.queryByText('Partial first')).toBeNull();
-    } else {
+    } else if (change === 'engine') {
       fireEvent.click(resultRow('primary'));
       expect(detailRegion('primary').textContent).toBe('Translated New language result');
+    } else {
+      expect(detailRegion('secondary').textContent).toBe('Translated New language result');
+      fireEvent.click(resultRow('primary'));
+      expect(detailRegion('primary').textContent).toBe('Partial first');
     }
     expect(screen.queryByText('Partial second')).toBeNull();
   });
@@ -276,7 +298,7 @@ describe('translation reliability', () => {
     await act(async () => latest.resolve(result('Newest')));
     await act(async () => old.resolve(result('Outdated')));
     expect(detailRegion('primary').textContent).toBe('Translated Newest');
-    expect(calls('translation_run')[2][1]?.targets).toEqual(['fr', 'zh-CN']);
+    expect(calls('translation_run')[2][1]?.targets).toEqual(['fr']);
   });
 
   it('keeps the unchanged result when the changed target fails', async () => {
@@ -369,7 +391,8 @@ describe('translation reliability', () => {
     bridge.snapshot.translationEngine = 'edge';
     bridge.snapshot.translationPreferences.engine = 'edge';
     await emit('translation_engine_changed', 'edge');
-    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Esperanto (unavailable)');
+    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Primary');
+    expect(summaryPill('primary').textContent).toBe('Esperanto (unavailable)');
     expect(screen.getByRole('status').textContent).toContain('not supported');
     expect(calls('translation_preferences_set')).toHaveLength(0);
     // Secondary target (zh-CN) is supported by Edge and still translates cleanly.
@@ -380,21 +403,39 @@ describe('translation reliability', () => {
     openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
-    expect(calls('translation_run')[2][1]?.targets).toEqual(['de', 'zh-CN']);
+    expect(calls('translation_run')[2][1]?.targets).toEqual(['de']);
   });
 
   it('rejects a stale language summary after editing and after a newer manual source choice', async () => {
-    const pending = deferred(); const invoke = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_run' ? pending.promise : invoke(name, args));
+    const second = deferred();
+    const third = deferred();
+    const invoke = bridge.invoke.getMockImplementation()!;
+    let runs = 0;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        runs += 1;
+        if (runs === 2) return second.promise;
+        if (runs === 3) return third.promise;
+      }
+      return invoke(name, args);
+    });
     await mount();
-    await submitSelection('Outdated language');
-    await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
-    fireEvent.change(source(), { target: { value: '' } });
+    await submitSelection('Initial text');
+    await waitFor(() => expect(resultRow('source')).toBeTruthy());
+    fireEvent.click(resultRow('source'));
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(source(), { target: { value: 'Outdated language' } });
+      await act(async () => { vi.advanceTimersByTime(450); });
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
     const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'French' }));
-    await act(async () => pending.resolve({ ...result('Outdated language'), sourceLanguage: 'ja' }));
-    expect(screen.getByRole('button', { name: 'Source language: French' })).toBeTruthy();
+    await act(async () => second.resolve({ ...result('Outdated language'), sourceLanguage: 'ja' }));
+    expect(summaryPill('source').textContent).toBe('French');
     expect(document.querySelector('.source-bar')?.getAttribute('data-detected-language')).toBeNull();
   });
 
@@ -457,7 +498,8 @@ describe('translation reliability', () => {
     await user.click(screen.getByRole('option', { name: 'Spanish' }));
     const runsAfterSpanish = calls('translation_run').length;
     await act(async () => { finishFirstPref(); });
-    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Spanish');
+    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Primary');
+    expect(summaryPill('primary').textContent).toBe('Spanish');
     expect(calls('translation_run')).toHaveLength(runsAfterSpanish);
   });
 
@@ -522,7 +564,7 @@ describe('translation reliability', () => {
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.getByRole('alert').textContent).toBe('Apple Translate language pack not downloaded');
     expect(screen.getAllByRole('button', { name: 'Open Translation Languages Settings' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: 'Retry with Microsoft' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Retry with Apple Translate' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Retry with Google' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
     expect(document.querySelectorAll('.result-error .translation-error-actions')).toHaveLength(1);
@@ -575,13 +617,13 @@ describe('translation reliability', () => {
     expect(screen.getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Translation failed');
 
-    // Secondary (af, unsupported by Apple) shows unified failed row label, centered unsupported status WITHOUT retry hint or sibling alert.
+    // Secondary (af, unsupported by Apple) shows unified failed row label, centered unsupported status WITHOUT retry hint or sibling alert, plus direct switch-service recovery.
     fireEvent.click(resultRow('secondary'));
     expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('Translation failed');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('Some selected languages are not supported by this service. Choose supported languages to translate.');
     expect(document.querySelector('.translation-retry-hint')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Retry with Microsoft' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
 
     // Switching back to primary and clicking "Retry with Microsoft" (targetsChanged branch) keeps focus on the active primary row while loading.
     fireEvent.click(resultRow('primary'));

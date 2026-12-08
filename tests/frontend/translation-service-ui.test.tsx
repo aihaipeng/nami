@@ -8,8 +8,9 @@ import type { TranslationOutput } from '../../src/shared/contracts';
 const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
 const resultRow = (item: 'primary' | 'secondary' | 'source') => document.querySelector<HTMLButtonElement>(`.translation-result-row[data-item="${item}"]`)!;
 function openDetailLanguagePicker() {
-  fireEvent.click(document.querySelector<HTMLButtonElement>('.translation-footer [data-action="language"] button')!);
+  fireEvent.click(document.querySelector<HTMLButtonElement>('.translation-detail-toolbar [data-action="language"] button')!);
 }
+const summaryPills = (side: 'source' | 'primary' | 'secondary') => document.querySelector<HTMLElement>(`.translation-language-summary-row[data-side="${side}"] .translation-language-summary-pills`)!;
 
 const result = (text: string, id = 'translation-runtime'): TranslationOutput => ({
   id,
@@ -99,14 +100,14 @@ describe('live translation bridge', () => {
     expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 1' });
   });
 
-  it('immediately retranslates only the changed target with reuseTargetIndex', async () => {
+  it('immediately retranslates only the changed target on its own lane', async () => {
     const user = userEvent.setup(); await mount();
     await submitSelection('Switch language');
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
     openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
-    expect(calls('translation_run')[1][1]).toEqual({ text: 'Switch language', source: 'auto', targets: ['de', 'zh-CN'], scope: 'standalone', reuseTargetIndex: 0 });
+    expect(calls('translation_run')[1][1]).toEqual({ text: 'Switch language', source: 'auto', targets: ['de'], scope: 'standalone', lane: 'primary' });
   });
 
   it('keeps unaffected items visible with local centered loading while a target switch is pending and restores focus to the active target', async () => {
@@ -126,7 +127,7 @@ describe('live translation bridge', () => {
     expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
     expect(document.querySelector('.translation-detail-loading .translation-empty-art')).toBeTruthy();
     expect(screen.getByRole('progressbar')).toBeTruthy();
-    await act(async () => pending.resolve({ ...result('Keep other column'), targetLanguages: ['en', 'fr'], translations: ['Synthetic translation 1', 'French result'] }));
+    await act(async () => pending.resolve({ ...result('Keep other column'), targetLanguages: ['fr'], translations: ['French result'] }));
     expect(resultRow('secondary').dataset.selected).toBe('true');
     expect(screen.getByRole('region', { name: 'Secondary language' }).textContent).toBe('French result');
   });
@@ -135,7 +136,8 @@ describe('live translation bridge', () => {
     const user = userEvent.setup(); await mount();
     await submitSelection('Source switch');
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
-    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
+    fireEvent.click(resultRow('source'));
+    openDetailLanguagePicker();
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
     expect(calls('translation_run')[1][1]?.source).toBe('de');
@@ -144,8 +146,6 @@ describe('live translation bridge', () => {
 
   it('does not request for an empty input or the same chosen language', async () => {
     const user = userEvent.setup(); await mount();
-    await user.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
-    await user.click(screen.getByRole('option', { name: 'German' }));
     expect(calls('translation_run')).toHaveLength(0);
     await submitSelection('Same language');
     await waitFor(() => expect(calls('translation_run')).toHaveLength(1));
@@ -163,10 +163,12 @@ describe('live translation bridge', () => {
     expect(screen.queryByRole('option', { name: 'None' })).toBeNull();
     await user.click(screen.getByRole('option', { name: 'English' }));
     expect(calls('translation_run')).toHaveLength(1);
-    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Chinese (Simplified)');
+    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Primary');
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 2');
-    expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('English');
+    expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('Secondary');
     expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
+    expect(summaryPills('primary').textContent).toBe('Chinese (Simplified)');
+    expect(summaryPills('secondary').textContent).toBe('English');
   });
 
   it('consumes selected text on first connection and translates automatically', async () => {
@@ -634,10 +636,10 @@ describe('translation engine settings', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('你好'));
     expect(document.activeElement).toBe(resultRow('primary'));
 
-    // Opening a FloatingPanel language picker from footer and clicking outside restores focus to the active result row.
+    // Opening a FloatingPanel language picker from detail toolbar and clicking outside restores focus to the active result row.
     const focusedSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     try {
-      const primaryPicker = document.querySelector<HTMLButtonElement>('.translation-footer [data-action="language"] button')!;
+      const primaryPicker = document.querySelector<HTMLButtonElement>('.translation-detail-toolbar [data-action="language"] button')!;
       fireEvent.click(primaryPicker);
       expect(await screen.findByRole('dialog', { name: 'Primary language' })).toBeTruthy();
       act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
@@ -653,7 +655,8 @@ describe('translation engine settings', () => {
     act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
     expect(document.activeElement).toBe(document.body);
     fireEvent.keyDown(window, { key: 'c', code: 'KeyC', metaKey: true });
-    await waitFor(() => expect(calls('translation_copy')).toHaveLength(1));
+    await waitFor(() => expect(calls('clipboard_text_copy')).toHaveLength(1));
+    expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '你好' });
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'translation' }));
   });
@@ -669,7 +672,10 @@ describe('translation engine settings', () => {
       { code: 'zh-HK', name: 'Chinese (Hong Kong)', source: true, target: true },
     ];
     await mount();
-    fireEvent.click(screen.getByRole('button', { name: 'Source language: Auto-Detect' }));
+    await submitSelection('Hello Apple');
+    await waitFor(() => expect(resultRow('source')).toBeTruthy());
+    fireEvent.click(resultRow('source'));
+    openDetailLanguagePicker();
     const dialog = await screen.findByRole('dialog', { name: 'Source language' });
     expect(within(dialog).getByRole('option', { name: 'Danish' })).toBeTruthy();
     expect(within(dialog).getByRole('option', { name: 'Chinese (Hong Kong)' })).toBeTruthy();
@@ -730,9 +736,14 @@ describe('translation engine settings', () => {
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
     expect(document.querySelector('.translation-retry-hint')?.textContent).toBe('点击重试或键入Space重试');
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('翻译失败');
-    expect(screen.getByRole('button', { name: '源语言: 简体中文' }).getAttribute('aria-description')).toBe('已检测: 简体中文');
-    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('葡萄牙语（巴西）');
-    expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('英语');
+    expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('首选译文');
+    expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('次选译文');
+    expect(resultRow('source').querySelector('.translation-result-lang')?.textContent).toBe('原文');
+    expect(Array.from(summaryPills('source').querySelectorAll('.translation-language-pill')).map((el) => el.textContent)).toEqual(['自动检测', '简体中文']);
+    expect(summaryPills('primary').textContent).toBe('葡萄牙语（巴西）');
+    expect(summaryPills('secondary').textContent).toBe('英语');
+    fireEvent.click(resultRow('source'));
+    expect(screen.getByRole('button', { name: '源语言: 自动检测 · 简体中文' }).getAttribute('aria-description')).toBe('已检测: 简体中文');
   });
 
   it('syncs runtime provider languages split from the heavy static catalog', async () => {
