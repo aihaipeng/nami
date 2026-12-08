@@ -79,8 +79,15 @@ fn dragged_frame(drag: Drag, mouse: NSPoint, minimum: NSSize, maximum: NSSize) -
     frame
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResizeHost {
+    Clipboard,
+    Translation,
+}
+
 struct ResizeState {
     app: AppHandle,
+    host: ResizeHost,
     drag: Cell<Option<Drag>>,
 }
 
@@ -126,9 +133,10 @@ objc2::define_class!(
         }
         #[unsafe(method(resetCursorRects))]
         fn cursors(&self) {
-            if nami::lock_or_recover(&self.ivars().app.state::<AppState>().windows)
-                .motion_anchor
-                .is_some()
+            if self.ivars().host == ResizeHost::Clipboard
+                && nami::lock_or_recover(&self.ivars().app.state::<AppState>().windows)
+                    .motion_anchor
+                    .is_some()
             {
                 return;
             }
@@ -170,7 +178,14 @@ impl ResizeTarget {
         if direction == 0 {
             return Err("resize_target_missing".into());
         }
-        begin_translation_resize_for_direction(&self.ivars().app, Some(direction))?;
+        match self.ivars().host {
+            ResizeHost::Clipboard => {
+                begin_clipboard_resize_for_direction(&self.ivars().app, Some(direction))?;
+            }
+            ResizeHost::Translation => {
+                begin_standalone_translation_resize(&self.ivars().app)?;
+            }
+        }
         let window: *mut AnyObject = unsafe { objc2::msg_send![self, window] };
         self.ivars().drag.set(Some(Drag {
             direction,
@@ -195,8 +210,17 @@ impl ResizeTarget {
 
     fn end_drag(&self) -> Result<(), String> {
         if self.ivars().drag.take().is_some() {
-            if let Some(window) = self.ivars().app.get_window("translation") {
-                end_translation_resize(&self.ivars().app, &window)?;
+            match self.ivars().host {
+                ResizeHost::Clipboard => {
+                    if let Some(window) = self.ivars().app.get_window("clipboard") {
+                        end_clipboard_resize(&self.ivars().app, &window)?;
+                    }
+                }
+                ResizeHost::Translation => {
+                    if let Some(window) = self.ivars().app.get_window("translation") {
+                        end_standalone_translation_resize(&self.ivars().app, &window)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -205,9 +229,14 @@ impl ResizeTarget {
 
 #[cfg(feature = "ui-tests")]
 pub(super) fn test_drag(window: &Window, point: NSPoint, delta: NSPoint) -> Result<(), String> {
-    let stage = translation_stage(window)?;
+    let target: *mut ResizeTarget = if window.label() == "translation" {
+        let stage = standalone_translation_stage(window)?;
+        unsafe { objc2::msg_send![&*stage, viewWithTag: TAG] }
+    } else {
+        let stage = clipboard_stage(window)?;
+        unsafe { objc2::msg_send![&*stage, viewWithTag: TAG] }
+    };
     unsafe {
-        let target: *mut ResizeTarget = objc2::msg_send![&*stage, viewWithTag: TAG];
         if target.is_null() {
             return Err("resize_target_missing".into());
         }
@@ -218,17 +247,22 @@ pub(super) fn test_drag(window: &Window, point: NSPoint, delta: NSPoint) -> Resu
     }
 }
 
-pub(super) fn install(app: &AppHandle, stage: &TranslationStage) -> Result<(), String> {
+pub(super) fn install(
+    app: &AppHandle,
+    container: *mut AnyObject,
+    host: ResizeHost,
+) -> Result<(), String> {
     let marker = objc2::MainThreadMarker::new().ok_or("window_geometry")?;
     unsafe {
-        let bounds: NSRect = objc2::msg_send![stage, bounds];
+        let bounds: NSRect = objc2::msg_send![container, bounds];
         let target = ResizeTarget::alloc(marker).set_ivars(ResizeState {
             app: app.clone(),
+            host,
             drag: Cell::new(None),
         });
         let target: Retained<ResizeTarget> = objc2::msg_send![super(target), initWithFrame: bounds];
         let _: () = objc2::msg_send![&*target, setAutoresizingMask: 18usize];
-        let _: () = objc2::msg_send![stage, addSubview: &*target];
+        let _: () = objc2::msg_send![container, addSubview: &*target];
     }
     Ok(())
 }

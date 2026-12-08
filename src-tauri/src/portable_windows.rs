@@ -1,8 +1,8 @@
 use crate::{
     model::{
         compute_clipboard_detail_side, ClipboardDetailSide, ScreenRect, WindowState,
-        CLIPBOARD_DEFAULT_HEIGHT, CLIPBOARD_MAX_WIDTH, CLIPBOARD_MIN_WIDTH,
-        STANDALONE_TRANSLATION_DEFAULT_WIDTH, STANDALONE_TRANSLATION_MIN_HEIGHT,
+        CLIPBOARD_MAX_WIDTH, CLIPBOARD_MIN_HEIGHT, CLIPBOARD_MIN_WIDTH,
+        STANDALONE_TRANSLATION_MIN_HEIGHT, STANDALONE_TRANSLATION_MIN_WIDTH,
     },
     platform, AppState,
 };
@@ -13,7 +13,9 @@ use tauri::{
 };
 
 pub fn prewarm_records(app: &AppHandle) -> Result<(), String> {
-    create(app, "translation").map(|_| ())
+    create(app, "clipboard")?;
+    create(app, "translation")?;
+    Ok(())
 }
 
 pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
@@ -39,19 +41,66 @@ pub fn sync_settings_title(app: &AppHandle) {
 
 pub fn sync_theme(_app: &AppHandle) {}
 
-fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
-    if label == "clipboard" {
-        return create(app, "translation");
+fn any_nami_window_focused(app: &AppHandle) -> bool {
+    ["clipboard", "translation", "settings"]
+        .into_iter()
+        .filter_map(|label| app.get_window(label))
+        .any(|window| window.is_focused().ok() == Some(true))
+}
+
+pub fn blur_unpinned_windows(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if state.clipboard_dragging.load(Ordering::SeqCst)
+        || state.selection_copy_busy.load(Ordering::SeqCst)
+    {
+        return Ok(());
     }
+    let (left_standalone, left_clipboard) = {
+        let mut regions = nami::lock_or_recover(&state.windows);
+        let was_standalone = regions.standalone_translation_visible;
+        let was_clipboard = regions.clipboard_visible;
+        regions.blur();
+        (
+            was_standalone && !regions.standalone_translation_visible,
+            was_clipboard && !regions.clipboard_visible,
+        )
+    };
+    if left_standalone {
+        state.standalone_translation.bump_revision();
+        layout_standalone_translation(app)?;
+    }
+    if left_clipboard {
+        layout_clipboard(app, true)?;
+    }
+    Ok(())
+}
+
+fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     if let Some(window) = app.get_window(label) {
         return Ok(window);
     }
-    let (width, height) = match label {
-        "translation" => (
-            STANDALONE_TRANSLATION_DEFAULT_WIDTH,
-            CLIPBOARD_DEFAULT_HEIGHT,
-        ),
-        "settings" => (840.0, 640.0),
+    let (width, height, min_w, min_h) = match label {
+        "clipboard" => {
+            let state = app.state::<AppState>();
+            let windows = nami::lock_or_recover(&state.windows);
+            (
+                windows.clipboard_width,
+                windows.clipboard_target_height(),
+                CLIPBOARD_MIN_WIDTH,
+                CLIPBOARD_MIN_HEIGHT,
+            )
+        }
+        "translation" => {
+            let state = app.state::<AppState>();
+            let windows = nami::lock_or_recover(&state.windows);
+            (
+                windows.translation_width,
+                windows.translation_target_height(),
+                STANDALONE_TRANSLATION_MIN_WIDTH,
+                STANDALONE_TRANSLATION_MIN_HEIGHT,
+            )
+        }
+        "settings" => (840.0, 640.0, 760.0, 440.0),
         _ => return Err("invalid_argument".into()),
     };
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
@@ -61,7 +110,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             "Nami"
         })
         .inner_size(width, height)
-        .min_inner_size(340.0, STANDALONE_TRANSLATION_MIN_HEIGHT)
+        .min_inner_size(min_w, min_h)
         .decorations(true)
         .transparent(false)
         .visible(false)
@@ -103,23 +152,47 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 }
                 Ok(())
             }
-            WindowEvent::Resized(size) if label == "translation" => {
-                if let Some(window) = handle.get_window("translation") {
+            WindowEvent::Resized(size) if label == "clipboard" => {
+                if let Some(window) = handle.get_window("clipboard") {
                     let scale = window.scale_factor().unwrap_or(1.0);
                     let logical = size.to_logical::<f64>(scale);
                     let state = handle.state::<AppState>();
                     let mut windows = nami::lock_or_recover(&state.windows);
-                    windows.resize_visible_width(logical.width);
-                    windows.resize_visible_height(logical.height);
+                    windows.resize_clipboard_width(logical.width);
+                    windows.resize_clipboard_height(logical.height);
                     drop(windows);
                     emit_state(&handle)
                 } else {
                     Ok(())
                 }
             }
-            WindowEvent::Focused(false) if label == "translation" => {
-                nami::lock_or_recover(&handle.state::<AppState>().windows).blur();
-                apply_translation(&handle)
+            WindowEvent::Resized(size) if label == "translation" => {
+                if let Some(window) = handle.get_window("translation") {
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    let logical = size.to_logical::<f64>(scale);
+                    let state = handle.state::<AppState>();
+                    let mut windows = nami::lock_or_recover(&state.windows);
+                    if windows.standalone_translation_visible {
+                        windows.resize_translation_size(logical.width, logical.height);
+                    }
+                    drop(windows);
+                    emit_state(&handle)
+                } else {
+                    Ok(())
+                }
+            }
+            WindowEvent::Focused(false) if label == "clipboard" || label == "translation" => {
+                let blur_app = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    let check_app = blur_app.clone();
+                    let _ = blur_app.run_on_main_thread(move || {
+                        if !any_nami_window_focused(&check_app) {
+                            let _ = blur_unpinned_windows(&check_app);
+                        }
+                    });
+                });
+                Ok(())
             }
             _ => Ok(()),
         };
@@ -145,7 +218,7 @@ pub fn emit_state(app: &AppHandle) -> Result<(), String> {
         app_state.records_dirty.store(false, Ordering::SeqCst);
         nami::lock_or_recover(&app_state.records_navigation).take();
     }
-    for label in ["translation", "clipboard", "settings"] {
+    for label in crate::ALL_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             view.emit("window_state", &state)
                 .map_err(|_| "event_emit")?;
@@ -154,16 +227,18 @@ pub fn emit_state(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn visible_width(state: &WindowState) -> f64 {
-    (if state.clipboard_visible {
-        state.clipboard_width
+fn visible_clipboard_width(state: &WindowState) -> f64 {
+    if state.clipboard_visible {
+        state.clipboard_width + state.right_target_width()
     } else {
         0.0
-    }) + state.right_target_width()
+    }
 }
 
-fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
-    let window = app.get_window("translation").ok_or("window_unavailable")?;
+fn layout_clipboard(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
+    let Some(window) = app.get_window("clipboard") else {
+        return emit_state(app);
+    };
     let scale = window.scale_factor().map_err(|_| "window_geometry")?;
     let position = window
         .outer_position()
@@ -188,10 +263,9 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
         let state = app.state::<AppState>();
         let mut state = nami::lock_or_recover(&state.windows);
         if let Some(work) = work_rect {
-            state.clamp_right_panes_to_available(work.width);
+            state.clamp_clipboard_detail_to_available(work.width);
             if let Some(pos) = position {
                 if state.clipboard_visible
-                    && !state.standalone_translation_visible
                     && state.clipboard_detail_visible
                     && state.right_extent <= 0.5
                 {
@@ -204,8 +278,7 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
                 }
             }
         }
-        let left_detail = !state.standalone_translation_visible
-            && state.clipboard_detail_side == ClipboardDetailSide::Left;
+        let left_detail = state.clipboard_detail_side == ClipboardDetailSide::Left;
         let anchor_right = keep_right_anchor(&state, anchor_right)
             || (left_detail && ((state.right_extent > 0.0) != state.right_visible()));
         state.clipboard_extent = if state.clipboard_visible {
@@ -215,7 +288,7 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
         };
         state.right_extent = state.right_target_width();
         if let (Some(pos), Some(work)) = (position, work_rect) {
-            let next_width = visible_width(&state);
+            let next_width = visible_clipboard_width(&state);
             let list_left = if anchor_right {
                 pos.x + size.width - next_width
             } else {
@@ -225,29 +298,25 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
         }
         (state.clone(), anchor_right)
     };
-    if !state.any_visible() {
-        let app_state = app.state::<AppState>();
-        let mut memory = nami::lock_or_recover(&app_state.window_position_memory);
-        if let Some(prev) = memory.active_kind.take() {
+    if !state.clipboard_visible {
+        if window.is_visible().ok() == Some(true) {
             if let Some(pos) = position {
-                memory.record_origin(prev, nami::model::ScreenPoint { x: pos.x, y: pos.y });
+                let app_state = app.state::<AppState>();
+                nami::lock_or_recover(&app_state.window_position_memory).record_origin(
+                    nami::model::WindowKind::Clipboard,
+                    nami::model::ScreenPoint { x: pos.x, y: pos.y },
+                );
             }
+            window.hide().map_err(|_| "window_hide")?;
         }
-        drop(memory);
-        window.hide().map_err(|_| "window_hide")?;
         return emit_state(app);
     }
-    let width = visible_width(&state);
-    let height = state.active_target_height();
-    let min_height = state.active_min_height();
+    let width = visible_clipboard_width(&state);
+    let height = state.clipboard_target_height();
+    let min_height = state.clipboard_min_height();
     let right_visible = state.right_visible();
     let minimum = if right_visible {
-        state.right_min_width()
-            + if state.clipboard_visible {
-                state.clipboard_width
-            } else {
-                0.0
-            }
+        state.clipboard_width + state.right_min_width()
     } else {
         CLIPBOARD_MIN_WIDTH
     };
@@ -278,9 +347,77 @@ fn layout(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
                 .map_err(|_| "window_geometry")?;
         }
     }
-    let pinned = (state.standalone_translation_visible && state.translation_pinned)
-        || (state.clipboard_visible && state.clipboard_pinned);
-    window.set_always_on_top(pinned).map_err(|_| "window_pin")?;
+    window
+        .set_always_on_top(state.clipboard_pinned)
+        .map_err(|_| "window_pin")?;
+    window.show().map_err(|_| "window_show")?;
+    emit_state(app)
+}
+
+fn layout_standalone_translation(app: &AppHandle) -> Result<(), String> {
+    let Some(window) = app.get_window("translation") else {
+        return emit_state(app);
+    };
+    let scale = window.scale_factor().map_err(|_| "window_geometry")?;
+    let position = window
+        .outer_position()
+        .ok()
+        .map(|pos| pos.to_logical::<f64>(scale));
+    let size = window
+        .inner_size()
+        .map_err(|_| "window_geometry")?
+        .to_logical::<f64>(scale);
+    let work_rect = window.current_monitor().ok().flatten().map(|monitor| {
+        let work = monitor.work_area();
+        let origin = work.position.to_logical::<f64>(scale);
+        let size = work.size.to_logical::<f64>(scale);
+        ScreenRect {
+            x: origin.x,
+            y: origin.y,
+            width: size.width,
+            height: size.height,
+        }
+    });
+    let state = {
+        let state = app.state::<AppState>();
+        let mut windows = nami::lock_or_recover(&state.windows);
+        if let Some(work) = work_rect {
+            windows.clamp_standalone_translation_to_available(work.width);
+        }
+        windows.clone()
+    };
+    if !state.standalone_translation_visible {
+        if window.is_visible().ok() == Some(true) {
+            if let Some(pos) = position {
+                let app_state = app.state::<AppState>();
+                nami::lock_or_recover(&app_state.window_position_memory).record_origin(
+                    nami::model::WindowKind::Translation,
+                    nami::model::ScreenPoint { x: pos.x, y: pos.y },
+                );
+            }
+            window.hide().map_err(|_| "window_hide")?;
+        }
+        return emit_state(app);
+    }
+    let width = state.translation_width;
+    let height = state.translation_target_height();
+    window
+        .set_min_size(Some(LogicalSize::new(
+            state.standalone_translation_min_width(),
+            state.translation_min_height(),
+        )))
+        .map_err(|_| "window_geometry")?;
+    window
+        .set_max_size::<LogicalSize<f64>>(None)
+        .map_err(|_| "window_geometry")?;
+    if (size.width - width).abs() > 0.5 || (size.height - height).abs() > 0.5 {
+        window
+            .set_size(LogicalSize::new(width, height))
+            .map_err(|_| "window_geometry")?;
+    }
+    window
+        .set_always_on_top(state.translation_pinned)
+        .map_err(|_| "window_pin")?;
     window.show().map_err(|_| "window_show")?;
     emit_state(app)
 }
@@ -289,8 +426,14 @@ fn keep_right_anchor(state: &WindowState, requested: bool) -> bool {
     requested && ((state.right_extent > 0.0) == state.right_visible())
 }
 
+pub fn apply_clipboard(app: &AppHandle) -> Result<(), String> {
+    layout_clipboard(app, true)
+}
+
+#[allow(dead_code)]
 pub fn apply_translation(app: &AppHandle) -> Result<(), String> {
-    layout(app, true)
+    layout_clipboard(app, true)?;
+    layout_standalone_translation(app)
 }
 
 pub fn resize_clipboard(app: &AppHandle, width: f64, initialize: bool) -> Result<(), String> {
@@ -317,15 +460,20 @@ pub fn resize_clipboard(app: &AppHandle, width: f64, initialize: bool) -> Result
     if let Some(detail) = saved_detail {
         platform::save_clipboard_detail_width(detail);
     }
-    layout(app, false)
+    layout_clipboard(app, false)
 }
 
 pub fn update_translation_level(app: &AppHandle) -> Result<(), String> {
+    let state = nami::lock_or_recover(&app.state::<AppState>().windows).clone();
+    if let Some(window) = app.get_window("clipboard") {
+        window
+            .set_always_on_top(state.clipboard_visible && state.clipboard_pinned)
+            .map_err(|_| "window_pin")?;
+    }
     if let Some(window) = app.get_window("translation") {
-        let state = nami::lock_or_recover(&app.state::<AppState>().windows).clone();
-        let pinned = (state.standalone_translation_visible && state.translation_pinned)
-            || (state.clipboard_visible && state.clipboard_pinned);
-        window.set_always_on_top(pinned).map_err(|_| "window_pin")?;
+        window
+            .set_always_on_top(state.standalone_translation_visible && state.translation_pinned)
+            .map_err(|_| "window_pin")?;
     }
     emit_state(app)
 }
@@ -361,12 +509,12 @@ pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Resu
             .fetch_add(1, Ordering::SeqCst);
         let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
     }
-    apply_translation(app)
+    apply_clipboard(app)
 }
 
 pub fn open_clipboard_translation(app: &AppHandle, record_id: String) -> Result<(), String> {
     nami::lock_or_recover(&app.state::<AppState>().windows).open_clipboard_translation(record_id);
-    apply_translation(app)
+    apply_clipboard(app)
 }
 
 pub fn show(app: &AppHandle, target: &str) -> Result<(), String> {
@@ -382,7 +530,7 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         return Err("invalid_argument".into());
     }
     let paste_target = (capture && target != "settings").then(platform::capture_target);
-    if target != "settings"
+    if target == "clipboard"
         && crate::records_runtime::defer_navigation_with_target(app, target, paste_target)?
     {
         return Ok(());
@@ -417,37 +565,21 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
             nami::model::WindowKind::Clipboard
         };
         let app_state = app.state::<AppState>();
-        let prev_kind = nami::lock_or_recover(&app_state.window_position_memory).active_kind;
-        if !was_hidden {
-            if let Some(prev) = prev_kind.filter(|prev| *prev != target_kind) {
-                if let (Ok(scale), Ok(pos)) = (window.scale_factor(), window.outer_position()) {
-                    let logical = pos.to_logical::<f64>(scale);
-                    nami::lock_or_recover(&app_state.window_position_memory).record_origin(
-                        prev,
-                        nami::model::ScreenPoint {
-                            x: logical.x,
-                            y: logical.y,
-                        },
-                    );
-                }
-            }
-        }
-        let left_standalone = {
+        {
             let mut regions = nami::lock_or_recover(&app_state.windows);
-            let was_standalone = regions.standalone_translation_visible;
             if target == "translation" {
                 regions.summon_standalone_translation();
             } else {
                 regions.show_clipboard();
                 regions.records_focus += 1;
             }
-            was_standalone && !regions.standalone_translation_visible
-        };
-        if left_standalone {
-            app_state.standalone_translation.bump_revision();
         }
-        apply_translation(app)?;
-        if was_hidden || prev_kind != Some(target_kind) {
+        if target == "translation" {
+            layout_standalone_translation(app)?;
+        } else {
+            layout_clipboard(app, true)?;
+        }
+        if was_hidden {
             let mode = app_state.window_position_mode_for(target_kind);
             if mode == nami::model::WindowPositionMode::LastPosition {
                 let saved =
@@ -461,7 +593,6 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
                 let _ = window.center();
             }
         }
-        nami::lock_or_recover(&app_state.window_position_memory).active_kind = Some(target_kind);
     }
     window.show().map_err(|_| "window_show")?;
     #[cfg(feature = "ui-tests")]
@@ -473,11 +604,7 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         };
     }
     window.set_focus().map_err(|_| "window_focus")?;
-    if let Some(view) = app.get_webview(if target == "clipboard" {
-        "translation"
-    } else {
-        target
-    }) {
+    if let Some(view) = app.get_webview(target) {
         view.set_focus().map_err(|_| "window_focus")?;
     }
     if target == "settings" {
@@ -512,16 +639,21 @@ pub fn focus_records_view(app: &AppHandle, preferred: Option<&str>) -> Result<()
     let view = preferred
         .and_then(|label| app.get_webview(label))
         .or_else(|| app.get_webview("clipboard"))
-        .or_else(|| app.get_webview("translation"))
         .ok_or("window_unavailable")?;
+    view.window().set_focus().map_err(|_| "window_focus")?;
+    view.set_focus().map_err(|_| "window_focus".into())
+}
+
+pub fn focus_translation(app: &AppHandle) -> Result<(), String> {
+    let view = app.get_webview("translation").ok_or("window_unavailable")?;
     view.window().set_focus().map_err(|_| "window_focus")?;
     view.set_focus().map_err(|_| "window_focus".into())
 }
 
 pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
     nami::lock_or_recover(&app.state::<AppState>().windows).show_clipboard();
-    apply_translation(app)?;
-    if let Some(window) = app.get_window("translation") {
+    layout_clipboard(app, true)?;
+    if let Some(window) = app.get_window("clipboard") {
         reveal_without_focus(&window)?;
     }
     Ok(())
@@ -529,9 +661,15 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
 
 pub fn hide_after_clipboard_use(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
+    nami::lock_or_recover(&state.windows).hide_clipboard();
+    layout_clipboard(app, true)
+}
+
+pub fn hide_after_translation_use(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
     state.standalone_translation.bump_revision();
-    nami::lock_or_recover(&state.windows).dismiss();
-    apply_translation(app)
+    nami::lock_or_recover(&state.windows).hide_standalone_translation();
+    layout_standalone_translation(app)
 }
 
 pub fn reveal_without_focus(window: &Window) -> Result<(), String> {
@@ -540,15 +678,34 @@ pub fn reveal_without_focus(window: &Window) -> Result<(), String> {
 
 pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
     match region {
-        "translation" | "clipboard" => {
+        "translation" => {
             let state = app.state::<AppState>();
             state.standalone_translation.bump_revision();
-            if region == "clipboard" {
-                state.operation.fetch_add(1, Ordering::SeqCst);
-                state.link_preview.on_clipboard_hidden();
+            let clipboard_still_visible = {
+                let mut windows = nami::lock_or_recover(&state.windows);
+                windows.hide_standalone_translation();
+                windows.clipboard_visible
+            };
+            layout_standalone_translation(app)?;
+            if clipboard_still_visible {
+                let _ = focus_records(app);
             }
-            nami::lock_or_recover(&state.windows).dismiss();
-            apply_translation(app)
+            Ok(())
+        }
+        "clipboard" => {
+            let state = app.state::<AppState>();
+            state.operation.fetch_add(1, Ordering::SeqCst);
+            state.link_preview.on_clipboard_hidden();
+            let translation_still_visible = {
+                let mut windows = nami::lock_or_recover(&state.windows);
+                windows.hide_clipboard();
+                windows.standalone_translation_visible
+            };
+            layout_clipboard(app, true)?;
+            if translation_still_visible {
+                let _ = focus_translation(app);
+            }
+            Ok(())
         }
         "settings" => {
             let state = app.state::<AppState>();
@@ -639,27 +796,42 @@ pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::STANDALONE_TRANSLATION_DEFAULT_HEIGHT;
+    use crate::model::{
+        CLIPBOARD_DEFAULT_HEIGHT, CLIPBOARD_DEFAULT_WIDTH, CLIPBOARD_DETAIL_DEFAULT_WIDTH,
+        STANDALONE_TRANSLATION_DEFAULT_HEIGHT, STANDALONE_TRANSLATION_DEFAULT_WIDTH,
+    };
     #[test]
-    fn shared_host_width_only_includes_visible_regions() {
+    fn portable_clipboard_and_translation_windows_measure_independently() {
         let mut state = WindowState::default();
-        assert_eq!(visible_width(&state), 0.0);
+        assert_eq!(visible_clipboard_width(&state), 0.0);
         state.summon_standalone_translation();
-        assert_eq!(visible_width(&state), STANDALONE_TRANSLATION_DEFAULT_WIDTH);
+        assert_eq!(visible_clipboard_width(&state), 0.0);
         assert_eq!(
-            state.active_target_height(),
+            state.translation_width,
+            STANDALONE_TRANSLATION_DEFAULT_WIDTH
+        );
+        assert_eq!(
+            state.translation_target_height(),
             STANDALONE_TRANSLATION_DEFAULT_HEIGHT
         );
         state.show_clipboard();
-        assert_eq!(visible_width(&state), 360.0);
-        assert_eq!(state.active_target_height(), CLIPBOARD_DEFAULT_HEIGHT);
+        assert!(state.standalone_translation_visible && state.clipboard_visible);
+        assert_eq!(visible_clipboard_width(&state), CLIPBOARD_DEFAULT_WIDTH);
+        assert_eq!(state.clipboard_target_height(), CLIPBOARD_DEFAULT_HEIGHT);
         state.toggle_clipboard_details();
-        assert_eq!(visible_width(&state), 840.0);
+        assert_eq!(
+            visible_clipboard_width(&state),
+            CLIPBOARD_DEFAULT_WIDTH + CLIPBOARD_DETAIL_DEFAULT_WIDTH
+        );
         state.open_clipboard_translation("rec-1".into());
-        assert_eq!(visible_width(&state), 840.0);
+        assert_eq!(
+            visible_clipboard_width(&state),
+            CLIPBOARD_DEFAULT_WIDTH + CLIPBOARD_DETAIL_DEFAULT_WIDTH
+        );
         state.toggle_clipboard_details();
-        assert_eq!(visible_width(&state), 360.0);
-        state.dismiss();
-        assert_eq!(visible_width(&state), 0.0);
+        assert_eq!(visible_clipboard_width(&state), CLIPBOARD_DEFAULT_WIDTH);
+        state.hide_clipboard();
+        assert_eq!(visible_clipboard_width(&state), 0.0);
+        assert!(state.standalone_translation_visible);
     }
 }
