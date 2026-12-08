@@ -45,6 +45,9 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
   const fixedWindowDefaults = defaultTranslationShortcuts(primaryModifier);
   const fixedClipboardDefaults = defaultClipboardShortcuts(primaryModifier);
   const keyLabels = (binding: KeyBinding) => keycapLabels(binding, macos, t);
+  const enterKeys = keyLabels({ code: 'Enter', modifiers: [] });
+  const copyKeys = [primaryModSymbol, 'C'] as const;
+  const platformUnavailable = (supported: boolean) => (native && !supported ? t('platformUnavailable') : undefined);
 
   useEffect(() => { setRecording(null); setShortcutError(null); }, [snapshot.locale]);
 
@@ -163,12 +166,9 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
         <h2 id="window-shortcuts-heading">{t('hotkeyGroupWindow')}</h2>
       </div>
       <div className="settings-group hotkey-group" role="group" aria-labelledby="window-shortcuts-heading">
-        {readOnlyRow('shortcuts.switchItem', t('switchItem'), [['↑', '↓']])}
         {readOnlyRow('shortcuts.closeWindow', t('hideWindow'), [['Esc']])}
-        {readOnlyRow('shortcuts.paste', t('clipboardMenuPaste'), [keyLabels({ code: 'Enter', modifiers: [] })],
-          native && !snapshot.capabilities.autoPaste ? t('platformUnavailable') : undefined)}
-        {readOnlyRow('shortcuts.copy', t('copy'), [[primaryModSymbol, 'C']])}
         {readOnlyRow('shortcuts.focusSearch', t(shortcutTitles.focusSearch), [keyLabels(fixedWindowDefaults.focusSearch!)])}
+        {readOnlyRow('shortcuts.switchItem', t('switchItem'), [['↑', '↓']])}
         {readOnlyRow('shortcuts.pin', t(shortcutTitles.pin), [keyLabels(fixedWindowDefaults.pin!)])}
         {readOnlyRow('shortcuts.showShortcuts', t(shortcutTitles.showShortcuts), [keyLabels(fixedWindowDefaults.showShortcuts!)])}
         {readOnlyRow('shortcuts.openSettings', t(shortcutTitles.openSettings), [keyLabels(fixedWindowDefaults.openSettings!)])}
@@ -182,11 +182,15 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
       </div>
       <div className="settings-group hotkey-group" role="group" aria-labelledby="clipboard-shortcuts-heading">
         {customizableClipboardRecordActions.map(localRow)}
+        {readOnlyRow('shortcuts.clipboardPaste', t('clipboardMenuPaste'), [enterKeys],
+          platformUnavailable(snapshot.capabilities.autoPaste))}
+        {readOnlyRow('shortcuts.clipboardCopy', t('copy'), [copyKeys],
+          platformUnavailable(snapshot.capabilities.clipboardWrite))}
         {macos && readOnlyRow('shortcuts.quickPaste', t('clipboardQuickPaste').replace('{count}', '10'), [[primaryModSymbol, '1-0']],
-          native && !snapshot.capabilities.autoPaste ? t('platformUnavailable') : undefined)}
+          platformUnavailable(snapshot.capabilities.autoPaste))}
         {readOnlyRow('shortcuts.preview', t(clipboardShortcutLabels.preview), [keyLabels(fixedClipboardDefaults.preview.binding)])}
         {readOnlyRow('shortcuts.openTarget', t(clipboardShortcutLabels.openTarget), [keyLabels(fixedClipboardDefaults.openTarget.binding)],
-          native && !snapshot.capabilities.clipboardOpenTarget ? t('platformUnavailable') : undefined)}
+          platformUnavailable(snapshot.capabilities.clipboardOpenTarget))}
         {readOnlyRow('shortcuts.note', t(clipboardShortcutLabels.note), [keyLabels(fixedClipboardDefaults.note.binding)])}
         {readOnlyRow('shortcuts.openFilterMenu', t('openFilterMenu'), [['Tab']])}
         {readOnlyRow('shortcuts.switchCategory', t('switchCategory'), [['←', '→']])}
@@ -198,6 +202,10 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
         <h2 id="quick-translate-shortcuts-heading">{t('quickTranslate')}</h2>
       </div>
       <div className="settings-group hotkey-group" role="group" aria-labelledby="quick-translate-shortcuts-heading">
+        {readOnlyRow('shortcuts.quickTranslatePaste', t('clipboardMenuPaste'), [enterKeys],
+          platformUnavailable(snapshot.capabilities.autoPaste && snapshot.capabilities.clipboardWrite))}
+        {readOnlyRow('shortcuts.quickTranslateCopy', t('copy'), [copyKeys],
+          platformUnavailable(snapshot.capabilities.clipboardWrite))}
         {readOnlyRow('shortcuts.switchTranslationService', t('switchTranslationService'), [['Tab']])}
         {readOnlyRow('shortcuts.switchLanguage', t('switchLanguage'), [[primaryModSymbol, 'O']])}
       </div>

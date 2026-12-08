@@ -322,35 +322,22 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     titleKey: 'quickTranslate',
   },
   {
-    key: 'shortcuts.switchItem',
-    page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupWindow',
-    titleKey: 'switchItem',
-  },
-  {
     key: 'shortcuts.closeWindow',
     page: 'shortcuts',
     sectionTitleKey: 'hotkeyGroupWindow',
     titleKey: 'hideWindow',
   },
   {
-    key: 'shortcuts.copy',
-    page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupWindow',
-    titleKey: 'copy',
-  },
-  {
-  {
-    key: 'shortcuts.paste',
-    page: 'shortcuts',
-    sectionTitleKey: 'hotkeyGroupWindow',
-    titleKey: 'clipboardMenuPaste',
-    keywords: ['paste', 'enter', '粘贴', '粘贴选中项', '回车'],
-  },
     key: 'shortcuts.focusSearch',
     page: 'shortcuts',
     sectionTitleKey: 'hotkeyGroupWindow',
     titleKey: 'focusSearch',
+  },
+  {
+    key: 'shortcuts.switchItem',
+    page: 'shortcuts',
+    sectionTitleKey: 'hotkeyGroupWindow',
+    titleKey: 'switchItem',
   },
   {
     key: 'shortcuts.pin',
@@ -402,6 +389,19 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     titleKey: 'clipboardShortcutDelete',
   },
   {
+    key: 'shortcuts.clipboardPaste',
+    page: 'shortcuts',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'clipboardMenuPaste',
+    keywords: ['paste', 'enter', '粘贴', '粘贴选中项', '回车'],
+  },
+  {
+    key: 'shortcuts.clipboardCopy',
+    page: 'shortcuts',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'copy',
+  },
+  {
     key: 'shortcuts.quickPaste',
     page: 'shortcuts',
     sectionTitleKey: 'clipboard',
@@ -437,6 +437,19 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'shortcuts',
     sectionTitleKey: 'clipboard',
     titleKey: 'switchCategory',
+  },
+  {
+    key: 'shortcuts.quickTranslatePaste',
+    page: 'shortcuts',
+    sectionTitleKey: 'quickTranslate',
+    titleKey: 'clipboardMenuPaste',
+    keywords: ['paste', 'enter', '粘贴', '粘贴译文', '回车'],
+  },
+  {
+    key: 'shortcuts.quickTranslateCopy',
+    page: 'shortcuts',
+    sectionTitleKey: 'quickTranslate',
+    titleKey: 'copy',
   },
   {
     key: 'shortcuts.switchTranslationService',

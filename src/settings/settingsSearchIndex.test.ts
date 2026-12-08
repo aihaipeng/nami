@@ -46,10 +46,13 @@ describe('settingsSearchIndex', () => {
 
     const enShortcutHint = searchSettingsIndex('OCR', en);
     expect(enShortcutHint.some((item) => item.key === 'shortcuts.pastePlain' && item.page === 'shortcuts')).toBe(true);
-    expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.paste' && item.sectionTitle === 'Window')).toBe(true);
+    expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.clipboardPaste' && item.sectionTitle === 'Clipboard')).toBe(true);
+    expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.quickTranslatePaste' && item.sectionTitle === 'Quick Translate')).toBe(true);
+    expect(searchSettingsIndex('Copy', en).some((item) => item.key === 'shortcuts.clipboardCopy' && item.sectionTitle === 'Clipboard')).toBe(true);
+    expect(searchSettingsIndex('Copy', en).some((item) => item.key === 'shortcuts.quickTranslateCopy' && item.sectionTitle === 'Quick Translate')).toBe(true);
     expect(searchSettingsIndex('Switch Translation Service', en).some((item) => item.key === 'shortcuts.switchTranslationService' && item.sectionTitle === 'Quick Translate')).toBe(true);
     expect(searchSettingsIndex('切换语言', zh).some((item) => item.key === 'shortcuts.switchLanguage' && item.sectionTitle === '快速翻译')).toBe(true);
-    expect(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.key === 'shortcuts.quickTranslateCopy' || entry.key === 'shortcuts.quickTranslatePaste' || entry.key === 'shortcuts.pasteSelection')).toBe(false);
+    expect(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.key === 'shortcuts.paste' || entry.key === 'shortcuts.copy' || entry.key === 'shortcuts.pasteSelection')).toBe(false);
 
     const enMenuBar = searchSettingsIndex('menu bar', en);
     expect(enMenuBar[0]?.key).toBe('general.showInMenuBar');

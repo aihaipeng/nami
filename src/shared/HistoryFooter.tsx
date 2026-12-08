@@ -487,11 +487,9 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     : [];
   const windowGroupItems: ShortcutEntry[] = [
     ...contextualEntries,
-    navigateEntry,
-    ...pasteEntry,
-    ...copyEntry,
-    ...windowEntry('focusSearch'),
     hideEntry,
+    ...windowEntry('focusSearch'),
+    navigateEntry,
     ...windowEntry('pin'),
     ...windowEntry('openSettings'),
   ];
@@ -535,6 +533,8 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
           id: 'clipboard',
           title: t(clipboard ? 'clipboard' : 'hotkeyGroupBrowse'),
           items: [
+            ...pasteEntry,
+            ...copyEntry,
             ...(!clipboard
               ? [{ key: 'activate', label: t('clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] }]
               : []),
