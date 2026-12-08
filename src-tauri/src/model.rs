@@ -109,7 +109,6 @@ pub enum WindowKind {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowPositionMemory {
-    pub active_kind: Option<WindowKind>,
     pub clipboard_origin: Option<ScreenPoint>,
     pub translation_origin: Option<ScreenPoint>,
 }
@@ -303,13 +302,13 @@ pub fn compute_window_origin(
     }
 }
 
-pub const CLIPBOARD_MIN_WIDTH: f64 = 280.0;
+pub const CLIPBOARD_MIN_WIDTH: f64 = 320.0;
 pub const CLIPBOARD_MAX_WIDTH: f64 = 720.0;
-pub const CLIPBOARD_DEFAULT_WIDTH: f64 = 360.0;
-pub const CLIPBOARD_DEFAULT_HEIGHT: f64 = 620.0;
-pub const CLIPBOARD_MIN_HEIGHT: f64 = 440.0;
-pub const CLIPBOARD_DETAIL_MIN_WIDTH: f64 = 360.0;
-pub const CLIPBOARD_DETAIL_DEFAULT_WIDTH: f64 = 480.0;
+pub const CLIPBOARD_DEFAULT_WIDTH: f64 = 380.0;
+pub const CLIPBOARD_DEFAULT_HEIGHT: f64 = 640.0;
+pub const CLIPBOARD_MIN_HEIGHT: f64 = 480.0;
+pub const CLIPBOARD_DETAIL_MIN_WIDTH: f64 = 400.0;
+pub const CLIPBOARD_DETAIL_DEFAULT_WIDTH: f64 = 500.0;
 pub const STANDALONE_TRANSLATION_DEFAULT_WIDTH: f64 = 760.0;
 pub const STANDALONE_TRANSLATION_MIN_WIDTH: f64 = 560.0;
 pub const STANDALONE_TRANSLATION_DEFAULT_HEIGHT: f64 = 480.0;
@@ -480,8 +479,7 @@ impl Default for WindowState {
 
 impl WindowState {
     pub fn right_visible(&self) -> bool {
-        self.standalone_translation_visible
-            || (self.clipboard_visible && self.clipboard_detail_visible)
+        self.clipboard_visible && self.clipboard_detail_visible
     }
 
     pub fn any_visible(&self) -> bool {
@@ -489,9 +487,7 @@ impl WindowState {
     }
 
     pub fn right_target_width(&self) -> f64 {
-        if self.standalone_translation_visible {
-            self.translation_width
-        } else if self.clipboard_visible && self.clipboard_detail_visible {
+        if self.clipboard_visible && self.clipboard_detail_visible {
             self.clipboard_detail_width
         } else {
             0.0
@@ -551,7 +547,6 @@ impl WindowState {
         visible_frame: ScreenRect,
     ) -> bool {
         if !self.clipboard_visible
-            || self.standalone_translation_visible
             || self.clipboard_detail_visible
             || self.right_extent > 0.5
             || self.motion_anchor.is_some()
@@ -571,22 +566,22 @@ impl WindowState {
         true
     }
 
-    pub fn active_target_height(&self) -> f64 {
-        if self.standalone_translation_visible {
-            self.preferred_translation_height
-                .unwrap_or(self.translation_height)
-        } else {
-            self.preferred_clipboard_height
-                .unwrap_or(self.clipboard_height)
-        }
+    pub fn clipboard_target_height(&self) -> f64 {
+        self.preferred_clipboard_height
+            .unwrap_or(self.clipboard_height)
     }
 
-    pub fn active_min_height(&self) -> f64 {
-        if self.standalone_translation_visible {
-            STANDALONE_TRANSLATION_MIN_HEIGHT
-        } else {
-            CLIPBOARD_MIN_HEIGHT
-        }
+    pub fn clipboard_min_height(&self) -> f64 {
+        CLIPBOARD_MIN_HEIGHT
+    }
+
+    pub fn translation_target_height(&self) -> f64 {
+        self.preferred_translation_height
+            .unwrap_or(self.translation_height)
+    }
+
+    pub fn translation_min_height(&self) -> f64 {
+        STANDALONE_TRANSLATION_MIN_HEIGHT
     }
 
     pub fn desired_clipboard_detail_width(&self) -> f64 {
@@ -595,25 +590,30 @@ impl WindowState {
             .max(CLIPBOARD_DETAIL_MIN_WIDTH)
     }
 
-    pub fn resize_visible_height(&mut self, visible_height: f64) {
-        if !visible_height.is_finite() || visible_height <= 0.0 {
+    pub fn resize_clipboard_height(&mut self, visible_height: f64) {
+        if !visible_height.is_finite() || visible_height <= 0.0 || !self.clipboard_visible {
             return;
         }
-        if self.standalone_translation_visible {
-            let next = visible_height.max(STANDALONE_TRANSLATION_MIN_HEIGHT);
-            self.translation_height = next;
-            self.preferred_translation_height = Some(next);
-        } else if self.clipboard_visible {
-            let next = visible_height.max(CLIPBOARD_MIN_HEIGHT);
-            self.clipboard_height = next;
-            self.preferred_clipboard_height = Some(next);
+        let next = visible_height.max(CLIPBOARD_MIN_HEIGHT);
+        self.clipboard_height = next;
+        self.preferred_clipboard_height = Some(next);
+    }
+
+    pub fn resize_translation_size(&mut self, visible_width: f64, visible_height: f64) {
+        if visible_width.is_finite() && visible_width > 0.0 {
+            let next_w = visible_width.max(self.standalone_translation_min_width());
+            self.translation_width = next_w;
+            self.preferred_translation_width = Some(next_w);
+        }
+        if visible_height.is_finite() && visible_height > 0.0 {
+            let next_h = visible_height.max(STANDALONE_TRANSLATION_MIN_HEIGHT);
+            self.translation_height = next_h;
+            self.preferred_translation_height = Some(next_h);
         }
     }
 
     pub fn right_min_width(&self) -> f64 {
-        if self.standalone_translation_visible {
-            self.standalone_translation_min_width()
-        } else if self.clipboard_visible && self.clipboard_detail_visible {
+        if self.clipboard_visible && self.clipboard_detail_visible {
             CLIPBOARD_DETAIL_MIN_WIDTH
         } else {
             0.0
@@ -621,18 +621,12 @@ impl WindowState {
     }
 
     pub fn summon_standalone_translation(&mut self) {
-        self.records_browsing = false;
-        self.clipboard_visible = false;
-        self.reset_clipboard_detail_modes();
-        self.set_clipboard_detail_visible(false);
-        self.select_clipboard_detail(None);
         self.standalone_translation_visible = true;
         self.standalone_focus += 1;
     }
 
     pub fn show_clipboard(&mut self) {
-        let was_clipboard = self.clipboard_visible && !self.standalone_translation_visible;
-        self.standalone_translation_visible = false;
+        let was_clipboard = self.clipboard_visible;
         self.clipboard_visible = true;
         self.records_browsing = true;
         if !was_clipboard {
@@ -640,6 +634,20 @@ impl WindowState {
             self.set_clipboard_detail_visible(false);
             self.select_clipboard_detail(None);
         }
+    }
+
+    pub fn hide_standalone_translation(&mut self) -> bool {
+        let was = self.standalone_translation_visible;
+        self.standalone_translation_visible = false;
+        was
+    }
+
+    pub fn hide_clipboard(&mut self) -> bool {
+        let was = self.clipboard_visible;
+        self.clipboard_visible = false;
+        self.reset_clipboard_detail_modes();
+        self.set_clipboard_detail_visible(false);
+        was
     }
 
     pub fn invalidate_preview_qr(&mut self) -> u64 {
@@ -789,7 +797,6 @@ impl WindowState {
     }
 
     pub fn open_clipboard_translation(&mut self, record_id: String) {
-        self.standalone_translation_visible = false;
         self.clipboard_visible = true;
         self.records_browsing = true;
         self.remember_clipboard_detail_mode(record_id.clone(), ClipboardDetailMode::Translate);
@@ -841,57 +848,50 @@ impl WindowState {
         self.set_clipboard_detail_visible(false);
     }
 
-    pub fn clamp_right_panes_to_available(&mut self, max_total_width: f64) {
-        if !max_total_width.is_finite() || max_total_width <= 0.0 {
-            return;
-        }
-        let clamp_preferred =
-            |current: &mut f64, preferred: &mut Option<f64>, min_width: f64, available: f64| {
-                let desired = preferred.unwrap_or(*current).max(min_width);
-                if preferred.is_none() && desired > available {
-                    *preferred = Some(desired);
-                }
-                *current = desired.min(available).max(min_width).round();
-            };
-        if self.standalone_translation_visible {
-            let min_width = self.standalone_translation_min_width();
-            clamp_preferred(
-                &mut self.translation_width,
-                &mut self.preferred_translation_width,
-                min_width,
-                max_total_width,
-            );
-            return;
-        }
-        if !self.clipboard_visible || !self.clipboard_detail_visible {
+    pub fn clamp_clipboard_detail_to_available(&mut self, max_total_width: f64) {
+        if !max_total_width.is_finite()
+            || max_total_width <= 0.0
+            || !self.clipboard_visible
+            || !self.clipboard_detail_visible
+        {
             return;
         }
         let available_detail = (max_total_width - self.clipboard_width).max(0.0);
-        clamp_preferred(
-            &mut self.clipboard_detail_width,
-            &mut self.preferred_clipboard_detail_width,
-            CLIPBOARD_DETAIL_MIN_WIDTH,
-            available_detail,
-        );
+        let desired = self
+            .preferred_clipboard_detail_width
+            .unwrap_or(self.clipboard_detail_width)
+            .max(CLIPBOARD_DETAIL_MIN_WIDTH);
+        if self.preferred_clipboard_detail_width.is_none() && desired > available_detail {
+            self.preferred_clipboard_detail_width = Some(desired);
+        }
+        self.clipboard_detail_width = desired
+            .min(available_detail)
+            .max(CLIPBOARD_DETAIL_MIN_WIDTH)
+            .round();
     }
 
-    pub fn resize_visible_width(&mut self, visible_width: f64) {
+    pub fn clamp_standalone_translation_to_available(&mut self, max_total_width: f64) {
+        if !max_total_width.is_finite() || max_total_width <= 0.0 {
+            return;
+        }
+        let min_width = self.standalone_translation_min_width();
+        let desired = self
+            .preferred_translation_width
+            .unwrap_or(self.translation_width)
+            .max(min_width);
+        if self.preferred_translation_width.is_none() && desired > max_total_width {
+            self.preferred_translation_width = Some(desired);
+        }
+        self.translation_width = desired.min(max_total_width).max(min_width).round();
+    }
+
+    pub fn resize_clipboard_width(&mut self, visible_width: f64) {
         let pane = self.native_resize_pane;
-        self.resize_visible_width_for_pane(visible_width, pane);
+        self.resize_clipboard_width_for_pane(visible_width, pane);
     }
 
-    pub fn resize_visible_width_for_pane(&mut self, visible_width: f64, pane: NativeResizePane) {
-        if !visible_width.is_finite() || visible_width <= 0.0 {
-            return;
-        }
-        if self.standalone_translation_visible {
-            let next = visible_width.max(self.standalone_translation_min_width());
-            self.translation_width = next;
-            self.preferred_translation_width = Some(next);
-            self.right_extent = self.translation_width;
-            return;
-        }
-        if !self.clipboard_visible {
+    pub fn resize_clipboard_width_for_pane(&mut self, visible_width: f64, pane: NativeResizePane) {
+        if !visible_width.is_finite() || visible_width <= 0.0 || !self.clipboard_visible {
             return;
         }
         if !self.clipboard_detail_visible {
@@ -1187,7 +1187,7 @@ mod tests {
         state.show_clipboard();
         state.clipboard_detail_width = 700.0;
         state.open_clipboard_translation("rec-1".into());
-        state.clamp_right_panes_to_available(900.0);
+        state.clamp_clipboard_detail_to_available(900.0);
         assert!(
             state.clipboard_width + state.right_target_width() <= 900.0 + 1.0,
             "total {} exceeds 900",
@@ -1201,9 +1201,9 @@ mod tests {
         let mut state = WindowState::default();
         state.summon_standalone_translation();
         state.translation_width = 1600.0;
-        state.clamp_right_panes_to_available(1100.0);
+        state.clamp_standalone_translation_to_available(1100.0);
         assert_eq!(state.translation_width, 1100.0);
-        state.clamp_right_panes_to_available(400.0);
+        state.clamp_standalone_translation_to_available(400.0);
         assert_eq!(
             state.translation_width,
             state.standalone_translation_min_width()
@@ -1211,30 +1211,62 @@ mod tests {
     }
 
     #[test]
-    fn standalone_translation_and_clipboard_keep_independent_heights() {
+    fn standalone_translation_and_clipboard_coexist_with_independent_lifecycle_and_sizes() {
         let mut state = WindowState::default();
+        state.show_clipboard();
+        state.open_clipboard_translation("rec-1".into());
         state.summon_standalone_translation();
+        assert!(
+            state.clipboard_visible
+                && state.clipboard_detail_visible
+                && state.clipboard_detail_translate
+                && state.standalone_translation_visible,
+            "summoning standalone translation must not hide clipboard or its detail pane"
+        );
+
         assert_eq!(
-            state.active_target_height(),
+            state.translation_target_height(),
             STANDALONE_TRANSLATION_DEFAULT_HEIGHT
         );
-        assert_eq!(state.active_min_height(), STANDALONE_TRANSLATION_MIN_HEIGHT);
-        state.resize_visible_height(520.0);
-        assert_eq!(state.translation_height, 520.0);
-        state.resize_visible_height(200.0);
-        assert_eq!(state.translation_height, STANDALONE_TRANSLATION_MIN_HEIGHT);
-
-        state.show_clipboard();
-        assert_eq!(state.active_target_height(), CLIPBOARD_DEFAULT_HEIGHT);
-        assert_eq!(state.active_min_height(), CLIPBOARD_MIN_HEIGHT);
-        state.resize_visible_height(700.0);
-        assert_eq!(state.clipboard_height, 700.0);
-
-        state.summon_standalone_translation();
         assert_eq!(
-            state.active_target_height(),
+            state.translation_min_height(),
             STANDALONE_TRANSLATION_MIN_HEIGHT
         );
+        assert_eq!(state.clipboard_target_height(), CLIPBOARD_DEFAULT_HEIGHT);
+        assert_eq!(state.clipboard_min_height(), CLIPBOARD_MIN_HEIGHT);
+
+        state.resize_translation_size(820.0, 520.0);
+        assert_eq!(state.translation_width, 820.0);
+        assert_eq!(state.translation_height, 520.0);
+        state.resize_translation_size(300.0, 200.0);
+        assert_eq!(state.translation_width, STANDALONE_TRANSLATION_MIN_WIDTH);
+        assert_eq!(state.translation_height, STANDALONE_TRANSLATION_MIN_HEIGHT);
+
+        state.resize_clipboard_height(700.0);
+        assert_eq!(state.clipboard_height, 700.0);
+        assert_eq!(
+            state.translation_target_height(),
+            STANDALONE_TRANSLATION_MIN_HEIGHT
+        );
+
+        // App-level blur hides only unpinned windows when both are visible.
+        state.clipboard_pinned = true;
+        state.translation_pinned = false;
+        state.blur();
+        assert!(state.clipboard_visible && state.clipboard_detail_visible);
+        assert!(!state.standalone_translation_visible);
+
+        // Re-summoning translation and hiding clipboard leaves translation untouched.
+        state.summon_standalone_translation();
+        assert!(state.hide_clipboard());
+        assert!(!state.clipboard_visible && !state.clipboard_detail_visible);
+        assert!(state.standalone_translation_visible);
+
+        // Hiding standalone translation leaves clipboard untouched.
+        state.show_clipboard();
+        assert!(state.hide_standalone_translation());
+        assert!(!state.standalone_translation_visible);
+        assert!(state.clipboard_visible);
     }
 
     #[test]
@@ -1656,18 +1688,18 @@ mod tests {
         state.show_clipboard();
         state.toggle_clipboard_details();
         // Narrow 900pt screen temporarily clamps detail to 480pt without overwriting preferred 640pt.
-        state.clamp_right_panes_to_available(900.0);
+        state.clamp_clipboard_detail_to_available(900.0);
         assert_eq!(state.clipboard_detail_width, 480.0);
         assert_eq!(state.desired_clipboard_detail_width(), 640.0);
         // Moving back to a wide 1440pt screen restores the preferred 640pt width.
-        state.clamp_right_panes_to_available(1440.0);
+        state.clamp_clipboard_detail_to_available(1440.0);
         assert_eq!(state.clipboard_detail_width, 640.0);
 
         // Standalone translation preserves preferred width across narrow-screen clamp too.
         state.summon_standalone_translation();
-        state.clamp_right_panes_to_available(700.0);
+        state.clamp_standalone_translation_to_available(700.0);
         assert_eq!(state.translation_width, 700.0);
-        state.clamp_right_panes_to_available(1440.0);
+        state.clamp_standalone_translation_to_available(1440.0);
         assert_eq!(state.translation_width, 900.0);
     }
 
@@ -1676,16 +1708,16 @@ mod tests {
         let mut state = WindowState::default();
         state.show_clipboard();
         state.toggle_clipboard_details();
-        assert_eq!(state.clipboard_width, 360.0);
-        assert_eq!(state.clipboard_detail_width, 480.0);
+        assert_eq!(state.clipboard_width, 380.0);
+        assert_eq!(state.clipboard_detail_width, 500.0);
 
         // Outer edge on list side changes only list width (clamped to 280..=720)
-        state.resize_visible_width_for_pane(920.0, NativeResizePane::Clipboard);
+        state.resize_clipboard_width_for_pane(940.0, NativeResizePane::Clipboard);
         assert_eq!(state.clipboard_width, 440.0);
-        assert_eq!(state.clipboard_detail_width, 480.0);
+        assert_eq!(state.clipboard_detail_width, 500.0);
 
         // Outer edge on detail side changes only detail width (>= 360)
-        state.resize_visible_width_for_pane(1040.0, NativeResizePane::Detail);
+        state.resize_clipboard_width_for_pane(1040.0, NativeResizePane::Detail);
         assert_eq!(state.clipboard_width, 440.0);
         assert_eq!(state.clipboard_detail_width, 600.0);
 
@@ -1695,10 +1727,10 @@ mod tests {
         assert_eq!(state.clipboard_detail_width, 540.0);
         assert_eq!(state.clipboard_width + state.clipboard_detail_width, 1040.0);
 
-        // Divider respects CLIPBOARD_DETAIL_MIN_WIDTH (360) -> max list is 1040 - 360 = 680
+        // Divider respects CLIPBOARD_DETAIL_MIN_WIDTH (400) -> max list is 1040 - 400 = 640
         state.split_clipboard_width(720.0);
-        assert_eq!(state.clipboard_width, 680.0);
-        assert_eq!(state.clipboard_detail_width, 360.0);
+        assert_eq!(state.clipboard_width, 640.0);
+        assert_eq!(state.clipboard_detail_width, 400.0);
     }
 
     #[test]
