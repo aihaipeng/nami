@@ -166,9 +166,9 @@ function activeCatalog(engine: TranslationEngine): readonly CatalogLanguage[] {
 }
 
 function clearEngineCache(engine: TranslationEngine) {
-  const prefix = `${engine}:`;
   for (const key of providerLanguageCache.keys()) {
-    if (key.startsWith(prefix)) providerLanguageCache.delete(key);
+    const enginesPart = key.split(':')[0] ?? '';
+    if (enginesPart.split(',').includes(engine)) providerLanguageCache.delete(key);
   }
 }
 
@@ -217,6 +217,37 @@ export function providerLanguages(
       });
     if (locale === 'zh-CN') {
       items.sort((left, right) => compareZh(left.name, right.name));
+    }
+    cached = items;
+    providerLanguageCache.set(key, cached);
+  }
+  return cached;
+}
+
+export function providerLanguagesForEngines(
+  engines: readonly TranslationEngine[],
+  side: LanguageSide,
+  localeOrT?: ResolvedLocale | Translate,
+): readonly LanguageOption[] {
+  if (engines.length === 0) return [];
+  if (engines.length === 1) return providerLanguages(engines[0], side, localeOrT);
+  const locale = resolveDisplayLocale(localeOrT);
+  const key = `${engines.join(',')}:${side}:${locale}`;
+  let cached = providerLanguageCache.get(key);
+  if (!cached) {
+    const seen = new Set<string>();
+    const items: LanguageOption[] = [];
+    for (const engine of engines) {
+      for (const option of providerLanguages(engine, side, locale)) {
+        if (seen.has(option.code)) continue;
+        seen.add(option.code);
+        items.push(option);
+      }
+    }
+    if (locale === 'zh-CN') {
+      items.sort((left, right) => compareZh(left.name, right.name));
+    } else {
+      items.sort((left, right) => left.name.localeCompare(right.name, 'en'));
     }
     cached = items;
     providerLanguageCache.set(key, cached);
