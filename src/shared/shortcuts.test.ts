@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { defaultTranslationShortcuts, matchesBinding, shortcutError } from './shortcuts';
+import { translator } from './i18n';
+import { defaultTranslationShortcuts, keycapLabels, matchesBinding, shortcutError } from './shortcuts';
 
 describe('translation shortcuts', () => {
   const shortcuts = defaultTranslationShortcuts('meta');
@@ -11,6 +12,15 @@ describe('translation shortcuts', () => {
     expect(shortcuts.focusSearch).toEqual({ code: 'KeyF', modifiers: ['meta'] });
     expect(shortcuts.pin).toEqual({ code: 'KeyP', modifiers: ['meta'] });
     expect(defaultTranslationShortcuts('control').focusSearch).toEqual({ code: 'KeyF', modifiers: ['control'] });
+  });
+
+  it('formats Space, Tab, and Escape consistently as word keycaps', () => {
+    const t = translator('en');
+    expect(keycapLabels({ code: 'Space', modifiers: [] }, true, t)).toEqual(['Space']);
+    expect(keycapLabels({ code: 'Tab', modifiers: [] }, true, t)).toEqual(['Tab']);
+    expect(keycapLabels({ code: 'Escape', modifiers: [] }, true, t)).toEqual(['Esc']);
+    expect(keycapLabels({ code: 'Space', modifiers: ['meta'] }, true, t)).toEqual(['⌘', 'Space']);
+    expect(keycapLabels({ code: 'Space', modifiers: ['control'] }, false, t)).toEqual(['Ctrl', 'Space']);
   });
 
   it('matches a keyboard event and rejects reserved, clipboard, and duplicate bindings', () => {
