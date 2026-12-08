@@ -757,8 +757,9 @@ fn write_saved_dimension(key: &NSString, value: f64, min: f64, max: f64) {
 pub fn saved_window_sizes() -> nami::model::SavedWindowSizes {
     use nami::model::{
         CLIPBOARD_DETAIL_MIN_WIDTH, CLIPBOARD_MAX_WIDTH, CLIPBOARD_MIN_HEIGHT, CLIPBOARD_MIN_WIDTH,
-        STANDALONE_TRANSLATION_MIN_HEIGHT, STANDALONE_TRANSLATION_MIN_WIDTH,
-        WINDOW_SAVED_DIMENSION_MAX,
+        STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH, STANDALONE_TRANSLATION_LIST_MAX_WIDTH,
+        STANDALONE_TRANSLATION_LIST_MIN_WIDTH, STANDALONE_TRANSLATION_MIN_HEIGHT,
+        STANDALONE_TRANSLATION_MIN_WIDTH, WINDOW_SAVED_DIMENSION_MAX,
     };
     nami::model::SavedWindowSizes {
         clipboard_width: read_saved_dimension(
@@ -779,6 +780,16 @@ pub fn saved_window_sizes() -> nami::model::SavedWindowSizes {
         translation_width: read_saved_dimension(
             ns_string!("translation.window.width"),
             STANDALONE_TRANSLATION_MIN_WIDTH,
+            WINDOW_SAVED_DIMENSION_MAX,
+        ),
+        translation_list_width: read_saved_dimension(
+            ns_string!("translation.window.listWidth"),
+            STANDALONE_TRANSLATION_LIST_MIN_WIDTH,
+            STANDALONE_TRANSLATION_LIST_MAX_WIDTH,
+        ),
+        translation_detail_width: read_saved_dimension(
+            ns_string!("translation.window.detailWidth"),
+            STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH,
             WINDOW_SAVED_DIMENSION_MAX,
         ),
         translation_height: read_saved_dimension(
@@ -821,6 +832,24 @@ pub fn save_translation_width(width: f64) {
         ns_string!("translation.window.width"),
         width,
         nami::model::STANDALONE_TRANSLATION_MIN_WIDTH,
+        nami::model::WINDOW_SAVED_DIMENSION_MAX,
+    );
+}
+
+pub fn save_translation_list_width(width: f64) {
+    write_saved_dimension(
+        ns_string!("translation.window.listWidth"),
+        width,
+        nami::model::STANDALONE_TRANSLATION_LIST_MIN_WIDTH,
+        nami::model::STANDALONE_TRANSLATION_LIST_MAX_WIDTH,
+    );
+}
+
+pub fn save_translation_detail_width(width: f64) {
+    write_saved_dimension(
+        ns_string!("translation.window.detailWidth"),
+        width,
+        nami::model::STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH,
         nami::model::WINDOW_SAVED_DIMENSION_MAX,
     );
 }

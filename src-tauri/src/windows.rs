@@ -1,8 +1,10 @@
 use crate::{
     model::{
         compute_clipboard_detail_side, ClipboardDetailSide, NativeResizePane, PanelFrame,
-        ScreenRect, WindowState, CLIPBOARD_DETAIL_MIN_WIDTH, CLIPBOARD_MAX_WIDTH,
-        CLIPBOARD_MIN_HEIGHT, CLIPBOARD_MIN_WIDTH, STANDALONE_TRANSLATION_MIN_HEIGHT,
+        ScreenRect, TranslationResizePane, WindowState, CLIPBOARD_DETAIL_MIN_WIDTH,
+        CLIPBOARD_MAX_WIDTH, CLIPBOARD_MIN_HEIGHT, CLIPBOARD_MIN_WIDTH,
+        STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH, STANDALONE_TRANSLATION_LIST_MAX_WIDTH,
+        STANDALONE_TRANSLATION_LIST_MIN_WIDTH, STANDALONE_TRANSLATION_MIN_HEIGHT,
         STANDALONE_TRANSLATION_MIN_WIDTH,
     },
     platform, AppState,
@@ -379,41 +381,6 @@ struct StageFrames {
     translation: StageFrame,
 }
 
-struct RecordsDividerState {
-    app: AppHandle,
-    start_x: Cell<f64>,
-    start_width: Cell<f64>,
-    left_detail: Cell<bool>,
-    dragging: Cell<bool>,
-}
-
-fn divider_drag_target_width(
-    start_width: f64,
-    start_x: f64,
-    current_x: f64,
-    left_detail: bool,
-) -> f64 {
-    if left_detail {
-        start_width - (current_x - start_x)
-    } else {
-        start_width + (current_x - start_x)
-    }
-}
-
-fn divider_accessibility_label_for_locale(locale: &str) -> &'static str {
-    if crate::tray_menu::is_zh_locale(locale) {
-        "调整剪贴板面板宽度"
-    } else {
-        "Resize clipboard panel"
-    }
-}
-
-fn divider_accessibility_label(app: &AppHandle) -> &'static str {
-    let state = app.state::<AppState>();
-    let locale = nami::lock_or_recover(&state.locale);
-    divider_accessibility_label_for_locale(&locale)
-}
-
 const DIVIDER_STROKE_WIDTH: f64 = 1.0;
 const DIVIDER_GRADIENT_LOCATIONS: [f64; 9] = [0.0, 0.06, 0.16, 0.30, 0.50, 0.70, 0.84, 0.94, 1.0];
 const DIVIDER_GRADIENT_WEIGHTS: [f64; 9] = [0.0, 0.12, 0.44, 0.80, 1.0, 0.80, 0.44, 0.12, 0.0];
@@ -442,7 +409,6 @@ fn divider_stroke_width(scale: f64) -> f64 {
 objc2::define_class!(
     #[unsafe(super = objc2_app_kit::NSView)]
     #[thread_kind = objc2::MainThreadOnly]
-    #[ivars = RecordsDividerState]
     struct RecordsDivider;
     impl RecordsDivider {
         #[unsafe(method(tag))]
@@ -477,62 +443,8 @@ objc2::define_class!(
         }
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn appearance(&self) { unsafe { let _: () = objc2::msg_send![super(self), viewDidChangeEffectiveAppearance]; } self.setNeedsDisplay(true); }
-        #[unsafe(method(acceptsFirstMouse:))]
-        fn first_mouse(&self, _: *mut AnyObject) -> bool { true }
-        #[unsafe(method(mouseDown:))]
-        fn down(&self, _: *mut AnyObject) {
-            unsafe {
-                let mouse: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation];
-                let (start_width, left_detail) = {
-                    let state = self.ivars().app.state::<AppState>();
-                    let windows = nami::lock_or_recover(&state.windows);
-                    (
-                        windows.clipboard_width,
-                        windows.clipboard_detail_side == ClipboardDetailSide::Left,
-                    )
-                };
-                self.ivars().start_x.set(mouse.x);
-                self.ivars().start_width.set(start_width);
-                self.ivars().left_detail.set(left_detail);
-                self.ivars().dragging.set(true);
-            }
-            notify_window_moving(&self.ivars().app, "clipboard");
-            if let Some(window) = self.ivars().app.get_window("clipboard") {
-                if let Ok(stage) = clipboard_stage(&window) {
-                    stage.stop_motion();
-                }
-            }
-        }
-        #[unsafe(method(mouseDragged:))]
-        fn dragged(&self, _: *mut AnyObject) {
-            if !self.ivars().dragging.get() {
-                return;
-            }
-            unsafe {
-                let mouse: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation];
-                let target_width = divider_drag_target_width(
-                    self.ivars().start_width.get(),
-                    self.ivars().start_x.get(),
-                    mouse.x,
-                    self.ivars().left_detail.get(),
-                );
-                let _ = split_clipboard_divider(&self.ivars().app, target_width, false);
-            }
-        }
-        #[unsafe(method(mouseUp:))]
-        fn up(&self, _: *mut AnyObject) {
-            if self.ivars().dragging.replace(false) {
-                let width = nami::lock_or_recover(&self.ivars().app.state::<AppState>().windows)
-                    .clipboard_width;
-                let _ = split_clipboard_divider(&self.ivars().app, width, true);
-            }
-        }
-        #[unsafe(method(resetCursorRects))]
-        fn cursor(&self) { unsafe { let bounds: NSRect = objc2::msg_send![self, bounds]; let cursor: *mut AnyObject = objc2::msg_send![objc2::class!(NSCursor), resizeLeftRightCursor]; let _: () = objc2::msg_send![self, addCursorRect: bounds, cursor: cursor]; } }
-        #[unsafe(method(accessibilityPerformIncrement))]
-        fn increment(&self) -> bool { let width = nami::lock_or_recover(&self.ivars().app.state::<AppState>().windows).clipboard_width; resize_clipboard(&self.ivars().app, width + 24.0, false).is_ok() }
-        #[unsafe(method(accessibilityPerformDecrement))]
-        fn decrement(&self) -> bool { let width = nami::lock_or_recover(&self.ivars().app.state::<AppState>().windows).clipboard_width; resize_clipboard(&self.ivars().app, width - 24.0, false).is_ok() }
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _: NSPoint) -> *mut AnyObject { std::ptr::null_mut() }
     }
 );
 
@@ -1563,22 +1475,11 @@ fn install_clipboard_surface(window: &Window) -> Result<(), String> {
         .map_err(|_| "window_geometry")?;
 
     unsafe {
-        let divider = RecordsDivider::alloc(marker).set_ivars(RecordsDividerState {
-            app: window.app_handle().clone(),
-            start_x: Cell::new(0.0),
-            start_width: Cell::new(0.0),
-            left_detail: Cell::new(false),
-            dragging: Cell::new(false),
-        });
         let divider: Retained<RecordsDivider> =
-            objc2::msg_send![super(divider), initWithFrame: NSRect::ZERO];
+            objc2::msg_send![RecordsDivider::alloc(marker), initWithFrame: NSRect::ZERO];
         let _: () = objc2::msg_send![&*divider, setWantsLayer: true];
         let _: () = objc2::msg_send![&*divider, setLayerContentsRedrawPolicy: 1isize];
-        let label =
-            objc2_foundation::NSString::from_str(divider_accessibility_label(window.app_handle()));
-        let _: () = objc2::msg_send![&*divider, setAccessibilityElement: true];
-        let _: () = objc2::msg_send![&*divider, setAccessibilityRole: objc2_foundation::ns_string!("AXSplitter")];
-        let _: () = objc2::msg_send![&*divider, setAccessibilityLabel: &*label];
+        let _: () = objc2::msg_send![&*divider, setAccessibilityElement: false];
         stage
             .ivars()
             .divider_view
@@ -1846,18 +1747,6 @@ pub fn sync_settings_title(app: &AppHandle) {
     {
         if let Some(window) = app.get_window("settings") {
             let _ = window.set_title(settings_title(app));
-        }
-    }
-    if let Some(window) = app.get_window("clipboard") {
-        if let Ok(stage) = clipboard_stage(&window) {
-            unsafe {
-                let divider: *mut AnyObject = objc2::msg_send![&*stage, viewWithTag: 206isize];
-                if !divider.is_null() {
-                    let label =
-                        objc2_foundation::NSString::from_str(divider_accessibility_label(app));
-                    let _: () = objc2::msg_send![divider, setAccessibilityLabel: &*label];
-                }
-            }
         }
     }
 }
@@ -2370,23 +2259,37 @@ fn update_clipboard_size_limits(app: &AppHandle, window: &Window) -> Result<(), 
         .map_err(|_| "window_geometry".into())
 }
 
+fn standalone_translation_size_limits_for_state(windows: &WindowState) -> (f64, Option<f64>, f64) {
+    let (minimum, maximum) = if windows.translation_resizing
+        && windows.translation_resize_pane == TranslationResizePane::List
+    {
+        (
+            STANDALONE_TRANSLATION_LIST_MIN_WIDTH + windows.translation_detail_width,
+            Some(STANDALONE_TRANSLATION_LIST_MAX_WIDTH + windows.translation_detail_width),
+        )
+    } else {
+        (
+            windows.translation_list_width + STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH,
+            None,
+        )
+    };
+    (minimum, maximum, windows.translation_min_height())
+}
+
 fn update_standalone_translation_size_limits(
     app: &AppHandle,
     window: &Window,
 ) -> Result<(), String> {
-    let (minimum, min_height) = {
+    let (minimum, maximum, min_height) = {
         let state = app.state::<AppState>();
         let windows = nami::lock_or_recover(&state.windows);
-        (
-            windows.standalone_translation_min_width(),
-            windows.translation_min_height(),
-        )
+        standalone_translation_size_limits_for_state(&windows)
     };
     window
         .set_min_size(Some(LogicalSize::new(minimum, min_height)))
         .map_err(|_| "window_geometry")?;
     window
-        .set_max_size::<LogicalSize<f64>>(None)
+        .set_max_size(maximum.map(|max_w| LogicalSize::new(max_w, 100_000.0)))
         .map_err(|_| "window_geometry".into())
 }
 
@@ -2491,13 +2394,77 @@ fn begin_clipboard_resize_for_direction(
     update_clipboard_size_limits(app, &window)
 }
 
+fn resolve_translation_resize_pane_for_direction(
+    direction: Option<u32>,
+) -> Option<TranslationResizePane> {
+    direction.map(|dir| {
+        if dir & native_resize::LEFT != 0 {
+            TranslationResizePane::List
+        } else {
+            TranslationResizePane::Detail
+        }
+    })
+}
+
+fn resolve_translation_resize_pane(
+    window: &Window,
+    state: &WindowState,
+    direction: Option<u32>,
+) -> TranslationResizePane {
+    if let Some(pane) = resolve_translation_resize_pane_for_direction(direction) {
+        return pane;
+    }
+    if let Ok(frame) = native_window_frame(window) {
+        let mouse: NSPoint = unsafe { objc2::msg_send![objc2::class!(NSEvent), mouseLocation] };
+        let local_x = mouse.x - frame.origin.x;
+        return if local_x < state.translation_list_width {
+            TranslationResizePane::List
+        } else {
+            TranslationResizePane::Detail
+        };
+    }
+    TranslationResizePane::Detail
+}
+
+fn sync_translation_resize_pane_attr(app: &AppHandle, pane: Option<TranslationResizePane>) {
+    if let Some(webview) = app.get_webview("translation") {
+        let script = match pane {
+            Some(TranslationResizePane::List) => {
+                "document.documentElement.dataset.translationResizePane = 'list';"
+            }
+            Some(TranslationResizePane::Detail) => {
+                "document.documentElement.dataset.translationResizePane = 'detail';"
+            }
+            None => "delete document.documentElement.dataset.translationResizePane;",
+        };
+        let _ = webview.eval(script);
+    }
+}
+
 fn begin_standalone_translation_resize(app: &AppHandle) -> Result<(), String> {
+    begin_standalone_translation_resize_for_direction(app, None)
+}
+
+fn begin_standalone_translation_resize_for_direction(
+    app: &AppHandle,
+    direction: Option<u32>,
+) -> Result<(), String> {
     notify_window_moving(app, "translation");
     let window = app.get_window("translation").ok_or("window_unavailable")?;
+    let pane = {
+        let state = app.state::<AppState>();
+        let mut windows = nami::lock_or_recover(&state.windows);
+        let pane = resolve_translation_resize_pane(&window, &windows, direction);
+        windows.translation_resizing = true;
+        windows.translation_resize_pane = pane;
+        pane
+    };
     if let Ok(stage) = standalone_translation_stage(&window) {
         stage.ivars().resizing.set(true);
     }
-    update_standalone_translation_size_limits(app, &window)
+    sync_translation_resize_pane_attr(app, Some(pane));
+    update_standalone_translation_size_limits(app, &window)?;
+    emit_state(app)
 }
 
 #[derive(Default)]
@@ -2506,6 +2473,8 @@ struct WindowSizePersistPlan {
     clipboard_detail_width: Option<f64>,
     clipboard_height: Option<f64>,
     translation_width: Option<f64>,
+    translation_list_width: Option<f64>,
+    translation_detail_width: Option<f64>,
     translation_height: Option<f64>,
 }
 
@@ -2522,6 +2491,12 @@ impl WindowSizePersistPlan {
         }
         if let Some(width) = self.translation_width {
             platform::save_translation_width(width);
+        }
+        if let Some(width) = self.translation_list_width {
+            platform::save_translation_list_width(width);
+        }
+        if let Some(width) = self.translation_detail_width {
+            platform::save_translation_detail_width(width);
         }
         if let Some(height) = self.translation_height {
             platform::save_translation_height(height);
@@ -2598,15 +2573,22 @@ fn end_standalone_translation_resize(app: &AppHandle, window: &Window) -> Result
         let state = app.state::<AppState>();
         let mut windows = nami::lock_or_recover(&state.windows);
         if !windows.standalone_translation_visible {
+            windows.translation_resizing = false;
+            windows.translation_resize_pane = TranslationResizePane::Detail;
             return Ok(());
         }
         windows.resize_translation_size(size.width, size.height);
+        windows.translation_resizing = false;
+        windows.translation_resize_pane = TranslationResizePane::Detail;
         WindowSizePersistPlan {
             translation_width: Some(windows.translation_width),
+            translation_list_width: Some(windows.translation_list_width),
+            translation_detail_width: Some(windows.translation_detail_width),
             translation_height: Some(windows.translation_height),
             ..Default::default()
         }
     };
+    sync_translation_resize_pane_attr(app, None);
     persist.commit();
     update_standalone_translation_size_limits(app, window)?;
     invalidate_shadow(window);
@@ -2647,6 +2629,8 @@ fn track_standalone_translation_resize(app: &AppHandle, window: &Window) -> Resu
         windows.resize_translation_size(size.width, size.height);
         WindowSizePersistPlan {
             translation_width: Some(windows.translation_width),
+            translation_list_width: Some(windows.translation_list_width),
+            translation_detail_width: Some(windows.translation_detail_width),
             translation_height: Some(windows.translation_height),
             ..Default::default()
         }
@@ -3816,6 +3800,7 @@ pub fn blur_unpinned_windows(app: &AppHandle) -> Result<(), String> {
         layout_standalone_translation(app)?;
     }
     if left_clipboard {
+        state.clipboard_side_translation.clear();
         layout_clipboard(app, false)?;
     }
     Ok(())
@@ -4053,6 +4038,7 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
 
 pub fn hide_after_clipboard_use(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
+    state.clipboard_side_translation.clear();
     nami::lock_or_recover(&state.windows).hide_clipboard();
     layout_clipboard(app, false)
 }
@@ -4103,6 +4089,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
         "clipboard" => {
             let state = app.state::<AppState>();
             state.operation.fetch_add(1, Ordering::SeqCst);
+            state.clipboard_side_translation.clear();
             state.link_preview.on_clipboard_hidden();
             let translation_still_visible = {
                 let mut windows = nami::lock_or_recover(&state.windows);
@@ -4540,43 +4527,53 @@ mod stage_layout_tests {
     }
 
     #[test]
-    fn divider_drag_accumulates_subpixel_deltas_and_mirrors_for_left_detail() {
-        // Sub-pixel 0.3pt steps accumulate cleanly against start_x instead of being rounded away each frame.
-        let mut cursor_x = 500.0;
-        for _ in 0..10 {
-            cursor_x += 0.3;
-        }
+    fn translation_outer_edge_resize_resolves_pane_and_enforces_pane_limits() {
         assert_eq!(
-            divider_drag_target_width(360.0, 500.0, cursor_x, false)
-                .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH)
-                .round(),
-            363.0
-        );
-        // When detail is on the left, dragging seam leftward (-20pt) widens the list on the right.
-        assert_eq!(
-            divider_drag_target_width(360.0, 500.0, 480.0, true).round(),
-            380.0
-        );
-        // Dragging seam rightward (+20pt) narrows the list on the right (widening detail on the left).
-        assert_eq!(
-            divider_drag_target_width(360.0, 500.0, 520.0, true).round(),
-            340.0
-        );
-        // Overshooting past CLIPBOARD_MAX_WIDTH (720pt) and pulling back 20pt stays clamped until pointer re-enters range.
-        let overshot = divider_drag_target_width(360.0, 500.0, 1000.0, false)
-            .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
-        assert_eq!(overshot, CLIPBOARD_MAX_WIDTH);
-        let still_beyond = divider_drag_target_width(360.0, 500.0, 980.0, false)
-            .clamp(CLIPBOARD_MIN_WIDTH, CLIPBOARD_MAX_WIDTH);
-        assert_eq!(still_beyond, CLIPBOARD_MAX_WIDTH);
-        assert_eq!(
-            divider_accessibility_label_for_locale("zh-CN"),
-            "调整剪贴板面板宽度"
+            resolve_translation_resize_pane_for_direction(Some(native_resize::LEFT)),
+            Some(TranslationResizePane::List)
         );
         assert_eq!(
-            divider_accessibility_label_for_locale("en"),
-            "Resize clipboard panel"
+            resolve_translation_resize_pane_for_direction(Some(native_resize::RIGHT)),
+            Some(TranslationResizePane::Detail)
         );
+        assert_eq!(
+            resolve_translation_resize_pane_for_direction(Some(0)),
+            Some(TranslationResizePane::Detail)
+        );
+
+        let mut state = WindowState::default();
+        // Default: list 300 + detail 520 = 820.
+        assert_eq!(
+            standalone_translation_size_limits_for_state(&state),
+            (300.0 + 392.0, None, STANDALONE_TRANSLATION_MIN_HEIGHT)
+        );
+
+        // Dragging left edge locks detail (520) and bounds total width to [288+520, 520+520].
+        state.translation_resizing = true;
+        state.translation_resize_pane = TranslationResizePane::List;
+        assert_eq!(
+            standalone_translation_size_limits_for_state(&state),
+            (
+                288.0 + 520.0,
+                Some(520.0 + 520.0),
+                STANDALONE_TRANSLATION_MIN_HEIGHT
+            )
+        );
+        state.resize_translation_size(940.0, 560.0);
+        assert_eq!(state.translation_list_width, 420.0);
+        assert_eq!(state.translation_detail_width, 520.0);
+        assert_eq!(state.translation_width, 940.0);
+
+        // Dragging right edge locks list (420) and bounds min total width to 420+392 with no hard max.
+        state.translation_resize_pane = TranslationResizePane::Detail;
+        assert_eq!(
+            standalone_translation_size_limits_for_state(&state),
+            (420.0 + 392.0, None, STANDALONE_TRANSLATION_MIN_HEIGHT)
+        );
+        state.resize_translation_size(1100.0, 560.0);
+        assert_eq!(state.translation_list_width, 420.0);
+        assert_eq!(state.translation_detail_width, 680.0);
+        assert_eq!(state.translation_width, 1100.0);
     }
 
     #[test]

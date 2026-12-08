@@ -13,6 +13,7 @@ export type ClipboardDetailSide = 'right' | 'left';
 export type Region = 'translation' | 'clipboard' | 'settings';
 export type WindowTarget = Region;
 export type TranslationScope = 'standalone' | 'clipboard';
+export type TranslationLane = 'all' | 'primary' | 'secondary';
 export type SettingsSectionId =
   | 'clipboardPasteActions'
   | 'clipboardDisplayPreview'
@@ -65,6 +66,9 @@ export interface WindowState {
   clipboardWidth: number;
   clipboardDetailWidth: number;
   translationWidth: number;
+  translationListWidth?: number;
+  translationDetailWidth?: number;
+  translationResizePane?: 'list' | 'detail';
   clipboardExtent: number;
   rightExtent: number;
 }
@@ -237,6 +241,9 @@ export const initialSnapshot: AppSnapshot = {
     clipboardWidth: 380,
     clipboardDetailWidth: 500,
     translationWidth: 820,
+    translationListWidth: 300,
+    translationDetailWidth: 520,
+    translationResizePane: 'detail',
     clipboardExtent: 0,
     rightExtent: 820,
   },
