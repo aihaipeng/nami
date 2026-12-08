@@ -473,6 +473,7 @@
 }
 
 .settings-field.settings-shortcut-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) 32px; gap: 12px; }
+.settings-shortcut-row .settings-field-content { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings-shortcut-row .settings-badge { grid-column: 2 / -1; justify-self: end; max-width: none; }
 .settings-shell .hotkey-group :is(.settings-recorder, .settings-checkbox)[aria-disabled=true] { opacity: 1; }
 .settings-recorder-wrap { position: relative; flex: none; }

@@ -1518,11 +1518,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const primaryModSymbol = capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl';
   const standaloneShortcutGroups: ShortcutGroup[] = ([
     {
-      id: 'window',
-      title: t('hotkeyGroupWindowGlobal'),
+      id: 'quick-translate',
+      title: t('quickTranslate'),
       items: [
-        ...globalEntries,
-        { key: 'navigate', label: t('switchItem'), chords: [['↑', '↓']] },
         ...(capabilities.autoPaste && capabilities.clipboardWrite
           ? [{
             key: 'paste',
@@ -1535,18 +1533,20 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             label: t('copy'),
             chords: [[primaryModSymbol, 'C']],
           }] : []),
-        ...windowShortcutEntry('focusSearch'),
-        { key: 'hide', label: t('hideWindow'), chords: [['Esc']] },
-        ...windowShortcutEntry('pin'),
-        ...windowShortcutEntry('openSettings'),
+        { key: 'switch-service', label: t('switchTranslationService'), chords: [['Tab']] },
+        { key: 'switch-language', label: t('switchLanguage'), chords: [[primaryModSymbol, 'O']] },
       ],
     },
     {
-      id: 'quick-translate',
-      title: t('quickTranslate'),
+      id: 'window',
+      title: t('hotkeyGroupWindowGlobal'),
       items: [
-        { key: 'switch-service', label: t('switchTranslationService'), chords: [['Tab']] },
-        { key: 'switch-language', label: t('switchLanguage'), chords: [[primaryModSymbol, 'O']] },
+        ...globalEntries,
+        { key: 'hide', label: t('hideWindow'), chords: [['Esc']] },
+        ...windowShortcutEntry('focusSearch'),
+        { key: 'navigate', label: t('switchItem'), chords: [['↑', '↓']] },
+        ...windowShortcutEntry('pin'),
+        ...windowShortcutEntry('openSettings'),
       ],
     },
   ] satisfies ShortcutGroup[]).filter((group) => group.items.length > 0);
