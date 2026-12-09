@@ -1892,7 +1892,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       ];
       return recordMenuItems(groups, mac, t, (itemAction) => (itemAction === 'copy' ? copyBinding : null));
     }
-    const languageBinding: KeyBinding = { code: 'KeyO', modifiers: [capabilities.primaryModifier] };
+    const engineBinding: KeyBinding = { code: 'Tab', modifiers: ['shift'] };
+    const languageBinding: KeyBinding = { code: 'Tab', modifiers: [] };
     const labels = CONTEXT_MENU_LABEL_KEYS[item];
     const groups: (RecordMenuItem & { action: 'paste' | 'copy' | 'switchEngine' | 'switchLanguage' })[][] = [
       [
@@ -1915,7 +1916,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           action: 'switchEngine',
           label: t('switchTranslationService'),
           icon: <ArrowLeftRight aria-hidden="true" />,
-          keyHint: 'Tab',
         },
         {
           action: 'switchLanguage',
@@ -1926,9 +1926,10 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     ];
     return recordMenuItems(groups, mac, t, (itemAction) => {
       if (itemAction === 'copy') return copyBinding;
+      if (itemAction === 'switchEngine') return engineBinding;
       if (itemAction === 'switchLanguage') return languageBinding;
       return null;
-    });
+    }, { allowTab: true });
   }
 
   function focusInput(selectAll = false) {
@@ -1964,12 +1965,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     }
   }
 
-  function isLanguageShortcutEvent(event: Pick<globalThis.KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'code' | 'key'>) {
-    return primaryPressed(event)
-      && !event.altKey
-      && !event.shiftKey
-      && !(event.metaKey && event.ctrlKey)
-      && (event.code === 'KeyO' || event.key.toLowerCase() === 'o');
+  function tabPopupTarget(event: Pick<globalThis.KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'code' | 'key'>): Popup | null {
+    if (event.metaKey || event.ctrlKey || event.altKey || (event.key !== 'Tab' && event.code !== 'Tab')) return null;
+    return event.shiftKey ? 'engine' : 'detailLanguage';
   }
 
   function isClearInputShortcutEvent(event: Pick<globalThis.KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'code' | 'key'>) {
@@ -1988,23 +1986,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       restoreStandaloneFocus();
       return;
     }
-    if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key === 'Tab') {
-      event.preventDefault();
-      if (event.shiftKey) {
-        if (shortcutsOpen) closeShortcuts();
-        const activeEl = document.activeElement;
-        const onInputOrRow = activeEl === input.current
-          || (activeEl instanceof HTMLButtonElement && activeEl.classList.contains('translation-result-row'));
-        if (!onInputOrRow || shortcutsOpen) restoreStandaloneFocus();
-        return;
-      }
-      if (!event.repeat && canSwitchDetailLanguage) togglePopup('engine');
-      return;
-    }
-    if (isLanguageShortcutEvent(event)) {
+    const tabTarget = tabPopupTarget(event);
+    if (tabTarget) {
       event.preventDefault();
       if (!event.repeat && canSwitchDetailLanguage) {
-        togglePopup('detailLanguage');
+        togglePopup(tabTarget);
+      } else if (shortcutsOpen) {
+        closeShortcuts();
+        restoreStandaloneFocus();
       }
       return;
     }
@@ -2129,14 +2118,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       void runAction(`copy:${activeItem}`, () => copyCurrentItem(activeItem));
     }
   });
-  const handlePopupLanguageKey = useEffectEvent((event: globalThis.KeyboardEvent) => {
+  const handlePopupTabKey = useEffectEvent((event: globalThis.KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || composing.current || event.keyCode === 229) return;
-    if (isLanguageShortcutEvent(event)) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!event.repeat && canSwitchDetailLanguage) {
-        togglePopup('detailLanguage');
-      }
+    const tabTarget = tabPopupTarget(event);
+    if (!tabTarget) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat && canSwitchDetailLanguage) {
+      togglePopup(tabTarget);
     }
   });
   useEffect(() => {
@@ -2157,7 +2146,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   }, [standaloneVisible]);
   useEffect(() => {
     if (!standaloneVisible || !popup) return;
-    const onPopupKeyDown = (event: globalThis.KeyboardEvent) => handlePopupLanguageKey(event);
+    const onPopupKeyDown = (event: globalThis.KeyboardEvent) => handlePopupTabKey(event);
     window.addEventListener('keydown', onPopupKeyDown, true);
     return () => window.removeEventListener('keydown', onPopupKeyDown, true);
   }, [standaloneVisible, popup]);
@@ -2408,8 +2397,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             label: t('copy'),
             chords: [[primaryModSymbol, 'C']],
           }] : []),
-        { key: 'switch-service', label: t('switchTranslationService'), chords: [['Tab']] },
-        { key: 'switch-language', label: t('switchLanguage'), chords: [[primaryModSymbol, 'O']] },
+        { key: 'switch-service', label: t('switchTranslationService'), chords: [keyLabels({ code: 'Tab', modifiers: ['shift'] })] },
+        { key: 'switch-language', label: t('switchLanguage'), chords: [keyLabels({ code: 'Tab', modifiers: [] })] },
         { key: 'clear-input', label: t('clearSourceText'), chords: [[primaryModSymbol, mac ? '⌫' : 'Backspace']] },
         ...(isScreenshotMode && capabilities.nativeChrome
           ? [{ key: 'zoom-screenshot', label: t('translationScreenshotZoom'), chords: [['Space']] }]

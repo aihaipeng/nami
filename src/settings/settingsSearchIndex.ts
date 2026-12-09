@@ -457,14 +457,14 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'shortcuts',
     sectionTitleKey: 'quickTranslate',
     titleKey: 'switchTranslationService',
-    keywords: ['tab', 'service', 'engine', 'translation', '切换翻译服务', '翻译引擎', '翻译服务'],
+    keywords: ['shift+tab', 'tab', 'service', 'engine', 'translation', '切换翻译服务', '翻译引擎', '翻译服务'],
   },
   {
     key: 'shortcuts.switchLanguage',
     page: 'shortcuts',
     sectionTitleKey: 'quickTranslate',
     titleKey: 'switchLanguage',
-    keywords: ['language', 'switch language', '切换语言', '语言', 'cmd+o', 'ctrl+o'],
+    keywords: ['tab', 'language', 'switch language', '切换语言', '语言'],
   },
 
   // Privacy
