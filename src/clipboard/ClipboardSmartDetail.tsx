@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Check, CircleCheck, ExternalLink, FolderOpen, ScanQrCode } from 'lucide-react';
+import { Check, CircleCheck, ScanQrCode } from 'lucide-react';
 import { swatchCheckColor, swatchTone } from './colorSwatch';
 import type { Translate } from '../shared/i18n';
+import { OpenExternalIcon } from '../shared/OpenExternalIcon';
 import { useActionDone } from '../shared/useActionDone';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { FileIcon, type FileEntry } from './ClipboardMedia';
@@ -178,12 +179,12 @@ function FilePathIcon({ className }: { className?: string }) {
   </svg>;
 }
 
-export function ClipboardFilesCard({ entries, canCopy, onCopy, onReveal, revealLabel, t }: {
+export function ClipboardFilesCard({ entries, canCopy, onCopy, onOpenFile, openLabel, t }: {
   entries: ReadonlyArray<FileEntry>;
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
-  onReveal?: (index: number) => boolean | void | Promise<boolean | void>;
-  revealLabel?: string;
+  onOpenFile?: (index: number) => boolean | void | Promise<boolean | void>;
+  openLabel?: string;
   t: Translate;
 }) {
   const { copied, announcement, copyValue, runAction } = useCopiedKey(t);
@@ -191,33 +192,31 @@ export function ClipboardFilesCard({ entries, canCopy, onCopy, onReveal, revealL
   return <div className="clipboard-smart-files-list" data-tauri-drag-region="false">
     {entries.map((entry, index) => {
       const key = `file-${index}`;
-      const revealKey = `reveal-${index}`;
-      const revealDone = copied === revealKey;
+      const openKey = `open-${index}`;
+      const openDone = copied === openKey;
       return <div className="clipboard-smart-card clipboard-smart-files clipboard-smart-file-item" key={`${index}:${entry.path}`}>
         <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-file-head">
           <span className="clipboard-file" data-missing={!entry.exists}>
             <FileIcon entry={entry} />
             <span className="clipboard-file-name">{entry.name}</span>
           </span>
-          {onReveal && <button
+          {onOpenFile && <button
             type="button"
-            className={`icon-button clipboard-smart-icon-button${revealDone ? ' record-copied' : ''}`}
-            data-action="reveal-file"
-            aria-label={`${revealLabel}: ${entry.name}`}
+            className={`icon-button clipboard-smart-icon-button${openDone ? ' record-copied' : ''}`}
+            data-action="open-file"
+            aria-label={`${openLabel}: ${entry.name}`}
             disabled={!entry.exists}
-            onClick={() => { void runAction(revealKey, () => onReveal(index)); }}
+            onClick={() => { void runAction(openKey, () => onOpenFile(index)); }}
           >
-            {revealDone ? <CircleCheck className="copy-success" aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
+            {openDone ? <CircleCheck className="copy-success" aria-hidden="true" /> : <OpenExternalIcon />}
           </button>}
         </div>
         <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-divider clipboard-smart-file-path" data-missing={!entry.exists || undefined}>
           <FilePathIcon className="clipboard-smart-file-path-icon" />
-          {entry.exists
-            ? <code className="clipboard-smart-value clipboard-smart-value-wrap">{entry.path}</code>
-            : <span className="clipboard-smart-value clipboard-smart-value-plain clipboard-smart-value-wrap clipboard-smart-value-missing">{t('clipboardFilePathUnavailable')}</span>}
+          <code className={`clipboard-smart-value clipboard-smart-value-wrap${entry.exists ? '' : ' clipboard-smart-value-missing'}`}>{entry.path}</code>
           <SmartCopyButton
             active={copied === key}
-            disabled={!canCopy || !entry.exists}
+            disabled={!canCopy}
             label={`${t('copy')} ${entry.name}`}
             onClick={() => { void copyValue(key, entry.path, onCopy); }}
           />
@@ -536,7 +535,7 @@ export function ClipboardImageQrBar({ codes, canCopy, canOpen, onCopy, onOpenUrl
           {canOpenLink && <button type="button" className={`icon-button clipboard-smart-icon-button${openDone ? ' record-copied' : ''}`}
             aria-label={t('clipboardQrOpenLink')}
             onClick={() => { void runAction(openKey, () => onOpenUrl(code.trim())); }}>
-            {openDone ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ExternalLink aria-hidden="true" />}
+            {openDone ? <CircleCheck className="copy-success" aria-hidden="true" /> : <OpenExternalIcon />}
           </button>}
         </span>
       </div>;

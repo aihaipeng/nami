@@ -306,10 +306,11 @@ describe('clipboard details', () => {
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Show QR Code' })).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Show in Finder' })).toBeNull();
-    expect(within(pane()).getByRole('button', { name: 'Show in Finder: a.txt' })).toBeTruthy();
+    expect(within(pane()).getByRole('button', { name: 'Open' })).toBeTruthy();
+    expect(within(pane()).getByRole('button', { name: 'Open: a.txt' })).toBeTruthy();
     expect(pane().querySelectorAll('[data-action="delete"]')).toHaveLength(1);
-    expect(pane().querySelectorAll('.history-action:not([aria-hidden="true"])')).toHaveLength(6);
-    await waitFor(() => expect(pane().querySelectorAll('.history-action')).toHaveLength(6));
+    expect(pane().querySelectorAll('.history-action:not([aria-hidden="true"])')).toHaveLength(7);
+    await waitFor(() => expect(pane().querySelectorAll('.history-action')).toHaveLength(7));
   });
 
   it('disables every retained detail action while a new record loads and delays the shared activity beam', async () => {
@@ -597,12 +598,22 @@ it('reveals only the chosen file and stays silent when it disappears after loadi
     if (name === 'clipboard_open_target') throw 'clipboard_file_missing';
     return original(name, args);
   });
-  direct();
-  const revealButton = await within(pane()).findByRole('button', { name: 'Show in Finder: b.txt' });
-  await act(async () => { fireEvent.click(revealButton); });
-  expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', execute: true, fileIndex: 1 });
-  expect(pane().querySelector('.record-feedback')).toBeNull();
-  expect(within(pane()).queryByText('The original file was moved or deleted and cannot be located')).toBeNull();
+  const feedbackKinds: string[] = [];
+  const onFeedback = (event: Event) => {
+    feedbackKinds.push((event as CustomEvent<string>).detail);
+  };
+  window.addEventListener('nami:clipboard-feedback', onFeedback);
+  try {
+    direct();
+    const openButton = await within(pane()).findByRole('button', { name: 'Open: b.txt' });
+    await act(async () => { fireEvent.click(openButton); });
+    expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', execute: true, fileIndex: 1 });
+    expect(pane().querySelector('.record-feedback')).toBeNull();
+    expect(within(pane()).queryByText('The original file was moved or deleted and cannot be located')).toBeNull();
+    expect(feedbackKinds).toEqual(['copyFileMissing']);
+  } finally {
+    window.removeEventListener('nami:clipboard-feedback', onFeedback);
+  }
 });
 
 it('renders L1 visual cues in the detail pane without altering exact textContent', async () => {
@@ -859,45 +870,54 @@ it('shows detail toolbar open-target actions for text links and paths while loca
     return baseInvoke(name, args);
   });
 
-  // Single existing local file reveals inside its unified card and does not show a toolbar open button, OCR, Translate, or QR scan.
+  // Single existing local file shows Open directly left of Paste in the toolbar as well as inside its unified card, without OCR, Translate, or QR scan.
   Object.assign(first(), {
     kind: 'files',
     text: '["/tmp/photo.png"]',
     files: [{ path: '/tmp/photo.png', name: 'photo.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }],
   });
   direct();
-  const revealFileBtn = await within(pane()).findByRole('button', { name: 'Show in Finder: photo.png' });
+  const revealFileBtn = await within(pane()).findByRole('button', { name: 'Open: photo.png' });
   expect(revealFileBtn.closest('.history-row-actions')).toBeNull();
+  const toolbarOpenFileBtn = within(pane()).getByRole('button', { name: 'Open' });
+  expect(toolbarOpenFileBtn.closest('.history-row-actions')).toBeTruthy();
+  const fileActionIds = [...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((el) => (el as HTMLElement).dataset.action);
+  expect(fileActionIds).toEqual(['openTarget', 'paste', 'copy', 'note', 'favorite', 'pin', 'delete']);
   expect(within(pane()).queryByRole('button', { name: 'Show in Finder' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
   expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull();
   expect(calls('clipboard_image_qr_codes')).toHaveLength(0);
   expect(revealFileBtn.classList.contains('icon-button')).toBe(true);
+  fireEvent.click(toolbarOpenFileBtn);
+  await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', execute: true, fileIndex: undefined }));
   fireEvent.click(revealFileBtn);
   await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', execute: true, fileIndex: 0 }));
 
-  // Missing single file disables its card reveal button and still shows no toolbar open button.
+  // Missing single file disables its card open button and omits the toolbar open button.
   Object.assign(first(), {
     files: [{ path: '/tmp/missing.png', name: 'missing.png', exists: false, isDir: false, isImage: true, iconDataUrl: null }],
   });
   await emit('clipboard_changed', 2);
-  const missingRevealBtn = await within(pane()).findByRole('button', { name: 'Show in Finder: missing.png' });
+  const missingRevealBtn = await within(pane()).findByRole('button', { name: 'Open: missing.png' });
   expect((missingRevealBtn as HTMLButtonElement).disabled).toBe(true);
+  expect(within(pane()).queryByRole('button', { name: 'Open' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Show in Finder' })).toBeNull();
 
-  // Openable text link shows Open Link in RecordActions.
+  // Openable text link shows Open Link directly left of Paste in RecordActions.
   Object.assign(first(), { kind: 'text', text: 'https://example.test/open', files: [] });
   await emit('clipboard_changed', 3);
   const openLinkBtn = await within(pane()).findByRole('button', { name: 'Open Link' });
   expect(openLinkBtn.closest('.history-row-actions')).toBeTruthy();
+  const linkActionIds = [...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((el) => (el as HTMLElement).dataset.action);
+  expect(linkActionIds).toEqual(['openTarget', 'paste', 'copy', 'note', 'favorite', 'pin', 'delete']);
   fireEvent.click(openLinkBtn);
   await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', execute: true, fileIndex: undefined }));
 
-  // Openable plain-text absolute path still shows Show in Finder in RecordActions.
-  Object.assign(first(), { kind: 'text', text: '/tmp/plain-path.txt', files: [] });
+  // Openable plain-text absolute path shows Open in RecordActions.
+  Object.assign(first(), { kind: 'text', text: '/tmp/plain-path.txt', files: [], openTargetKind: undefined });
   await emit('clipboard_changed', 4);
-  const openPathBtn = await within(pane()).findByRole('button', { name: 'Show in Finder' });
+  const openPathBtn = await within(pane()).findByRole('button', { name: 'Open' });
   expect(openPathBtn.closest('.history-row-actions')).toBeTruthy();
   expect(within(pane()).getByText('/tmp/plain-path.txt')).toBeTruthy();
   const previousCalls = calls('clipboard_open_target').length;
@@ -994,7 +1014,8 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   record.text = JSON.stringify(['/Users/apple/Downloads/report.pdf']);
   record.files = [{ path: '/Users/apple/Downloads/report.pdf', name: 'report.pdf', exists: true, isDir: false, isImage: false, iconDataUrl: 'data:image/png;base64,aWNvbg==' }];
   direct();
-  const revealReport = await within(pane()).findByRole('button', { name: 'Show in Finder: report.pdf' });
+  const revealReport = await within(pane()).findByRole('button', { name: 'Open: report.pdf' });
+  expect(within(pane()).getByRole('button', { name: 'Open' }).closest('.history-row-actions')).toBeTruthy();
   expect(within(pane()).queryByRole('button', { name: 'Show in Finder' })).toBeNull();
   expect(pane().querySelector('.clipboard-files')).toBeNull();
   const singleBlocks = pane().querySelectorAll('.clipboard-smart-file-item');
@@ -1016,7 +1037,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   record.text = '';
   record.files = [{ path: '/Users/apple/Pictures/photo.png', name: 'photo.png', exists: true, isDir: false, isImage: true, iconDataUrl: 'data:image/png;base64,aWNvbg==' }];
   await emit('clipboard_changed', 2);
-  const revealImgBtn = await within(pane()).findByRole('button', { name: 'Show in Finder: photo.png' });
+  const revealImgBtn = await within(pane()).findByRole('button', { name: 'Open: photo.png' });
   expect(pane().querySelector('.clipboard-image-preview img')).toBeTruthy();
   expect(within(pane()).queryByText('Path')).toBeNull();
   const imageFileCard = pane().querySelector<HTMLElement>('.clipboard-smart-file-item')!;
@@ -1026,6 +1047,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   const imagePathRow = imageFileCard.querySelector<HTMLElement>('.clipboard-smart-file-path')!;
   expect(imagePathRow.querySelector('svg[data-icon="file-path"]')).not.toBeNull();
   expect(within(imagePathRow).getByText('/Users/apple/Pictures/photo.png')).toBeTruthy();
+  expect(within(pane()).getByRole('button', { name: 'Open' }).closest('.history-row-actions')).toBeTruthy();
   expect(within(pane()).queryByRole('button', { name: 'Show in Finder' })).toBeNull();
   const copyImgPathBtn = within(imagePathRow).getByRole('button', { name: 'Copy photo.png' });
   fireEvent.click(copyImgPathBtn);
@@ -1035,16 +1057,20 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', execute: true, fileIndex: 0 }));
   expect(calls('clipboard_open_target')).toHaveLength(beforeImageReveal + 1);
 
-  // Missing local image paths are not exposed and disable both copy and reveal; stored pixels remain visible.
+  // Missing local image paths keep the full dimmed path selectable and copyable while disabling open; stored pixels remain visible.
   record.files = [{ path: '/Users/apple/Pictures/photo.png', name: 'photo.png', exists: false, isDir: false, isImage: true, iconDataUrl: null }];
   await emit('clipboard_changed', 3);
-  const missingImgBtn = await within(pane()).findByRole('button', { name: 'Show in Finder: photo.png' });
+  const missingImgBtn = await within(pane()).findByRole('button', { name: 'Open: photo.png' });
   const missingCopyBtn = within(pane()).getByRole('button', { name: 'Copy photo.png' });
   expect((missingImgBtn as HTMLButtonElement).disabled).toBe(true);
-  expect((missingCopyBtn as HTMLButtonElement).disabled).toBe(true);
-  expect(within(pane()).getByText('Path unavailable')).toBeTruthy();
-  expect(within(pane()).queryByText('/Users/apple/Pictures/photo.png')).toBeNull();
+  expect((missingCopyBtn as HTMLButtonElement).disabled).toBe(false);
+  const missingImgPath = within(pane()).getByText('/Users/apple/Pictures/photo.png');
+  expect(missingImgPath.classList.contains('clipboard-smart-value-missing')).toBe(true);
   expect(pane().querySelector('.clipboard-image-preview img')).not.toBeNull();
+  const beforeMissingCopy = calls('clipboard_text_copy').length;
+  fireEvent.click(missingCopyBtn);
+  await waitFor(() => expect(calls('clipboard_text_copy')).toHaveLength(beforeMissingCopy + 1));
+  expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '/Users/apple/Pictures/photo.png' });
   const beforeMissingReveal = calls('clipboard_open_target').length;
   fireEvent.click(missingImgBtn);
   expect(calls('clipboard_open_target')).toHaveLength(beforeMissingReveal);
@@ -1056,7 +1082,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   expect(within(pane()).queryByRole('button', { name: 'Show in Finder' })).toBeNull();
   expectNoCopyButtons();
 
-  // Multiple files: only existing files expose their paths and enable copy and reveal.
+  // Multiple files: existing files enable open and copy; missing files keep full dimmed paths and copy enabled while disabling open.
   record.kind = 'files';
   record.text = JSON.stringify(['/Users/apple/Desktop/a.txt', '/Users/apple/Desktop/b.txt', '/Users/apple/Desktop/trashed-dir']);
   record.files = [
@@ -1070,7 +1096,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   expect(pane().querySelector('.clipboard-files')).toBeNull();
   const blocks = pane().querySelectorAll('.clipboard-smart-file-item');
   expect(blocks).toHaveLength(3);
-  const revealA = within(blocks[0] as HTMLElement).getByRole('button', { name: 'Show in Finder: a.txt' });
+  const revealA = within(blocks[0] as HTMLElement).getByRole('button', { name: 'Open: a.txt' });
   const copyA = within(blocks[0] as HTMLElement).getByRole('button', { name: 'Copy a.txt' });
   expect((revealA as HTMLButtonElement).disabled).toBe(false);
   expect((copyA as HTMLButtonElement).disabled).toBe(false);
@@ -1080,28 +1106,45 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   fireEvent.click(revealA);
   await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', execute: true, fileIndex: 0 }));
   expect(calls('clipboard_open_target')).toHaveLength(beforeMultiReveal + 1);
-  const revealB = within(blocks[1] as HTMLElement).getByRole('button', { name: 'Show in Finder: b.txt' });
+  const revealB = within(blocks[1] as HTMLElement).getByRole('button', { name: 'Open: b.txt' });
   const copyB = within(blocks[1] as HTMLElement).getByRole('button', { name: 'Copy b.txt' });
   expect((revealB as HTMLButtonElement).disabled).toBe(true);
-  expect((copyB as HTMLButtonElement).disabled).toBe(true);
+  expect((copyB as HTMLButtonElement).disabled).toBe(false);
   expect(blocks[1].querySelector('.clipboard-file svg.lucide-file')).not.toBeNull();
-  expect(within(blocks[1] as HTMLElement).getByText('Path unavailable')).toBeTruthy();
+  const missingBPath = within(blocks[1] as HTMLElement).getByText('/Users/apple/Desktop/b.txt');
+  expect(missingBPath.classList.contains('clipboard-smart-value-missing')).toBe(true);
   expect(blocks[1].querySelector('.clipboard-smart-file-path svg[data-icon="file-path"]')).not.toBeNull();
-  expect(within(blocks[1] as HTMLElement).queryByText('/Users/apple/Desktop/b.txt')).toBeNull();
-  // A trashed or deleted folder keeps its folder icon and cannot be copied or revealed.
+  const beforeMissingBCopy = calls('clipboard_text_copy').length;
+  fireEvent.click(copyB);
+  await waitFor(() => expect(calls('clipboard_text_copy')).toHaveLength(beforeMissingBCopy + 1));
+  expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '/Users/apple/Desktop/b.txt' });
+  // A trashed or deleted folder keeps its folder icon and full dimmed path, allows path copy, and disables open.
   const trashedFileEl = blocks[2].querySelector('.clipboard-file') as HTMLElement;
   expect(trashedFileEl.dataset.missing).toBe('true');
   expect(trashedFileEl.querySelector('svg.lucide-folder')).not.toBeNull();
   expect(trashedFileEl.querySelector('svg.lucide-file')).toBeNull();
-  expect(within(blocks[2] as HTMLElement).getByText('Path unavailable')).toBeTruthy();
-  expect(within(blocks[2] as HTMLElement).queryByText('/Users/apple/Desktop/trashed-dir')).toBeNull();
-  const revealTrashedDir = within(blocks[2] as HTMLElement).getByRole('button', { name: 'Show in Finder: trashed-dir' });
+  const trashedDirPath = within(blocks[2] as HTMLElement).getByText('/Users/apple/Desktop/trashed-dir');
+  expect(trashedDirPath.classList.contains('clipboard-smart-value-missing')).toBe(true);
+  const revealTrashedDir = within(blocks[2] as HTMLElement).getByRole('button', { name: 'Open: trashed-dir' });
   const copyTrashedDir = within(blocks[2] as HTMLElement).getByRole('button', { name: 'Copy trashed-dir' });
   expect((revealTrashedDir as HTMLButtonElement).disabled).toBe(true);
-  expect((copyTrashedDir as HTMLButtonElement).disabled).toBe(true);
+  expect((copyTrashedDir as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(revealB);
   fireEvent.click(revealTrashedDir);
   expect(calls('clipboard_open_target')).toHaveLength(beforeMultiReveal + 1);
+
+  // Cross-window file status invalidation refreshes the active detail record without closing the panel.
+  record.files = [
+    { path: '/Users/apple/Desktop/a.txt', name: 'a.txt', exists: false, isDir: false, isImage: false, iconDataUrl: null },
+    { path: '/Users/apple/Desktop/b.txt', name: 'b.txt', exists: false, isDir: false, isImage: false, iconDataUrl: null },
+    { path: '/Users/apple/Desktop/trashed-dir', name: 'trashed-dir', exists: false, isDir: true, isImage: false, iconDataUrl: null },
+  ];
+  await emit('clipboard_file_status_changed', 'first');
+  await waitFor(() => {
+    const firstBlock = pane().querySelectorAll('.clipboard-smart-file-item')[0] as HTMLElement;
+    expect((within(firstBlock).getByRole('button', { name: 'Open: a.txt' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(firstBlock).getByText('/Users/apple/Desktop/a.txt').classList.contains('clipboard-smart-value-missing')).toBe(true);
+  });
 });
 
 it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Preview toggle and only 4 text metadata rows, plus Cron, math, and radix/chmod cards', async () => {
@@ -1566,7 +1609,7 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
     fireEvent.mouseOver(swatch);
     expect(screen.queryByRole('tooltip')).toBeNull();
 
-    const revealButton = within(pane()).getByRole('button', { name: 'Show in Finder: wallpaper.jpg' });
+    const revealButton = within(pane()).getByRole('button', { name: 'Open: wallpaper.jpg' });
     fireEvent.mouseOut(swatch, { relatedTarget: revealButton });
     expect(screen.queryByRole('tooltip')).toBeNull();
 
@@ -1656,7 +1699,7 @@ it('plays transparent green completion animation on translate, favorite, open li
   await windowState({ clipboardDetailId: 'second' });
   await windowState({ clipboardDetailId: 'first' });
 
-  const revealBtn = await within(pane()).findByRole('button', { name: 'Show in Finder: shot.png' });
+  const revealBtn = await within(pane()).findByRole('button', { name: 'Open: shot.png' });
   fireEvent.click(revealBtn);
   await waitFor(() => expect(revealBtn.classList.contains('record-copied')).toBe(true));
   expect(revealBtn.querySelector('.copy-success')).toBeTruthy();
@@ -2362,7 +2405,7 @@ it('formats byte sizes cleanly, guards loading detail actions, and traps Tab in 
   expect(document.activeElement).toBe(pinBtn);
   fireEvent.mouseDown(pinBtn);
   expect(document.activeElement).toBe(pinBtn);
-  const revealBtn = within(pane()).getByRole('button', { name: 'Show in Finder: tiny.txt' });
+  const revealBtn = within(pane()).getByRole('button', { name: 'Open: tiny.txt' });
   const revealSvg = revealBtn.querySelector('svg')!;
   const svgDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
   revealSvg.dispatchEvent(svgDown);
@@ -3711,7 +3754,7 @@ it('keeps plain-text local image paths as bare text with reveal action only, and
     expect(detail.querySelector('.clipboard-smart-text-card')).toBeNull();
     expect(detail.querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
     expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
-    expect(within(detail).getByRole('button', { name: 'Show in Finder' })).toBeTruthy();
+    expect(within(detail).getByRole('button', { name: 'Open' })).toBeTruthy();
     expect(getContextSpy).not.toHaveBeenCalled();
 
     // Single image file marked previewable=false renders ClipboardFilesCard instead of a broken image placeholder.
@@ -3835,12 +3878,27 @@ it('scales small local SVG previews up cleanly on pure glass without frames whil
   expect(within(fileCard).getByText('proton.svg')).toBeTruthy();
   expect(within(fileCard).getByText(svgFilePath)).toBeTruthy();
 
-  // Plain-text local SVG path stays plain text with Finder reveal only (no inline image preview).
+  // Plain-text local SVG path stays plain text with Open action (no inline image preview),
+  // and ClipboardFilesCard renders unified Open label and square-arrow-up-right-exit icon.
   await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('/synthetic/assets/gmail.svg'));
   expect(detail.querySelector('.clipboard-image-trigger')).toBeNull();
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
-  expect(within(detail).getByRole('button', { name: 'Show in Finder' })).toBeTruthy();
+  const textOpenBtn = within(detail).getByRole('button', { name: 'Open' });
+  expect(textOpenBtn.querySelector('svg.lucide-square-arrow-up-right-exit')).toBeTruthy();
+
+  records[1] = {
+    ...records[1],
+    files: [
+      { path: '/tmp/notes.txt', name: 'notes.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+      { path: '/tmp/run.command', name: 'run.command', exists: true, isDir: false, isImage: false, iconDataUrl: null },
+    ],
+  };
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+  const openNormalBtn = await within(detail).findByRole('button', { name: 'Open: notes.txt' });
+  const openScriptBtn = within(detail).getByRole('button', { name: 'Open: run.command' });
+  expect(openNormalBtn.querySelector('svg.lucide-square-arrow-up-right-exit')).toBeTruthy();
+  expect(openScriptBtn.querySelector('svg.lucide-square-arrow-up-right-exit')).toBeTruthy();
 });
 
 it('previews single text/code files on demand via Eye/Undo2 and exits both file and SVG previews on first Escape', async () => {

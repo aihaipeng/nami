@@ -831,7 +831,8 @@ describe('clipboard text processing', () => {
     await waitFor(() => expect(row('image-file').querySelector('.clipboard-file-thumb img')).toBeTruthy());
     await reopen(() => { missing = true; });
     await waitFor(() => expect(row('image-file').querySelector('.clipboard-file[data-missing="true"]')).toBeTruthy());
-    expect(row('image-file').querySelector('.clipboard-row-icon-missing[data-file-icon="missing"]')).toBeTruthy();
+    expect(row('image-file').querySelector('.clipboard-row-icon[data-file-icon="file"]')).toBeTruthy();
+    expect(row('image-file').querySelector('.clipboard-row-icon-missing')).toBeNull();
     expect(calls('clipboard_record_has_text')).toHaveLength(0);
     expect(calls('clipboard_files')).toHaveLength(4);
   });
@@ -2314,14 +2315,14 @@ describe('database clipboard history', () => {
     try {
       await mount('clipboard');
       await waitFor(() => expect(listRows()).toHaveLength(7));
-      await waitFor(() => expect(row('pinned').querySelector('.clipboard-row-icon-missing')).toBeTruthy());
+      await waitFor(() => expect(row('pinned').querySelector('.clipboard-file[data-missing="true"]')).toBeTruthy());
       await waitFor(() => expect(row('img-file').querySelector('.clipboard-file-thumb')).toBeTruthy());
       expect(row('first').querySelector('.history-row-actions')).toBeNull();
       expect(row('first').querySelector('.history-row-heading')).toBeNull();
       expect(badge('first')).toBeNull();
       expect(row('first').dataset.quickHint).toBeUndefined();
       const firstIconBefore = row('first').querySelector<HTMLElement>('.clipboard-row-icon')!;
-      const missingFileIconBefore = row('pinned').querySelector<HTMLElement>('.clipboard-row-icon-missing')!;
+      const missingFileIconBefore = row('pinned').querySelector<HTMLElement>('.clipboard-row-icon')!;
       const imageFileThumbBefore = row('img-file').querySelector<HTMLElement>('.clipboard-file-thumb')!;
       expect(opacityOf(missingFileIconBefore)).not.toBe('0');
 
@@ -3372,11 +3373,12 @@ describe('database clipboard history', () => {
     expect(row('single-file').querySelector('.clipboard-file-name')?.textContent).toBe('report.pdf');
     expect(screen.queryByText('truncated path summary')).toBeNull();
 
-    // 2) Single deleted folder renders tinted 22x22 trash icon (missing state)
+    // 2) Single deleted folder keeps its folder icon (dimmed) with missing strikethrough state
     const singleFolder = row('single-folder').querySelector<HTMLElement>('.clipboard-file')!;
     expect(singleFolder.dataset.missing).toBe('true');
-    expect(singleFolder.querySelector('.clipboard-row-icon-missing')?.getAttribute('data-file-icon')).toBe('missing');
-    expect(singleFolder.querySelector('.clipboard-row-icon-missing svg.clipboard-row-icon-svg')).not.toBeNull();
+    expect(singleFolder.querySelector('.clipboard-row-icon')?.getAttribute('data-file-icon')).toBe('folder');
+    expect(singleFolder.querySelector('.clipboard-row-icon svg.clipboard-row-icon-svg')).not.toBeNull();
+    expect(singleFolder.querySelector('.clipboard-row-icon-missing')).toBeNull();
     expect(singleFolder.querySelector('.clipboard-file-name')?.textContent).toBe('deleted-folder');
 
     // 3) Multiple files render pure CSS count badge (no img / drop-shadow)
@@ -4270,14 +4272,14 @@ describe('clipboard open target', () => {
     }
     expect(calls('clipboard_record_process')).toHaveLength(0);
 
-    // Existing absolute file path text includes Show in Finder (⌘O) and Translate (⌘T).
+    // Existing absolute file path text includes Open (⌘O) and Translate (⌘T) by default.
     fireEvent.contextMenu(row('path-row'));
     const pathMenu = await screen.findByRole('menu');
     expect(menuLayout(pathMenu)).toEqual([
-      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Show in Finder', '⌘O'], ['Translate', '⌘T'], '/',
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Open', '⌘O'], ['Translate', '⌘T'], '/',
       ['Bookmark', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
-    fireEvent.click(within(pathMenu).getByRole('menuitem', { name: 'Show in Finder' }));
+    fireEvent.click(within(pathMenu).getByRole('menuitem', { name: 'Open' }));
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'path-row', execute: true }));
 
     // Non-existent path and truncated multi-line URL omit open actions while keeping Translate (⌘T).
@@ -4348,23 +4350,46 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'slow-link', execute: true }));
   });
 
-  it('groups file actions and reveals multi-file records directly without opening details', async () => {
+  it('groups file actions under Open with unified icon and shows missing-file toast on open failure', async () => {
     bridge.snapshot.window.clipboardDetailVisible = false;
+    records = [
+      records[0],
+      records[1],
+      { id: 'multi-files', kind: 'files', text: 'first.txt\nsecond.txt', date: '2026-11-14T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
     const original = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation(async (name, args) => name === 'clipboard_open_target' ? 'file' : original(name, args));
+    let missingNextExecute = false;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_open_target') {
+        const { execute } = args as { execute: boolean };
+        if (execute && missingNextExecute) throw 'clipboard_file_missing';
+        return 'file';
+      }
+      return original(name, args);
+    });
     await mount('clipboard');
     await waitFor(() => expect(row('pinned')).toBeTruthy());
+
+    // Single and multi-file records both show Open (⌘O) with the unified icon synchronously and zero probes.
     fireEvent.contextMenu(row('pinned'));
     const menu = screen.getByRole('menu');
     const layout = [...menu.querySelectorAll('[role=menuitem], [role=separator]')].map((item) =>
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
-      ['Paste', '↵'], ['Paste as Path', '⌘↵'], ['Copy', '⌘C'], '/', ['Show in Finder', '⌘O'], '/',
+      ['Paste', '↵'], ['Paste as Path', '⌘↵'], ['Copy', '⌘C'], '/', ['Open', '⌘O'], '/',
       ['Bookmark', '⌘D'], ['Unpin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
+    expect(within(menu).getByRole('menuitem', { name: 'Open' }).querySelector('svg.lucide-square-arrow-up-right-exit')).toBeTruthy();
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Paste as Path' }));
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pastePaths' }));
     expect(calls('clipboard_open_target')).toHaveLength(0);
+
+    fireEvent.contextMenu(row('multi-files'));
+    const multiOpen = within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Open' });
+    expect(multiOpen.querySelector('svg.lucide-square-arrow-up-right-exit')).toBeTruthy();
+    expect(calls('clipboard_open_target')).toHaveLength(0);
+    fireEvent.pointerDown(document.body);
+
     const togglesBefore = calls('records_details_toggle').length;
     const selectsBefore = calls('clipboard_details_select').length;
     fireEvent.contextMenu(row('pinned'));
@@ -4372,7 +4397,8 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'pinned', execute: true, fileIndex: undefined }));
     expect(calls('records_details_toggle')).toHaveLength(togglesBefore);
     expect(calls('clipboard_details_select')).toHaveLength(selectsBefore);
-    // Direct Cmd+O on a focused multi-file row also dispatches Finder reveal without toggling details.
+
+    // Direct Cmd+O on a focused file row dispatches without toggling details, and shows top error toast when missing.
     const pinnedButton = row('pinned').querySelector<HTMLButtonElement>('.history-row-select')!;
     pinnedButton.focus();
     fireEvent.keyDown(pinnedButton, { key: 'o', code: 'KeyO', metaKey: true });
@@ -4380,24 +4406,136 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'pinned', execute: true, fileIndex: undefined });
     expect(calls('records_details_toggle')).toHaveLength(togglesBefore);
     expect(calls('clipboard_details_select')).toHaveLength(selectsBefore);
+
+    missingNextExecute = true;
+    fireEvent.keyDown(pinnedButton, { key: 'o', code: 'KeyO', metaKey: true });
+    await waitFor(() => {
+      const toast = document.querySelector('.clipboard-feedback-toast[data-feedback-kind="copyFileMissing"]');
+      expect(toast?.getAttribute('data-tone')).toBe('error');
+      expect(toast?.textContent).toBe('File not found');
+    });
   });
 
-  it('keeps a disabled shortcut inactive without removing the file reveal action', async () => {
+  it('refreshes missing file rows immediately on clipboard_file_missing and strikes through missing noted file headers', async () => {
+    records = [
+      { id: 'live-file', kind: 'files', text: 'report.pdf', date: '2026-11-15T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'noted-file', kind: 'files', title: 'Quarterly report', text: 'gone.pdf', date: '2026-11-14T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
+    let liveExists = true;
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_files') {
+        const { recordId } = args as { recordId: string };
+        if (recordId === 'live-file') {
+          return {
+            entries: [{ path: '/tmp/report.pdf', name: 'report.pdf', exists: liveExists, isDir: false, isImage: false, iconDataUrl: null }],
+            totalCount: 1,
+            hasFiles: true,
+            hasFolders: false,
+          };
+        }
+        if (recordId === 'noted-file') {
+          return {
+            entries: [{ path: '/tmp/gone.pdf', name: 'gone.pdf', exists: false, isDir: false, isImage: false, iconDataUrl: null }],
+            totalCount: 1,
+            hasFiles: true,
+            hasFolders: false,
+          };
+        }
+      }
+      if (name === 'clipboard_open_target') {
+        throw 'clipboard_file_missing';
+      }
+      return original(name, args);
+    });
+    await mount('clipboard');
+    await waitFor(() => expect(row('live-file').querySelector('.clipboard-file')?.getAttribute('data-missing')).toBe('false'));
+    expect(row('noted-file').querySelector('.clipboard-note-header')?.getAttribute('data-missing')).toBe('true');
+    expect(row('noted-file').querySelector('.clipboard-row-icon[data-file-icon="file"]')).toBeTruthy();
+    expect(row('noted-file').querySelector('.clipboard-row-icon-missing')).toBeNull();
+
+    liveExists = false;
+    const liveButton = row('live-file').querySelector<HTMLButtonElement>('.history-row-select')!;
+    liveButton.focus();
+    fireEvent.keyDown(liveButton, { key: 'o', code: 'KeyO', metaKey: true });
+    await waitFor(() => {
+      expect(row('live-file').querySelector('.clipboard-file')?.getAttribute('data-missing')).toBe('true');
+      expect(row('live-file').querySelector('.clipboard-row-icon[data-file-icon="file"]')).toBeTruthy();
+      expect(row('live-file').querySelector('.clipboard-row-icon-missing')).toBeNull();
+    });
+  });
+
+  it('shows feedback toasts for pinned paste, paste errors, open actions, and missing-file drag', async () => {
+    bridge.snapshot.window.clipboardPinned = true;
+    records = [
+      { id: 'doc-file', kind: 'files', text: 'doc.pdf', date: '2026-11-15T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'plain-text', kind: 'text', text: 'Plain sentence', date: '2026-11-14T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
+    let useResult: { status: string; copyStatus: string; code: string | null } = { status: 'dispatched', copyStatus: 'current', code: null };
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_record_use') return useResult;
+      if (name === 'clipboard_open_target') {
+        const { recordId } = args as { recordId: string };
+        return recordId === 'doc-file' ? 'file' : null;
+      }
+      if (name === 'clipboard_record_drag') throw 'clipboard_file_missing';
+      return original(name, args);
+    });
+    const toast = () => document.querySelector<HTMLElement>('.clipboard-feedback-toast');
+    await mount('clipboard');
+    await waitFor(() => expect(row('doc-file')).toBeTruthy());
+
+    // Pinned paste success -> "Pasted" toast.
+    const docBtn = row('doc-file').querySelector<HTMLButtonElement>('.history-row-select')!;
+    docBtn.focus();
+    fireEvent.keyDown(docBtn, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('pasted');
+      expect(toast()?.textContent).toBe('Pasted');
+    });
+
+    // Open success on a file -> "Opened" toast.
+    fireEvent.keyDown(docBtn, { key: 'o', code: 'KeyO', metaKey: true });
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('opened');
+      expect(toast()?.textContent).toBe('Opened');
+    });
+
+    // Paste OCR with no text -> "No text found" error toast.
+    useResult = { status: 'failed', copyStatus: 'not_written', code: 'ocr_no_text' };
+    fireEvent.keyDown(docBtn, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('pasteNoText');
+      expect(toast()?.getAttribute('data-tone')).toBe('error');
+      expect(toast()?.textContent).toBe('No text found');
+    });
+
+    // Missing-file drag -> "File not found" error toast.
+    fireEvent.dragStart(docBtn);
+    await waitFor(() => {
+      expect(toast()?.getAttribute('data-feedback-kind')).toBe('copyFileMissing');
+      expect(toast()?.getAttribute('data-tone')).toBe('error');
+      expect(toast()?.textContent).toBe('File not found');
+    });
+  });
+
+  it('keeps a disabled shortcut inactive without removing the file open action', async () => {
     bridge.snapshot.clipboardControls.shortcuts.openTarget.enabled = false;
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name, args) => name === 'clipboard_open_target' ? 'file' : original(name, args));
     await mount('clipboard');
     await waitFor(() => expect(row('pinned')).toBeTruthy());
     fireEvent.contextMenu(row('pinned'));
-    const reveal = screen.getByRole('menuitem', { name: 'Show in Finder' });
-    expect(reveal.querySelector('kbd')?.textContent).toBe('—');
-    fireEvent.keyDown(reveal, { key: 'o', code: 'KeyO', metaKey: true });
+    const openItem = screen.getByRole('menuitem', { name: 'Open' });
+    expect(openItem.querySelector('kbd')?.textContent).toBe('—');
+    fireEvent.keyDown(openItem, { key: 'o', code: 'KeyO', metaKey: true });
     expect(calls('clipboard_open_target')).toHaveLength(0);
-    fireEvent.click(reveal);
+    fireEvent.click(openItem);
     expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'pinned', execute: true });
   });
 
-  it('exposes Paste as Path and Show in Finder for local image files while keeping pixel screenshots unchanged', async () => {
+  it('exposes Paste as Path and Open for local image files while keeping pixel screenshots unchanged', async () => {
     records = [
       { ...records[0], id: 'local-img', kind: 'image', text: '', hasFilePaths: true, isPinned: false, isFavorite: false },
       { ...records[0], id: 'raw-img', kind: 'image', text: '', isPinned: false, isFavorite: false },
@@ -4407,11 +4545,11 @@ describe('clipboard open target', () => {
     await mount('clipboard');
     await waitFor(() => expect(row('local-img')).toBeTruthy());
 
-    // Local image context menu includes Paste as Path and Show in Finder.
+    // Local image context menu includes Paste as Path and Open.
     fireEvent.contextMenu(row('local-img'));
     const localMenu = screen.getByRole('menu');
     expect(within(localMenu).getByRole('menuitem', { name: 'Paste as Path' })).toBeTruthy();
-    expect(within(localMenu).getByRole('menuitem', { name: 'Show in Finder' })).toBeTruthy();
+    expect(within(localMenu).getByRole('menuitem', { name: 'Open' })).toBeTruthy();
     fireEvent.click(within(localMenu).getByRole('menuitem', { name: 'Paste as Path' }));
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'local-img', action: 'pastePaths' }));
 
@@ -4421,11 +4559,12 @@ describe('clipboard open target', () => {
     fireEvent.keyDown(localButton, { key: 'o', code: 'KeyO', metaKey: true });
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'local-img', execute: true }));
 
-    // Pure screenshot context menu omits Paste as Path and Show in Finder, and Cmd+O is a no-op.
+    // Pure screenshot context menu omits Paste as Path and Open/Show in Finder, and Cmd+O is a no-op.
     const countBefore = calls('clipboard_open_target').length;
     fireEvent.contextMenu(row('raw-img'));
     const rawMenu = screen.getByRole('menu');
     expect(within(rawMenu).queryByRole('menuitem', { name: 'Paste as Path' })).toBeNull();
+    expect(within(rawMenu).queryByRole('menuitem', { name: 'Open' })).toBeNull();
     expect(within(rawMenu).queryByRole('menuitem', { name: 'Show in Finder' })).toBeNull();
     fireEvent.pointerDown(document.body);
     const rawButton = row('raw-img').querySelector<HTMLButtonElement>('.history-row-select')!;
@@ -7048,7 +7187,6 @@ describe('clipboard open target', () => {
     fireEvent.keyDown(search, { key: 'b', code: 'KeyB', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pin-b', action: 'paste' }));
   });
-});
 
   it('deletes unmarked text records directly when ClipboardEditor content is cleared, and confirms pinned records', async () => {
     const user = userEvent.setup();
@@ -7131,3 +7269,4 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'img-note', action: 'edit', title: '' });
   });
+});

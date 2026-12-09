@@ -1,8 +1,9 @@
 // Adapted from EcoPaste ClipboardQuickActions; modified for Nami. See licenses/EcoPaste.txt.
 import type { ViewProps } from '../App';
 import { useEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react';
-import { CircleCheck, ClipboardPaste, ExternalLink, Eye, FolderOpen, Send, Undo2 } from 'lucide-react';
+import { CircleCheck, ClipboardPaste, Eye, Send, Undo2 } from 'lucide-react';
 import { HistoryIcon } from '../translation/HistoryIcon';
+import { OpenExternalIcon } from './OpenExternalIcon';
 import { useActionDone } from './useActionDone';
 import { useReducedMotion } from './useReducedMotion';
 
@@ -81,16 +82,6 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
     },
   }] : [];
   const leadingActions = [
-    ...(onOpenTarget ? [{
-      id: 'openTarget',
-      label: onOpenTarget.label,
-      customIcon: onOpenTarget.kind === 'file'
-        ? <FolderOpen aria-hidden="true" />
-        : onOpenTarget.kind === 'email'
-          ? <Send aria-hidden="true" />
-          : <ExternalLink aria-hidden="true" />,
-      onClick: () => { void run('openTarget', onOpenTarget.onClick); },
-    }] : []),
     ...(onPreview ? [{
       id: 'preview',
       label: onPreview.active ? onPreview.backLabel : onPreview.label,
@@ -99,6 +90,14 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
       onClick: onPreview.onClick,
     }] : []),
     ...(detailMode ? translateAction : []),
+    ...(onOpenTarget ? [{
+      id: 'openTarget',
+      label: onOpenTarget.label,
+      customIcon: onOpenTarget.kind === 'email'
+        ? <Send aria-hidden="true" />
+        : <OpenExternalIcon />,
+      onClick: () => { void run('openTarget', onOpenTarget.onClick); },
+    }] : []),
   ];
   const trailingActions = [
     ...(!detailMode ? translateAction : []),

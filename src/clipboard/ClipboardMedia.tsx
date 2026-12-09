@@ -1,6 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { File, Folder, Image, Trash2 } from 'lucide-react';
+import { File, Folder, Image } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { DEFAULT_CLIPBOARD_IMAGE_HEIGHT } from '../shared/clipboardShortcuts';
 import { translator, type Translate } from '../shared/i18n';
@@ -30,7 +30,18 @@ export const IMAGE_HIBERNATE_MS = 20_000;
 
 const MAX_SESSION_MEDIA_CACHE = 64;
 const filesPreviewCache = new Map<string, FilesPreviewPayload>();
+const filesPreviewInvalidationListeners = new Map<string, Set<() => void>>();
 const warmImageUrls = new Map<string, string>();
+
+export function invalidateFilesPreview(recordId: string) {
+  const prefix = `${recordId}:`;
+  for (const key of [...filesPreviewCache.keys()]) {
+    if (key.startsWith(prefix)) filesPreviewCache.delete(key);
+  }
+  const listeners = filesPreviewInvalidationListeners.get(recordId);
+  if (!listeners) return;
+  for (const listener of [...listeners]) listener();
+}
 
 function normalizeFilesPreview(value: FilesPreviewResponse): FilesPreviewPayload {
   if (Array.isArray(value)) {
@@ -457,12 +468,6 @@ function ImageFallbackBadge() {
   </span>;
 }
 
-function MissingFileBadge() {
-  return <span className="clipboard-row-icon clipboard-row-icon-missing" data-file-icon="missing" data-icon-kind="missing" aria-hidden="true">
-    <Trash2 className="clipboard-row-icon-svg" />
-  </span>;
-}
-
 function MultiFileCountBadge({ kind, count }: { kind: FilesIconKind; count: number }) {
   const label = count > 99 ? '99+' : String(count);
   return <span className="clipboard-row-icon clipboard-file-count-slot" data-file-icon={kind} data-file-count={count} aria-hidden="true">
@@ -492,8 +497,7 @@ function SingleFileRowIcon({ icon, isDir }: { icon: FilesPreviewIcon | null; isD
   </span>;
 }
 
-export function FileRowIcon({ payload, allMissing }: { payload: FilesPreviewPayload; allMissing: boolean }) {
-  if (allMissing) return <MissingFileBadge />;
+export function FileRowIcon({ payload }: { payload: FilesPreviewPayload }) {
   const resolvedTotal = Math.max(payload.totalCount, payload.entries.length);
   const kind = resolveFilesIconKind(payload);
   if (resolvedTotal >= 2) {
@@ -519,7 +523,7 @@ function renderSingleFileName(name: string): ReactNode {
   );
 }
 
-function isAllMissingFiles(entries: FileEntry[], totalCount: number): boolean {
+export function isAllMissingFiles(entries: FileEntry[], totalCount: number): boolean {
   const resolvedTotal = Math.max(totalCount, entries.length);
   return resolvedTotal === entries.length && entries.every((entry) => !entry.exists);
 }
@@ -547,7 +551,7 @@ export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons
   const hasMore = resolvedTotal > entries.length;
   return <span className="clipboard-files" data-file-kind={kind}>
     <span className="clipboard-file" data-missing={allMissing}>
-      {!hideIcon && <FileRowIcon payload={payload} allMissing={allMissing} />}
+      {!hideIcon && <FileRowIcon payload={payload} />}
       <span className="clipboard-file-name">
         {single
           ? <span className="clipboard-file-name-item" data-missing={!single.exists || undefined}>{renderSingleFileName(single.name)}</span>
@@ -691,7 +695,22 @@ export function useFilesPreview(record: ClipboardRecord, native: boolean, active
   const [preview, setPreview] = useState<FilesPreviewPayload | null>(() => (enabled && native ? filesPreviewCache.get(cacheKey) ?? null : null));
   const [failed, setFailed] = useState(false);
   const [thumbFailedKey, setThumbFailedKey] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
   const staleAfterInactive = useRef(false);
+  useEffect(() => {
+    if (!enabled || !native || !active) return;
+    let listeners = filesPreviewInvalidationListeners.get(record.id);
+    if (!listeners) {
+      listeners = new Set();
+      filesPreviewInvalidationListeners.set(record.id, listeners);
+    }
+    const trigger = () => setRefreshTick((value) => value + 1);
+    listeners.add(trigger);
+    return () => {
+      listeners.delete(trigger);
+      if (listeners.size === 0) filesPreviewInvalidationListeners.delete(record.id);
+    };
+  }, [enabled, native, active, record.id]);
   const singleThumbKey = preview && preview.totalCount === 1 && isSingleImage(preview.entries)
     ? `${record.id}:${preview.entries[0].path}:${preview.entries[0].mtimeMs ?? ''}`
     : null;
@@ -745,7 +764,7 @@ export function useFilesPreview(record: ClipboardRecord, native: boolean, active
       if (!cached) setFailed(true);
     });
     return () => { disposed = true; };
-  }, [enabled, native, visible, active, record.id, cacheKey]);
+  }, [enabled, native, visible, active, record.id, cacheKey, refreshTick]);
 
   return { element, visible, preview, failed, thumbFailed, markThumbFailed };
 }
@@ -783,7 +802,7 @@ export function FilesPreviewIconSlot({
       onError={onThumbError}
     />;
   }
-  return <FileRowIcon payload={preview} allMissing={isAllMissingFiles(preview.entries, preview.totalCount)} />;
+  return <FileRowIcon payload={preview} />;
 }
 
 export const FilesPreviewContent = memo(function FilesPreviewContent({

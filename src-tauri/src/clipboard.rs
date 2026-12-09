@@ -747,8 +747,8 @@ pub fn file_preview_summary_with_targets(
     if total_count == 1 {
         let single = &entries[0];
         let single_previewable_image =
-            !single.is_dir && single.is_image && single.previewable != Some(false);
-        if single.exists && !single_previewable_image {
+            single.exists && !single.is_dir && single.is_image && single.previewable != Some(false);
+        if !single_previewable_image {
             stack_targets.push(FileIconTarget {
                 path: single.path.clone(),
                 exists: single.exists,
@@ -2162,10 +2162,22 @@ mod file_display_tests {
             &[],
         )
         .unwrap();
-        assert!(
-            missing_targets.is_empty(),
-            "missing file uses built-in trash icon without NSWorkspace extraction"
+        assert_eq!(
+            missing_targets.len(),
+            1,
+            "missing single file reuses its extension icon target instead of a trash icon"
         );
+        assert!(!missing_targets[0].exists && !missing_targets[0].is_dir);
+
+        let missing_dir = root.join("gone-dir");
+        let missing_dir_str = missing_dir.to_string_lossy().into_owned();
+        let (_, missing_dir_targets) = file_preview_summary_with_targets(
+            &serde_json::to_string(&vec![&missing_dir]).unwrap(),
+            std::slice::from_ref(&missing_dir_str),
+        )
+        .unwrap();
+        assert_eq!(missing_dir_targets.len(), 1);
+        assert!(!missing_dir_targets[0].exists && missing_dir_targets[0].is_dir);
 
         let (multi_files, multi_targets) = file_preview_summary_with_targets(
             &serde_json::to_string(&vec![&file_a, &file_b]).unwrap(),

@@ -121,18 +121,35 @@ fn file_paths_payload(
     {
         return Err("storage_corrupt".into());
     }
-    if paths.iter().any(|path| !Path::new(path).exists()) {
-        return Err("clipboard_file_missing".into());
-    }
     Ok(platform::ClipboardPayload::Text(paths.join("\n")))
 }
 
 // Caller holds clipboard_writes while reading the record and its image files.
+#[cfg_attr(
+    any(
+        not(target_os = "macos"),
+        not(feature = "ui-tests"),
+        feature = "portable-ui"
+    ),
+    allow(dead_code)
+)]
 pub(crate) async fn payload(
     app: &AppHandle,
     id: String,
     mode: PayloadMode,
 ) -> Result<platform::ClipboardPayload, String> {
+    payload_for_delivery(app, id, mode)
+        .await
+        .map(|(payload, _)| payload)
+}
+
+// Caller holds clipboard_writes while reading the record and its image files.
+// Returns the resolved payload and whether any missing files were skipped in a multi-file record.
+pub(crate) async fn payload_for_delivery(
+    app: &AppHandle,
+    id: String,
+    mode: PayloadMode,
+) -> Result<(platform::ClipboardPayload, bool), String> {
     let root = image_root(app)?;
     let (record, files, formatting) = database(app, move |database| {
         let record = database.clipboard_record(&id)?;
@@ -156,40 +173,50 @@ pub(crate) async fn payload(
     .await?;
     match mode {
         PayloadMode::PlainText if record.kind == "text" => {
-            return Ok(platform::ClipboardPayload::Text(record.text));
+            return Ok((platform::ClipboardPayload::Text(record.text), false));
         }
         PayloadMode::FilePaths => {
-            return tauri::async_runtime::spawn_blocking(move || {
+            let payload = tauri::async_runtime::spawn_blocking(move || {
                 file_paths_payload(&record, files.as_ref())
             })
             .await
-            .map_err(|_| "storage_worker")?;
+            .map_err(|_| "storage_worker")??;
+            return Ok((payload, false));
         }
         PayloadMode::PlainText => return Err("invalid_argument".into()),
         _ => (),
     }
     if let Some(formatting) = formatting {
-        return Ok(platform::ClipboardPayload::RichText {
-            text: record.text,
-            formatting,
-        });
+        return Ok((
+            platform::ClipboardPayload::RichText {
+                text: record.text,
+                formatting,
+            },
+            false,
+        ));
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let payload = record_payload(&root, record, files)?;
+        let mut payload = record_payload(&root, record, files)?;
+        let mut skipped_missing = false;
         if matches!(mode, PayloadMode::Restore { .. }) {
-            match &payload {
+            match &mut payload {
                 platform::ClipboardPayload::Files(paths)
                 | platform::ClipboardPayload::FilesImage {
                     paths,
                     image_fallback: false,
                     ..
-                } if paths.iter().any(|path| !Path::new(path).exists()) => {
-                    return Err("clipboard_file_missing".into());
+                } => {
+                    let total = paths.len();
+                    paths.retain(|path| Path::new(path).exists());
+                    if paths.is_empty() {
+                        return Err("clipboard_file_missing".into());
+                    }
+                    skipped_missing = paths.len() < total;
                 }
                 _ => (),
             }
         }
-        Ok(payload)
+        Ok((payload, skipped_missing))
     })
     .await
     .map_err(|_| "storage_worker")?
@@ -238,17 +265,25 @@ fn prune_stale_drag_exports(directory: &Path) {
     }
 }
 
+#[cfg(test)]
 fn prepare_drag_payload(
     cache_dir: &Path,
     payload: platform::ClipboardPayload,
 ) -> Result<platform::DragItem, String> {
+    prepare_drag_payload_with_status(cache_dir, payload).map(|(item, _)| item)
+}
+
+fn prepare_drag_payload_with_status(
+    cache_dir: &Path,
+    payload: platform::ClipboardPayload,
+) -> Result<(platform::DragItem, bool), String> {
     match payload {
         platform::ClipboardPayload::Text(text)
         | platform::ClipboardPayload::RichText { text, .. } => {
             if text.is_empty() {
                 return Err("invalid_argument".into());
             }
-            Ok(platform::DragItem::Text(text))
+            Ok((platform::DragItem::Text(text), false))
         }
         platform::ClipboardPayload::Files(paths)
         | platform::ClipboardPayload::FilesImage {
@@ -259,7 +294,8 @@ fn prepare_drag_payload(
             if paths.is_empty() || paths.len() > clipboard::MAX_FILE_COUNT {
                 return Err("storage_corrupt".into());
             }
-            let mut resolved = Vec::with_capacity(paths.len());
+            let total = paths.len();
+            let mut resolved = Vec::with_capacity(total);
             for path in paths {
                 if path.contains('\0') {
                     return Err("storage_corrupt".into());
@@ -268,11 +304,14 @@ fn prepare_drag_payload(
                 if !candidate.is_absolute() {
                     return Err("storage_corrupt".into());
                 }
-                if !candidate.exists() {
-                    return Err("clipboard_file_missing".into());
+                if candidate.exists() {
+                    resolved.push(candidate);
                 }
-                resolved.push(candidate);
             }
+            if resolved.is_empty() {
+                return Err("clipboard_file_missing".into());
+            }
+            let skipped_missing = resolved.len() < total;
             let preview_image = (resolved.len() == 1)
                 .then(|| resolved[0].clone())
                 .filter(|path| path.is_file() && clipboard::is_raster_image_path(path));
@@ -287,11 +326,14 @@ fn prepare_drag_payload(
                     None
                 }
             });
-            Ok(platform::DragItem::Files {
-                paths: resolved,
-                preview_image,
-                preview_png,
-            })
+            Ok((
+                platform::DragItem::Files {
+                    paths: resolved,
+                    preview_image,
+                    preview_png,
+                },
+                skipped_missing,
+            ))
         }
         image_payload @ (platform::ClipboardPayload::Image { .. }
         | platform::ClipboardPayload::FilesImage {
@@ -316,11 +358,14 @@ fn prepare_drag_payload(
             );
             let target = directory.join(filename);
             std::fs::write(&target, png).map_err(|_| "clipboard_drag_failed")?;
-            Ok(platform::DragItem::Files {
-                paths: vec![target.clone()],
-                preview_image: Some(target),
-                preview_png,
-            })
+            Ok((
+                platform::DragItem::Files {
+                    paths: vec![target.clone()],
+                    preview_image: Some(target),
+                    preview_png,
+                },
+                false,
+            ))
         }
     }
 }
@@ -328,7 +373,7 @@ fn prepare_drag_payload(
 pub(crate) async fn prepare_drag_item(
     app: &AppHandle,
     id: String,
-) -> Result<platform::DragItem, String> {
+) -> Result<(platform::DragItem, bool), String> {
     let cache_dir = app
         .path()
         .app_cache_dir()
@@ -336,16 +381,17 @@ pub(crate) async fn prepare_drag_item(
     let payload = {
         let state = app.state::<AppState>();
         let _write = state.clipboard_writes.lock().await;
-        payload(app, id, PayloadMode::Stored).await?
+        payload_for_delivery(app, id, PayloadMode::Stored).await?.0
     };
-    let item =
-        tauri::async_runtime::spawn_blocking(move || prepare_drag_payload(&cache_dir, payload))
-            .await
-            .map_err(|_| "storage_worker")??;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        prepare_drag_payload_with_status(&cache_dir, payload)
+    })
+    .await
+    .map_err(|_| "storage_worker")??;
     app.state::<AppState>()
         .cache_cleanup_dirty
         .store(true, Ordering::SeqCst);
-    Ok(item)
+    Ok(result)
 }
 
 fn record_payload(
@@ -2489,13 +2535,18 @@ mod tests {
         );
         std::fs::remove_file(&second_path).unwrap();
         assert_eq!(
-            file_paths_payload(&files_record, None).unwrap_err(),
-            "clipboard_file_missing"
+            file_paths_payload(&files_record, None).unwrap(),
+            platform::ClipboardPayload::Text(format!("{first}\n{second}"))
+        );
+        std::fs::remove_file(&first_path).unwrap();
+        assert_eq!(
+            file_paths_payload(&files_record, None).unwrap(),
+            platform::ClipboardPayload::Text(format!("{first}\n{second}"))
         );
         std::fs::remove_file(&photo_path).unwrap();
         assert_eq!(
-            file_paths_payload(&local_image, Some(&representation)).unwrap_err(),
-            "clipboard_file_missing"
+            file_paths_payload(&local_image, Some(&representation)).unwrap(),
+            platform::ClipboardPayload::Text(photo_path.to_string_lossy().into_owned())
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2528,6 +2579,24 @@ mod tests {
                 preview_image: None,
                 preview_png: None,
             }
+        );
+        assert_eq!(
+            prepare_drag_payload_with_status(
+                &root,
+                platform::ClipboardPayload::Files(vec![
+                    existing.to_string_lossy().into_owned(),
+                    root.join("missing.txt").to_string_lossy().into_owned(),
+                ])
+            )
+            .unwrap(),
+            (
+                platform::DragItem::Files {
+                    paths: vec![existing.clone()],
+                    preview_image: None,
+                    preview_png: None,
+                },
+                true,
+            )
         );
         assert_eq!(
             prepare_drag_payload(

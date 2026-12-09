@@ -16,6 +16,11 @@ export function normalizeTextOpenTargetKind(kind: unknown): TextOpenTargetKind |
   return kind === 'file' || kind === 'link' || kind === 'email' ? kind : null;
 }
 
+export function isClipboardFileMissingError(error: unknown): boolean {
+  return error === 'clipboard_file_missing'
+    || (error instanceof Error && error.message === 'clipboard_file_missing');
+}
+
 function stripMatchingQuotes(value: string): string {
   if (value.length >= 2) {
     const first = value[0];

@@ -1,4 +1,4 @@
-import { clipboardOpenTarget } from './openTarget';
+import { clipboardOpenTarget, isClipboardFileMissingError, normalizeTextOpenTargetKind, type TextOpenTargetKind } from './openTarget';
 import { lazy, memo, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -14,7 +14,7 @@ import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDele
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
 import { BookmarkPickerDialog } from './BookmarkPickerDialog';
 import { ClipboardEditor } from './ClipboardEditor';
-import { dispatchLocalClipboardFeedback, resolveCopyFeedbackKind, resolveUpdatedPinState, type ClipboardFeedbackKind } from './clipboardFeedback';
+import { CLIPBOARD_FILE_STATUS_EVENT, dispatchLocalClipboardFeedback, dispatchLocalClipboardFileStatus, resolveCopyFeedbackKind, resolvePasteFeedbackKind, resolveUpdatedPinState, type ClipboardFeedbackKind, type ClipboardFileStatusDetail } from './clipboardFeedback';
 import { bookmarkColorVar } from '../shared/bookmarks';
 import { ImagePreview, isSingleImage, isSvgFilePath, type FileEntry } from './ClipboardMedia';
 const LazyClipboardDetailTranslate = lazy(() => import('./ClipboardTranslatePane').then((module) => ({ default: module.ClipboardDetailTranslate })));
@@ -64,7 +64,7 @@ export interface ClipboardDetailData extends ClipboardRecord {
   files: FileEntry[];
   imageIndexStatus?: 'unindexed' | 'pending' | 'failed' | 'empty' | 'indexed';
   ocrText?: string;
-  openTargetKind?: 'file' | 'link' | 'email' | null;
+  openTargetKind?: TextOpenTargetKind | null;
 }
 
 const QR_PREVIEW_DWELL_MS = 150;
@@ -222,7 +222,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [qrCodes, setQrCodes] = useState<string[]>([]);
   const [imagePalette, setImagePalette] = useState<string[]>([]);
   const [localImageFailed, setLocalImageFailed] = useState(false);
-  const [openTargetKind, setOpenTargetKind] = useState<'file' | 'link' | 'email' | null>(null);
+  const [openTargetKind, setOpenTargetKind] = useState<TextOpenTargetKind | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [pickingBookmark, setPickingBookmark] = useState(false);
   const [creatingBookmark, setCreatingBookmark] = useState(false);
@@ -250,7 +250,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const fileTextPreviewLoadingRef = useRef(false);
   const paletteCacheRef = useRef(new Map<string, string[]>());
   const retainedActionsRef = useRef<{
-    openTargetKind: 'file' | 'link' | 'email' | null;
+    openTargetKind: TextOpenTargetKind | null;
     showPreview: boolean;
     showTranslate: boolean;
   } | null>(null);
@@ -467,6 +467,34 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     };
   }, [active, native, subAttempt]);
   useEffect(() => {
+    if (!active) return;
+    const onLocalFileStatus = (event: Event) => {
+      const detail = (event as CustomEvent<ClipboardFileStatusDetail | undefined>).detail;
+      if (!detail || detail.source === 'detail' || typeof detail.recordId !== 'string') return;
+      invalidateRecordCaches(detail.recordId);
+      if (detail.recordId === activeIdRef.current) {
+        void loadDetailRef.current?.(true);
+      }
+    };
+    window.addEventListener(CLIPBOARD_FILE_STATUS_EVENT, onLocalFileStatus);
+    if (!native) {
+      return () => window.removeEventListener(CLIPBOARD_FILE_STATUS_EVENT, onLocalFileStatus);
+    }
+    let disposed = false;
+    const subscription = listen<unknown>('clipboard_file_status_changed', ({ payload }) => {
+      if (disposed || typeof payload !== 'string' || !payload) return;
+      invalidateRecordCaches(payload);
+      if (payload === activeIdRef.current) {
+        void loadDetailRef.current?.(true);
+      }
+    });
+    return () => {
+      disposed = true;
+      window.removeEventListener(CLIPBOARD_FILE_STATUS_EVENT, onLocalFileStatus);
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [active, native]);
+  useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; previewImgRef.current = null;
     fileTextPreviewRequestRef.current += 1; fileTextPreviewLoadingRef.current = false;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
@@ -590,12 +618,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     if (!active || !native || !current || current.kind !== 'text' || !snapshot.capabilities.clipboardOpenTarget) { setOpenTargetKind(null); return; }
     if (current.openTargetKind !== undefined) {
-      setOpenTargetKind(current.openTargetKind === 'file' || current.openTargetKind === 'link' || current.openTargetKind === 'email' ? current.openTargetKind : null);
+      setOpenTargetKind(normalizeTextOpenTargetKind(current.openTargetKind));
       return;
     }
     let disposed = false;
     void clipboardOpenTarget(current.id, false)
-      .then((kind) => { if (!disposed) setOpenTargetKind(kind === 'file' || kind === 'link' || kind === 'email' ? kind : null); })
+      .then((kind) => { if (!disposed) setOpenTargetKind(normalizeTextOpenTargetKind(kind)); })
       .catch(() => { if (!disposed) setOpenTargetKind(null); });
     return () => { disposed = true; };
   }, [active, native, current?.id, current?.kind, current?.text, current?.openTargetKind, snapshot.capabilities.clipboardOpenTarget]);
@@ -612,15 +640,33 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     }, QR_PREVIEW_DWELL_MS);
     return () => { disposed = true; window.clearTimeout(timer); };
   }, [active, native, current?.id, current?.kind, snapshot.capabilities.imageOcr, snapshot.window.recordsSession]);
-  async function openCurrentTarget(): Promise<boolean> {
+  function handleFileMissing(recordId: string) {
+    invalidateRecordCaches(recordId);
+    dispatchLocalClipboardFileStatus(recordId, 'detail');
+    if (activeIdRef.current === recordId) {
+      void loadDetailRef.current?.(true);
+    }
+  }
+  async function executeOpenTarget(fileIndex?: number): Promise<boolean> {
     if (!current || loading) return false;
     const revision = operation.current;
+    const targetRecordId = current.id;
     try {
-      await clipboardOpenTarget(current.id, true);
+      await clipboardOpenTarget(targetRecordId, true, fileIndex);
+      emitPortableFeedback('opened');
       return operation.current === revision;
-    } catch {
+    } catch (error) {
+      if (isClipboardFileMissingError(error)) {
+        handleFileMissing(targetRecordId);
+        emitPortableFeedback('copyFileMissing');
+      } else {
+        emitPortableFeedback('actionFailed');
+      }
       return false;
     }
+  }
+  function openCurrentTarget(): Promise<boolean> {
+    return executeOpenTarget();
   }
   async function copyDerivedText(text: string, sourceRecordId?: string) {
     if (!native || !current || !snapshot.capabilities.clipboardWrite) return false;
@@ -642,6 +688,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_copy', { recordId });
       const feedbackKind = resolveCopyFeedbackKind(result);
+      if (feedbackKind === 'copyFileMissing') handleFileMissing(recordId);
       if (feedbackKind) emitPortableFeedback(feedbackKind);
       return operation.current === revision && result.copyStatus === 'current';
     } catch {
@@ -655,8 +702,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const recordId = current.id;
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_use', { recordId, action: 'paste' });
+      if (result.code === 'clipboard_file_missing') handleFileMissing(recordId);
+      const feedbackKind = resolvePasteFeedbackKind(result, Boolean(snapshot.window.clipboardPinned));
+      if (feedbackKind) emitPortableFeedback(feedbackKind);
       return operation.current === revision && result.status === 'dispatched';
     } catch {
+      emitPortableFeedback('pasteFailed');
       return false;
     }
   }
@@ -665,8 +716,11 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const revision = operation.current;
     try {
       const result = await invoke<ClipboardResult>('clipboard_text_paste', sourceRecordId ? { text, sourceRecordId } : { text });
+      const feedbackKind = resolvePasteFeedbackKind(result, Boolean(snapshot.window.clipboardPinned));
+      if (feedbackKind) emitPortableFeedback(feedbackKind);
       return operation.current === revision && result.status === 'dispatched';
     } catch {
+      emitPortableFeedback('pasteFailed');
       return false;
     }
   }
@@ -675,8 +729,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const revision = operation.current;
     try {
       await invoke('clipboard_open_url', { url });
+      emitPortableFeedback('opened');
       return operation.current === revision;
     } catch {
+      emitPortableFeedback('actionFailed');
       return false;
     }
   }
@@ -725,15 +781,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       });
     });
   }
-  async function revealFile(index: number): Promise<boolean> {
-    if (!current || loading) return false;
-    const revision = operation.current;
-    try {
-      await clipboardOpenTarget(current.id, true, index);
-      return operation.current === revision;
-    } catch {
-      return false;
-    }
+  function openFile(index: number): Promise<boolean> {
+    return executeOpenTarget(index);
   }
   async function action(type: 'translate' | 'favorite' | 'pin' | 'delete'): Promise<boolean> {
     const process = type === 'translate';
@@ -890,10 +939,16 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => { list.current?.scrollTo(0, 0); }, [showingImageText, showingImageDataPreview, showingFileTextPreview]);
   const enlargeInteractive = native && current !== null && !loading;
   const language = resolveLanguage(snapshot.locale);
-  const mac = snapshot.capabilities.platform === 'macos';
-  const effectiveOpenTarget = current?.kind === 'text' && snapshot.capabilities.clipboardOpenTarget && current.openTargetKind !== undefined
-    ? (current.openTargetKind === 'file' || current.openTargetKind === 'link' || current.openTargetKind === 'email' ? current.openTargetKind : null)
-    : openTargetKind;
+  let effectiveOpenTarget: TextOpenTargetKind | null = null;
+  if (snapshot.capabilities.clipboardOpenTarget && current) {
+    if (current.kind === 'text') {
+      effectiveOpenTarget = current.openTargetKind !== undefined
+        ? normalizeTextOpenTargetKind(current.openTargetKind)
+        : openTargetKind;
+    } else if (current.files.some((entry) => entry.exists)) {
+      effectiveOpenTarget = 'file';
+    }
+  }
   const derivedActionText = showingImageText ? ocrText : null;
   const derivedCopySourceId = showingImageText && current ? current.id : undefined;
   const switchingCold = Boolean((loading || (active && id !== null && !failed)) && !current && shown !== null && !translateActive);
@@ -910,8 +965,11 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const toolbarOpenTargetKind = switchingCold ? (retainedActions?.openTargetKind ?? null) : effectiveOpenTarget;
   const openTargetAction = shown && toolbarOpenTargetKind ? {
     kind: toolbarOpenTargetKind,
-    label: toolbarOpenTargetKind === 'file' ? t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')
-      : toolbarOpenTargetKind === 'link' ? t('clipboardQrOpenLink') : t('clipboardOpenEmail'),
+    label: toolbarOpenTargetKind === 'file'
+      ? t('clipboardOpenFile')
+      : toolbarOpenTargetKind === 'link'
+        ? t('clipboardQrOpenLink')
+        : t('clipboardOpenEmail'),
     onClick: () => openCurrentTarget(),
   } : undefined;
   const toggleDetailPreview = () => {
@@ -1170,8 +1228,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     <ClipboardImagePalette colors={imagePalette} reserveSlot={isSingleImageFile} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
     {current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} t={t} />}
     {current.files.length > 0 && <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
-      onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
-      revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
+      onOpenFile={snapshot.capabilities.clipboardOpenTarget ? (index) => openFile(index) : undefined}
+      openLabel={t('clipboardOpenFile')} t={t} />}
   </> : null;
   const shownBookmarkGroup = shown?.bookmarkId
     ? snapshot.bookmarkGroups.find((group) => group.id === shown.bookmarkId) ?? null
@@ -1294,8 +1352,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                   data-tauri-drag-region="false"
                 />
                 : <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
-                  onReveal={snapshot.capabilities.clipboardOpenTarget ? (index) => revealFile(index) : undefined}
-                  revealLabel={t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')} t={t} />}
+                  onOpenFile={snapshot.capabilities.clipboardOpenTarget ? (index) => openFile(index) : undefined}
+                  openLabel={t('clipboardOpenFile')} t={t} />}
         </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" onClick={() => { if (subFailed.current) setSubAttempt((value) => value + 1); setAttempt((value) => value + 1); }}>{t('retry')}</button>}</div> : null}
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">
