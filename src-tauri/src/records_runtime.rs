@@ -96,6 +96,43 @@ pub(crate) fn dismiss_records_window(app: &AppHandle, region: &str) -> Result<()
     windows::hide(app, region)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClipboardShortcutAction {
+    Show,
+    Dismiss,
+    Ignore,
+}
+
+fn clipboard_shortcut_action(
+    clipboard_visible: bool,
+    window_visible: bool,
+    dragging: bool,
+) -> ClipboardShortcutAction {
+    if dragging {
+        return ClipboardShortcutAction::Ignore;
+    }
+    if clipboard_visible && window_visible {
+        ClipboardShortcutAction::Dismiss
+    } else {
+        ClipboardShortcutAction::Show
+    }
+}
+
+pub(crate) fn toggle_clipboard_window(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let clipboard_visible = nami::lock_or_recover(&state.windows).clipboard_visible;
+    let dragging = state.clipboard_dragging.load(Ordering::SeqCst);
+    let window_visible = app
+        .get_window("clipboard")
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false);
+    match clipboard_shortcut_action(clipboard_visible, window_visible, dragging) {
+        ClipboardShortcutAction::Show => windows::show(app, "clipboard"),
+        ClipboardShortcutAction::Dismiss => dismiss_records_window(app, "clipboard"),
+        ClipboardShortcutAction::Ignore => Ok(()),
+    }
+}
+
 pub(crate) fn resolve_navigation(app: &AppHandle, proceed: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
     let pending = nami::lock_or_recover(&state.records_navigation).take();
@@ -144,7 +181,7 @@ pub(crate) fn resolve_navigation(app: &AppHandle, proceed: bool) -> Result<(), S
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_settings_page;
+    use super::{clipboard_shortcut_action, normalize_settings_page, ClipboardShortcutAction};
 
     #[test]
     fn normalizes_known_settings_pages_and_rejects_unknown_values() {
@@ -164,5 +201,33 @@ mod tests {
         assert_eq!(normalize_settings_page(Some("")), None);
         assert_eq!(normalize_settings_page(Some("unknown")), None);
         assert_eq!(normalize_settings_page(Some("PRIVACY")), None);
+    }
+
+    #[test]
+    fn clipboard_shortcut_toggles_visibility_and_ignores_active_drag() {
+        assert_eq!(
+            clipboard_shortcut_action(false, false, false),
+            ClipboardShortcutAction::Show
+        );
+        assert_eq!(
+            clipboard_shortcut_action(true, true, false),
+            ClipboardShortcutAction::Dismiss
+        );
+        assert_eq!(
+            clipboard_shortcut_action(true, false, false),
+            ClipboardShortcutAction::Show
+        );
+        assert_eq!(
+            clipboard_shortcut_action(false, true, false),
+            ClipboardShortcutAction::Show
+        );
+        assert_eq!(
+            clipboard_shortcut_action(true, true, true),
+            ClipboardShortcutAction::Ignore
+        );
+        assert_eq!(
+            clipboard_shortcut_action(false, false, true),
+            ClipboardShortcutAction::Ignore
+        );
     }
 }
