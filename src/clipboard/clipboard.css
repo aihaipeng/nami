@@ -59,7 +59,9 @@
 .clipboard-file-name-item[data-missing=true],
 .clipboard-file-name-item[data-missing=true] :is(.clipboard-row-truncate-start, .clipboard-row-truncate-end) { text-decoration: line-through; color: var(--history-secondary); }
 .clipboard-file[data-missing=true] > img,
-.clipboard-file[data-missing=true] > svg { opacity: .5; filter: grayscale(.45); }
+.clipboard-file[data-missing=true] > svg,
+.clipboard-file[data-missing=true] > .clipboard-row-icon,
+.clipboard-note-header[data-missing=true] > .clipboard-row-icon { opacity: .5; filter: grayscale(.45); }
 
 :root { --clipboard-note-title-color: #0D7A7E; --swatch-rim-dark: none; --swatch-rim-light: inset 0 0 0 0.5px rgb(0 0 0 / .14); }
 :root[data-appearance="dark"] { --clipboard-note-title-color: #5EEAD4; --swatch-rim-dark: inset 0 0 0 0.5px rgb(255 255 255 / .18); --swatch-rim-light: none; }
@@ -74,6 +76,8 @@
 .clipboard-record-body { position: relative; display: block; min-width: 0; }
 .clipboard-record-title { display: block; white-space: nowrap; overflow: hidden; font-size: 13px; line-height: 22px; }
 .clipboard-note-title-text { color: var(--clipboard-note-title-color); font-family: 'New York', ui-serif, 'Songti SC', Georgia, serif; font-weight: 700; font-style: italic; letter-spacing: 0.01em; padding-right: 2px; }
+.clipboard-note-header[data-missing=true] .clipboard-note-title-text,
+.clipboard-note-header[data-missing=true] :is(.clipboard-row-truncate-start, .clipboard-row-truncate-end) { text-decoration: line-through; color: var(--history-secondary); }
 .clipboard-record-tray { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 140ms ease-out, opacity 120ms ease-out; }
 .clipboard-record-tray[data-open=true] { grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows 170ms cubic-bezier(.2, .8, .2, 1), opacity 150ms ease-out; }
 .clipboard-record-content { display: block; min-width: 0; min-height: 0; overflow: hidden; }
@@ -108,15 +112,15 @@
 .clipboard-editor-actions button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
 .clipboard-editor-actions button:focus-visible { outline: none; background: hsl(var(--foreground) / .14); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .24); }
 .clipboard-editor-actions button:disabled { opacity: .4; }
-.clipboard-editor-layer.open { opacity: 1; }
-.clipboard-editor-layer.open .clipboard-editor { opacity: 1; transform: translateY(0) scale(1); }
-.clipboard-editor-layer.closing { transition-duration: 140ms; }
-.clipboard-editor-layer.closing .clipboard-editor { transition-duration: 140ms; }
 .clipboard-editor-actions .clipboard-editor-danger-action { color: var(--history-red, hsl(var(--destructive-text))); }
 .clipboard-editor-actions .clipboard-editor-danger-action kbd { background: hsl(var(--destructive) / .11); color: hsl(var(--destructive-text) / .82); }
 :where(:root:not([data-window-moving=true])) .clipboard-editor-actions .clipboard-editor-danger-action:hover:not(:disabled) { background: hsl(var(--destructive) / .15); }
 .clipboard-editor-actions .clipboard-editor-danger-action:active:not(:disabled) { background: hsl(var(--destructive) / .23); }
 .clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { outline: none; background: hsl(var(--destructive) / .15); box-shadow: inset 0 0 0 1px hsl(var(--destructive) / .38); }
+.clipboard-editor-layer.open { opacity: 1; }
+.clipboard-editor-layer.open .clipboard-editor { opacity: 1; transform: translateY(0) scale(1); }
+.clipboard-editor-layer.closing { transition-duration: 140ms; }
+.clipboard-editor-layer.closing .clipboard-editor { transition-duration: 140ms; }
 @media (prefers-reduced-motion: reduce) {
   .clipboard-record-tray { transition: none !important; }
   .clipboard-editor-layer, .clipboard-editor.floating-panel { transition-duration: 1ms !important; }
@@ -392,7 +396,7 @@
 .clipboard-smart-rows .clipboard-smart-value { margin: 3px 0; line-height: 18px; white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; }
 .clipboard-smart-rows .clipboard-smart-value:last-child { grid-column: 2 / -1; }
 .clipboard-smart-value-plain { font-family: inherit; }
-.clipboard-smart-value-missing { color: var(--history-secondary); user-select: none; -webkit-user-select: none; }
+.clipboard-smart-value-missing { color: var(--history-secondary); }
 .clipboard-smart-value-wrap { white-space: normal; overflow-wrap: anywhere; }
 .clipboard-smart-header { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .clipboard-smart-header .clipboard-detail-mode { margin-right: 0; }

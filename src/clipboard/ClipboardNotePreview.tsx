@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Translate } from '../shared/i18n';
-import { ClipboardMedia, FilesPreviewContent, FilesPreviewIconSlot, useFilesPreview } from './ClipboardMedia';
+import { ClipboardMedia, FilesPreviewContent, FilesPreviewIconSlot, isAllMissingFiles, useFilesPreview } from './ClipboardMedia';
 import {
   ClipboardRowTypeIcon,
   renderMiddleTruncatedTitle,
@@ -124,6 +124,10 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
   }, [revealed, closing]);
 
   const showTray = revealed || closing;
+  const allFilesMissing = useSharedFiles
+    && filesPreview.preview !== null
+    && filesPreview.preview.entries.length > 0
+    && isAllMissingFiles(filesPreview.preview.entries, filesPreview.preview.totalCount);
   const resolvedMedia = showTray && record.kind !== 'text'
     ? (media ?? (useSharedFiles
       ? <span className="clipboard-media">
@@ -150,7 +154,7 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     data-note-animating={animating ? 'true' : undefined}
   >
     <span className="clipboard-record-title">
-      <span className="clipboard-row-entry clipboard-note-header">
+      <span className="clipboard-row-entry clipboard-note-header" data-missing={allFilesMissing || undefined}>
         {useSharedFiles
           ? <FilesPreviewIconSlot
             recordId={record.id}

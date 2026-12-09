@@ -1073,30 +1073,48 @@ pub async fn clipboard_record_use(
         .await
         {
             Ok(Some(text)) => text,
-            Ok(None) => return Ok(OperationResult::failed("ocr_no_text", None, 0)),
+            Ok(None) => {
+                emit_clipboard_feedback(&app, &window, "pasteNoText");
+                return Ok(OperationResult::failed("ocr_no_text", None, 0));
+            }
             Err(code) if code == "cancelled" => {
                 return Ok(OperationResult::failed("cancelled", None, 0))
             }
             Err(code) if code == "clipboard_image_missing" => {
-                return Ok(OperationResult::failed("clipboard_image_missing", None, 0))
+                emit_clipboard_feedback(&app, &window, "copyImageMissing");
+                return Ok(OperationResult::failed("clipboard_image_missing", None, 0));
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                emit_clipboard_feedback(&app, &window, "pasteFailed");
+                return Err(error);
+            }
         };
         let write = state.clipboard_writes.lock().await;
         (write, platform::ClipboardPayload::Text(extracted))
     } else {
         let write = state.clipboard_writes.lock().await;
-        let payload = match crate::clipboard_runtime::payload(&app, record_id, mode.unwrap()).await
-        {
-            Ok(payload) => payload,
-            Err(code) if code == "clipboard_file_missing" => {
-                return Ok(OperationResult::failed("clipboard_file_missing", None, 0))
-            }
-            Err(code) if code == "clipboard_image_missing" => {
-                return Ok(OperationResult::failed("clipboard_image_missing", None, 0))
-            }
-            Err(error) => return Err(error),
-        };
+        let (payload, skipped_missing) =
+            match crate::clipboard_runtime::payload_for_delivery(&app, record_id, mode.unwrap())
+                .await
+            {
+                Ok(resolved) => resolved,
+                Err(code) if code == "clipboard_file_missing" => {
+                    emit_clipboard_file_status_changed(&app, Some(&window), &used_id);
+                    emit_clipboard_feedback(&app, &window, "copyFileMissing");
+                    return Ok(OperationResult::failed("clipboard_file_missing", None, 0));
+                }
+                Err(code) if code == "clipboard_image_missing" => {
+                    emit_clipboard_feedback(&app, &window, "copyImageMissing");
+                    return Ok(OperationResult::failed("clipboard_image_missing", None, 0));
+                }
+                Err(error) => {
+                    emit_clipboard_feedback(&app, &window, "pasteFailed");
+                    return Err(error);
+                }
+            };
+        if skipped_missing {
+            emit_clipboard_file_status_changed(&app, None, &used_id);
+        }
         (write, payload)
     };
     // Transcode TIFF before taking the main thread. PNG bytes are left unchanged.
@@ -1105,6 +1123,7 @@ pub async fn clipboard_record_use(
             .await
             .map_err(|_| "storage_worker".to_string())?;
     let image_paste = image_history_paste(&payload);
+    let feedback_window = window.clone();
     let initial = on_main(&app, move |app| {
         let state = app.state::<AppState>();
         let cancelled = state.operation.load(Ordering::SeqCst) != operation
@@ -1202,6 +1221,7 @@ pub async fn clipboard_record_use(
         },
     )
     .await?;
+    emit_paste_feedback(&app, &state, &feedback_window, &result);
     Ok(result)
 }
 
@@ -1214,6 +1234,34 @@ fn emit_clipboard_feedback(app: &AppHandle, source_window: &Webview, kind: &str)
     }
 }
 
+fn emit_clipboard_file_status_changed(
+    app: &AppHandle,
+    exclude_window: Option<&Webview>,
+    record_id: &str,
+) {
+    let excluded = exclude_window.map(Webview::label);
+    for label in crate::CLIPBOARD_WEBVIEWS {
+        if excluded == Some(*label) {
+            continue;
+        }
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.emit("clipboard_file_status_changed", record_id);
+        }
+    }
+}
+
+fn emit_paste_feedback(
+    app: &AppHandle,
+    state: &AppState,
+    source_window: &Webview,
+    result: &OperationResult,
+) {
+    let allow_success = nami::lock_or_recover(&state.windows).clipboard_pinned;
+    if let Some(kind) = paste_feedback_kind(result, allow_success) {
+        emit_clipboard_feedback(app, source_window, kind);
+    }
+}
+
 fn copy_feedback_kind(result: &OperationResult) -> Option<&'static str> {
     if result.copy_status == "current" {
         return Some("copied");
@@ -1223,6 +1271,19 @@ fn copy_feedback_kind(result: &OperationResult) -> Option<&'static str> {
         Some("clipboard_file_missing") => Some("copyFileMissing"),
         Some("clipboard_image_missing") => Some("copyImageMissing"),
         _ => Some("copyFailed"),
+    }
+}
+
+fn paste_feedback_kind(result: &OperationResult, allow_success: bool) -> Option<&'static str> {
+    if result.status == "dispatched" {
+        return allow_success.then_some("pasted");
+    }
+    match result.code {
+        Some("cancelled") => None,
+        Some("clipboard_file_missing") => Some("copyFileMissing"),
+        Some("clipboard_image_missing") => Some("copyImageMissing"),
+        Some("ocr_no_text") => Some("pasteNoText"),
+        _ => Some("pasteFailed"),
     }
 }
 
@@ -1243,14 +1304,15 @@ async fn clipboard_record_copy_inner(
     .await?;
     let state = app.state::<AppState>();
     let write = state.clipboard_writes.lock().await;
-    let payload = match crate::clipboard_runtime::payload(
+    let status_record_id = record_id.clone();
+    let (payload, skipped_missing) = match crate::clipboard_runtime::payload_for_delivery(
         app,
         record_id,
         PayloadMode::Restore { plain_text: false },
     )
     .await
     {
-        Ok(payload) => payload,
+        Ok(resolved) => resolved,
         Err(code) if code == "clipboard_file_missing" => {
             return Ok(OperationResult::failed("clipboard_file_missing", None, 0))
         }
@@ -1259,6 +1321,9 @@ async fn clipboard_record_copy_inner(
         }
         Err(error) => return Err(error),
     };
+    if skipped_missing {
+        emit_clipboard_file_status_changed(app, None, &status_record_id);
+    }
     let payload =
         tauri::async_runtime::spawn_blocking(move || platform::prepare_image_paste(payload))
             .await
@@ -1305,8 +1370,12 @@ pub async fn clipboard_record_copy(
     record_id: String,
 ) -> Result<OperationResult, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    let missing_record_id = record_id.clone();
     match clipboard_record_copy_inner(&app, record_id).await {
         Ok(result) => {
+            if result.code == Some("clipboard_file_missing") {
+                emit_clipboard_file_status_changed(&app, Some(&window), &missing_record_id);
+            }
             if let Some(kind) = copy_feedback_kind(&result) {
                 emit_clipboard_feedback(&app, &window, kind);
             }
@@ -3061,7 +3130,21 @@ pub async fn clipboard_record_drag(
     app.state::<AppState>()
         .operation
         .fetch_add(1, Ordering::SeqCst);
-    let item = crate::clipboard_runtime::prepare_drag_item(&app, record_id).await?;
+    let drag_record_id = record_id.clone();
+    let (item, skipped_missing) =
+        match crate::clipboard_runtime::prepare_drag_item(&app, record_id).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                if error == "clipboard_file_missing" {
+                    emit_clipboard_file_status_changed(&app, Some(&window), &drag_record_id);
+                    emit_clipboard_feedback(&app, &window, "copyFileMissing");
+                }
+                return Err(error);
+            }
+        };
+    if skipped_missing {
+        emit_clipboard_file_status_changed(&app, None, &drag_record_id);
+    }
     let drag_view = window.clone();
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let dispatched = on_main(&app, move |app| {
@@ -3700,6 +3783,7 @@ pub async fn clipboard_text_paste(
     let state = app.state::<AppState>();
     let write = state.clipboard_writes.lock().await;
     let payload = platform::ClipboardPayload::Text(text);
+    let feedback_window = window.clone();
     let initial = on_main(&app, move |app| {
         let state = app.state::<AppState>();
         if state.operation.load(Ordering::SeqCst) != operation {
@@ -3794,6 +3878,9 @@ pub async fn clipboard_text_paste(
                 }
             }
             drop(write);
+            if caller_kind == nami::model::WindowKind::Clipboard {
+                emit_paste_feedback(&app, &state, &feedback_window, &result);
+            }
             return Ok(result);
         }
     };
@@ -3808,6 +3895,9 @@ pub async fn clipboard_text_paste(
         return_session,
     )
     .await?;
+    if caller_kind == nami::model::WindowKind::Clipboard {
+        emit_paste_feedback(&app, &state, &feedback_window, &result);
+    }
     Ok(result)
 }
 
@@ -3817,15 +3907,28 @@ pub async fn clipboard_open_url(
     app: AppHandle,
     url: String,
 ) -> Result<(), String> {
-    use nami::clipboard::open_target::{self, OpenTarget};
+    use nami::clipboard::open_target::{self, OpenExecution, OpenTarget};
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if !platform::capabilities().clipboard_open_target {
         return Err("platform_unavailable".into());
     }
-    let Some(target @ OpenTarget::Link(_)) = open_target::resolve("text", &url, None)? else {
+    let Some(OpenTarget::Link(url)) = open_target::resolve("text", &url, None)? else {
         return Err("invalid_argument".into());
     };
-    on_main(&app, move |_| platform::open_clipboard_target(target)).await?
+    let result = on_main(&app, move |_| {
+        platform::open_clipboard_target(OpenExecution::Link(url))
+    })
+    .await?;
+    match result {
+        Ok(()) => {
+            emit_clipboard_feedback(&app, &window, "opened");
+            Ok(())
+        }
+        Err(error) => {
+            emit_clipboard_feedback(&app, &window, "actionFailed");
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -3836,11 +3939,12 @@ pub async fn clipboard_open_target(
     file_index: Option<usize>,
     execute: bool,
 ) -> Result<Option<&'static str>, String> {
-    use nami::clipboard::open_target::{self, OpenTarget};
+    use nami::clipboard::open_target::{self, OpenExecution};
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if !platform::capabilities().clipboard_open_target {
         return Err("platform_unavailable".into());
     }
+    let missing_record_id = record_id.clone();
     let (record, image_paths) = crate::clipboard_runtime::database(&app, move |database| {
         let record = database.clipboard_record(&record_id)?;
         let image_paths = if record.kind == "image" {
@@ -3853,37 +3957,70 @@ pub async fn clipboard_open_target(
         Ok((record, image_paths))
     })
     .await?;
-    let target =
-        tauri::async_runtime::spawn_blocking(move || -> Result<Option<OpenTarget>, String> {
+    let (execution, skipped_missing) = match tauri::async_runtime::spawn_blocking(
+        move || -> Result<(Option<OpenExecution>, bool), String> {
             let target = match (&record.kind[..], image_paths.as_deref()) {
                 ("image", Some(paths)) => open_target::resolve_paths(paths, file_index)?,
                 _ => open_target::resolve(&record.kind, &record.text, file_index)?,
             };
-            if let Some(OpenTarget::File(path)) = &target {
-                if (execute || record.kind != "files") && !path.exists() {
-                    return if execute {
-                        Err("clipboard_file_missing".into())
-                    } else {
-                        Ok(None)
-                    };
+            let Some(target) = target else {
+                return Ok((None, false));
+            };
+            let total_files = match &target {
+                open_target::OpenTarget::Files(paths) => paths.len(),
+                _ => 0,
+            };
+            let execution = open_target::resolve_execution(target, &record.kind, execute)?;
+            let skipped = execute
+                && total_files > 1
+                && matches!(
+                    &execution,
+                    Some(OpenExecution::RevealFiles(existing)) if existing.len() < total_files
+                );
+            Ok((execution, skipped))
+        },
+    )
+    .await
+    .map_err(|_| "storage_worker")?
+    {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            if execute {
+                if error == "clipboard_file_missing" {
+                    emit_clipboard_file_status_changed(&app, Some(&window), &missing_record_id);
+                    emit_clipboard_feedback(&app, &window, "copyFileMissing");
+                } else {
+                    emit_clipboard_feedback(&app, &window, "actionFailed");
                 }
             }
-            Ok(target)
-        })
-        .await
-        .map_err(|_| "storage_worker")??;
-    let Some(target) = target else {
+            return Err(error);
+        }
+    };
+    let Some(execution) = execution else {
         return Ok(None);
     };
-    let kind = target.kind();
+    let kind = execution.ui_kind();
     if execute {
-        if matches!(target, OpenTarget::File(_)) {
-            // Revealing runs a nested AppKit event loop, which must not run inside a
-            // window event handler callback. The platform queues it to the main thread;
-            // the command returns before Finder answers.
-            platform::open_clipboard_target(target)?;
+        if skipped_missing {
+            emit_clipboard_file_status_changed(&app, None, &missing_record_id);
+        }
+        let open_result = if matches!(
+            execution,
+            OpenExecution::OpenFile(_) | OpenExecution::RevealFiles(_)
+        ) {
+            // Opening or revealing via NSWorkspace can trigger AppKit event loops, which
+            // must not run inside a tao window event handler callback. The platform queues
+            // it to the main queue; the command returns before the target app/Finder answers.
+            platform::open_clipboard_target(execution)
         } else {
-            on_main(&app, |_| platform::open_clipboard_target(target)).await??;
+            on_main(&app, |_| platform::open_clipboard_target(execution)).await?
+        };
+        match open_result {
+            Ok(()) => emit_clipboard_feedback(&app, &window, "opened"),
+            Err(error) => {
+                emit_clipboard_feedback(&app, &window, "actionFailed");
+                return Err(error);
+            }
         }
     }
     Ok(Some(kind))

@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use reqwest::Url;
@@ -9,12 +10,62 @@ const WINDOWS_RESERVED_DEVICE_NAMES: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
+const REVEAL_FALLBACK_EXTENSIONS: &[&str] = &[
+    "action",
+    "appimage",
+    "applescript",
+    "bash",
+    "bat",
+    "bin",
+    "cmd",
+    "com",
+    "command",
+    "component",
+    "csh",
+    "deb",
+    "dmg",
+    "dylib",
+    "exe",
+    "fish",
+    "framework",
+    "img",
+    "inetloc",
+    "iso",
+    "jar",
+    "jnlp",
+    "kext",
+    "ksh",
+    "mobileconfig",
+    "mpkg",
+    "msi",
+    "pkg",
+    "plugin",
+    "prefpane",
+    "ps1",
+    "qlgenerator",
+    "rpm",
+    "run",
+    "saver",
+    "scpt",
+    "scptd",
+    "sh",
+    "so",
+    "sparsebundle",
+    "sparseimage",
+    "tcsh",
+    "terminal",
+    "tool",
+    "vbs",
+    "workflow",
+    "zsh",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum OpenTarget {
     Link(Url),
     Email(Url),
     File(PathBuf),
+    Files(Vec<PathBuf>),
 }
 
 impl OpenTarget {
@@ -22,7 +73,126 @@ impl OpenTarget {
         match self {
             Self::Link(_) => "link",
             Self::Email(_) => "email",
-            Self::File(_) => "file",
+            Self::File(_) | Self::Files(_) => "file",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum OpenExecution {
+    Link(Url),
+    Email(Url),
+    OpenFile(PathBuf),
+    RevealFiles(Vec<PathBuf>),
+}
+
+impl OpenExecution {
+    pub fn ui_kind(&self) -> &'static str {
+        match self {
+            Self::Link(_) => "link",
+            Self::Email(_) => "email",
+            Self::OpenFile(_) | Self::RevealFiles(_) => "file",
+        }
+    }
+}
+
+fn has_reveal_fallback_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    REVEAL_FALLBACK_EXTENSIONS
+        .iter()
+        .any(|blocked| ext.eq_ignore_ascii_case(blocked))
+}
+
+fn has_executable_binary_magic(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    if file.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    matches!(
+        magic,
+        [0xfe, 0xed, 0xfa, 0xce]
+            | [0xce, 0xfa, 0xed, 0xfe]
+            | [0xfe, 0xed, 0xfa, 0xcf]
+            | [0xcf, 0xfa, 0xed, 0xfe]
+            | [0xca, 0xfe, 0xba, 0xbe]
+            | [0xbe, 0xba, 0xfe, 0xca]
+            | [0x7f, b'E', b'L', b'F']
+    )
+}
+
+/// Returns true when opening a local file directly via the OS could execute an arbitrary
+/// script, binary, installer, or disk image rather than opening a normal document, folder,
+/// or `.app` bundle. Callers fall back to revealing such targets in Finder/File Manager.
+pub fn should_fallback_to_reveal(path: &Path) -> bool {
+    if has_reveal_fallback_extension(path) {
+        return true;
+    }
+    let canonical = std::fs::canonicalize(path).ok();
+    if let Some(target) = canonical.as_deref() {
+        if target != path && has_reveal_fallback_extension(target) {
+            return true;
+        }
+    }
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (metadata.permissions().mode() & 0o111) != 0 {
+            let no_extension = path.extension().is_none()
+                || canonical
+                    .as_deref()
+                    .is_some_and(|target| target.extension().is_none());
+            if no_extension || has_executable_binary_magic(path) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn resolve_execution(
+    target: OpenTarget,
+    record_kind: &str,
+    execute: bool,
+) -> Result<Option<OpenExecution>, String> {
+    match target {
+        OpenTarget::Link(url) => Ok(Some(OpenExecution::Link(url))),
+        OpenTarget::Email(url) => Ok(Some(OpenExecution::Email(url))),
+        OpenTarget::File(path) => {
+            if (execute || record_kind == "text") && !path.exists() {
+                return if execute {
+                    Err("clipboard_file_missing".into())
+                } else {
+                    Ok(None)
+                };
+            }
+            if should_fallback_to_reveal(&path) {
+                Ok(Some(OpenExecution::RevealFiles(vec![path])))
+            } else {
+                Ok(Some(OpenExecution::OpenFile(path)))
+            }
+        }
+        OpenTarget::Files(paths) => {
+            if execute {
+                let existing: Vec<PathBuf> =
+                    paths.into_iter().filter(|path| path.exists()).collect();
+                if existing.is_empty() {
+                    return Err("clipboard_file_missing".into());
+                }
+                Ok(Some(OpenExecution::RevealFiles(existing)))
+            } else {
+                Ok(Some(OpenExecution::RevealFiles(paths)))
+            }
         }
     }
 }
@@ -210,15 +380,32 @@ pub fn resolve_paths(
     if paths.is_empty() || paths.len() > MAX_FILE_COUNT {
         return Err("storage_corrupt".into());
     }
-    let path = paths
-        .get(file_index.unwrap_or(0))
-        .ok_or("invalid_argument")?;
-    let path = PathBuf::from(path);
-    if is_safe_local_file_path(&path) {
-        Ok(Some(OpenTarget::File(path)))
-    } else {
-        Err("storage_corrupt".into())
+    if let Some(index) = file_index {
+        let path = paths.get(index).ok_or("invalid_argument")?;
+        let path = PathBuf::from(path);
+        return if is_safe_local_file_path(&path) {
+            Ok(Some(OpenTarget::File(path)))
+        } else {
+            Err("storage_corrupt".into())
+        };
     }
+    if paths.len() == 1 {
+        let path = PathBuf::from(&paths[0]);
+        return if is_safe_local_file_path(&path) {
+            Ok(Some(OpenTarget::File(path)))
+        } else {
+            Err("storage_corrupt".into())
+        };
+    }
+    let mut resolved = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let path = PathBuf::from(raw);
+        if !is_safe_local_file_path(&path) {
+            return Err("storage_corrupt".into());
+        }
+        resolved.push(path);
+    }
+    Ok(Some(OpenTarget::Files(resolved)))
 }
 
 pub fn resolve(
@@ -321,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn file_groups_default_to_first_path_and_never_accept_caller_paths() {
+    fn file_groups_resolve_multi_files_and_never_accept_caller_paths() {
         let root = std::env::temp_dir();
         let first = root.join("first.txt").to_string_lossy().into_owned();
         let second = root.join("second file.txt").to_string_lossy().into_owned();
@@ -330,7 +517,10 @@ mod tests {
         let files = serde_json::to_string(&[&first, &second]).unwrap();
         assert_eq!(
             resolve("files", &files, None).unwrap(),
-            Some(OpenTarget::File(first.clone().into()))
+            Some(OpenTarget::Files(vec![
+                first.clone().into(),
+                second.clone().into()
+            ]))
         );
         assert_eq!(
             resolve("files", &files, Some(0)).unwrap(),
@@ -344,8 +534,8 @@ mod tests {
         assert!(resolve("files", r#"["relative.txt"]"#, None).is_err());
         assert!(resolve("text", &first, Some(0)).is_err());
         assert_eq!(
-            resolve_paths(&[first.clone(), second], None).unwrap(),
-            Some(OpenTarget::File(first.into()))
+            resolve_paths(&[first.clone(), second.clone()], None).unwrap(),
+            Some(OpenTarget::Files(vec![first.into(), second.into()]))
         );
         assert_eq!(
             resolve_paths(std::slice::from_ref(&photo), None).unwrap(),
@@ -361,6 +551,103 @@ mod tests {
         assert!(resolve_paths(&[photo], Some(1)).is_err());
         #[cfg(not(windows))]
         assert!(resolve_paths(&["/dev/zero".into()], None).is_err());
+    }
+
+    #[test]
+    fn resolve_execution_opens_safe_targets_and_falls_back_for_executables_and_multi_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "nami-open-target-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = dir.join("notes.pdf");
+        let folder = dir.join("folder");
+        let app_bundle = dir.join("Demo.app");
+        let script = dir.join("run.command");
+        let shell = dir.join("deploy.sh");
+        let installer = dir.join("Setup.pkg");
+        let disk_image = dir.join("Archive.dmg");
+        let fat_photo = dir.join("usb-photo.png");
+        let unix_bin = dir.join("mytool");
+        let macho_bin = dir.join("tool.dat");
+        std::fs::write(&doc, b"%PDF-1.4").unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&app_bundle).unwrap();
+        std::fs::write(&script, b"#!/bin/sh\necho hi\n").unwrap();
+        std::fs::write(&shell, b"#!/bin/sh\necho hi\n").unwrap();
+        std::fs::write(&installer, b"pkg").unwrap();
+        std::fs::write(&disk_image, b"dmg").unwrap();
+        std::fs::write(&fat_photo, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(&unix_bin, b"#!/bin/sh\necho hi\n").unwrap();
+        std::fs::write(&macho_bin, [0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00]).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in [&fat_photo, &unix_bin, &macho_bin] {
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            std::os::unix::fs::symlink(&script, dir.join("alias-note.txt")).unwrap();
+        }
+
+        // Safe single targets open directly.
+        for safe in [&doc, &folder, &app_bundle, &fat_photo] {
+            assert!(!should_fallback_to_reveal(safe), "{safe:?}");
+            assert_eq!(
+                resolve_execution(OpenTarget::File(safe.clone()), "files", true).unwrap(),
+                Some(OpenExecution::OpenFile(safe.clone()))
+            );
+        }
+
+        // Scripts, installers, disk images, extensionless +x files, Mach-O binaries, and symlinks to scripts fall back to Reveal.
+        for risky in [&script, &shell, &installer, &disk_image] {
+            assert!(should_fallback_to_reveal(risky), "{risky:?}");
+            let exec = resolve_execution(OpenTarget::File(risky.clone()), "text", false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(exec.ui_kind(), "file");
+            assert_eq!(exec, OpenExecution::RevealFiles(vec![risky.clone()]));
+        }
+        #[cfg(unix)]
+        {
+            for risky in [&unix_bin, &macho_bin, &dir.join("alias-note.txt")] {
+                assert!(should_fallback_to_reveal(risky), "{risky:?}");
+            }
+        }
+
+        // Multi-file groups always reveal existing files and reject only when all files are missing.
+        let missing = dir.join("missing.txt");
+        assert_eq!(
+            resolve_execution(
+                OpenTarget::Files(vec![missing.clone(), doc.clone()]),
+                "files",
+                true,
+            )
+            .unwrap(),
+            Some(OpenExecution::RevealFiles(vec![doc]))
+        );
+        assert_eq!(
+            resolve_execution(
+                OpenTarget::Files(vec![missing.clone(), dir.join("missing-2.txt")]),
+                "files",
+                true,
+            ),
+            Err("clipboard_file_missing".into())
+        );
+        // Non-existent text paths return None on probe and clipboard_file_missing on execute.
+        assert_eq!(
+            resolve_execution(OpenTarget::File(missing.clone()), "text", false).unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_execution(OpenTarget::File(missing), "text", true),
+            Err("clipboard_file_missing".into())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -6735,13 +6735,16 @@ const row=document.querySelector('[data-record-id='+{id:?}+']');row.dispatchEven
 "#
                     ),
                 )?;
-                samples.push(wait_records(app, r#"
+                samples.push(wait_records(
+                    app,
+                    r#"
 const menu=document.querySelector('.clipboard-context-menu');if(!menu)return {ready:false};
 const items=[...menu.querySelectorAll('[role=menuitem],[role=separator]')].map(el=>el.getAttribute('role')==='separator'?'/':el.querySelector('.record-menu-label').textContent);
-const expected=['Paste','Paste as Path','/','Show in Finder','/','Bookmark','Pin','Note','/','Delete'];
+const expected=['Paste','Paste as Path','Copy','/','Open','/','Bookmark','Pin','Note','/','Delete'];
 if(JSON.stringify(items)!==JSON.stringify(expected))throw Error('file menu order: '+items);
 return {ready:true,fileMenu:items,pathPaste:true,ordinaryFilePaste:true};
-"#)?);
+"#,
+                )?);
                 if id == "smoke-open-files" {
                     let reveals_before_group =
                         crate::platform::FINDER_REVEALS.load(Ordering::SeqCst);
@@ -6751,7 +6754,7 @@ return {ready:true,fileMenu:items,pathPaste:true,ordinaryFilePaste:true};
                         .lock()
                         .unwrap()
                         .clipboard_detail_visible;
-                    evaluate_view_dom(app, "clipboard", "[...document.querySelectorAll('.clipboard-context-menu .record-menu-label')].find(el=>el.textContent==='Show in Finder').closest('button').click();return true;")?;
+                    evaluate_view_dom(app, "clipboard", "[...document.querySelectorAll('.clipboard-context-menu .record-menu-label')].find(el=>el.textContent==='Open').closest('button').click();return true;")?;
                     let deadline = std::time::Instant::now() + Duration::from_secs(10);
                     while crate::platform::FINDER_REVEALS.load(Ordering::SeqCst)
                         == reveals_before_group
@@ -6809,30 +6812,32 @@ return true;
 "#,
             )?;
             let choose = r#"
-const detail=document.querySelector('.clipboard-detail'),buttons=[...detail?.querySelectorAll('button[data-action=reveal-file]')??[]];
+const detail=document.querySelector('.clipboard-detail'),buttons=[...detail?.querySelectorAll('button[data-action=open-file]')??[]];
 if(detail?.querySelector('.clipboard-detail-toolbar [data-action=copy]'))throw Error('file detail toolbar contains a Copy button');
-return {ready:buttons.length===2&&buttons[1].getAttribute('aria-label')==='Show in Finder: second file.txt'&&!buttons[1].disabled,action:'Choose either file in details'};
+return {ready:buttons.length===2&&buttons[1].getAttribute('aria-label')==='Open: second file.txt'&&!buttons[1].disabled,action:'Choose either file in details'};
 "#;
             samples.push(wait_dom(app, choose)?);
-            // Removing the second file after details load catches routing to the wrong index
-            // while keeping missing-file reveal and pastePaths silent with no floating captions.
+            // Removing the second file after details load catches routing to the wrong index,
+            // displays copyFileMissing toast in the main clipboard list window, keeps detail free of captions,
+            // and still allows Paste as Path to deliver all recorded path strings.
             std::fs::remove_file(&second).map_err(|error| error.to_string())?;
-            let before_missing_paths = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
             let missing_paths = paste_record("smoke-open-files", "pastePaths")?;
-            if missing_paths["code"] != "clipboard_file_missing"
-                || missing_paths["copyStatus"] != "not_written"
-                || on_main(app, |_| Ok(crate::platform::clipboard_version()))?
-                    != before_missing_paths
-            {
+            if missing_paths["status"] != "dispatched" || missing_paths["copyStatus"] != "current" {
                 return Err(format!(
-                    "missing file pastePaths must stay silent without changing pasteboard: {missing_paths}"
+                    "partial-missing file pastePaths should still paste all recorded paths: {missing_paths}"
                 ));
             }
+            let opens_before_missing = crate::platform::FILE_OPENS.load(Ordering::SeqCst);
             let reveals_before_missing = crate::platform::FINDER_REVEALS.load(Ordering::SeqCst);
-            evaluate_view_dom(app, "translation", "document.querySelectorAll('.clipboard-detail button[data-action=reveal-file]')[1].click();return true;")?;
-            std::thread::sleep(Duration::from_millis(120));
-            if crate::platform::FINDER_REVEALS.load(Ordering::SeqCst) != reveals_before_missing {
-                return Err("missing file reveal unexpectedly dispatched to Finder".into());
+            evaluate_view_dom(app, "translation", "document.querySelectorAll('.clipboard-detail button[data-action=open-file]')[1].click();return true;")?;
+            samples.push(wait_records(
+                app,
+                r#"const toast=document.querySelector('.clipboard-feedback-toast[data-feedback-kind="copyFileMissing"]');return {ready:!!toast&&toast.getAttribute('data-tone')==='error',missingFileOpenToast:true};"#,
+            )?);
+            if crate::platform::FILE_OPENS.load(Ordering::SeqCst) != opens_before_missing
+                || crate::platform::FINDER_REVEALS.load(Ordering::SeqCst) != reveals_before_missing
+            {
+                return Err("missing file open unexpectedly dispatched to OS".into());
             }
             if evaluate_view_dom(
                 app,
@@ -6841,57 +6846,74 @@ return {ready:buttons.length===2&&buttons[1].getAttribute('aria-label')==='Show 
             )? == serde_json::json!(true)
             {
                 return Err(
-                    "missing file reveal must not display a floating feedback caption".into(),
+                    "missing file open must not display a floating feedback caption inside detail"
+                        .into(),
                 );
             }
-            samples.push(serde_json::json!({"missingFileRevealSilent":true}));
-            let reveals = crate::platform::FINDER_REVEALS.load(Ordering::SeqCst);
+            samples.push(serde_json::json!({"missingFileOpenDetailSilent":true}));
+            let opens = crate::platform::FILE_OPENS.load(Ordering::SeqCst);
             evaluate_view_dom(
                 app,
                 "translation",
                 r#"
-window.__finderDispatch='pending';window.__TAURI_INTERNALS__.invoke('clipboard_open_target',{recordId:'smoke-open-files',fileIndex:0,execute:true}).then(value=>window.__finderDispatch=value,error=>window.__finderDispatch=String(error));return true;
+window.__fileOpenDispatch='pending';window.__TAURI_INTERNALS__.invoke('clipboard_open_target',{recordId:'smoke-open-files',fileIndex:0,execute:true}).then(value=>window.__fileOpenDispatch=value,error=>window.__fileOpenDispatch=String(error));return true;
 "#,
             )?;
-            samples.push(wait_dom(app, r#"return {ready:window.__finderDispatch==='file',action:'Hand off the remaining synthetic file to Finder',result:window.__finderDispatch};"#)?);
-            // The command returns before Finder answers. Waiting for the reveal to finish
-            // proves AppKit's nested loop ran outside the event handler callback, and a
-            // task posted afterwards proves the main thread did not lock against itself.
+            samples.push(wait_dom(app, r#"return {ready:window.__fileOpenDispatch==='file',action:'Open the remaining synthetic file directly',result:window.__fileOpenDispatch};"#)?);
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while crate::platform::FINDER_REVEALS.load(Ordering::SeqCst) == reveals {
+            while crate::platform::FILE_OPENS.load(Ordering::SeqCst) == opens {
                 if std::time::Instant::now() >= deadline {
-                    return Err("Finder reveal did not complete on the main queue".into());
+                    return Err("Direct file open did not complete on the main queue".into());
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             on_main(app, |_| Ok(()))?;
-            samples.push(serde_json::json!({"action":"Finder reveal finished outside the event handler callback","finderRevealCompleted":true,"mainThreadServicedTask":true}));
-            // EcoPaste-aligned first-path rule: when paths[0] is missing (even if paths[1] exists),
-            // revealing without fileIndex rejects with clipboard_file_missing and stays silent.
+            samples.push(serde_json::json!({"action":"Direct file open finished outside the event handler callback","fileOpenCompleted":true,"mainThreadServicedTask":true}));
+            // Multi-file reveal selects remaining existing files when one is missing, and rejects only when all are missing.
             std::fs::write(&second, "restored second").map_err(|error| error.to_string())?;
             std::fs::remove_file(&first).map_err(|error| error.to_string())?;
-            let reveals_before_first_missing =
-                crate::platform::FINDER_REVEALS.load(Ordering::SeqCst);
+            let reveals_before_partial = crate::platform::FINDER_REVEALS.load(Ordering::SeqCst);
             evaluate_view_dom(
                 app,
                 "clipboard",
                 r#"
-window.__firstMissingReveal='pending';window.__TAURI_INTERNALS__.invoke('clipboard_open_target',{recordId:'smoke-open-files',execute:true}).then(value=>window.__firstMissingReveal={ok:value},error=>window.__firstMissingReveal={error:String(error)});return true;
+window.__partialReveal='pending';window.__TAURI_INTERNALS__.invoke('clipboard_open_target',{recordId:'smoke-open-files',execute:true}).then(value=>window.__partialReveal={ok:value},error=>window.__partialReveal={error:String(error)});return true;
 "#,
             )?;
             samples.push(wait_records(
                 app,
-                r#"return {ready:window.__firstMissingReveal!=='pending'&&window.__firstMissingReveal?.error==='clipboard_file_missing',firstMissingReveal:window.__firstMissingReveal};"#,
+                r#"return {ready:window.__partialReveal!=='pending'&&window.__partialReveal?.ok==='file',partialReveal:window.__partialReveal};"#,
+            )?);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while crate::platform::FINDER_REVEALS.load(Ordering::SeqCst) == reveals_before_partial {
+                if std::time::Instant::now() >= deadline {
+                    return Err(
+                        "Partial multi-file reveal did not complete on the main queue".into(),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::fs::remove_file(&second).map_err(|error| error.to_string())?;
+            let reveals_before_all_missing = crate::platform::FINDER_REVEALS.load(Ordering::SeqCst);
+            evaluate_view_dom(
+                app,
+                "clipboard",
+                r#"
+window.__allMissingReveal='pending';window.__TAURI_INTERNALS__.invoke('clipboard_open_target',{recordId:'smoke-open-files',execute:true}).then(value=>window.__allMissingReveal={ok:value},error=>window.__allMissingReveal={error:String(error)});return true;
+"#,
+            )?;
+            samples.push(wait_records(
+                app,
+                r#"return {ready:window.__allMissingReveal!=='pending'&&window.__allMissingReveal?.error==='clipboard_file_missing',allMissingReveal:window.__allMissingReveal};"#,
             )?);
             std::thread::sleep(Duration::from_millis(120));
-            if crate::platform::FINDER_REVEALS.load(Ordering::SeqCst)
-                != reveals_before_first_missing
+            if crate::platform::FINDER_REVEALS.load(Ordering::SeqCst) != reveals_before_all_missing
             {
                 return Err(
-                    "missing first file unexpectedly dispatched second file to Finder".into(),
+                    "all-missing multi-file group unexpectedly dispatched to Finder".into(),
                 );
             }
-            samples.push(serde_json::json!({"firstMissingNoFallback":true}));
+            samples.push(serde_json::json!({"allMissingRejected":true}));
             Ok::<(), String>(())
         })();
         let _ = std::fs::remove_dir_all(fixture);
@@ -9420,12 +9442,7 @@ const expected=getComputedStyle(probe).color;probe.remove();if(button.disabled||
                     Some("Send Email"),
                     false,
                 ),
-                (
-                    "menu-open-path",
-                    "Menu open path",
-                    Some("Show in Finder"),
-                    true,
-                ),
+                ("menu-open-path", "Menu open path", Some("Open"), true),
                 ("menu-open-missing", "Menu open missing", None, true),
                 ("menu-open-plain", "Menu open plain", None, true),
             ] {
@@ -11554,19 +11571,15 @@ return true;
                 "blank image pasteOcr did not stay silent: {blank_res}"
             ));
         }
-        // 5) Missing file -> both ⌘↵ (pastePaths) and Enter (paste) stay silent, keep pasteboard unchanged, zero captions.
+        // 5) Missing file -> Enter (paste) fails without modifying pasteboard; ⌘↵ (pastePaths) still pastes path text.
         let ver_before_missing = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
-        dispatch_cmd_return("kind-cmd-missing-file")?;
-        std::thread::sleep(Duration::from_millis(120));
         evaluate_view_dom(
             app,
             "clipboard",
             r#"
 window.__cmdMissing=null;
-Promise.all([
-  window.__TAURI_INTERNALS__.invoke('clipboard_record_use',{recordId:'kind-cmd-missing-file',action:'pastePaths'}),
-  window.__TAURI_INTERNALS__.invoke('clipboard_record_use',{recordId:'kind-cmd-missing-file',action:'paste'})
-]).then(r=>window.__cmdMissing=r,e=>window.__cmdMissing={error:String(e)});
+window.__TAURI_INTERNALS__.invoke('clipboard_record_use',{recordId:'kind-cmd-missing-file',action:'paste'})
+  .then(r=>window.__cmdMissing=r,e=>window.__cmdMissing={error:String(e)});
 return true;
 "#,
         )?;
@@ -11574,16 +11587,16 @@ return true;
             app,
             "return {ready:!!window.__cmdMissing,res:window.__cmdMissing};",
         )?;
-        if missing_res["res"][0]["code"] != "clipboard_file_missing"
-            || missing_res["res"][0]["copyStatus"] != "not_written"
-            || missing_res["res"][1]["code"] != "clipboard_file_missing"
-            || missing_res["res"][1]["copyStatus"] != "not_written"
+        if missing_res["res"]["code"] != "clipboard_file_missing"
+            || missing_res["res"]["copyStatus"] != "not_written"
             || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != ver_before_missing
         {
             return Err(format!(
-                "missing file paste did not stay silent: {missing_res}"
+                "missing file paste did not keep pasteboard unchanged: {missing_res}"
             ));
         }
+        dispatch_cmd_return("kind-cmd-missing-file")?;
+        std::thread::sleep(Duration::from_millis(120));
         let no_captions = evaluate_view_dom(
             app,
             "clipboard",

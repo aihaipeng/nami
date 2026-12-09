@@ -700,6 +700,10 @@ unsafe extern "C" {
 #[cfg(feature = "ui-tests")]
 pub(crate) static FINDER_REVEALS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+/// Direct file/folder opens that returned on the main queue; observed by the native UI case.
+#[cfg(feature = "ui-tests")]
+pub(crate) static FILE_OPENS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 // Every AppKit call in this module runs on Tauri's main thread.
 pub fn current_apple_event() -> Option<serde_json::Value> {
@@ -1275,12 +1279,12 @@ pub fn open_translation_language_settings() -> Result<(), String> {
 }
 
 pub fn open_clipboard_target(
-    target: nami::clipboard::open_target::OpenTarget,
+    target: nami::clipboard::open_target::OpenExecution,
 ) -> Result<(), String> {
-    use nami::clipboard::open_target::OpenTarget;
+    use nami::clipboard::open_target::OpenExecution;
     unsafe {
         match target {
-            OpenTarget::Link(url) | OpenTarget::Email(url) => {
+            OpenExecution::Link(url) | OpenExecution::Email(url) => {
                 let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
                 let url = NSURL::URLWithString(&NSString::from_str(url.as_str()))
                     .ok_or("invalid_argument")?;
@@ -1289,11 +1293,25 @@ pub fn open_clipboard_target(
                     return Err("clipboard_open_failed".into());
                 }
             }
-            OpenTarget::File(path) => {
+            OpenExecution::OpenFile(path) => {
                 let path = path.to_str().ok_or("invalid_argument")?.to_owned();
                 dispatch_async_f(
                     std::ptr::from_ref(&_dispatch_main_q).cast_mut(),
                     Box::into_raw(Box::new(path)).cast(),
+                    Some(open_file_in_workspace),
+                );
+            }
+            OpenExecution::RevealFiles(paths) => {
+                let mut raw_paths = Vec::with_capacity(paths.len());
+                for path in paths {
+                    raw_paths.push(path.to_str().ok_or("invalid_argument")?.to_owned());
+                }
+                if raw_paths.is_empty() {
+                    return Err("invalid_argument".into());
+                }
+                dispatch_async_f(
+                    std::ptr::from_ref(&_dispatch_main_q).cast_mut(),
+                    Box::into_raw(Box::new(raw_paths)).cast(),
                     Some(reveal_in_finder),
                 );
             }
@@ -1303,12 +1321,27 @@ pub fn open_clipboard_target(
 }
 
 // Runs on the main thread from the main queue, outside tao's event handler callbacks.
-unsafe extern "C" fn reveal_in_finder(context: *mut c_void) {
+unsafe extern "C" fn open_file_in_workspace(context: *mut c_void) {
     let path = Box::from_raw(context.cast::<String>());
     objc2::rc::autoreleasepool(|_| {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-        let urls =
-            NSArray::from_retained_slice(&[NSURL::fileURLWithPath(&NSString::from_str(&path))]);
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
+        let _: bool = msg_send![workspace, openURL: &*url];
+    });
+    #[cfg(feature = "ui-tests")]
+    FILE_OPENS.fetch_add(1, Ordering::SeqCst);
+}
+
+// Runs on the main thread from the main queue, outside tao's event handler callbacks.
+unsafe extern "C" fn reveal_in_finder(context: *mut c_void) {
+    let paths = Box::from_raw(context.cast::<Vec<String>>());
+    objc2::rc::autoreleasepool(|_| {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let urls: Vec<Retained<NSURL>> = paths
+            .iter()
+            .map(|path| NSURL::fileURLWithPath(&NSString::from_str(path)))
+            .collect();
+        let urls = NSArray::from_retained_slice(&urls);
         let _: () = msg_send![workspace, activateFileViewerSelectingURLs: &*urls];
     });
     #[cfg(feature = "ui-tests")]

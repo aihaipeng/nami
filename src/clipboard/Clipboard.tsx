@@ -1,4 +1,4 @@
-import { clipboardOpenTarget, mayHaveTextOpenTarget, normalizeTextOpenTargetKind, TEXT_SUMMARY_MAX_CHARS, type TextOpenTargetKind } from './openTarget';
+import { clipboardOpenTarget, isClipboardFileMissingError, mayHaveTextOpenTarget, normalizeTextOpenTargetKind, TEXT_SUMMARY_MAX_CHARS, type TextOpenTargetKind } from './openTarget';
 import { useRecordPointer, useRecordsOpenFocus } from '../shared/recordFocus';
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { listen } from '@tauri-apps/api/event';
@@ -22,7 +22,7 @@ import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
 import { HistoryIcon } from '../translation/HistoryIcon';
-import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS } from './ClipboardMedia';
+import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS, invalidateFilesPreview } from './ClipboardMedia';
 import { ClipboardNotePreview, NOTE_REVEAL_DELAY_MS } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { recognizeClipboardText } from './contentRecognition';
@@ -34,7 +34,7 @@ import { BookmarkDeleteDialog } from './BookmarkDeleteDialog';
 import { BookmarkPickerDialog } from './BookmarkPickerDialog';
 import { ClipboardEditor } from './ClipboardEditor';
 import { ClipboardFeedbackToast, type ClipboardFeedbackNotice } from './ClipboardFeedbackToast';
-import { CLIPBOARD_FEEDBACK_EVENT, isClipboardFeedbackKind, resolveCopyFeedbackKind, type ClipboardFeedbackKind } from './clipboardFeedback';
+import { CLIPBOARD_FEEDBACK_EVENT, CLIPBOARD_FILE_STATUS_EVENT, dispatchLocalClipboardFileStatus, isClipboardFeedbackKind, resolveCopyFeedbackKind, resolvePasteFeedbackKind, type ClipboardFeedbackKind, type ClipboardFileStatusDetail } from './clipboardFeedback';
 import { ClipboardMenu } from './ClipboardMenu';
 import { bookmarkColorVar, type BookmarkGroup } from '../shared/bookmarks';
 import './clipboard.css';
@@ -676,19 +676,29 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     await command('records_details_toggle');
   }
 
+  function notifyFileMissing(recordId: string) {
+    invalidateFilesPreview(recordId);
+    dispatchLocalClipboardFileStatus(recordId, 'list');
+  }
+
   async function useRecord(recordId: string, action: 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'activate') {
     if (!native || !snapshot.capabilities.autoPaste) return;
     const current = ++operation.current;
+    const epoch = feedbackEpoch.current;
     setSelected(recordId);
     setPastingOcr(action === 'pasteOcr');
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_use', { recordId, action });
       if (!mounted.current) return;
-      if (result.copyStatus === 'current' && snapshot.clipboardControls.promoteOnPaste !== false) {
+      if (result.code === 'clipboard_file_missing') {
+        notifyFileMissing(recordId);
+      } else if (result.copyStatus === 'current' && snapshot.clipboardControls.promoteOnPaste !== false) {
         clipboard.noteCopied(recordId);
       }
+      const feedbackKind = resolvePasteFeedbackKind(result, Boolean(snapshot.window.clipboardPinned));
+      if (feedbackKind) showFeedback(feedbackKind, epoch);
     } catch {
-      // Paste failures stay silent without floating bottom feedback captions.
+      showFeedback('pasteFailed', epoch);
     } finally {
       if (mounted.current && operation.current === current) setPastingOcr(false);
     }
@@ -717,6 +727,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_copy', { recordId });
       const kind = resolveCopyFeedbackKind(result);
+      if (kind === 'copyFileMissing') notifyFileMissing(recordId);
       if (kind) showFeedback(kind, epoch);
     } catch {
       showFeedback('copyFailed', epoch);
@@ -726,11 +737,15 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   async function dragRecord(recordId: string) {
     if (!native || !snapshot.capabilities.clipboardDrag) return;
     ++operation.current;
+    const epoch = feedbackEpoch.current;
     setPastingOcr(false);
     try {
       await invoke('clipboard_record_drag', { recordId });
-    } catch {
-      // Drag failures stay silent without floating bottom feedback captions.
+    } catch (error) {
+      if (isClipboardFileMissingError(error)) {
+        notifyFileMissing(recordId);
+        showFeedback('copyFileMissing', epoch);
+      }
     }
   }
 
@@ -971,10 +986,17 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }
 
   async function openRecordTarget(recordId: string) {
+    const epoch = feedbackEpoch.current;
     try {
-      await clipboardOpenTarget(recordId, true);
-    } catch {
-      // Target lookup failures stay silent without floating bottom feedback captions.
+      const openedKind = await clipboardOpenTarget(recordId, true);
+      if (openedKind) showFeedback('opened', epoch);
+    } catch (error) {
+      if (isClipboardFileMissingError(error)) {
+        notifyFileMissing(recordId);
+        showFeedback('copyFileMissing', epoch);
+      } else {
+        showFeedback('actionFailed', epoch);
+      }
     }
   }
 
@@ -1269,18 +1291,33 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       const detail = (event as CustomEvent<unknown>).detail;
       if (isClipboardFeedbackKind(detail)) showFeedback(detail);
     };
+    const onLocalFileStatus = (event: Event) => {
+      const detail = (event as CustomEvent<ClipboardFileStatusDetail | undefined>).detail;
+      if (detail && detail.source !== 'list' && typeof detail.recordId === 'string') {
+        invalidateFilesPreview(detail.recordId);
+      }
+    };
     window.addEventListener(CLIPBOARD_FEEDBACK_EVENT, onLocalFeedback);
+    window.addEventListener(CLIPBOARD_FILE_STATUS_EVENT, onLocalFileStatus);
     if (!native) {
-      return () => window.removeEventListener(CLIPBOARD_FEEDBACK_EVENT, onLocalFeedback);
+      return () => {
+        window.removeEventListener(CLIPBOARD_FEEDBACK_EVENT, onLocalFeedback);
+        window.removeEventListener(CLIPBOARD_FILE_STATUS_EVENT, onLocalFileStatus);
+      };
     }
     let disposed = false;
     const subscription = listen<unknown>('clipboard_feedback', ({ payload }) => {
       if (!disposed && isClipboardFeedbackKind(payload)) showFeedback(payload);
     });
+    const fileStatusSubscription = listen<unknown>('clipboard_file_status_changed', ({ payload }) => {
+      if (!disposed && typeof payload === 'string' && payload) invalidateFilesPreview(payload);
+    });
     return () => {
       disposed = true;
       window.removeEventListener(CLIPBOARD_FEEDBACK_EVENT, onLocalFeedback);
+      window.removeEventListener(CLIPBOARD_FILE_STATUS_EVENT, onLocalFileStatus);
       void subscription.then((remove) => remove()).catch(() => {});
+      void fileStatusSubscription.then((remove) => remove()).catch(() => {});
     };
   }, [active, native, showFeedback]);
   useEffect(() => {

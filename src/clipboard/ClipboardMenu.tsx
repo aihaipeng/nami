@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { Translate } from '../shared/i18n';
-import { ClipboardPaste, ExternalLink, FolderOpen, Send } from 'lucide-react';
+import { ClipboardPaste, Send } from 'lucide-react';
+import { OpenExternalIcon } from '../shared/OpenExternalIcon';
 import { RecordMenu, recordMenuItems, type RecordMenuItem } from '../shared/RecordMenu';
 import type { AppSnapshot } from '../shared/contracts';
 import { bookmarkColorVar, type BookmarkGroup } from '../shared/bookmarks';
@@ -36,18 +37,22 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
     { action: 'note', label: t('recordNote'), icon: <HistoryIcon name="note" />, active: Boolean(record.title) },
   ];
   const remove: Item[] = [{ action: 'delete', label: t('clipboardMenuDelete'), destructive: true, icon: <HistoryIcon name="trash" />, disabled: deleteBusy }];
+  const fileOpenItem: Item = {
+    action: 'openTarget',
+    label: t('clipboardOpenFile'),
+    icon: <OpenExternalIcon />,
+    disabled: !canOpenTarget,
+  };
   const textOpenTarget: Item | null = record.kind === 'text' && openTargetKind ? {
     action: 'openTarget',
     label: openTargetKind === 'file'
-      ? t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager')
+      ? t('clipboardOpenFile')
       : openTargetKind === 'link'
         ? t('clipboardQrOpenLink')
         : t('clipboardOpenEmail'),
-    icon: openTargetKind === 'file'
-      ? <FolderOpen aria-hidden="true" />
-      : openTargetKind === 'link'
-        ? <ExternalLink aria-hidden="true" />
-        : <Send aria-hidden="true" />,
+    icon: openTargetKind === 'email'
+      ? <Send aria-hidden="true" />
+      : <OpenExternalIcon />,
     disabled: !canOpenTarget,
   } : null;
   const groups: Item[][] = record.kind === 'image' ? [
@@ -57,12 +62,12 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
       ...(record.hasFilePaths ? [{ action: 'pastePaths' as const, label: t('clipboardPastePaths'), icon: pasteIcon, disabled: !canPaste }] : []),
       copy,
     ],
-    ...(record.hasFilePaths ? [[{ action: 'openTarget' as const, label: t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager'), icon: <FolderOpen aria-hidden="true" />, disabled: !canOpenTarget }]] : []),
+    ...(record.hasFilePaths ? [[fileOpenItem]] : []),
     marks,
     remove,
   ] : record.kind === 'files' ? [
     [paste, { action: 'pastePaths', label: t('clipboardPastePaths'), icon: pasteIcon, disabled: !canPaste }, copy],
-    [{ action: 'openTarget', label: t(mac ? 'clipboardRevealFile' : 'clipboardRevealInFileManager'), icon: <FolderOpen aria-hidden="true" />, disabled: !canOpenTarget }],
+    [fileOpenItem],
     marks, remove,
   ] : [
     [paste, { action: 'pastePlain', label: t('clipboardPastePlain'), icon: pasteIcon, disabled: !canPaste }, copy],

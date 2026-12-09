@@ -313,7 +313,7 @@ pub fn open_translation_language_settings() -> Result<(), String> {
     Err("platform_unavailable".into())
 }
 
-pub fn open_clipboard_target(_: nami::clipboard::open_target::OpenTarget) -> Result<(), String> {
+pub fn open_clipboard_target(_: nami::clipboard::open_target::OpenExecution) -> Result<(), String> {
     Err("platform_unavailable".into())
 }
 
