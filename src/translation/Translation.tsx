@@ -2741,20 +2741,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                       <Maximize2 aria-hidden="true" />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-action="copy"
-                    className={toolbarAction.doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
-                    aria-label={activeCopyLabel}
-                    disabled={!showCopy}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => {
-                      void toolbarAction.run('copy', () => copyCurrentItem(activeItem, { showCopiedToast: false }), { lockWhileDone: true });
-                    }}
-                  >
-                    {toolbarAction.doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
-                  </button>
                   {capabilities.autoPaste && (
                     <button
                       type="button"
@@ -2771,6 +2757,20 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                       {toolbarAction.doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-action="copy"
+                    className={toolbarAction.doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
+                    aria-label={activeCopyLabel}
+                    disabled={!showCopy}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      void toolbarAction.run('copy', () => copyCurrentItem(activeItem, { showCopiedToast: false }), { lockWhileDone: true });
+                    }}
+                  >
+                    {toolbarAction.doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
+                  </button>
                 </div>
               </header>
               <HistoryList

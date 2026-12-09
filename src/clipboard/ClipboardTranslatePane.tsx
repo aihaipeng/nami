@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeftRight, CircleCheck, ClipboardPaste, Globe, Undo2 } from 'lucide-react';
 import type { ViewProps } from '../App';
@@ -6,9 +6,7 @@ import { ActivityBeam } from '../shared/ActivityBeam';
 import { CLIPBOARD_DETAIL_ACTION_EVENT } from '../shared/clipboardRightKeys';
 import { HistoryList } from '../shared/HistoryList';
 import { handleTablistKeyDown } from '../shared/tablist';
-import { AnimatedDetailAction } from '../shared/RecordActions';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
-import { useReducedMotion } from '../shared/useReducedMotion';
 import type { ClipboardResult } from '../shared/contracts';
 import { autoDetectOption, languageName, type TranslationEngine as Engine } from '../shared/languages';
 import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, providerLanguagesWithFallback, supportsLanguageWithFallback, translationRecoveryServices, translationServices } from '../shared/translationServices';
@@ -42,7 +40,6 @@ export function ClipboardDetailTranslate({
   const copyPasteRevision = useRef(0);
   const resultList = useRef<HTMLDivElement>(null);
   const resultPinned = useRef<HTMLDivElement>(null);
-  const reduceMotion = useReducedMotion();
 
   const draft = entry?.draft ?? '';
   const activeTab: TranslationTab = entry?.activeTab ?? 'primary';
@@ -212,15 +209,17 @@ export function ClipboardDetailTranslate({
     : currentTab === 'secondary'
       ? secondaryLabel
       : primaryLabel;
-  const canCopy = native && !snapshot.storageError && Boolean(displayedText.trim()) && capabilities.clipboardWrite;
-  const canPaste = native && !snapshot.storageError && Boolean(displayedText.trim()) && capabilities.autoPaste && capabilities.clipboardWrite;
+  const renderCopy = capabilities.clipboardWrite;
+  const renderPaste = capabilities.autoPaste && renderCopy;
+  const canCopy = native && !snapshot.storageError && Boolean(displayedText.trim()) && renderCopy;
+  const canPaste = native && !snapshot.storageError && Boolean(displayedText.trim()) && renderPaste;
   const contentActionsReady = !busy && !notice && !activeColumnBusy && (
     currentTab === 'source'
       ? Boolean(draft.trim())
       : Boolean(activeResult.trim()) && !activeSlotError && !activeSlotUnsupported
   );
-  const showCopy = contentActionsReady && canCopy;
-  const showPaste = contentActionsReady && canPaste;
+  const copyEnabled = contentActionsReady && canCopy;
+  const pasteEnabled = contentActionsReady && canPaste;
 
   const handleTranslateAction = useEffectEvent((event: Event) => {
     if (!active) return;
@@ -228,10 +227,10 @@ export function ClipboardDetailTranslate({
     if (actionType !== 'copy' && actionType !== 'paste') return;
     event.preventDefault();
     if (actionType === 'copy') {
-      if (showCopy) {
+      if (copyEnabled) {
         void run('copy', copyCurrentText, { lockWhileDone: true, announcement: t('copiedToClipboard') });
       }
-    } else if (showPaste) {
+    } else if (pasteEnabled) {
       void run('paste', pasteCurrentText, { lockWhileDone: true, announcement: t('pastedToApp') });
     }
   });
@@ -290,22 +289,26 @@ export function ClipboardDetailTranslate({
         <button key="source" type="button" role="tab" data-tab="source" aria-selected={currentTab === 'source'} tabIndex={currentTab === 'source' ? 0 : -1} aria-description={sourceDisplayLabel} onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
       </div>
       <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
-        {showCopy && <AnimatedDetailAction key={`${recordId ?? ''}:copy`} actionId="copy" reduceMotion={reduceMotion}>
-          <TranslateContentActionButton
-            className={doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
-            label={activeCopyTooltip}
-            onClick={() => { void run('copy', copyCurrentText, { lockWhileDone: true, announcement: t('copiedToClipboard') }); }}>
-            {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
-          </TranslateContentActionButton>
-        </AnimatedDetailAction>}
-        {showPaste && <AnimatedDetailAction key={`${recordId ?? ''}:paste`} actionId="paste" reduceMotion={reduceMotion}>
-          <TranslateContentActionButton
+        {renderPaste && <span className="history-action" data-action="paste">
+          <button
+            type="button"
             className={doneKey === 'paste' ? 'icon-button record-copied' : 'icon-button'}
-            label={activePasteTooltip}
+            aria-label={activePasteTooltip}
+            disabled={!pasteEnabled}
             onClick={() => { void run('paste', pasteCurrentText, { lockWhileDone: true, announcement: t('pastedToApp') }); }}>
             {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
-          </TranslateContentActionButton>
-        </AnimatedDetailAction>}
+          </button>
+        </span>}
+        {renderCopy && <span className="history-action" data-action="copy">
+          <button
+            type="button"
+            className={doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
+            aria-label={activeCopyTooltip}
+            disabled={!copyEnabled}
+            onClick={() => { void run('copy', copyCurrentText, { lockWhileDone: true, announcement: t('copiedToClipboard') }); }}>
+            {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
+          </button>
+        </span>}
         <span className="history-action" data-action="translate">
           <button type="button"
             className="icon-button"
@@ -416,24 +419,4 @@ export function ClipboardDetailTranslate({
     </footer>
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </>;
-}
-
-function TranslateContentActionButton({
-  className,
-  label,
-  onClick,
-  children,
-}: {
-  className: string;
-  label: string;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return <button
-    type="button"
-    className={className}
-    aria-label={label}
-    onClick={onClick}>
-    {children}
-  </button>;
 }

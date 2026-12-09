@@ -8996,7 +8996,7 @@ return {{ready:text==={expected}&&!!scrollbar&&actions.includes('note'),length:t
         samples.push(evaluate_dom(app, r#"
 const detail=document.querySelector('.clipboard-detail'),text=detail.querySelector('.clipboard-detail-text');
 const toolbarActions=[...detail.querySelectorAll('.clipboard-detail-toolbar [data-action]')].map(el=>el.dataset.action);
-if(toolbarActions.indexOf('copy')===-1||toolbarActions.indexOf('note')!==toolbarActions.indexOf('copy')+1)throw Error('clipboard detail toolbar must keep Copy directly left of Note');
+if(toolbarActions.indexOf('copy')===-1||toolbarActions.indexOf('paste')!==toolbarActions.indexOf('copy')-1||toolbarActions.indexOf('note')!==toolbarActions.indexOf('copy')+1)throw Error('clipboard detail toolbar must keep Paste directly left of Copy and Copy directly left of Note');
 const range=document.createRange(),selection=document.getSelection();
 range.selectNodeContents(text);selection.removeAllRanges();selection.addRange(range);
 const style=getComputedStyle(text),selectable=(style.userSelect==='text'||style.webkitUserSelect==='text')&&selection.toString().startsWith('Synthetic complete clipboard text');
@@ -10639,7 +10639,7 @@ const copy=pane?.querySelector('[data-action=copy] button');
 const paste=pane?.querySelector('[data-action=paste] button');
 const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action);
 const meta=pane?.querySelector('.clipboard-detail-metadata')?.textContent??'';
-const leadOk=actions.slice(0,3).join(',')==='paste,translate,copy';
+const leadOk=actions.slice(0,3).join(',')==='translate,paste,copy';
 return {ready:text==='HELLO NAMI'&&!preview&&!!copy&&!!paste&&leadOk&&meta.includes('Characters')&&!meta.includes('Dimensions'),text,actions};
 "#,
         )?;
@@ -12054,7 +12054,7 @@ fn run_clipboard_translate(app: &AppHandle) -> DomCase {
 const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');
 const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')??[])].map(el=>el.dataset.action);
 if(document.querySelector('.clipboard-pane-divider')||document.querySelector('.clipboard-translate-slot'))throw Error('third-pane elements must not exist');
-return {ready:!!pane&&pane.getBoundingClientRect().width>=360&&actions.join(',')==='translate,language,engine',width:pane?.getBoundingClientRect().width,actions,mode:'detail-translate'};
+return {ready:!!pane&&pane.getBoundingClientRect().width>=360&&actions.join(',')==='paste,copy,translate,language,engine',width:pane?.getBoundingClientRect().width,actions,mode:'detail-translate'};
 "#,
         )?);
         samples.push(wait_records(
@@ -12110,7 +12110,7 @@ return {attachedCopyShortcutUnhandled:true};
         // silent Paste without target, then Copy.
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),src=pane?.querySelector('[data-tab="source"]');if(src&&src.getAttribute('aria-selected')!=='true'){src.click();return {ready:false};}const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')??[])].map(el=>el.dataset.action);const paste=pane?.querySelector('[data-action="paste"] button');return {ready:!!paste&&!paste.disabled&&actions.join(',')==='copy,paste,translate,language,engine',actions};"#,
+            r#"const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]'),src=pane?.querySelector('[data-tab="source"]');if(src&&src.getAttribute('aria-selected')!=='true'){src.click();return {ready:false};}const actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')??[])].map(el=>el.dataset.action);const paste=pane?.querySelector('[data-action="paste"] button');return {ready:!!paste&&!paste.disabled&&actions.join(',')==='paste,copy,translate,language,engine',actions};"#,
         )?);
         // Native resize/move notifications arrive asynchronously in WebKit; wait for them to settle
         // past WINDOW_MOVE_SETTLE_MS before dispatching synthetic mouseover without pointermove.
@@ -12407,7 +12407,7 @@ return true;
         )?;
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail'),actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action),meta=pane?.querySelector('.clipboard-detail-metadata')?.textContent??'';return {ready:pane?.querySelector('.clipboard-detail-text')?.textContent==='HELLO NAMI'&&actions.slice(0,3).join(',')==='copy,paste,translate'&&meta.includes('Characters')&&!meta.includes('Dimensions'),imageTextTabActions:actions};"#,
+            r#"const pane=document.querySelector('.clipboard-detail'),actions=[...(pane?.querySelectorAll('.clipboard-detail-toolbar [data-action]')??[])].map(el=>el.dataset.action),meta=pane?.querySelector('.clipboard-detail-metadata')?.textContent??'';return {ready:pane?.querySelector('.clipboard-detail-text')?.textContent==='HELLO NAMI'&&actions.slice(0,3).join(',')==='translate,paste,copy'&&meta.includes('Characters')&&!meta.includes('Dimensions'),imageTextTabActions:actions};"#,
         )?);
         evaluate_dom(
             app,
