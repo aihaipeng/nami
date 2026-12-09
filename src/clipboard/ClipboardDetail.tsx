@@ -806,7 +806,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   }
   const handleDetailAction = useEffectEvent((event: Event) => {
     if (!active) return;
-    const actionType = (event as CustomEvent<'note' | 'delete' | 'favorite' | 'copy'>).detail;
+    const actionType = (event as CustomEvent<'note' | 'delete' | 'favorite' | 'copy' | 'paste'>).detail;
+    if (translateActive && (actionType === 'copy' || actionType === 'paste')) return;
     if (actionType !== 'note' && actionType !== 'delete' && actionType !== 'favorite' && actionType !== 'copy') return;
     event.preventDefault();
     if (!current || loading || editing !== null || confirmDelete || pickingBookmark || creatingBookmark || snapshot.window.recordsEditorOpen) return;
@@ -858,8 +859,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     recordId: id ?? null,
     openNamiToTranslate: t('openNamiToTranslate'),
     clipboardReadError: t('clipboardReadError'),
+    translationFailed: t('translationFailed'),
   });
-  const translateBusy = Boolean(translateActive && translationSession.entry?.slots.some((slot) => slot.pending));
+  const translateBusy = Boolean(
+    translateActive
+      && (translationSession.entry?.slots.some((slot) => slot.pending)
+        || translationSession.entry?.retryingSlots.some(Boolean)),
+  );
   const ocrText = current?.kind === 'image' ? (current.ocrText ?? '') : '';
   const hasOcrText = Boolean(ocrText.trim());
   const showingImageText = Boolean(current?.kind === 'image' && hasOcrText && imageViewMode === 'text');

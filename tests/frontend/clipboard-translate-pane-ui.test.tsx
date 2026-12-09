@@ -93,7 +93,7 @@ beforeEach(() => {
       const engine = request.retryEngine ?? bridge.snapshot.translationEngine;
       return {
         ...output,
-        sourceLanguage: request.source === 'auto' ? 'en' : request.source,
+        sourceLanguage: request.source === 'auto' ? 'fr' : request.source,
         translation: { ...output.translation, engine },
       };
     }
@@ -154,8 +154,8 @@ describe('clipboard detail translate view', () => {
 
     // Triggering second record's Translate again re-translates instead of exiting back to preview,
     // resetting to the Primary tab and closing any open translate dropdown.
-    fireEvent.click(within(translateView()).getByRole('tab', { name: 'Original' }));
-    expect(within(translateView()).getByRole('tab', { name: 'Original' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(within(translateView()).getByRole('tab', { name: 'Source' }));
+    expect(within(translateView()).getByRole('tab', { name: 'Source' }).getAttribute('aria-selected')).toBe('true');
     fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-action="engine"] button')!);
     expect(document.querySelector('.language-popover')).toBeTruthy();
     const runsBeforeRetranslate = calls('translation_run').length;
@@ -273,7 +273,7 @@ describe('clipboard detail translate view', () => {
       finish({
         id: 'inflight-1',
         text: 'Record body 1',
-        sourceLanguage: 'en',
+        sourceLanguage: 'fr',
         translation: { requestedSource: 'auto', engine: 'edge', strategyVersion: 1, detections: [] },
         targetLanguages: ['en', 'zh-CN'],
         translations: ['Cached inflight result', '缓存结果'],
@@ -330,13 +330,13 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
     expect(bridge.snapshot.window.clipboardDetailTranslate).toBe(true);
 
-    // Image translation keeps the exact 3 standard tabs (Primary / Secondary / Original) with no Image tab.
+    // Image translation keeps the exact 3 standard tabs (Primary / Secondary / Source) with no Image tab.
     const tabs = [...translateView().querySelectorAll<HTMLButtonElement>('.clipboard-translate-tabs button')];
-    expect(tabs.map((btn) => btn.textContent)).toEqual(['Primary', 'Secondary', 'Original']);
+    expect(tabs.map((btn) => btn.textContent)).toEqual(['Primary', 'Secondary', 'Source']);
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
     expect(translateView().querySelector('[data-tab="image"]')).toBeNull();
 
-    // Original tab shows the OCR text.
+    // Source tab shows the OCR text.
     fireEvent.click(tabs[2]);
     await waitFor(() => expect(within(translateView()).getByText('Recognized banner text')).toBeTruthy());
 
@@ -347,7 +347,7 @@ describe('clipboard detail translate view', () => {
     expect(detailPane().querySelector('.clipboard-detail-mode [data-tab="text"]')?.getAttribute('aria-selected')).toBe('true');
   });
 
-  it('shows Primary/Secondary/Original tabs, exact 6-button single-row toolbar, targeted language switching, and read-only source', async () => {
+  it('shows Primary/Secondary/Source tabs, exact 6-button single-row toolbar, targeted language switching, and read-only source', async () => {
     const user = userEvent.setup();
     await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
@@ -355,25 +355,25 @@ describe('clipboard detail translate view', () => {
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
 
-    // Metadata shows Target/Source, Characters, then Service with its icon
+    // Metadata shows Language, Characters, then Service with its icon
     const metadata = translateView().querySelector<HTMLElement>('.clipboard-detail-metadata')!;
     const metadataLabels = () => Array.from(metadata.children, (row) => row.firstElementChild?.textContent);
-    expect(metadataLabels()).toEqual(['Target', 'Characters', 'Service']);
+    expect(metadataLabels()).toEqual(['Language', 'Characters', 'Service']);
     expect(within(metadata).getByText('Microsoft Translate')).toBeTruthy();
     expect(metadata.querySelector<HTMLImageElement>('img.history-origin')?.getAttribute('src')).toBeTruthy();
     expect(within(metadata).getByText('23')).toBeTruthy();
     expect(within(metadata).getByText('English')).toBeTruthy();
 
-    // Top tabs show Primary/Secondary/Original in order with Primary active by default and no hover tooltip bubble
+    // Top tabs show Primary/Secondary/Source in order with Primary active by default and no hover tooltip bubble
     const tabs = within(translateView()).getByRole('tablist', { name: 'Translation view' });
     expect(within(tabs).getAllByRole('tab').map((button) => button.dataset.tab)).toEqual(['primary', 'secondary', 'source']);
-    expect(within(tabs).getAllByRole('tab').map((button) => button.textContent)).toEqual(['Primary', 'Secondary', 'Original']);
+    expect(within(tabs).getAllByRole('tab').map((button) => button.textContent)).toEqual(['Primary', 'Secondary', 'Source']);
     const sourceTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     const primaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
     const secondaryTab = () => tabs.querySelector<HTMLButtonElement>('[data-tab="secondary"]')!;
-    expect(sourceTab().textContent).toBe('Original');
+    expect(sourceTab().textContent).toBe('Source');
     expect(sourceTab().dataset.tooltip).toBeUndefined();
-    expect(sourceTab().getAttribute('aria-description')).toBe('Auto-Detect · English');
+    expect(sourceTab().getAttribute('aria-description')).toBe('Auto-Detect · French');
     expect(primaryTab().textContent).toBe('Primary');
     expect(primaryTab().dataset.tooltip).toBeUndefined();
     expect(primaryTab().getAttribute('aria-description')).toBe('English');
@@ -409,7 +409,7 @@ describe('clipboard detail translate view', () => {
     // Switch to Secondary -> switch Secondary language on lane='secondary'
     await user.click(secondaryTab());
     expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy();
-    expect(metadataLabels()).toEqual(['Target', 'Characters', 'Service']);
+    expect(metadataLabels()).toEqual(['Language', 'Characters', 'Service']);
     await user.click(within(translateView()).getByRole('button', { name: 'Secondary language: Chinese (Simplified)' }));
     await user.click(screen.getByRole('option', { name: 'French' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
@@ -422,20 +422,20 @@ describe('clipboard detail translate view', () => {
       lane: 'secondary',
     });
 
-    // Switch to Source tab -> read-only source display with Auto-Detect · English
+    // Switch to Source tab -> read-only source display with Auto-Detect · French
     await user.click(sourceTab());
     expect(translateView().querySelector('textarea')).toBeNull();
     expect(within(translateView()).getByText('Hello world')).toBeTruthy();
-    expect(metadataLabels()).toEqual(['Source', 'Characters', 'Service']);
+    expect(metadataLabels()).toEqual(['Language', 'Characters', 'Service']);
     expect(within(metadata).getByText('11')).toBeTruthy();
-    expect(within(metadata).getByText('Auto-Detect · English')).toBeTruthy();
+    expect(within(metadata).getByText('Auto-Detect · French')).toBeTruthy();
 
     // Cmd+Return does not retranslate
     fireEvent.keyDown(translateView(), { key: 'Enter', code: 'Enter', metaKey: true });
     expect(calls('translation_run')).toHaveLength(3);
 
     // Change Source language to German -> manual source label without Auto-Detect prefix, retranslates both targets
-    await user.click(within(translateView()).getByRole('button', { name: 'Source language: English' }));
+    await user.click(within(translateView()).getByRole('button', { name: 'Source language: French' }));
     await user.click(screen.getByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(4));
     expect(sourceTab().getAttribute('aria-description')).toBe('German');
@@ -458,7 +458,7 @@ describe('clipboard detail translate view', () => {
     expect(secondaryTab().getAttribute('aria-description')).toBe('Japanese');
   });
 
-  it('supports Copy and Paste buttons in translate view with disabled loading state, silent failure, tab reset, and keeps Return/⌘C/⌘1–2 behavior', async () => {
+  it('supports Copy and Paste buttons and Enter/⌘C shortcuts for the active translate tab while keeping native selection ⌘C and blocking ⌘1–2', async () => {
     let resolveTranslation!: (output: unknown) => void;
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     let holdFirst = true;
@@ -488,7 +488,7 @@ describe('clipboard detail translate view', () => {
       resolveTranslation({
         id: 't-1',
         text: 'Hello world',
-        sourceLanguage: 'en',
+        sourceLanguage: 'fr',
         translation: { requestedSource: 'auto', engine: 'edge', strategyVersion: 1, detections: [] },
         targetLanguages: ['en', 'zh-CN'],
         translations: ['Synthetic translation 1', 'Synthetic translation 2'],
@@ -526,16 +526,17 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(calls('clipboard_text_paste')).toHaveLength(2));
     await waitFor(() => expect(pasteBtn().classList.contains('record-copied')).toBe(true));
 
-    // Copy & Paste on Original tab passes sourceRecordId and updates labels for Original
+    // Copy & Paste on Source tab passes sourceRecordId and updates labels for Source
     fireEvent.click(translateView().querySelector('[data-tab="source"]')!);
-    expect(copyBtn().getAttribute('aria-label')).toBe('Copy original');
-    expect(pasteBtn().getAttribute('aria-label')).toBe('Paste original');
+    expect(copyBtn().getAttribute('aria-label')).toBe('Copy source');
+    expect(pasteBtn().getAttribute('aria-label')).toBe('Paste source');
     fireEvent.click(copyBtn());
     await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'Hello world', sourceRecordId: 'first' }));
     fireEvent.click(pasteBtn());
     await waitFor(() => expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Hello world', sourceRecordId: 'first' }));
 
-    // ⌘1 / ⌘2 remain no-ops in translate view; native selection ⌘C stays allowed; Return pastes the original record
+    // ⌘1 / ⌘2 remain no-ops in translate view; native selection ⌘C stays allowed;
+    // unselected ⌘C copies the active translation tab, and Return pastes the active translation tab (never the original record).
     fireEvent.click(translateView().querySelector('[data-tab="primary"]')!);
     act(() => detailPane().focus());
     const usesBefore = calls('clipboard_record_use').length;
@@ -544,17 +545,25 @@ describe('clipboard detail translate view', () => {
     expect(calls('clipboard_record_use')).toHaveLength(usesBefore);
     expect(calls('translation_copy')).toHaveLength(0);
 
+    const copiesBeforeSelection = calls('clipboard_text_copy').length;
     const selection = document.getSelection()!;
     selection.selectAllChildren(within(detailPane()).getByText('Synthetic translation 1'));
     expect(fireEvent.keyDown(detailPane(), { key: 'c', code: 'KeyC', metaKey: true })).toBe(true);
+    expect(calls('clipboard_text_copy')).toHaveLength(copiesBeforeSelection);
     selection.removeAllRanges();
 
-    // Return in translate view still pastes the original record from the list (never the translation)
+    // Unselected ⌘C copies the active Primary translation tab via clipboard_text_copy.
+    expect(fireEvent.keyDown(detailPane(), { key: 'c', code: 'KeyC', metaKey: true })).toBe(false);
+    await waitFor(() => expect(calls('clipboard_text_copy')).toHaveLength(copiesBeforeSelection + 1));
+    expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 1' });
+    expect(calls('clipboard_record_copy')).toHaveLength(0);
+
+    // Return in translate view pastes the active Primary translation tab (never the original list record).
     const textPastesBefore = calls('clipboard_text_paste').length;
-    fireEvent.keyDown(detailPane(), { key: 'Enter', code: 'Enter' });
-    await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(usesBefore + 1));
-    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'activate' });
-    expect(calls('clipboard_text_paste')).toHaveLength(textPastesBefore);
+    expect(fireEvent.keyDown(detailPane(), { key: 'Enter', code: 'Enter' })).toBe(false);
+    await waitFor(() => expect(calls('clipboard_text_paste')).toHaveLength(textPastesBefore + 1));
+    expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 1', sourceRecordId: 'first' });
+    expect(calls('clipboard_record_use')).toHaveLength(usesBefore);
   });
 
   it('steps back layer by layer on Escape (dropdown -> translate -> hide clipboard) and blocks Command-W', async () => {
@@ -664,7 +673,7 @@ describe('clipboard detail translate view', () => {
     expect(calls('translation_run')).toHaveLength(2);
 
     // Switching on Source tab switches ALL (Primary hits Edge cache, Secondary fetches Edge).
-    await user.click(within(translateView()).getByRole('tab', { name: 'Original' }));
+    await user.click(within(translateView()).getByRole('tab', { name: 'Source' }));
     await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Google Translate' }));
     await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
@@ -710,8 +719,8 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(listRow('first')).toBeTruthy());
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
-    // Switch on Original tab -> switches all slots to Apple; source 'eo' is preserved and reported unsupported.
-    await user.click(within(translateView()).getByRole('tab', { name: 'Original' }));
+    // Switch on Source tab -> switches all slots to Apple; source 'eo' is preserved and reported unsupported.
+    await user.click(within(translateView()).getByRole('tab', { name: 'Source' }));
     await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Google Translate' }));
     const appleOptionIcon = screen.getByRole('option', { name: 'Apple Translate' }).querySelector('.language-option-icon');
     expect(appleOptionIcon?.classList.contains('history-symbol')).toBe(true);
@@ -750,8 +759,8 @@ describe('clipboard detail translate view', () => {
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
 
-    // Switch on Original tab -> switches all slots to Microsoft Translate; Primary translates zh-CN while Secondary (eo) shows unsupported.
-    await user.click(within(translateView()).getByRole('tab', { name: 'Original' }));
+    // Switch on Source tab -> switches all slots to Microsoft Translate; Primary translates zh-CN while Secondary (eo) shows unsupported.
+    await user.click(within(translateView()).getByRole('tab', { name: 'Source' }));
     await user.click(within(translateView()).getByRole('button', { name: 'Translation Service: Google Translate' }));
     await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
@@ -804,7 +813,7 @@ describe('clipboard detail translate view', () => {
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(translateView()).toBeTruthy());
     const sourceTab = translateView().querySelector<HTMLButtonElement>('[data-tab="source"]')!;
-    expect(sourceTab.textContent).toBe('Original');
+    expect(sourceTab.textContent).toBe('Source');
     expect(sourceTab.dataset.tooltip).toBeUndefined();
     expect(sourceTab.getAttribute('aria-description')).toBe('Auto-Detect');
     const before = calls('translation_cancel').length;
@@ -857,8 +866,8 @@ describe('clipboard detail translate view', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
 
     fireEvent.click(sourceTab);
-    expect(within(pane).getByRole('button', { name: 'Copy original' }).hasAttribute('data-tooltip')).toBe(false);
-    expect(within(pane).getByRole('button', { name: 'Paste original' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: 'Copy source' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: 'Paste source' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: /Source language:/ }).hasAttribute('data-tooltip')).toBe(false);
     fireEvent.click(secondaryTab);
     expect(within(pane).getByRole('button', { name: 'Copy secondary translation' }).hasAttribute('data-tooltip')).toBe(false);
@@ -870,13 +879,14 @@ describe('clipboard detail translate view', () => {
     expect(Array.from(pane.querySelectorAll<HTMLButtonElement>('.clipboard-translate-tabs button'), (button) => button.textContent)).toEqual(['首选译文', '次选译文', '原文']);
     expect(sourceTab.textContent).toBe('原文');
     expect(sourceTab.dataset.tooltip).toBeUndefined();
-    expect(sourceTab.getAttribute('aria-description')).toBe('自动检测 · 英语');
+    expect(sourceTab.getAttribute('aria-description')).toBe('自动检测 · 法语');
     expect(primaryTab.textContent).toBe('首选译文');
     expect(primaryTab.dataset.tooltip).toBeUndefined();
     expect(primaryTab.getAttribute('aria-description')).toBe('英语');
     expect(secondaryTab.textContent).toBe('次选译文');
     expect(secondaryTab.dataset.tooltip).toBeUndefined();
     expect(secondaryTab.getAttribute('aria-description')).toBe('简体中文');
+    expect(Array.from(pane.querySelector('.clipboard-detail-metadata')!.children, (row) => row.firstElementChild?.textContent)).toEqual(['语言', '字符数', '翻译服务']);
     expect(pane.querySelector('.clipboard-detail-metadata')?.textContent).toContain('简体中文');
     expect(within(pane).getByRole('button', { name: '复制次选译文' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: '粘贴次选译文' }).hasAttribute('data-tooltip')).toBe(false);
@@ -1343,7 +1353,7 @@ describe('clipboard detail translate view', () => {
           return Promise.resolve({
             partial: {
               id: 'partial-keep',
-              sourceLanguage: 'en',
+              sourceLanguage: 'fr',
               translations: ['Primary ready', ''],
               errors: [null, 'Secondary timed out'],
             },
@@ -1376,7 +1386,7 @@ describe('clipboard detail translate view', () => {
       resolveRetry({
         id: 't-ok',
         text: 'Hello world',
-        sourceLanguage: 'en',
+        sourceLanguage: 'fr',
         targetLanguages: ['zh-CN'],
         translations: ['Secondary ready'],
         translation: { requestedSource: 'auto', engine: 'edge', strategyVersion: 1, detections: [] },
@@ -1395,7 +1405,7 @@ describe('clipboard detail translate view', () => {
     expect(within(translateView()).queryByText('Single-column Japanese error')).toBeNull();
   });
 
-  it('supports Primary/Secondary/Original tablist keyboard navigation with roving tabindex and focus retention', async () => {
+  it('supports Primary/Secondary/Source tablist keyboard navigation with roving tabindex and focus retention', async () => {
     await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
@@ -1405,7 +1415,7 @@ describe('clipboard detail translate view', () => {
     const tablist = within(translateView()).getByRole('tablist', { name: 'Translation view' });
     const primary = within(tablist).getByRole('tab', { name: 'Primary' });
     const secondary = within(tablist).getByRole('tab', { name: 'Secondary' });
-    const source = within(tablist).getByRole('tab', { name: 'Original' });
+    const source = within(tablist).getByRole('tab', { name: 'Source' });
 
     expect(primary.tabIndex).toBe(0);
     expect(secondary.tabIndex).toBe(-1);
@@ -1562,5 +1572,338 @@ describe('clipboard detail translate view', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('preserves popped clipboard_translation_take context across rapid record switches and supports retry on read error', async () => {
+    const user = userEvent.setup();
+    let resolveDelayedTake!: (value: unknown) => void;
+    let delayedTakeStarted = false;
+    let failTakes = false;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_translation_take') {
+        if (!delayedTakeStarted) {
+          delayedTakeStarted = true;
+          return new Promise((resolve) => { resolveDelayedTake = resolve; });
+        }
+        if (failTakes) {
+          return Promise.reject('ACL denied');
+        }
+        return baseInvoke(name, args);
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    // Trigger translate on 'first', then immediately hover to 'second' while take() is still in flight.
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(delayedTakeStarted).toBe(true));
+    fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
+    await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
+    await waitFor(() => expect(within(detailPane()).getByText('Good morning')).toBeTruthy());
+
+    // Now the in-flight take() resolves with 'first's context; it must NOT be dropped.
+    await act(async () => {
+      resolveDelayedTake({ recordId: 'first', text: 'Hello world', error: null });
+    });
+
+    // Returning to 'first' renders the translated text instead of a blank pane.
+    fireEvent.mouseMove(listRow('first'), { clientX: 40, clientY: 40 });
+    await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+
+    // Now trigger translate on 'second' while take() rejects -> shows clipboardReadError with a working Retry button.
+    fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
+    await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
+    failTakes = true;
+    clickRowMenu('second', 'Translate');
+    await waitFor(() => expect(within(translateView()).getByText('Unable to read clipboard text.')).toBeTruthy());
+    failTakes = false;
+    const retryBtn = within(translateView()).getByRole('button', { name: 'Retry' });
+    await user.click(retryBtn);
+    await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+  });
+
+  it('syncs live autoFallback toggles bi-directionally and forwards skipCache on manual retry', async () => {
+    const user = userEvent.setup();
+    bridge.snapshot.translationEngine = 'edge';
+    bridge.snapshot.translationPreferences = {
+      ...bridge.snapshot.translationPreferences,
+      engine: 'edge',
+      autoFallback: false,
+      sourceLanguage: 'auto',
+      primaryLanguage: 'zh-CN',
+      secondaryLanguage: 'eo', // Esperanto: unsupported by Edge, supported by Google
+    };
+
+    let zhAttempts = 0;
+    const runCalls: Record<string, unknown>[] = [];
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        const payload = (args ?? {}) as Record<string, unknown>;
+        runCalls.push(payload);
+        const targets = payload.targets as string[];
+        if (targets.includes('eo')) {
+          return Promise.resolve({
+            id: 'eo-google',
+            text: String(payload.text),
+            sourceLanguage: 'en',
+            translation: { requestedSource: 'auto', engine: 'google', targetEngines: ['google'], strategyVersion: 1, detections: [] },
+            targetLanguages: ['eo'],
+            translations: ['Unua teksto'],
+          });
+        }
+        zhAttempts += 1;
+        if (zhAttempts === 1) return Promise.reject('Transient edge error');
+        return Promise.resolve({
+          id: `zh-${zhAttempts}`,
+          text: String(payload.text),
+          sourceLanguage: 'en',
+          translation: { requestedSource: 'auto', engine: 'edge', targetEngines: ['edge'], strategyVersion: 1, detections: [] },
+          targetLanguages: ['zh-CN'],
+          translations: [`Edge-zh-${zhAttempts}`],
+        });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+    clickRowMenu('first', 'Translate');
+
+    // Primary fails on first attempt; manual Retry must forward skipCache: true to backend.
+    await waitFor(() => expect(within(translateView()).getByText('Transient edge error')).toBeTruthy());
+    await user.click(within(translateView()).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(within(translateView()).getByText('Edge-zh-2')).toBeTruthy());
+    expect(runCalls.some((call) => call.skipCache === true)).toBe(true);
+
+    // Secondary (Esperanto) is unsupported when autoFallback is OFF.
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
+    expect(within(translateView()).getByText(/not supported/i)).toBeTruthy();
+
+    // Turning autoFallback ON automatically recovers Secondary via Google fallback while leaving Primary untouched.
+    const countBeforeOn = runCalls.length;
+    await emit('translation_preferences_changed', {
+      ...bridge.snapshot.translationPreferences,
+      autoFallback: true,
+    });
+    await waitFor(() => expect(within(translateView()).getByText('Unua teksto')).toBeTruthy());
+    expect(runCalls.slice(countBeforeOn).every((call) => (call.targets as string[]).join(',') === 'eo')).toBe(true);
+
+    // Turning autoFallback OFF re-evaluates fallback-produced Secondary back to unsupported, while Primary stays intact.
+    const countBeforeOff = runCalls.length;
+    await emit('translation_preferences_changed', {
+      ...bridge.snapshot.translationPreferences,
+      autoFallback: false,
+    });
+    await waitFor(() => expect(within(translateView()).getByText(/not supported/i)).toBeTruthy());
+    expect(within(translateView()).queryByText('Unua teksto')).toBeNull();
+    expect(runCalls).toHaveLength(countBeforeOff);
+
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="primary"]')!);
+    expect(within(translateView()).getByText('Edge-zh-2')).toBeTruthy();
+  });
+
+  it('preserves newer single-slot detectedSource and sourceEngine when a superseded batch finishes later', async () => {
+    const user = userEvent.setup();
+    let resolveInitialBatch!: (value: unknown) => void;
+    let callCount = 0;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        callCount += 1;
+        const payload = (args ?? {}) as Record<string, unknown>;
+        if (callCount === 1) {
+          return new Promise((resolve) => { resolveInitialBatch = resolve; });
+        }
+        return Promise.resolve({
+          id: 'single-google',
+          text: String(payload.text),
+          sourceLanguage: 'fr',
+          translation: { requestedSource: 'auto', engine: 'google', targetEngines: ['google'], strategyVersion: 1, detections: [] },
+          targetLanguages: payload.targets as string[],
+          translations: ['Google primary'],
+        });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(callCount).toBe(1));
+
+    // Switch Primary to Google while initial Edge batch is still pending.
+    await user.click(within(translateView()).getByRole('button', { name: /translation service/i }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Translation Service' })).getByRole('option', { name: 'Google Translate' }));
+    await waitFor(() => expect(within(translateView()).getByText('Google primary')).toBeTruthy());
+
+    // Now the older Edge batch resolves with stale sourceLanguage 'en' — must NOT overwrite 'fr' or 'google' sourceEngine.
+    await act(async () => {
+      resolveInitialBatch({
+        id: 'old-batch',
+        text: 'First body text',
+        sourceLanguage: 'en',
+        translation: { requestedSource: 'auto', engine: 'edge', targetEngines: ['edge', 'edge'], strategyVersion: 1, detections: [] },
+        targetLanguages: ['zh-CN', 'en'],
+        translations: ['Stale edge primary', 'Edge secondary'],
+      });
+    });
+
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
+    await waitFor(() => expect(within(translateView()).getByText('Edge secondary')).toBeTruthy());
+
+    await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="source"]')!);
+    const metaText = translateView().querySelector('.clipboard-detail-metadata')?.textContent ?? '';
+    expect(metaText).toContain('French');
+    expect(metaText).toContain('Google Translate');
+  });
+
+  it('smart-selects Secondary tab when auto-detected source matches Primary and preserves explicit user tab picks', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        const payload = args as { text: string; source: string; targets: string[] };
+        return Promise.resolve({
+          id: 'smart-1',
+          text: payload.text,
+          sourceLanguage: 'en',
+          translation: { requestedSource: payload.source, engine: 'edge', strategyVersion: 1, detections: [] },
+          targetLanguages: payload.targets,
+          translations: payload.targets.map((lang) => `Result:${lang}`),
+        });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    // Default primary='en', secondary='zh-CN', source='auto', detected='en' -> smart-selects Secondary.
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(within(translateView()).getByText('Result:zh-CN')).toBeTruthy());
+    expect(translateView().querySelector('[data-tab="secondary"]')?.getAttribute('aria-selected')).toBe('true');
+
+    // User manually clicks Primary; switching to another record and hovering back preserves Primary.
+    fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="primary"]')!);
+    expect(within(translateView()).getByText('Result:en')).toBeTruthy();
+    fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
+    await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
+    fireEvent.mouseMove(listRow('first'), { clientX: 40, clientY: 40 });
+    await waitFor(() => expect(translateView()).toBeTruthy());
+    expect(translateView().querySelector('[data-tab="primary"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(within(translateView()).getByText('Result:en')).toBeTruthy();
+  });
+
+  it('shows cold-start skeleton, inputLimit on oversized clipboard text, Source read error, dash character count, localized fallback error, and storageError gates', async () => {
+    let releaseColdTake!: (value: unknown) => void;
+    let holdColdTake = false;
+    let failTakes = false;
+    let mode: 'normal' | 'partial-fallback-zh' = 'normal';
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_translation_take') {
+        if (holdColdTake) {
+          holdColdTake = false;
+          return new Promise((resolve, reject) => {
+            releaseColdTake = (v) => (v instanceof Error ? reject(v) : resolve(v));
+          });
+        }
+        if (failTakes) return Promise.reject(new Error('read_failed'));
+      }
+      if (name === 'translation_run' && mode === 'partial-fallback-zh') {
+        return Promise.resolve({
+          partial: {
+            id: 'zh-fail',
+            sourceLanguage: 'fr',
+            translations: ['', '次选成功'],
+            errors: [null, null],
+          },
+        });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+
+    // 1) Cold start before clipboard_translation_take resolves renders skeleton and '-' character count.
+    holdColdTake = true;
+    failTakes = true;
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(translateView()).toBeTruthy());
+    expect(translateView().querySelector('.translation-detail-skeleton')).toBeTruthy();
+    expect(translateView().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('-');
+
+    // 2) Rejecting take shows error on Primary AND when switching to Source tab (never blank), with '-' character count.
+    await act(async () => { releaseColdTake(new Error('read_failed')); });
+    await waitFor(() => expect(within(translateView()).getByText('Unable to read clipboard text.')).toBeTruthy());
+    expect(translateView().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('-');
+    fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="source"]')!);
+    expect(within(translateView()).getByText('Unable to read clipboard text.')).toBeTruthy();
+    expect(within(translateView()).getByRole('button', { name: 'Retry' })).toBeTruthy();
+
+    // 3) Oversized record (> 2,000 lines) enters translate pane, shows inputLimit notice, '-' characters, and readable Source.
+    failTakes = false;
+    const oversizedText = Array.from({ length: 2005 }, (_, i) => `line-${i}`).join('\n');
+    records[1] = { ...records[1], text: oversizedText };
+    clickRowMenu('second', 'Translate');
+    await waitFor(() => expect(within(translateView()).getByRole('status')).toBeTruthy());
+    expect(translateView().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('-');
+    expect(calls('translation_run')).toHaveLength(0);
+    fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="source"]')!);
+    expect(translateView().querySelector('.clipboard-detail-text')?.textContent).toContain('line-2004');
+
+    // 4) zh-CN localized fallback error when partial response returns empty slot without error string, plus storageError disables copy/paste.
+    mode = 'partial-fallback-zh';
+    await emit('locale_changed', 'zh-CN');
+    clickRowMenu('first', '翻译');
+    const zhPane = () => document.querySelector<HTMLElement>('.clipboard-detail[data-translate-view="true"]')!;
+    await waitFor(() => expect(within(zhPane()).getByText('翻译失败')).toBeTruthy());
+    expect(zhPane().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('-');
+
+    fireEvent.click(zhPane().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
+    await waitFor(() => expect(within(zhPane()).getByText('次选成功')).toBeTruthy());
+    expect(zhPane().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('4');
+    expect(zhPane().querySelector('[data-action="copy"] button')).toBeTruthy();
+
+    await emit('storage_error', 'disk_full');
+    await waitFor(() => expect(zhPane().querySelector('[data-action="copy"]')).toBeNull());
+    expect(zhPane().querySelector('[data-action="paste"]')).toBeNull();
+  });
+
+  it('prevents stale translation_preferences_changed broadcasts from reverting in-flight language changes', async () => {
+    const user = userEvent.setup();
+    let releasePrefSave!: () => void;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_preferences_set') {
+        return new Promise<void>((resolve) => { releasePrefSave = resolve; });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+
+    // Change Primary language to Japanese; translation_preferences_set stays in flight.
+    await user.click(within(translateView()).getByRole('button', { name: 'Primary language: English' }));
+    await user.click(screen.getByRole('option', { name: 'Japanese' }));
+    await waitFor(() => expect(translateView().querySelector('[data-tab="primary"]')?.getAttribute('aria-description')).toBe('Japanese'));
+
+    // A stale broadcast arrives for Primary='de' while 'ja' save is still in flight -> must NOT revert 'ja' to 'de'.
+    await act(async () => {
+      emit('translation_preferences_changed', {
+        ...bridge.snapshot.translationPreferences,
+        primaryLanguage: 'de',
+      });
+    });
+    expect(translateView().querySelector('[data-tab="primary"]')?.getAttribute('aria-description')).toBe('Japanese');
+
+    await act(async () => { releasePrefSave(); });
   });
 });

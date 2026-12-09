@@ -34,7 +34,8 @@ export interface ForwardedClipboardKey {
 export interface ClipboardRightKeyDecision {
   focusClipboard: boolean;
   repeatable: boolean;
-  localAction?: 'note' | 'delete' | 'favorite' | 'copy';
+  localAction?: 'note' | 'delete' | 'favorite' | 'copy' | 'paste';
+  noForward?: boolean;
 }
 
 function isQuickPasteModifier(event: KeyboardEvent) {
@@ -94,11 +95,16 @@ export function classifyClipboardRightKey(
   const globalBinding = clipboardGlobalBindings(snapshot).some((binding) => matchesBinding(binding, event));
   if (!action && globalBinding) return null;
 
-  if (!inTranslateView && !action
+  if (!action
     && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite
     && isClipboardCopyKey(event, snapshot.capabilities.primaryModifier)) {
     if (hasActiveTextSelection(target)) return null;
-    return { focusClipboard: false, repeatable: false, localAction: 'copy' };
+    return {
+      focusClipboard: false,
+      repeatable: false,
+      localAction: 'copy',
+      ...(inTranslateView ? { noForward: true } : {}),
+    };
   }
 
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
@@ -131,6 +137,9 @@ export function classifyClipboardRightKey(
 
   if (plain && !action && event.key === 'Enter') {
     if (target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) return null;
+    if (inTranslateView) {
+      return { focusClipboard: false, repeatable: false, localAction: 'paste', noForward: true };
+    }
     return { focusClipboard: false, repeatable: false };
   }
 
@@ -237,6 +246,7 @@ export function useClipboardRightKeyBridge({
       window.dispatchEvent(detailEvent);
       if (detailEvent.defaultPrevented) return;
     }
+    if (decision.noForward) return;
     if (decision.focusClipboard) syncCommandHeld(false);
     sendForwarded({
       eventType: 'keydown',
@@ -256,8 +266,7 @@ export function useClipboardRightKeyBridge({
     if (copyKeydownHandled.current) return;
     if (!snapshot.window.clipboardVisible
       || !snapshot.window.clipboardDetailVisible
-      || snapshot.window.recordsEditorOpen
-      || snapshot.window.clipboardDetailTranslate) return;
+      || snapshot.window.recordsEditorOpen) return;
     if (!native || snapshot.storageError || !snapshot.capabilities.clipboardWrite) return;
     if (isBlockedTarget(event.target, snapshot.capabilities.nativeHistory)) return;
     if (hasActiveTextSelection(event.target)) return;
