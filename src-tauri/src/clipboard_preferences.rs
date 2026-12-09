@@ -173,7 +173,6 @@ pub(crate) struct ClipboardOptions {
     pub keep_filter_on_hide: bool,
     pub clear_on_quit: bool,
     pub clear_system_clipboard_on_history_clear: bool,
-    pub sound_feedback_enabled: bool,
     pub show_invisible_characters: bool,
     pub max_text_size_mb: u32,
     pub max_image_size_mb: u32,
@@ -218,7 +217,6 @@ impl Default for ClipboardOptions {
             keep_filter_on_hide: true,
             clear_on_quit: false,
             clear_system_clipboard_on_history_clear: false,
-            sound_feedback_enabled: false,
             show_invisible_characters: false,
             max_text_size_mb: nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB,
             max_image_size_mb: nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB,
@@ -312,9 +310,6 @@ impl ClipboardOptions {
         options.clear_system_clipboard_on_history_clear = db
             .preference("clipboard_clear_system_clipboard")?
             .is_some_and(|value| value == "true");
-        options.sound_feedback_enabled = db
-            .preference("clipboard_sound_feedback_enabled")?
-            .is_some_and(|value| value == "true");
         options.show_invisible_characters = db
             .preference("clipboard_show_invisible_characters")?
             .is_some_and(|value| value == "true");
@@ -394,11 +389,7 @@ impl ClipboardOptions {
         nami::clipboard::CaptureSizeLimits::from_mb(self.max_text_size_mb, self.max_image_size_mb)
     }
 
-    pub(crate) fn apply_paste_actions_reset(
-        &mut self,
-        clipboard_write: bool,
-        sound_feedback: bool,
-    ) {
+    pub(crate) fn apply_paste_actions_reset(&mut self, clipboard_write: bool) {
         if clipboard_write {
             self.paste_as_plain_text = false;
         }
@@ -406,9 +397,6 @@ impl ClipboardOptions {
         self.middle_click_action = ClipboardMiddleClickAction::None;
         self.promote_on_paste = true;
         self.delete_confirm_policy = DeleteConfirmPolicy::Marked;
-        if sound_feedback {
-            self.sound_feedback_enabled = false;
-        }
     }
 
     pub(crate) fn apply_display_preview_reset(&mut self) {
@@ -441,10 +429,7 @@ impl ClipboardOptions {
     }
 }
 
-pub(crate) fn paste_actions_reset_entries(
-    clipboard_write: bool,
-    sound_feedback: bool,
-) -> Vec<(&'static str, String)> {
+pub(crate) fn paste_actions_reset_entries(clipboard_write: bool) -> Vec<(&'static str, String)> {
     let mut entries = vec![
         (
             "clipboard_left_click_action",
@@ -462,9 +447,6 @@ pub(crate) fn paste_actions_reset_entries(
     ];
     if clipboard_write {
         entries.push(("clipboard_paste_as_plain_text", "false".into()));
-    }
-    if sound_feedback {
-        entries.push(("clipboard_sound_feedback_enabled", "false".into()));
     }
     entries
 }
@@ -975,7 +957,6 @@ pub(crate) struct ClipboardControls {
     keep_filter_on_hide: bool,
     clear_on_quit: bool,
     clear_system_clipboard_on_history_clear: bool,
-    sound_feedback_enabled: bool,
     show_invisible_characters: bool,
     shortcuts: nami::shortcuts::ClipboardRecordShortcuts,
 }
@@ -998,7 +979,6 @@ impl ClipboardOptions {
             keep_filter_on_hide: self.keep_filter_on_hide,
             clear_on_quit: self.clear_on_quit,
             clear_system_clipboard_on_history_clear: self.clear_system_clipboard_on_history_clear,
-            sound_feedback_enabled: self.sound_feedback_enabled,
             show_invisible_characters: self.show_invisible_characters,
             shortcuts: self.record_shortcuts.clone(),
         }
@@ -1064,7 +1044,6 @@ enum BehaviorUpdate {
     KeepFilterOnHide(bool),
     ClearOnQuit(bool),
     ClearSystemClipboardOnHistoryClear(bool),
-    SoundFeedbackEnabled(bool),
     ShowInvisibleCharacters(bool),
 }
 
@@ -1081,7 +1060,6 @@ fn resolve_behavior_update(
     keep_filter_on_hide: Option<bool>,
     clear_on_quit: Option<bool>,
     clear_system_clipboard_on_history_clear: Option<bool>,
-    sound_feedback_enabled: Option<bool>,
     show_invisible_characters: Option<bool>,
 ) -> Result<(&'static str, String, bool, BehaviorUpdate), String> {
     let mut selected: Option<(&'static str, String, bool, BehaviorUpdate)> = None;
@@ -1184,14 +1162,6 @@ fn resolve_behavior_update(
             BehaviorUpdate::ClearSystemClipboardOnHistoryClear(clear_sys),
         ))?;
     }
-    if let Some(sound) = sound_feedback_enabled {
-        push((
-            "clipboard_sound_feedback_enabled",
-            sound.to_string(),
-            true,
-            BehaviorUpdate::SoundFeedbackEnabled(sound),
-        ))?;
-    }
     if let Some(show_invis) = show_invisible_characters {
         push((
             "clipboard_show_invisible_characters",
@@ -1220,7 +1190,6 @@ pub async fn clipboard_behavior_set(
     keep_filter_on_hide: Option<bool>,
     clear_on_quit: Option<bool>,
     clear_system_clipboard_on_history_clear: Option<bool>,
-    sound_feedback_enabled: Option<bool>,
     show_invisible_characters: Option<bool>,
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
@@ -1228,9 +1197,6 @@ pub async fn clipboard_behavior_set(
     if (paste_as_plain_text.is_some() || clear_system_clipboard_on_history_clear.is_some())
         && !caps.clipboard_write
     {
-        return Err("platform_unavailable".into());
-    }
-    if sound_feedback_enabled.is_some() && !caps.sound_feedback {
         return Err("platform_unavailable".into());
     }
     let (key, value, broadcast, update) = resolve_behavior_update(
@@ -1245,7 +1211,6 @@ pub async fn clipboard_behavior_set(
         keep_filter_on_hide,
         clear_on_quit,
         clear_system_clipboard_on_history_clear,
-        sound_feedback_enabled,
         show_invisible_characters,
     )?;
     let state = app.state::<AppState>();
@@ -1273,7 +1238,6 @@ pub async fn clipboard_behavior_set(
             BehaviorUpdate::ClearSystemClipboardOnHistoryClear(clear_sys) => {
                 options.clear_system_clipboard_on_history_clear = clear_sys
             }
-            BehaviorUpdate::SoundFeedbackEnabled(sound) => options.sound_feedback_enabled = sound,
             BehaviorUpdate::ShowInvisibleCharacters(show_invis) => {
                 options.show_invisible_characters = show_invis
             }
@@ -1686,18 +1650,6 @@ pub(crate) fn decide_cleanup_clipboard_action(
         CleanupClipboardAction::ClearAndSync
     } else {
         CleanupClipboardAction::RefreshVersion
-    }
-}
-
-pub(crate) fn should_play_clipboard_feedback_sound(enabled: bool, supported: bool) -> bool {
-    enabled && supported
-}
-
-pub(crate) fn maybe_play_clipboard_feedback_sound(app: &AppHandle) {
-    let enabled =
-        nami::lock_or_recover(&app.state::<AppState>().clipboard_options).sound_feedback_enabled;
-    if should_play_clipboard_feedback_sound(enabled, platform::capabilities().sound_feedback) {
-        platform::play_clipboard_feedback_sound();
     }
 }
 
@@ -2442,7 +2394,7 @@ mod tests {
         // 0 fields -> invalid_argument
         assert_eq!(
             resolve_behavior_update(
-                None, None, None, None, None, None, None, None, None, None, None, None, None
+                None, None, None, None, None, None, None, None, None, None, None, None
             ),
             Err("invalid_argument".into())
         );
@@ -2461,7 +2413,6 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
                 None
             ),
             Err("invalid_argument".into())
@@ -2479,7 +2430,6 @@ mod tests {
                 None,
                 Some(true),
                 Some(true),
-                None,
                 None
             ),
             Err("invalid_argument".into())
@@ -2494,7 +2444,6 @@ mod tests {
                 None,
                 None,
                 Some(false),
-                None,
                 None,
                 None,
                 None,
@@ -2522,7 +2471,6 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
                 None
             ),
             Ok((
@@ -2542,7 +2490,6 @@ mod tests {
                 None,
                 None,
                 Some(true),
-                None,
                 None,
                 None,
                 None,
@@ -2566,7 +2513,6 @@ mod tests {
                 None,
                 None,
                 Some(true),
-                None,
                 None,
                 None,
                 None
@@ -2593,7 +2539,6 @@ mod tests {
                 None,
                 Some(true),
                 None,
-                None,
                 None
             ),
             Ok((
@@ -2616,7 +2561,6 @@ mod tests {
                 None,
                 None,
                 Some(true),
-                None,
                 None
             ),
             Ok((
@@ -2628,30 +2572,6 @@ mod tests {
         );
         assert_eq!(
             resolve_behavior_update(
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                None
-            ),
-            Ok((
-                "clipboard_sound_feedback_enabled",
-                "true".into(),
-                true,
-                BehaviorUpdate::SoundFeedbackEnabled(true)
-            ))
-        );
-        assert_eq!(
-            resolve_behavior_update(
-                None,
                 None,
                 None,
                 None,
@@ -2681,20 +2601,17 @@ mod tests {
         let fresh = ClipboardOptions::load(&db).unwrap();
         assert!(!fresh.clear_on_quit);
         assert!(!fresh.clear_system_clipboard_on_history_clear);
-        assert!(!fresh.sound_feedback_enabled);
         assert!(!fresh.show_invisible_characters);
 
         let controls = serde_json::to_value(fresh.controls()).unwrap();
         assert_eq!(controls["clearOnQuit"], false);
         assert_eq!(controls["clearSystemClipboardOnHistoryClear"], false);
-        assert_eq!(controls["soundFeedbackEnabled"], false);
         assert_eq!(controls["showInvisibleCharacters"], false);
 
         // Non-"true" values fall back safely to false.
         for key in [
             "clipboard_clear_on_quit",
             "clipboard_clear_system_clipboard",
-            "clipboard_sound_feedback_enabled",
             "clipboard_show_invisible_characters",
         ] {
             db.preference_set(key, "yes").unwrap();
@@ -2702,13 +2619,11 @@ mod tests {
         let invalid = ClipboardOptions::load(&db).unwrap();
         assert!(!invalid.clear_on_quit);
         assert!(!invalid.clear_system_clipboard_on_history_clear);
-        assert!(!invalid.sound_feedback_enabled);
         assert!(!invalid.show_invisible_characters);
 
         for key in [
             "clipboard_clear_on_quit",
             "clipboard_clear_system_clipboard",
-            "clipboard_sound_feedback_enabled",
             "clipboard_show_invisible_characters",
         ] {
             db.preference_set(key, "true").unwrap();
@@ -2716,12 +2631,10 @@ mod tests {
         let enabled = ClipboardOptions::load(&db).unwrap();
         assert!(enabled.clear_on_quit);
         assert!(enabled.clear_system_clipboard_on_history_clear);
-        assert!(enabled.sound_feedback_enabled);
         assert!(enabled.show_invisible_characters);
         let controls = serde_json::to_value(enabled.controls()).unwrap();
         assert_eq!(controls["clearOnQuit"], true);
         assert_eq!(controls["clearSystemClipboardOnHistoryClear"], true);
-        assert_eq!(controls["soundFeedbackEnabled"], true);
         assert_eq!(controls["showInvisibleCharacters"], true);
     }
 
@@ -2919,14 +2832,6 @@ mod tests {
     }
 
     #[test]
-    fn sound_feedback_gate_requires_both_enabled_and_capability() {
-        assert!(!should_play_clipboard_feedback_sound(false, false));
-        assert!(!should_play_clipboard_feedback_sound(false, true));
-        assert!(!should_play_clipboard_feedback_sound(true, false));
-        assert!(should_play_clipboard_feedback_sound(true, true));
-    }
-
-    #[test]
     fn clipboard_options_round_trips_through_backup_replace_and_defaults_for_legacy_backups() {
         let root = std::env::temp_dir().join(format!("nami-prefs-backup-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -2943,7 +2848,6 @@ mod tests {
             ("clipboard_keep_filter_on_hide", "true".into()),
             ("clipboard_clear_on_quit", "true".into()),
             ("clipboard_clear_system_clipboard", "true".into()),
-            ("clipboard_sound_feedback_enabled", "true".into()),
             ("clipboard_show_invisible_characters", "true".into()),
         ])
         .unwrap();
@@ -2964,7 +2868,6 @@ mod tests {
         assert!(restored.keep_filter_on_hide);
         assert!(restored.clear_on_quit);
         assert!(restored.clear_system_clipboard_on_history_clear);
-        assert!(restored.sound_feedback_enabled);
         assert!(restored.show_invisible_characters);
 
         // Legacy backup without Batch 1 / Batch 2 keys falls back to defaults cleanly.
@@ -2987,7 +2890,6 @@ mod tests {
         assert!(legacy_loaded.keep_filter_on_hide);
         assert!(!legacy_loaded.clear_on_quit);
         assert!(!legacy_loaded.clear_system_clipboard_on_history_clear);
-        assert!(!legacy_loaded.sound_feedback_enabled);
         assert!(!legacy_loaded.show_invisible_characters);
 
         drop(src);
@@ -3040,7 +2942,6 @@ mod tests {
             ("clipboard_delete_confirm_policy", "never".into()),
             ("clipboard_keep_search_on_hide", "false".into()),
             ("clipboard_keep_filter_on_hide", "false".into()),
-            ("clipboard_sound_feedback_enabled", "true".into()),
             ("clipboard_show_invisible_characters", "true".into()),
             ("clipboard_clear_on_quit", "true".into()),
             ("clipboard_clear_system_clipboard", "true".into()),
@@ -3074,21 +2975,18 @@ mod tests {
         assert_eq!(options.max_text_size_mb, 12);
         assert_eq!(options.max_image_size_mb, 48);
         assert!(options.paste_as_plain_text);
-        assert!(options.sound_feedback_enabled);
         assert!(options.clear_on_quit);
         assert!(options.clear_system_clipboard_on_history_clear);
 
-        // 1. Paste & Actions reset with capability gating (sound_feedback = false leaves sound_feedback_enabled untouched),
-        //    and leaves Display & Preview and Window & Search untouched.
-        let paste_no_sound = paste_actions_reset_entries(true, false);
-        db.preferences_set_batch(&paste_no_sound).unwrap();
-        options.apply_paste_actions_reset(true, false);
+        // 1. Paste & Actions reset leaves Display & Preview and Window & Search untouched.
+        let paste_entries = paste_actions_reset_entries(true);
+        db.preferences_set_batch(&paste_entries).unwrap();
+        options.apply_paste_actions_reset(true);
         let reloaded = ClipboardOptions::load(&db).unwrap();
         assert!(db.clipboard_capture_enabled().unwrap());
         assert_eq!(reloaded.max_text_size_mb, 12);
         assert_eq!(reloaded.max_image_size_mb, 48);
         assert!(!reloaded.paste_as_plain_text);
-        assert!(reloaded.sound_feedback_enabled);
         assert_eq!(
             reloaded.left_click_action,
             ClipboardLeftClickAction::ClickPaste
@@ -3115,12 +3013,6 @@ mod tests {
         assert_ne!(reloaded.search, ClipboardSearchOptions::default());
         assert!(!reloaded.keep_search_on_hide);
         assert!(!reloaded.keep_filter_on_hide);
-
-        // Paste & Actions reset with all capabilities enabled also resets sound_feedback_enabled.
-        let paste_all = paste_actions_reset_entries(true, true);
-        db.preferences_set_batch(&paste_all).unwrap();
-        options.apply_paste_actions_reset(true, true);
-        assert!(!options.sound_feedback_enabled);
 
         // 2. Display & Preview reset resets display/preview fields (including window position) while keeping Window & Search untouched.
         db.preference_set("window_position_mode", "center").unwrap();

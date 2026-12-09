@@ -91,7 +91,6 @@ export interface PlatformCapabilities {
   launchAtLogin: boolean;
   menuBarToggle: boolean;
   accessibilityPermission: boolean;
-  soundFeedback: boolean;
   primaryModifier: 'meta' | 'control';
 }
 
@@ -164,7 +163,6 @@ export type ClipboardBehaviorSetParams =
   | { keepFilterOnHide: boolean }
   | { clearOnQuit: boolean }
   | { clearSystemClipboardOnHistoryClear: boolean }
-  | { soundFeedbackEnabled: boolean }
   | { showInvisibleCharacters: boolean };
 
 export interface ClipboardResult {
@@ -174,7 +172,7 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, soundFeedback: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,
@@ -218,7 +216,6 @@ export const initialSnapshot: AppSnapshot = {
     keepFilterOnHide: true,
     clearOnQuit: false,
     clearSystemClipboardOnHistoryClear: false,
-    soundFeedbackEnabled: false,
     showInvisibleCharacters: false,
     shortcuts: defaultClipboardShortcuts('control'),
   },

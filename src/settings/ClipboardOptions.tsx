@@ -58,7 +58,6 @@ export type ClipboardOptionsData = {
   deleteConfirmPolicy?: DeleteConfirmPolicy;
   keepSearchOnHide?: boolean;
   keepFilterOnHide?: boolean;
-  soundFeedbackEnabled?: boolean;
   showInvisibleCharacters?: boolean;
   maxTextSizeMb?: number;
   maxImageSizeMb?: number;
@@ -83,7 +82,6 @@ function controlsOptionsPatch(controls: ClipboardControls): Partial<ClipboardOpt
     ...(controls.deleteConfirmPolicy !== undefined ? { deleteConfirmPolicy: controls.deleteConfirmPolicy } : {}),
     ...(controls.keepSearchOnHide !== undefined ? { keepSearchOnHide: controls.keepSearchOnHide } : {}),
     ...(controls.keepFilterOnHide !== undefined ? { keepFilterOnHide: controls.keepFilterOnHide } : {}),
-    ...(controls.soundFeedbackEnabled !== undefined ? { soundFeedbackEnabled: controls.soundFeedbackEnabled } : {}),
     ...(controls.showInvisibleCharacters !== undefined ? { showInvisibleCharacters: controls.showInvisibleCharacters } : {}),
   };
 }
@@ -950,7 +948,6 @@ export function ClipboardReuseSettings({
   state,
   available,
   platformAvailable,
-  soundFeedbackAvailable,
   storageUnavailable = false,
   locale,
   windowPositionMode = 'mouse',
@@ -964,7 +961,6 @@ export function ClipboardReuseSettings({
   state: OptionsState;
   available?: boolean;
   platformAvailable: boolean;
-  soundFeedbackAvailable?: boolean;
   storageUnavailable?: boolean;
   locale: string;
   windowPositionMode?: WindowPositionMode;
@@ -975,7 +971,7 @@ export function ClipboardReuseSettings({
   command: ViewProps['command'];
 }) {
   const [openMenu, setOpenMenu] = useState<'windowPosition' | 'focus' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | null>(null);
-  const [savingField, setSavingField] = useState<'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters' | null>(null);
+  const [savingField, setSavingField] = useState<'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'showInvisibleCharacters' | null>(null);
   const [pasteActionsError, setPasteActionsError] = useState(false);
   const [displayPreviewError, setDisplayPreviewError] = useState(false);
   const [windowSearchError, setWindowSearchError] = useState(false);
@@ -985,14 +981,12 @@ export function ClipboardReuseSettings({
   const id = useId();
   const options = state.options;
   const canConfigurePreview = available ?? platformAvailable;
-  const canConfigureSoundFeedback = canConfigurePreview && (soundFeedbackAvailable ?? true);
   const leftClickAction = normalizeClipboardLeftClickAction(options?.leftClickAction);
   const middleClickAction = normalizeClipboardMiddleClickAction(options?.middleClickAction);
   const deleteConfirmPolicy = normalizeDeleteConfirmPolicy(options?.deleteConfirmPolicy);
   const promoteOnPaste = options?.promoteOnPaste !== false;
   const keepSearchOnHide = options?.keepSearchOnHide !== false;
   const keepFilterOnHide = options?.keepFilterOnHide !== false;
-  const soundFeedbackEnabled = Boolean(options?.soundFeedbackEnabled);
   const showInvisibleCharacters = Boolean(options?.showInvisibleCharacters);
   const hoverPreviewEnabled = (options?.hoverPreviewEnabled ?? initialHoverPreviewEnabled) !== false;
   const savedDelay = options?.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
@@ -1028,8 +1022,7 @@ export function ClipboardReuseSettings({
     && leftClickAction === DEFAULT_LEFT_CLICK_ACTION
     && middleClickAction === DEFAULT_MIDDLE_CLICK_ACTION
     && promoteOnPaste
-    && deleteConfirmPolicy === DEFAULT_DELETE_CONFIRM_POLICY
-    && (!canConfigureSoundFeedback || !soundFeedbackEnabled);
+    && deleteConfirmPolicy === DEFAULT_DELETE_CONFIRM_POLICY;
 
   const isDefaultDisplayPreview = Boolean(options)
     && windowPositionMode === 'mouse'
@@ -1047,7 +1040,7 @@ export function ClipboardReuseSettings({
     && keepFilterOnHide;
 
   function setBehaviorErrorForField(
-    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters',
+    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'showInvisibleCharacters',
     failed: boolean,
   ) {
     if (field === 'autoPreview' || field === 'showInvisibleCharacters') {
@@ -1060,7 +1053,7 @@ export function ClipboardReuseSettings({
   }
 
   async function changeBehavior(
-    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters',
+    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'promoteOnPaste' | 'deleteConfirm' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'showInvisibleCharacters',
     next: ClipboardBehaviorSetParams,
   ) {
     if (!options || behaviorPending.current) return;
@@ -1072,7 +1065,6 @@ export function ClipboardReuseSettings({
     if ('deleteConfirmPolicy' in next && next.deleteConfirmPolicy === deleteConfirmPolicy) return;
     if ('keepSearchOnHide' in next && next.keepSearchOnHide === keepSearchOnHide) return;
     if ('keepFilterOnHide' in next && next.keepFilterOnHide === keepFilterOnHide) return;
-    if ('soundFeedbackEnabled' in next && next.soundFeedbackEnabled === soundFeedbackEnabled) return;
     if ('showInvisibleCharacters' in next && next.showInvisibleCharacters === showInvisibleCharacters) return;
     behaviorPending.current = true;
     setSavingField(field);
@@ -1116,7 +1108,7 @@ export function ClipboardReuseSettings({
     settingKey: string,
     slug: string,
     label: string,
-    field: 'autoPreview' | 'promoteOnPaste' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'soundFeedback' | 'showInvisibleCharacters',
+    field: 'autoPreview' | 'promoteOnPaste' | 'keepSearchOnHide' | 'keepFilterOnHide' | 'showInvisibleCharacters',
     checked: boolean,
     buildNext: (checked: boolean) => ClipboardBehaviorSetParams,
     fieldAvailable = canConfigurePreview,
@@ -1204,8 +1196,6 @@ export function ClipboardReuseSettings({
               </div> : previewUnavailable}
             </SettingsField>
           </div>
-
-          {renderBehaviorCheckbox('clipboard.soundFeedback', 'sound-feedback', t('clipboardSoundFeedback'), 'soundFeedback', soundFeedbackEnabled, (checked) => ({ soundFeedbackEnabled: checked }), canConfigureSoundFeedback)}
         </div>
 
         <div className="settings-group">

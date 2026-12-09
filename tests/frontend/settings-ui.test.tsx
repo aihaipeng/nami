@@ -626,14 +626,14 @@ describe('Settings', () => {
       expect(screen.getByRole('status').textContent).toBe('No matching settings');
 
       // Keyboard navigation (ArrowDown / ArrowUp / Enter) jumps across pages, focuses control, and highlights for 1800ms.
-      fireEvent.change(searchInput, { target: { value: 'sound feedback' } });
+      fireEvent.change(searchInput, { target: { value: 'show whitespace' } });
       const resultsBox = screen.getByRole('listbox', { name: 'Search results' });
       const options = within(resultsBox).getAllByRole('option');
       expect(options[0].getAttribute('aria-selected')).toBe('true');
       fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
 
       expect(await screen.findByRole('heading', { level: 1, name: 'Clipboard' })).toBeTruthy();
-      const highlightedRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.soundFeedback"]')!;
+      const highlightedRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.showInvisibleCharacters"]')!;
       expect(highlightedRow).toBeTruthy();
       expect(highlightedRow.dataset.searchHighlight).toBe('true');
       await act(async () => { await vi.advanceTimersByTimeAsync(1800); });

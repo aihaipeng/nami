@@ -1010,9 +1010,6 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                             acknowledge(&state.clipboard_version, baseline, captured_version);
                             retry_state.reset();
                             if saved {
-                                crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(
-                                    &app,
-                                );
                                 let _ = changed(&app);
                             }
                         }

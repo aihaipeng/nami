@@ -371,7 +371,6 @@ export const messages = {
   clipboardDeleteConfirmNever: ['从不确认', 'Never'],
   clipboardKeepSearchOnHide: ['隐藏窗口时保留搜索内容', 'Keep search query on hide'],
   clipboardKeepFilterOnHide: ['隐藏窗口时保留分类筛选', 'Keep active filter on hide'],
-  clipboardSoundFeedback: ['音效反馈', 'Sound Feedback'],
   clipboardShowInvisibleCharacters: ['显示空白字符', 'Show Whitespace'],
   clipboardShowInvisibleCharactersSubtitle: ['在预览中标记首尾及连续空格、制表符与换行符', 'Mark leading, trailing, and repeated spaces, tabs, and line breaks in preview'],
   clipboardShortcutOpenTarget: ['打开链接、邮件或文件', 'Open Link, Email, or File'],

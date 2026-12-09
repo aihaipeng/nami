@@ -80,7 +80,7 @@ beforeEach(() => {
   bridge.label = 'translation';
   bridge.snapshot = structuredClone(initialSnapshot);
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
-  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, screenshotTranslation: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, menuBarToggle: true, accessibilityPermission: true, soundFeedback: true, primaryModifier: 'meta' };
+  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, screenshotTranslation: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, menuBarToggle: true, accessibilityPermission: true, primaryModifier: 'meta' };
   bridge.snapshot.translationEngine = 'edge';
   bridge.snapshot.translationPreferences = { engine: 'edge', autoFallback: true, sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { translation: true, linkPreview: true }, quickTranslateEnabled: true, screenshotTranslateEnabled: true, autofillSelectedText: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
@@ -351,7 +351,6 @@ beforeEach(() => {
         keepFilterOnHide,
         clearOnQuit,
         clearSystemClipboardOnHistoryClear,
-        soundFeedbackEnabled,
         showInvisibleCharacters,
       } = args as {
         hoverPreviewEnabled?: boolean;
@@ -364,7 +363,6 @@ beforeEach(() => {
         keepFilterOnHide?: boolean;
         clearOnQuit?: boolean;
         clearSystemClipboardOnHistoryClear?: boolean;
-        soundFeedbackEnabled?: boolean;
         showInvisibleCharacters?: boolean;
       };
       let changed = false;
@@ -409,13 +407,6 @@ beforeEach(() => {
           throw new Error('platform_unavailable');
         }
         bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = clearSystemClipboardOnHistoryClear;
-        changed = true;
-      }
-      if (soundFeedbackEnabled !== undefined) {
-        if (!bridge.snapshot.capabilities.soundFeedback) {
-          throw new Error('platform_unavailable');
-        }
-        bridge.snapshot.clipboardControls.soundFeedbackEnabled = soundFeedbackEnabled;
         changed = true;
       }
       if (showInvisibleCharacters !== undefined) {
@@ -472,7 +463,6 @@ beforeEach(() => {
           middleClickAction: 'none',
           promoteOnPaste: true,
           deleteConfirmPolicy: 'marked',
-          ...(bridge.snapshot.capabilities.soundFeedback ? { soundFeedbackEnabled: false } : {}),
         };
         deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
         return;

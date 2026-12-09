@@ -1414,6 +1414,9 @@ impl HistoryDatabase {
                 {
                     continue;
                 }
+                if key == "clipboard_sound_feedback_enabled" {
+                    continue;
+                }
                 tx.execute(
                     "INSERT OR REPLACE INTO preferences(key, value) VALUES(?1, ?2)",
                     params![key, value],
@@ -2521,7 +2524,6 @@ mod tests {
             ("show_in_menu_bar", "false".into()),
             ("clipboard_clear_on_quit", "true".into()),
             ("clipboard_clear_system_clipboard", "true".into()),
-            ("clipboard_sound_feedback_enabled", "true".into()),
             ("clipboard_show_invisible_characters", "true".into()),
         ])
         .unwrap();
@@ -2538,7 +2540,6 @@ mod tests {
         for key in [
             "clipboard_clear_on_quit",
             "clipboard_clear_system_clipboard",
-            "clipboard_sound_feedback_enabled",
             "clipboard_show_invisible_characters",
         ] {
             assert_eq!(
@@ -2558,7 +2559,6 @@ mod tests {
             "show_in_menu_bar",
             "clipboard_clear_on_quit",
             "clipboard_clear_system_clipboard",
-            "clipboard_sound_feedback_enabled",
             "clipboard_show_invisible_characters",
         ] {
             assert_eq!(dst.preference(key).unwrap(), None, "key {key}");

@@ -140,12 +140,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     extraKeys: ['clipboardDeleteConfirmMarked', 'clipboardDeleteConfirmAlways', 'clipboardDeleteConfirmNever'],
   },
   {
-    key: 'clipboard.soundFeedback',
-    page: 'clipboard',
-    sectionTitleKey: 'clipboardPasteActions',
-    titleKey: 'clipboardSoundFeedback',
-  },
-  {
     key: 'clipboard.leftClickAction',
     page: 'clipboard',
     sectionTitleKey: 'clipboardPasteActions',

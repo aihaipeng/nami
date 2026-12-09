@@ -3166,36 +3166,6 @@ pub fn clipboard_version() -> i64 {
     })
 }
 
-#[cfg(not(test))]
-fn play_tink_sound_on_main() {
-    objc2::rc::autoreleasepool(|_| {
-        thread_local! {
-            static FEEDBACK_SOUND: std::cell::RefCell<Option<Retained<objc2_app_kit::NSSound>>> =
-                const { std::cell::RefCell::new(None) };
-        }
-        let sound = FEEDBACK_SOUND.with(|slot| {
-            let mut guard = slot.borrow_mut();
-            if guard.is_none() {
-                *guard = objc2_app_kit::NSSound::soundNamed(ns_string!("Tink"));
-            }
-            guard.clone()
-        });
-        if let Some(sound) = sound {
-            let _ = sound.stop();
-            let _ = sound.play();
-        }
-    });
-}
-
-#[cfg(not(test))]
-pub(crate) fn play_clipboard_feedback_sound() {
-    if is_main_thread() {
-        play_tink_sound_on_main();
-    } else {
-        defer_on_main(play_tink_sound_on_main);
-    }
-}
-
 pub fn write_text(text: &str) -> Result<i64, (&'static str, Option<i64>)> {
     unsafe {
         let board = runtime_pasteboard();

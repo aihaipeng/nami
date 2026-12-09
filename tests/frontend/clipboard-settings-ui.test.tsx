@@ -647,7 +647,6 @@ describe('clipboard privacy, retention and behavior', () => {
       'clipboard.pasteFormat',
       'clipboard.promoteOnPaste',
       'clipboard.deleteConfirmPolicy',
-      'clipboard.soundFeedback',
     ]);
     expect([...pasteCards[1].querySelectorAll('[data-setting-key]')].map((el) => (el as HTMLElement).dataset.settingKey)).toEqual([
       'clipboard.leftClickAction',
@@ -2503,38 +2502,20 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(windowSearch).getByRole('checkbox', { name: '隐藏窗口时保留分类筛选' })).toBeTruthy();
   });
 
-  it('configures soundFeedbackEnabled under Paste & Actions and showInvisibleCharacters under Display & Preview with zh-CN copy', async () => {
+  it('configures showInvisibleCharacters under Display & Preview with zh-CN copy', async () => {
     await openSettings();
-    const pasteActions = screen.getByRole('region', { name: 'Paste & Actions' });
     const displayPreview = screen.getByRole('region', { name: 'Display & Preview' });
 
-    const soundToggle = within(pasteActions).getByRole<HTMLInputElement>('checkbox', { name: 'Sound Feedback' });
     const invisibleToggle = within(displayPreview).getByRole<HTMLInputElement>('checkbox', { name: 'Show Whitespace' });
-    expect(soundToggle.checked).toBe(false);
     expect(invisibleToggle.checked).toBe(false);
-
-    fireEvent.click(soundToggle);
-    await waitFor(() => expect(soundToggle.checked).toBe(true));
-    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ soundFeedbackEnabled: true });
 
     fireEvent.click(invisibleToggle);
     await waitFor(() => expect(invisibleToggle.checked).toBe(true));
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ showInvisibleCharacters: true });
 
     await emit('locale_changed', 'zh-CN');
-    expect(within(pasteActions).getByRole<HTMLInputElement>('checkbox', { name: '音效反馈' }).checked).toBe(true);
     expect(within(displayPreview).getByRole<HTMLInputElement>('checkbox', { name: '显示空白字符' }).checked).toBe(true);
     await emit('locale_changed', 'en');
-  });
-
-  it('gates soundFeedbackEnabled on capabilities.soundFeedback while keeping showInvisibleCharacters available', async () => {
-    bridge.snapshot.capabilities.soundFeedback = false;
-    await openSettings();
-    const pasteActions = screen.getByRole('region', { name: 'Paste & Actions' });
-    const displayPreview = screen.getByRole('region', { name: 'Display & Preview' });
-    expect(within(pasteActions).queryByRole('checkbox', { name: 'Sound Feedback' })).toBeNull();
-    expect(within(pasteActions).getByText('Not available on this platform yet')).toBeTruthy();
-    expect(within(displayPreview).getByRole('checkbox', { name: 'Show Whitespace' })).toBeTruthy();
   });
 
   it('scopes direct Restore Defaults without confirmation dialog to Paste & Actions, Display & Preview, and Window & Search while omitting Capture', async () => {
@@ -2552,7 +2533,6 @@ describe('clipboard privacy, retention and behavior', () => {
     bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'always';
     bridge.snapshot.clipboardControls.keepSearchOnHide = false;
     bridge.snapshot.clipboardControls.keepFilterOnHide = false;
-    bridge.snapshot.clipboardControls.soundFeedbackEnabled = true;
     bridge.snapshot.clipboardControls.showInvisibleCharacters = true;
 
     let optionsState: {
@@ -2570,7 +2550,6 @@ describe('clipboard privacy, retention and behavior', () => {
       deleteConfirmPolicy: 'marked' | 'always' | 'never';
       keepSearchOnHide: boolean;
       keepFilterOnHide: boolean;
-      soundFeedbackEnabled: boolean;
       showInvisibleCharacters: boolean;
       maxTextSizeMb: number;
       maxImageSizeMb: number;
@@ -2589,7 +2568,6 @@ describe('clipboard privacy, retention and behavior', () => {
       deleteConfirmPolicy: 'always',
       keepSearchOnHide: false,
       keepFilterOnHide: false,
-      soundFeedbackEnabled: true,
       showInvisibleCharacters: true,
       maxTextSizeMb: 12,
       maxImageSizeMb: 48,
@@ -2608,7 +2586,6 @@ describe('clipboard privacy, retention and behavior', () => {
             middleClickAction: 'none',
             promoteOnPaste: true,
             deleteConfirmPolicy: 'marked',
-            soundFeedbackEnabled: false,
           };
         } else if (section === 'clipboardDisplayPreview') {
           optionsState = {
@@ -2711,7 +2688,6 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(pasteActionsSection).getByRole('button', { name: 'Middle Click: None' })).toBeTruthy();
     expect(within(pasteActionsSection).getByRole('button', { name: 'Delete Confirmation: Pinned and bookmarked only' })).toBeTruthy();
     expect(within(pasteActionsSection).getByRole<HTMLInputElement>('checkbox', { name: 'Promote pasted item to top' }).checked).toBe(true);
-    expect(within(pasteActionsSection).getByRole<HTMLInputElement>('checkbox', { name: 'Sound Feedback' }).checked).toBe(false);
 
     // Clicking Restore Defaults on Window & Search resets focus, search rule, and hide retention immediately with no dialog.
     fireEvent.click(windowSearchResetBtn);
