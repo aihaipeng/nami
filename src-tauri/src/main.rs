@@ -689,7 +689,7 @@ fn main() {
                         };
                         let result = if clipboard_shortcut(&state).as_ref().is_some_and(matches) {
                             if pressed {
-                                windows::show(&owned, "clipboard")
+                                records_runtime::toggle_clipboard_window(&owned)
                             } else {
                                 Ok(())
                             }
