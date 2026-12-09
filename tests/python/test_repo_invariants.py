@@ -144,6 +144,112 @@ def test_frontend_ipc_invocations_registered_in_manifest():
     assert not unknown, 'Unregistered frontend IPC calls:\n' + '\n'.join(unknown)
 
 
+def test_webview_capabilities_match_rust_authorizations():
+    p0_toml = (ROOT / 'src-tauri/permissions/p0.toml').read_text(encoding='utf-8')
+    perm_blocks = {}
+    for match in re.finditer(
+        r'identifier\s*=\s*"([^"]+)".*?commands\.allow\s*=\s*\[(.*?)\]',
+        p0_toml,
+        re.S,
+    ):
+        perm_blocks[match.group(1)] = set(re.findall(r'"([^"]+)"', match.group(2)))
+
+    capabilities = []
+    for path in sorted((ROOT / 'src-tauri/capabilities').glob('*.json')):
+        capabilities.append((path.name, json.loads(path.read_text(encoding='utf-8'))))
+
+    webview_windows = {
+        'translation': 'translation',
+        'clipboard': 'clipboard',
+        'clipboard-detail': 'clipboard',
+        'settings': 'settings',
+    }
+    acl_by_webview = {}
+    for webview, window in webview_windows.items():
+        matched = []
+        cmds = set()
+        for name, cap in capabilities:
+            webviews = cap.get('webviews')
+            windows = cap.get('windows', [])
+            applies = (webview in webviews) if webviews is not None else (window in windows)
+            if applies:
+                matched.append(name)
+                for perm in cap.get('permissions', []):
+                    cmds.update(perm_blocks.get(perm, set()))
+        assert matched, f'Webview {webview!r} is not matched by any src-tauri/capabilities/*.json file'
+        acl_by_webview[webview] = cmds
+
+    def expand_auth(expr):
+        if 'ALL_WEBVIEWS' in expr:
+            return set(webview_windows)
+        if 'FLOATING_WEBVIEWS' in expr:
+            return {'translation', 'clipboard', 'clipboard-detail'}
+        if 'CLIPBOARD_WEBVIEWS' in expr:
+            return {'clipboard', 'clipboard-detail'}
+        return set(re.findall(r'"([^"]+)"', expr))
+
+    rust_by_webview = {wv: set() for wv in webview_windows}
+    excluded = {'ui_tests.rs', 'portable_ui_tests.rs'}
+    for path in sorted((ROOT / 'src-tauri/src').rglob('*.rs')):
+        if path.name in excluded or 'bin' in path.relative_to(ROOT / 'src-tauri/src').parts:
+            continue
+        prod = _strip_rust_test_sections(path.read_text(encoding='utf-8'))
+        for match in re.finditer(
+            r'#\[tauri::command\][\s\S]*?pub\s+(?:async\s+)?fn\s+([a-z0-9_]+)\s*\([\s\S]*?\)\s*(?:->[\s\S]*?)?\{',
+            prod,
+        ):
+            cmd = match.group(1)
+            idx = match.end()
+            depth = 1
+            while idx < len(prod) and depth > 0:
+                if prod[idx] == '{':
+                    depth += 1
+                elif prod[idx] == '}':
+                    depth -= 1
+                idx += 1
+            body = prod[match.end():idx]
+            auth_exprs = re.findall(r'authorize\(&window,\s*([^)]+)\)', body)
+            assert auth_exprs, f'{path.relative_to(ROOT)}::{cmd} is missing authorize(&window, ...)'
+            for expr in auth_exprs:
+                for wv in expand_auth(expr):
+                    if wv in rust_by_webview:
+                        rust_by_webview[wv].add(cmd)
+
+    # clipboard-detail shares allow-p0-clipboard with its parent window's clipboard webview.
+    allowed_shared_extras = {
+        'clipboard-detail': {'clipboard_capture_set'},
+    }
+    violations = []
+    for wv in webview_windows:
+        missing = sorted(rust_by_webview[wv] - acl_by_webview[wv])
+        extra = sorted(acl_by_webview[wv] - rust_by_webview[wv] - allowed_shared_extras.get(wv, set()))
+        if missing:
+            violations.append(f'Webview {wv!r}: Rust authorizes but Tauri ACL denies: {missing}')
+        if extra:
+            violations.append(f'Webview {wv!r}: Tauri ACL allows but Rust denies: {extra}')
+
+    frontend_dirs = [
+        ('src/translation', 'translation'),
+        ('src/clipboard', 'clipboard'),
+        ('src/clipboard', 'clipboard-detail'),
+        ('src/settings', 'settings'),
+    ]
+    cmd_call_re = re.compile(
+        r"\b(?:invoke(?:<[^>]*>)?|command(?:Ref\.current)?)\(\s*'([a-z0-9_]+)'",
+    )
+    for rel_dir, wv in frontend_dirs:
+        for path in sorted((ROOT / rel_dir).rglob('*')):
+            if not path.is_file() or path.suffix not in ('.ts', '.tsx') or path.name.endswith(('.test.ts', '.test.tsx')):
+                continue
+            text = path.read_text(encoding='utf-8')
+            for cmd in sorted(set(cmd_call_re.findall(text))):
+                if cmd not in acl_by_webview[wv]:
+                    violations.append(
+                        f'{path.relative_to(ROOT)} calls {cmd!r} which is not allowed by {wv!r} ACL'
+                    )
+    assert not violations, 'Webview capability / authorization mismatches:\n' + '\n'.join(violations)
+
+
 def test_no_blocking_sleep_inside_rust_async_fns():
     excluded = {'ui_tests.rs', 'portable_ui_tests.rs'}
     violations = []
