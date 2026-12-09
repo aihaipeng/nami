@@ -12130,8 +12130,8 @@ window.__tooltipAudit=null;
   const pane=document.querySelector('.clipboard-detail[data-translate-view="true"]');
   const copy=pane.querySelector('[data-action="copy"] button');
   const paste=pane.querySelector('[data-action="paste"] button');
-  if(copy.getAttribute('aria-label')!=='Copy original'||paste.getAttribute('aria-label')!=='Paste original'){
-    window.__tooltipAudit={error:`unexpected Original copy/paste labels: ${copy.getAttribute('aria-label')} / ${paste.getAttribute('aria-label')}`};
+  if(copy.getAttribute('aria-label')!=='Copy source'||paste.getAttribute('aria-label')!=='Paste source'){
+    window.__tooltipAudit={error:`unexpected Source copy/paste labels: ${copy.getAttribute('aria-label')} / ${paste.getAttribute('aria-label')}`};
     return;
   }
   const waitFrame=()=>new Promise(r=>setTimeout(r,20));

@@ -1471,17 +1471,17 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' });
     expect(document.activeElement).toBe(resultRow('secondary'));
 
-    // Reopening on Original (source) shows Original-specific labels; Cmd+C inside the menu copies source, shows toast, and restores row focus.
+    // Reopening on Source shows Source-specific labels; Cmd+C inside the menu copies source, shows toast, and restores row focus.
     fireEvent.contextMenu(resultRow('source'), { clientX: 80, clientY: 160 });
     expect(resultRow('source').dataset.selected).toBe('true');
     menu = screen.getByRole('menu', { name: 'Actions' });
     expect(within(menu).getAllByRole<HTMLButtonElement>('menuitem').map((el) => el.querySelector('.record-menu-label')?.textContent)).toEqual([
-      'Paste Original',
-      'Copy Original',
+      'Paste Source',
+      'Copy Source',
       'Switch Translation Service',
-      'Switch Original Language',
+      'Switch Source Language',
     ]);
-    await act(async () => { fireEvent.keyDown(within(menu).getByRole('menuitem', { name: /Copy Original/ }), { key: 'c', code: 'KeyC', metaKey: true }); });
+    await act(async () => { fireEvent.keyDown(within(menu).getByRole('menuitem', { name: /Copy Source/ }), { key: 'c', code: 'KeyC', metaKey: true }); });
     expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
     expect(calls('translation_copy').at(-1)?.[1]).toEqual({ scope: 'standalone', part: 'source', sourceText: 'Right-click menu test' });
     expect(document.querySelector('.clipboard-feedback-toast[data-feedback-kind="copied"]')?.textContent).toBe('Copied');
