@@ -1309,26 +1309,62 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         {copiedTimeLabel !== null && <div data-meta="copied"><span>{t('clipboardDetailCopied')}</span><time dateTime={current.date}>{copiedTimeLabel}</time></div>}
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /><div /></footer> : null}
     </>}
-    {editing && <ClipboardEditor recordId={editing.id} t={t} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} onClose={() => setEditing(null)} onSaved={(saved) => {
-      emitPortableFeedback('saved');
-      if (saved.kind === 'text') translationSession.invalidateIfTextChanged(editing.id, saved.text);
-      setDetail((value) => {
-        if (!value || value.id !== editing.id) return value;
-        const next = {
-          ...value,
-          title: saved.title,
-          ...(saved.kind === 'text'
-            ? {
-              text: saved.text,
-              characterCount: countUnicodeScalars(saved.text),
-              textSubtype: classifyRecordTextSubtype(saved.text),
-            }
-            : {}),
-        };
-        cachePut(next);
-        return next;
-      });
-    }} onReturnFocus={() => { returnFocusAction.current = 'note'; }} />}
+    {editing && (() => {
+      const editingBookmarkMarked = Boolean(
+        current?.id === editing.id
+        && current.bookmarkId
+        && snapshot.bookmarkGroups.some((group) => group.id === current.bookmarkId),
+      );
+      const editingConfirmDelete = current?.id === editing.id
+        ? shouldConfirmRecordDelete(
+          snapshot.clipboardControls.deleteConfirmPolicy,
+          current.isPinned,
+          editingBookmarkMarked,
+        )
+        : false;
+      const editingDeleteDescription = current?.id === editing.id
+        ? markedDeleteDescription(t, {
+          isPinned: current.isPinned,
+          isFavorite: editingBookmarkMarked,
+        })
+        : undefined;
+      return <ClipboardEditor
+        recordId={editing.id}
+        t={t}
+        portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined}
+        confirmDelete={editingConfirmDelete}
+        deleteDescription={editingDeleteDescription}
+        deleteRecord={async () => {
+          if (processing.current) return false;
+          await invoke('clipboard_record_update', { recordId: editing.id, action: 'delete' });
+          invalidateRecordCaches(editing.id);
+          emitPortableFeedback('deleted');
+          return true;
+        }}
+        onClose={() => setEditing(null)}
+        onSaved={(saved) => {
+          emitPortableFeedback('saved');
+          if (saved.kind === 'text') translationSession.invalidateIfTextChanged(editing.id, saved.text);
+          setDetail((value) => {
+            if (!value || value.id !== editing.id) return value;
+            const next = {
+              ...value,
+              title: saved.title,
+              ...(saved.kind === 'text'
+                ? {
+                  text: saved.text,
+                  characterCount: countUnicodeScalars(saved.text),
+                  textSubtype: classifyRecordTextSubtype(saved.text),
+                }
+                : {}),
+            };
+            cachePut(next);
+            return next;
+          });
+        }}
+        onReturnFocus={(deleted) => { if (!deleted) returnFocusAction.current = 'note'; }}
+      />;
+    })()}
     {confirmDelete && current && <ClipboardDeleteConfirm t={t} native={native} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} description={markedDeleteDescription(t, { isPinned: current.isPinned, isFavorite: Boolean(current.bookmarkId && snapshot.bookmarkGroups.some((group) => group.id === current.bookmarkId)) })} onCancel={() => { returnFocusAction.current = 'delete'; setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
     {creatingBookmark && current && <BookmarkGroupDialog
       mode="create"

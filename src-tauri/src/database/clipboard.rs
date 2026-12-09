@@ -2251,7 +2251,7 @@ impl HistoryDatabase {
     ) -> Result<(), String> {
         if title.chars().count() > 200
             || title.contains('\0')
-            || text.is_some_and(|text| text.len() > MAX_TEXT_BYTES)
+            || text.is_some_and(|text| text.trim().is_empty() || text.len() > MAX_TEXT_BYTES)
         {
             return Err("invalid_argument".into());
         }
@@ -4301,6 +4301,15 @@ mod tests {
         assert_eq!(
             db.clipboard_edit("edit", "", Some(&"x".repeat(MAX_TEXT_BYTES + 1)))
                 .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.clipboard_edit("edit", "Keep title", Some(""))
+                .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.clipboard_edit("edit", "", Some(" \n\t ")).unwrap_err(),
             "invalid_argument"
         );
         db.connection.execute_batch("CREATE TRIGGER reject_title BEFORE UPDATE OF title ON clipboard_records BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;").unwrap();
