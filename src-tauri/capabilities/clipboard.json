@@ -1,8 +1,11 @@
 {
   "identifier": "clipboard",
   "windows": [
-    "translation",
     "clipboard"
+  ],
+  "webviews": [
+    "clipboard",
+    "clipboard-detail"
   ],
   "permissions": [
     "core:event:allow-listen",
@@ -10,8 +13,5 @@
     "core:window:allow-start-dragging",
     "allow-p0-common",
     "allow-p0-clipboard"
-  ],
-  "webviews": [
-    "clipboard"
   ]
 }

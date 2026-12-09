@@ -1580,5 +1580,112 @@ mod shortcut_tests {
             perm_set, handler_set,
             "permissions/p0.toml allowed commands must match main.rs generate_handler! 1:1"
         );
+
+        let mut perm_blocks: std::collections::BTreeMap<String, BTreeSet<String>> =
+            std::collections::BTreeMap::new();
+        for section in p0_toml.split("[[permission]]").skip(1) {
+            let id_marker = "identifier = \"";
+            let id_start = section
+                .find(id_marker)
+                .expect("permission identifier in p0.toml")
+                + id_marker.len();
+            let id_end = section[id_start..]
+                .find('"')
+                .expect("closing quote for permission identifier");
+            let id = section[id_start..id_start + id_end].to_owned();
+            let body = extract_bracket_body(section, "commands.allow = [");
+            let cmds: BTreeSet<String> = extract_quoted_items(body).into_iter().collect();
+            perm_blocks.insert(id, cmds);
+        }
+
+        let capability_files = [
+            (
+                "clipboard.json",
+                include_str!("../capabilities/clipboard.json"),
+            ),
+            (
+                "translation.json",
+                include_str!("../capabilities/translation.json"),
+            ),
+            (
+                "settings.json",
+                include_str!("../capabilities/settings.json"),
+            ),
+        ];
+        let capabilities: Vec<(&str, serde_json::Value)> = capability_files
+            .into_iter()
+            .map(|(name, raw)| {
+                let parsed: serde_json::Value = serde_json::from_str(raw)
+                    .unwrap_or_else(|err| panic!("invalid capability JSON {name}: {err}"));
+                (name, parsed)
+            })
+            .collect();
+
+        let webview_windows = [
+            ("translation", "translation"),
+            ("clipboard", "clipboard"),
+            ("clipboard-detail", "clipboard"),
+            ("settings", "settings"),
+        ];
+        let mut acl_by_webview: std::collections::BTreeMap<&str, BTreeSet<String>> =
+            std::collections::BTreeMap::new();
+        for (webview, window) in webview_windows {
+            let mut matched_any = false;
+            let mut allowed = BTreeSet::new();
+            for (_, cap) in &capabilities {
+                let matched = if let Some(webviews) = cap.get("webviews").and_then(|v| v.as_array())
+                {
+                    webviews.iter().any(|item| item.as_str() == Some(webview))
+                } else if let Some(windows) = cap.get("windows").and_then(|v| v.as_array()) {
+                    windows.iter().any(|item| item.as_str() == Some(window))
+                } else {
+                    false
+                };
+                if matched {
+                    matched_any = true;
+                    if let Some(perms) = cap.get("permissions").and_then(|v| v.as_array()) {
+                        for perm in perms.iter().filter_map(|v| v.as_str()) {
+                            if let Some(cmds) = perm_blocks.get(perm) {
+                                allowed.extend(cmds.iter().cloned());
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(
+                matched_any,
+                "webview {webview:?} must be explicitly matched by src-tauri/capabilities/*.json"
+            );
+            acl_by_webview.insert(webview, allowed);
+        }
+
+        for required in [
+            "clipboard_translation_take",
+            "translation_run",
+            "translation_cancel",
+            "translation_preferences_set",
+            "clipboard_key_forward",
+        ] {
+            assert!(
+                acl_by_webview["clipboard-detail"].contains(required),
+                "clipboard-detail ACL missing required command {required}"
+            );
+            assert!(
+                acl_by_webview["clipboard"].contains(required),
+                "clipboard ACL missing required command {required}"
+            );
+        }
+        for forbidden in [
+            "clipboard_query",
+            "clipboard_record_detail",
+            "clipboard_record_update",
+            "clipboard_translation_take",
+            "bookmark_group_delete",
+        ] {
+            assert!(
+                !acl_by_webview["translation"].contains(forbidden),
+                "standalone translation ACL must not grant clipboard command {forbidden}"
+            );
+        }
     }
 }
