@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { AppSnapshot, TranslationLane, TranslationOutput, TranslationPreferences } from '../shared/contracts';
+import type { AppSnapshot, TranslationLane, TranslationPreferences } from '../shared/contracts';
 import { inputWithinLimits } from '../shared/input';
-import { supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
+import type { TranslationEngine as Engine } from '../shared/languages';
 import {
   createTargetSlot,
   isUniformSlotEngine,
@@ -14,22 +14,31 @@ import {
   type CachedTranslationVariant,
   type TargetSlotState,
 } from '../shared/translationCache';
+import {
+  adjustPendingLanguageCounters,
+  buildTranslationRunPayload,
+  computeLanguageChange,
+  computePreferenceSync,
+  createSerializedQueue,
+  evaluateTranslationSlots,
+  resolveBatchRunResult,
+  resolveSingleSlotRunResult,
+  resolveSmartTargetTab,
+  type PartialTranslation,
+  type PendingLanguageCounters,
+  type TranslationRunResult,
+} from '../shared/translationPipeline';
 import { unsupportedLanguageReason } from '../shared/translationServices';
 
 export type TranslationTab = 'source' | 'primary' | 'secondary';
-export type PartialTranslation = {
-  id: string;
-  translations: string[];
-  sourceLanguage: string;
-  errors: (string | null)[];
-  targetEngines?: Engine[];
-};
+export type { PartialTranslation };
 export type ClipboardTranslationContext = { recordId: string; text: string; error: string | null };
 
 export interface CachedClipboardTranslation {
   recordId: string;
   draft: string;
   activeTab: TranslationTab;
+  userPickedTab: boolean;
   source: string;
   detectedSource: string | null;
   primary: string;
@@ -41,7 +50,9 @@ export interface CachedClipboardTranslation {
   retryingSlots: [boolean, boolean];
   notice: 'inputLimit' | null;
   serviceError: string | null;
-  syncedPreferences: Pick<TranslationPreferences, 'sourceLanguage' | 'primaryLanguage' | 'secondaryLanguage'>;
+  syncedPreferences: Pick<TranslationPreferences, 'sourceLanguage' | 'primaryLanguage' | 'secondaryLanguage'> & {
+    autoFallback?: boolean;
+  };
   bytes: number;
 }
 
@@ -170,6 +181,7 @@ function makeEmptyEntry(
     recordId,
     draft: '',
     activeTab: 'primary',
+    userPickedTab: false,
     source: preferences.sourceLanguage,
     detectedSource: null,
     primary: preferences.primaryLanguage,
@@ -188,6 +200,7 @@ function makeEmptyEntry(
       sourceLanguage: preferences.sourceLanguage,
       primaryLanguage: preferences.primaryLanguage,
       secondaryLanguage: preferences.secondaryLanguage,
+      autoFallback: preferences.autoFallback ?? true,
     },
   };
 }
@@ -201,6 +214,7 @@ export function useClipboardTranslationSession({
   recordId,
   openNamiToTranslate,
   clipboardReadError,
+  translationFailed = 'Translation failed',
 }: {
   snapshot: AppSnapshot;
   command: (name: string, args?: Record<string, unknown>) => Promise<void>;
@@ -210,6 +224,7 @@ export function useClipboardTranslationSession({
   recordId: string | null;
   openNamiToTranslate: string;
   clipboardReadError: string;
+  translationFailed?: string;
 }): ClipboardTranslationSession {
   const cacheRef = useRef(new ClipboardTranslationCache());
   const variantCacheRef = useRef(
@@ -221,6 +236,7 @@ export function useClipboardTranslationSession({
   const cancellationRef = useRef<Promise<unknown> | null>(null);
   const previousGlobalEngineRef = useRef<Engine>(snapshot.translationEngine);
   const lastBroadcastPrefsRef = useRef<TranslationPreferences>(snapshot.translationPreferences);
+  const pendingLanguageInFlightRef = useRef<PendingLanguageCounters>({ source: 0, primary: 0, secondary: 0 });
   const snapshotRef = useRef(snapshot);
   const nativeRef = useRef(native);
   const commandRef = useRef(command);
@@ -228,7 +244,10 @@ export function useClipboardTranslationSession({
   const translateActiveRef = useRef(translateActive);
   const openNamiTextRef = useRef(openNamiToTranslate);
   const readErrorTextRef = useRef(clipboardReadError);
+  const translationFailedTextRef = useRef(translationFailed);
   const transientEntryRef = useRef<CachedClipboardTranslation | null>(null);
+  const mountedRef = useRef(true);
+  const takeQueueRef = useRef(createSerializedQueue());
 
   snapshotRef.current = snapshot;
   nativeRef.current = native;
@@ -237,6 +256,7 @@ export function useClipboardTranslationSession({
   translateActiveRef.current = translateActive;
   openNamiTextRef.current = openNamiToTranslate;
   readErrorTextRef.current = clipboardReadError;
+  translationFailedTextRef.current = translationFailed;
 
   const [, setVersion] = useState(0);
   const [popupResetSeq, setPopupResetSeq] = useState(0);
@@ -391,6 +411,7 @@ export function useClipboardTranslationSession({
     const lane: TranslationLane = slotIndex === 0 ? 'primary' : 'secondary';
 
     if (snap.storageError) {
+      cancelBackendIfOwned(targetId, { lane });
       updateSlotInEntry(targetId, slotIndex, (_, prev) => ({
         entryPatch: { notice: null, serviceError: null },
         slot: { ...prev, targetLanguage, requestedEngine: engine, manualLocked, pending: false },
@@ -454,18 +475,23 @@ export function useClipboardTranslationSession({
     if (cachedHit) {
       cancelBackendIfOwned(targetId, { lane });
       updateSlotInEntry(targetId, slotIndex, (latest, prev) => {
-        const resolved = sourceLanguage === 'auto' && !latest.detectedSource && cachedHit.resolvedSource && cachedHit.resolvedSource !== 'auto'
+        const newlyResolved = sourceLanguage === 'auto' && !latest.detectedSource && cachedHit.resolvedSource && cachedHit.resolvedSource !== 'auto'
           ? cachedHit.resolvedSource
-          : latest.detectedSource;
-        const nextSourceEngine = sourceLanguage === 'auto' && !latest.detectedSource && resolved && !latest.sourceManualLocked
+          : null;
+        const resolved = newlyResolved ?? latest.detectedSource;
+        const nextSourceEngine = newlyResolved && !latest.sourceManualLocked
           ? cachedHit.actualEngine
           : latest.sourceEngine;
+        const smartTab = newlyResolved
+          ? resolveSmartTargetTab(newlyResolved, sourceLanguage, latest.primary, latest.secondary, latest.userPickedTab)
+          : null;
         return {
           entryPatch: {
             notice: null,
             serviceError: null,
             detectedSource: resolved,
             sourceEngine: nextSourceEngine,
+            ...(smartTab ? { activeTab: smartTab } : {}),
           },
           slot: {
             ...prev,
@@ -544,15 +570,21 @@ export function useClipboardTranslationSession({
       ) {
         return;
       }
-      const result = await invoke<TranslationOutput | { partial: PartialTranslation }>('translation_run', {
-        text,
-        source: sourceLanguage,
-        targets: [targetLanguage],
-        scope: 'clipboard',
-        lane,
-        ...(manualLocked || engine !== snap.translationEngine ? { retryEngine: engine } : {}),
-        ...(allowFallback ? {} : { allowFallback: false }),
-      });
+      const result = await invoke<TranslationRunResult>(
+        'translation_run',
+        buildTranslationRunPayload({
+          text,
+          source: sourceLanguage,
+          targets: [targetLanguage],
+          scope: 'clipboard',
+          lane,
+          engine,
+          globalEngine: snap.translationEngine,
+          manualLocked,
+          allowFallback,
+          skipCache: options?.skipCache,
+        }),
+      );
       const latest = readEntry(targetId);
       if (
         sessionGenRef.current !== sessionGen
@@ -562,79 +594,51 @@ export function useClipboardTranslationSession({
       ) {
         return;
       }
-      if ('partial' in result) {
-        const translatedText = result.partial.translations[0] ?? '';
-        const slotError = result.partial.errors[0] ?? null;
-        const actualEngine = result.partial.targetEngines?.[0] ?? engine;
-        if (!slotError && translatedText) {
-          recordVariant(targetId, sourceLanguage, targetLanguage, text, {
-            translatedText,
-            actualEngine,
-            resolvedSource: result.partial.sourceLanguage,
-            detections: [],
-          });
-          const resolved = result.partial.sourceLanguage === 'auto' ? null : result.partial.sourceLanguage;
-          const shouldSetDetected = sourceLanguage === 'auto' && Boolean(resolved) && (!options?.preserveDetected || !latest.detectedSource);
-          updateSlotInEntry(targetId, slotIndex, (cur, prev) => ({
-            entryPatch: shouldSetDetected
+      const resolved = resolveSingleSlotRunResult(result, {
+        requestedEngine: engine,
+        sourceLanguage,
+        preserveDetected: options?.preserveDetected,
+        currentDetectedSource: latest.detectedSource,
+        failedFallbackText: translationFailedTextRef.current,
+      });
+      if (resolved.cacheEntry) {
+        recordVariant(targetId, sourceLanguage, targetLanguage, text, resolved.cacheEntry);
+      }
+      if (resolved.ok) {
+        updateSlotInEntry(targetId, slotIndex, (cur, prev) => {
+          const smartTab = resolved.shouldUpdateDetected
+            ? resolveSmartTargetTab(resolved.resolvedSource, sourceLanguage, cur.primary, cur.secondary, cur.userPickedTab)
+            : null;
+          return {
+            entryPatch: resolved.shouldUpdateDetected
               ? {
-                detectedSource: resolved,
-                sourceEngine: cur.sourceManualLocked ? cur.sourceEngine : actualEngine,
+                detectedSource: resolved.resolvedSource,
+                sourceEngine: cur.sourceManualLocked ? cur.sourceEngine : (resolved.actualEngine ?? cur.sourceEngine),
+                ...(smartTab ? { activeTab: smartTab } : {}),
               }
               : undefined,
             slot: {
               ...prev,
-              actualEngine,
-              text: translatedText,
+              actualEngine: resolved.actualEngine,
+              text: resolved.translatedText,
               pending: false,
               error: null,
               unsupportedReason: null,
               lastFailedEngine: null,
             },
             retrying: false,
-          }));
-        } else {
-          updateSlotInEntry(targetId, slotIndex, (_, prev) => ({
-            slot: {
-              ...prev,
-              actualEngine: null,
-              text: '',
-              pending: false,
-              error: slotError ?? 'Translation failed',
-              unsupportedReason: null,
-              lastFailedEngine: engine,
-            },
-            retrying: false,
-          }));
-        }
+          };
+        });
       } else {
-        const translatedText = result.translations[0] ?? '';
-        const actualEngine = result.translation.targetEngines?.[0] ?? result.translation.engine ?? engine;
-        if (translatedText) {
-          recordVariant(targetId, sourceLanguage, targetLanguage, text, {
-            translatedText,
-            actualEngine,
-            resolvedSource: result.sourceLanguage,
-            detections: result.translation.detections,
-          });
-        }
-        const resolved = result.sourceLanguage === 'auto' ? null : result.sourceLanguage;
-        const shouldSetDetected = sourceLanguage === 'auto' && Boolean(resolved) && (!options?.preserveDetected || !latest.detectedSource);
-        updateSlotInEntry(targetId, slotIndex, (cur, prev) => ({
-          entryPatch: shouldSetDetected
-            ? {
-              detectedSource: resolved,
-              sourceEngine: cur.sourceManualLocked ? cur.sourceEngine : actualEngine,
-            }
-            : undefined,
+        updateSlotInEntry(targetId, slotIndex, (_, prev) => ({
           slot: {
             ...prev,
-            actualEngine,
-            text: translatedText,
+            actualEngine: null,
+            text: '',
             pending: false,
-            error: null,
+            error: resolved.error,
             unsupportedReason: null,
-            lastFailedEngine: null,
+            lastFailedEngine: resolved.lastFailedEngine,
           },
           retrying: false,
         }));
@@ -755,34 +759,32 @@ export function useClipboardTranslationSession({
       return;
     }
 
-    const evaluations = ([0, 1] as const).map((index) => {
-      const cfg = slotConfigs[index];
-      const allowFallback = !cfg.manualLocked && globalAutoFallback;
-      const unsupported = evaluateSupport(cfg.engine, allowFallback, sourceLanguage, targetLanguages[index]);
-      const cached = unsupported
-        ? undefined
-        : lookupCachedTranslationVariant(
-          variantCacheRef.current,
-          cfg.engine,
-          allowFallback,
-          snap.capabilities.appleTranslation,
-          sourceLanguage,
-          targetLanguages[index],
-          text,
-          targetId,
-        );
-      return { index, cfg, allowFallback, unsupported, cached };
+    const { evaluations, missing, mode } = evaluateTranslationSlots({
+      slotConfigs,
+      sourceLanguage,
+      targetLanguages,
+      text,
+      globalAutoFallback,
+      appleAvailable: snap.capabilities.appleTranslation,
+      variantCache: variantCacheRef.current,
+      scope: targetId,
     });
 
-    const missing = evaluations.filter((item) => !item.unsupported && !item.cached);
-
-    if (missing.length === 0) {
+    if (mode === 'resolved') {
       const firstHit = evaluations[0].cached ?? evaluations[1].cached;
       const resolved = sourceLanguage === 'auto' && firstHit?.resolvedSource && firstHit.resolvedSource !== 'auto'
         ? firstHit.resolvedSource
         : null;
+      const smartTab = resolveSmartTargetTab(
+        resolved,
+        sourceLanguage,
+        targetLanguages[0],
+        targetLanguages[1],
+        normalizedBase.userPickedTab,
+      );
       writeEntry(targetId, {
         ...normalizedBase,
+        ...(smartTab ? { activeTab: smartTab } : {}),
         detectedSource: resolved,
         sourceEngine: firstHit && !nextSourceManualLocked ? firstHit.actualEngine : nextSourceEngine,
         slots: [0, 1].map((index) => {
@@ -804,11 +806,7 @@ export function useClipboardTranslationSession({
       return;
     }
 
-    if (
-      missing.length === 2
-      && missing[0].cfg.engine === missing[1].cfg.engine
-      && missing[0].allowFallback === missing[1].allowFallback
-    ) {
+    if (mode === 'batch') {
       const batchEngine = missing[0].cfg.engine;
       const batchManualLocked = missing[0].cfg.manualLocked;
       const batchAllowFallback = missing[0].allowFallback;
@@ -858,94 +856,78 @@ export function useClipboardTranslationSession({
       try {
         if (cancellationRef.current) await cancellationRef.current;
         if (sessionGenRef.current !== sessionGen || entryEpochsRef.current.get(targetId) !== epoch) return;
-        const result = await invoke<TranslationOutput | { partial: PartialTranslation }>('translation_run', {
-          text,
-          source: sourceLanguage,
-          targets: targetLanguages,
-          scope: 'clipboard',
-          ...(batchManualLocked || batchEngine !== snap.translationEngine ? { retryEngine: batchEngine } : {}),
-          ...(batchAllowFallback ? {} : { allowFallback: false }),
-        });
+        const result = await invoke<TranslationRunResult>(
+          'translation_run',
+          buildTranslationRunPayload({
+            text,
+            source: sourceLanguage,
+            targets: targetLanguages,
+            scope: 'clipboard',
+            engine: batchEngine,
+            globalEngine: snap.translationEngine,
+            manualLocked: batchManualLocked,
+            allowFallback: batchAllowFallback,
+          }),
+        );
         if (sessionGenRef.current !== sessionGen || entryEpochsRef.current.get(targetId) !== epoch) return;
         const latest = readEntry(targetId);
         if (!latest) return;
-        if ('partial' in result) {
-          let firstSuccessEngine: Engine | null = null;
-          const nextSlots = ([0, 1] as const).map((index) => {
-            if (latest.slots[index].requestRevision !== startRevs[index]) return latest.slots[index];
-            const translatedText = result.partial.translations[index] ?? '';
-            const slotError = result.partial.errors[index] ?? null;
-            const actualEngine = result.partial.targetEngines?.[index] ?? batchEngine;
-            if (!slotError && translatedText) {
-              if (!firstSuccessEngine) firstSuccessEngine = actualEngine;
-              recordVariant(targetId, sourceLanguage, targetLanguages[index], text, {
-                translatedText,
-                actualEngine,
-                resolvedSource: result.partial.sourceLanguage,
-                detections: [],
-              });
-              return {
-                ...latest.slots[index],
-                actualEngine,
-                text: translatedText,
-                pending: false,
-                error: null,
-                unsupportedReason: null,
-                lastFailedEngine: null,
-              };
-            }
+        const matchedSlots: [boolean, boolean] = [
+          latest.slots[0].requestRevision === startRevs[0],
+          latest.slots[1].requestRevision === startRevs[1],
+        ];
+        const batchResolved = resolveBatchRunResult(result, {
+          batchEngine,
+          matchedSlots,
+          currentDetectedSource: latest.detectedSource,
+          failedFallbackText: translationFailedTextRef.current,
+        });
+        const nextSlots = ([0, 1] as const).map((index) => {
+          const outcome = batchResolved.slotOutcomes[index];
+          if (!outcome.matched) return latest.slots[index];
+          if (outcome.cacheEntry) {
+            recordVariant(targetId, sourceLanguage, targetLanguages[index], text, outcome.cacheEntry);
+          }
+          if (outcome.ok) {
             return {
               ...latest.slots[index],
-              actualEngine: null,
-              text: '',
-              pending: false,
-              error: slotError ?? 'Translation failed',
-              unsupportedReason: null,
-              lastFailedEngine: batchEngine,
-            };
-          }) as [TargetSlotState, TargetSlotState];
-          const resolved = result.partial.sourceLanguage === 'auto' ? null : result.partial.sourceLanguage;
-          writeEntry(targetId, {
-            ...latest,
-            detectedSource: resolved,
-            sourceEngine: firstSuccessEngine && !latest.sourceManualLocked ? firstSuccessEngine : latest.sourceEngine,
-            slots: nextSlots,
-            retryingSlots: [false, false],
-          }, { keepTransientIfOversized: targetId === recordIdRef.current });
-        } else {
-          let firstSuccessEngine: Engine | null = null;
-          const nextSlots = ([0, 1] as const).map((index) => {
-            if (latest.slots[index].requestRevision !== startRevs[index]) return latest.slots[index];
-            const translatedText = result.translations[index] ?? '';
-            const actualEngine = result.translation.targetEngines?.[index] ?? result.translation.engine ?? batchEngine;
-            if (translatedText) {
-              if (!firstSuccessEngine) firstSuccessEngine = actualEngine;
-              recordVariant(targetId, sourceLanguage, targetLanguages[index], text, {
-                translatedText,
-                actualEngine,
-                resolvedSource: result.sourceLanguage,
-                detections: result.translation.detections,
-              });
-            }
-            return {
-              ...latest.slots[index],
-              actualEngine,
-              text: translatedText,
+              actualEngine: outcome.actualEngine,
+              text: outcome.translatedText,
               pending: false,
               error: null,
               unsupportedReason: null,
               lastFailedEngine: null,
             };
-          }) as [TargetSlotState, TargetSlotState];
-          const resolved = result.sourceLanguage === 'auto' ? null : result.sourceLanguage;
-          writeEntry(targetId, {
-            ...latest,
-            detectedSource: resolved,
-            sourceEngine: firstSuccessEngine && !latest.sourceManualLocked ? firstSuccessEngine : latest.sourceEngine,
-            slots: nextSlots,
-            retryingSlots: [false, false],
-          }, { keepTransientIfOversized: targetId === recordIdRef.current });
-        }
+          }
+          return {
+            ...latest.slots[index],
+            actualEngine: null,
+            text: '',
+            pending: false,
+            error: outcome.error,
+            unsupportedReason: null,
+            lastFailedEngine: outcome.lastFailedEngine,
+          };
+        }) as [TargetSlotState, TargetSlotState];
+        const smartTab = batchResolved.shouldUpdateDetection
+          ? resolveSmartTargetTab(
+            batchResolved.resolvedSource,
+            sourceLanguage,
+            latest.primary,
+            latest.secondary,
+            latest.userPickedTab,
+          )
+          : null;
+        writeEntry(targetId, {
+          ...latest,
+          ...(smartTab ? { activeTab: smartTab } : {}),
+          detectedSource: batchResolved.shouldUpdateDetection ? batchResolved.resolvedSource : latest.detectedSource,
+          sourceEngine: batchResolved.shouldUpdateDetection && batchResolved.firstSuccessEngine && !latest.sourceManualLocked
+            ? batchResolved.firstSuccessEngine
+            : latest.sourceEngine,
+          slots: nextSlots,
+          retryingSlots: [false, false],
+        }, { keepTransientIfOversized: targetId === recordIdRef.current });
       } catch (error) {
         if (sessionGenRef.current !== sessionGen || entryEpochsRef.current.get(targetId) !== epoch) return;
         const latest = readEntry(targetId);
@@ -1038,49 +1020,59 @@ export function useClipboardTranslationSession({
 
   const applyPreferencesToEntry = useCallback((
     targetId: string,
-    previous: Pick<TranslationPreferences, 'sourceLanguage' | 'primaryLanguage' | 'secondaryLanguage'>,
+    previous: Pick<TranslationPreferences, 'sourceLanguage' | 'primaryLanguage' | 'secondaryLanguage'> & {
+      autoFallback?: boolean;
+    },
     preferences: TranslationPreferences,
+    usePendingInFlight = false,
   ) => {
     const existing = readEntry(targetId);
     if (!existing) return;
-    const nextSource = preferences.sourceLanguage === previous.sourceLanguage ? existing.source : preferences.sourceLanguage;
-    const nextPrimary = preferences.primaryLanguage === previous.primaryLanguage ? existing.primary : preferences.primaryLanguage;
-    const nextSecondary = preferences.secondaryLanguage === previous.secondaryLanguage ? existing.secondary : preferences.secondaryLanguage;
+    const sync = computePreferenceSync({
+      current: { source: existing.source, primary: existing.primary, secondary: existing.secondary },
+      previous,
+      incoming: preferences,
+      pendingInFlight: usePendingInFlight ? pendingLanguageInFlightRef.current : undefined,
+      slots: existing.slots,
+    });
     const syncedPreferences = {
       sourceLanguage: preferences.sourceLanguage,
       primaryLanguage: preferences.primaryLanguage,
       secondaryLanguage: preferences.secondaryLanguage,
+      autoFallback: sync.nextAutoFallback,
     };
-    if (nextSource === existing.source && nextPrimary === existing.primary && nextSecondary === existing.secondary) {
+    if (!sync.hasChanges) {
       writeEntry(targetId, { ...existing, syncedPreferences }, { keepTransientIfOversized: targetId === recordIdRef.current });
       return;
     }
-    const sourceChanged = nextSource !== existing.source;
-    const primaryChanged = nextPrimary !== existing.primary;
-    const secondaryChanged = nextSecondary !== existing.secondary;
     const updated: Omit<CachedClipboardTranslation, 'bytes'> = {
       ...existing,
-      source: nextSource,
-      primary: nextPrimary,
-      secondary: nextSecondary,
-      detectedSource: sourceChanged ? null : existing.detectedSource,
+      source: sync.next.source,
+      primary: sync.next.primary,
+      secondary: sync.next.secondary,
+      detectedSource: sync.sourceChanged ? null : existing.detectedSource,
       syncedPreferences,
     };
     if (!existing.draft.trim()) {
       writeEntry(targetId, updated, { keepTransientIfOversized: targetId === recordIdRef.current });
       return;
     }
-    const targets: [string, string] = [nextPrimary, nextSecondary];
-    if (sourceChanged || (primaryChanged && secondaryChanged)) {
-      void translateEntry(targetId, updated, existing.draft, nextSource, targets);
-    } else if (primaryChanged) {
+    if (!sync.sourceChanged && !sync.primaryNeedsRun && !sync.secondaryNeedsRun) {
       writeEntry(targetId, updated, { keepTransientIfOversized: targetId === recordIdRef.current });
-      void translateSingleSlot(targetId, 0, existing.draft, nextSource, nextPrimary, existing.slots[0].requestedEngine, existing.slots[0].manualLocked, {
+      return;
+    }
+    const retranslated: Omit<CachedClipboardTranslation, 'bytes'> = { ...updated, userPickedTab: true };
+    const targets: [string, string] = [sync.next.primary, sync.next.secondary];
+    if (sync.sourceChanged || (sync.primaryNeedsRun && sync.secondaryNeedsRun)) {
+      void translateEntry(targetId, retranslated, existing.draft, sync.next.source, targets);
+    } else if (sync.primaryNeedsRun) {
+      writeEntry(targetId, retranslated, { keepTransientIfOversized: targetId === recordIdRef.current });
+      void translateSingleSlot(targetId, 0, existing.draft, sync.next.source, sync.next.primary, existing.slots[0].requestedEngine, existing.slots[0].manualLocked, {
         preserveDetected: true,
       });
     } else {
-      writeEntry(targetId, updated, { keepTransientIfOversized: targetId === recordIdRef.current });
-      void translateSingleSlot(targetId, 1, existing.draft, nextSource, nextSecondary, existing.slots[1].requestedEngine, existing.slots[1].manualLocked, {
+      writeEntry(targetId, retranslated, { keepTransientIfOversized: targetId === recordIdRef.current });
+      void translateSingleSlot(targetId, 1, existing.draft, sync.next.source, sync.next.secondary, existing.slots[1].requestedEngine, existing.slots[1].manualLocked, {
         preserveDetected: true,
       });
     }
@@ -1145,73 +1137,84 @@ export function useClipboardTranslationSession({
   ]);
 
   // Cleanup on unmount.
-  useEffect(() => () => {
-    ++sessionGenRef.current;
-    cacheRef.current.clear();
-    variantCacheRef.current.clear();
-    transientEntryRef.current = null;
-    entryEpochsRef.current.clear();
-    if (nativeRef.current) {
-      activeBackendRecordRef.current = null;
-      void invoke('translation_cancel', { scope: 'clipboard', clearSession: true }).catch(() => {});
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      ++sessionGenRef.current;
+      cacheRef.current.clear();
+      variantCacheRef.current.clear();
+      transientEntryRef.current = null;
+      entryEpochsRef.current.clear();
+      if (nativeRef.current) {
+        activeBackendRecordRef.current = null;
+        void invoke('translation_cancel', { scope: 'clipboard', clearSession: true }).catch(() => {});
+      }
+    };
   }, []);
+
+  // Single serialized context taker: never drops a context once popped from Rust's Mutex::take()
+  // unless the entire clipboard session ended or the component unmounted.
+  const takePendingContext = useCallback((reportErrorOnFailure: boolean): Promise<void> => {
+    if (!nativeRef.current || !snapshotRef.current.window.clipboardVisible) {
+      return Promise.resolve();
+    }
+    const takeGen = sessionGenRef.current;
+    return takeQueueRef.current.enqueue(async () => {
+      if (!mountedRef.current || sessionGenRef.current !== takeGen) return;
+      const context = await invoke<ClipboardTranslationContext | null>('clipboard_translation_take');
+      if (!mountedRef.current || sessionGenRef.current !== takeGen) return;
+      if (context) {
+        receiveContext(context);
+      }
+    }).catch(() => {
+      if (!reportErrorOnFailure || !mountedRef.current || sessionGenRef.current !== takeGen) return;
+      const id = recordIdRef.current;
+      if (!id) return;
+      const existing = readEntry(id);
+      if (existing?.draft.trim()) return;
+      const base = existing ?? makeEmptyEntry(id, snapshotRef.current.translationPreferences, snapshotRef.current.translationEngine);
+      writeEntry(id, { ...base, serviceError: readErrorTextRef.current, retryingSlots: [false, false] }, { keepTransientIfOversized: true });
+    });
+  }, [readEntry, receiveContext, writeEntry]);
 
   // Listen for clipboard_translation_ready across the entire visible clipboard session so
   // switching records never drops a delivery or misses a re-translate trigger.
   useEffect(() => {
     if (!native || !snapshot.window.clipboardVisible) return;
     let disposed = false;
-    const take = async () => {
-      const context = await invoke<ClipboardTranslationContext | null>('clipboard_translation_take');
-      if (!disposed && context) receiveContext(context);
-    };
     const remove = listen('clipboard_translation_ready', () => {
-      void take().catch(() => {
-        if (!disposed && recordIdRef.current) {
-          const id = recordIdRef.current;
-          const existing = readEntry(id) ?? makeEmptyEntry(id, snapshotRef.current.translationPreferences, snapshotRef.current.translationEngine);
-          writeEntry(id, { ...existing, serviceError: readErrorTextRef.current }, { keepTransientIfOversized: true });
-        }
-      });
+      if (!disposed) void takePendingContext(true);
     });
-    void remove.then(take).catch(() => {});
+    void remove.then(() => {
+      if (!disposed) void takePendingContext(false);
+    }).catch(() => {});
     return () => {
       disposed = true;
       void remove.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, [native, snapshot.window.clipboardVisible, snapshot.window.recordsSession, receiveContext, readEntry, writeEntry]);
+  }, [native, snapshot.window.clipboardVisible, snapshot.window.recordsSession, takePendingContext]);
 
   // When entering translateActive for a record that isn't cached yet, take any waiting context.
   // When returning to a cached record whose syncedPreferences lag behind current global preferences,
-  // apply the targeted language diff seamlessly.
+  // apply the targeted language / autoFallback diff seamlessly.
   useEffect(() => {
     if (!translateActive || !recordId) return;
     const cached = readEntry(recordId, true);
     if (!cached) {
-      if (!native) return;
-      let disposed = false;
-      void invoke<ClipboardTranslationContext | null>('clipboard_translation_take')
-        .then((context) => {
-          if (!disposed && context) receiveContext(context);
-        })
-        .catch(() => {
-          if (!disposed) {
-            const empty = makeEmptyEntry(recordId, snapshotRef.current.translationPreferences, snapshotRef.current.translationEngine);
-            writeEntry(recordId, { ...empty, serviceError: readErrorTextRef.current }, { keepTransientIfOversized: true });
-          }
-        });
-      return () => { disposed = true; };
+      if (native) void takePendingContext(true);
+      return;
     }
     const prefs = snapshotRef.current.translationPreferences;
     if (
       cached.syncedPreferences.sourceLanguage !== prefs.sourceLanguage
       || cached.syncedPreferences.primaryLanguage !== prefs.primaryLanguage
       || cached.syncedPreferences.secondaryLanguage !== prefs.secondaryLanguage
+      || (cached.syncedPreferences.autoFallback ?? true) !== (prefs.autoFallback ?? true)
     ) {
       applyPreferencesToEntry(recordId, cached.syncedPreferences, prefs);
     }
-  }, [translateActive, recordId, native, readEntry, receiveContext, writeEntry, applyPreferencesToEntry]);
+  }, [translateActive, recordId, native, readEntry, takePendingContext, applyPreferencesToEntry]);
 
   // React to global engine changes: re-translate currently visible translated record and
   // forget background cached records so they don't show stale-engine results.
@@ -1237,6 +1240,7 @@ export function useClipboardTranslationSession({
       if (current) {
         const cleared: Omit<CachedClipboardTranslation, 'bytes'> = {
           ...current,
+          userPickedTab: true,
           sourceEngine: snapshot.translationEngine,
           sessionBaseEngine: null,
           sourceManualLocked: false,
@@ -1277,9 +1281,10 @@ export function useClipboardTranslationSession({
       if (disposed) return;
       const previous = lastBroadcastPrefsRef.current;
       lastBroadcastPrefsRef.current = payload;
+      snapshotRef.current = { ...snapshotRef.current, translationPreferences: payload };
       const activeId = translateActiveRef.current ? recordIdRef.current : null;
       if (activeId && readEntry(activeId)) {
-        applyPreferencesToEntry(activeId, previous, payload);
+        applyPreferencesToEntry(activeId, previous, payload, true);
       }
     });
     return () => {
@@ -1290,55 +1295,56 @@ export function useClipboardTranslationSession({
 
   const selectTab = useCallback((targetId: string, tab: TranslationTab) => {
     const existing = readEntry(targetId);
-    if (!existing || existing.activeTab === tab) return;
-    writeEntry(targetId, { ...existing, activeTab: tab }, { keepTransientIfOversized: targetId === recordIdRef.current });
+    if (!existing) return;
+    if (existing.activeTab === tab && existing.userPickedTab) return;
+    writeEntry(targetId, { ...existing, activeTab: tab, userPickedTab: true }, { keepTransientIfOversized: targetId === recordIdRef.current });
   }, [readEntry, writeEntry]);
 
   const changeLanguage = useCallback((targetId: string, side: 'source' | 'primary' | 'secondary', value: string) => {
     const existing = readEntry(targetId);
     if (!existing) return;
-    const current = { source: existing.source, primary: existing.primary, secondary: existing.secondary };
-    if (current[side] === value) return;
-    const swapped = (side === 'primary' && value === current.secondary) || (side === 'secondary' && value === current.primary);
-    const next = swapped
-      ? { source: current.source, primary: current.secondary, secondary: current.primary }
-      : { ...current, [side]: value };
     const snap = snapshotRef.current;
-    const persistSide = side === 'source' ? 'source' : 'target';
-    const canPersist = value === 'auto' || supportsLanguage(snap.translationEngine, persistSide, value);
+    const plan = computeLanguageChange({
+      current: { source: existing.source, primary: existing.primary, secondary: existing.secondary },
+      side,
+      value,
+      globalEngine: snap.translationEngine,
+    });
+    if (!plan.changed) return;
     const nextSynced = { ...existing.syncedPreferences };
-    if (canPersist) {
+    if (plan.canPersist) {
       if (side === 'source') nextSynced.sourceLanguage = value;
-      else if (swapped) {
-        nextSynced.primaryLanguage = next.primary;
-        nextSynced.secondaryLanguage = next.secondary;
+      else if (plan.swapped) {
+        nextSynced.primaryLanguage = plan.next.primary;
+        nextSynced.secondaryLanguage = plan.next.secondary;
       } else if (side === 'primary') nextSynced.primaryLanguage = value;
       else nextSynced.secondaryLanguage = value;
     }
     const updated: Omit<CachedClipboardTranslation, 'bytes'> = {
       ...existing,
-      source: next.source,
-      primary: next.primary,
-      secondary: next.secondary,
+      userPickedTab: true,
+      source: plan.next.source,
+      primary: plan.next.primary,
+      secondary: plan.next.secondary,
       detectedSource: side === 'source' ? null : existing.detectedSource,
       syncedPreferences: nextSynced,
     };
     writeEntry(targetId, updated, { keepTransientIfOversized: true });
-    if (canPersist) {
-      void commandRef.current(
-        'translation_preferences_set',
-        side === 'source' ? { sourceLanguage: value } : side === 'primary' ? { primaryLanguage: value } : { secondaryLanguage: value },
-      );
+    if (plan.canPersist) {
+      adjustPendingLanguageCounters(pendingLanguageInFlightRef.current, side, plan.swapped, 1);
+      void commandRef.current('translation_preferences_set', plan.patch).finally(() => {
+        adjustPendingLanguageCounters(pendingLanguageInFlightRef.current, side, plan.swapped, -1);
+      });
     }
-    const targets: [string, string] = [next.primary, next.secondary];
+    const targets: [string, string] = [plan.next.primary, plan.next.secondary];
     if (existing.draft.trim()) {
-      if (side === 'source' || swapped) {
-        void translateEntry(targetId, updated, existing.draft, next.source, targets);
+      if (side === 'source' || plan.swapped) {
+        void translateEntry(targetId, updated, existing.draft, plan.next.source, targets);
       } else {
         const slotIndex: 0 | 1 = side === 'primary' ? 0 : 1;
         const slot = existing.slots[slotIndex];
-        const targetLang = slotIndex === 0 ? next.primary : next.secondary;
-        void translateSingleSlot(targetId, slotIndex, existing.draft, next.source, targetLang, slot.requestedEngine, slot.manualLocked, {
+        const targetLang = slotIndex === 0 ? plan.next.primary : plan.next.secondary;
+        void translateSingleSlot(targetId, slotIndex, existing.draft, plan.next.source, targetLang, slot.requestedEngine, slot.manualLocked, {
           preserveDetected: true,
         });
       }
@@ -1348,8 +1354,8 @@ export function useClipboardTranslationSession({
       writeEntry(targetId, {
         ...updated,
         slots: [
-          { ...existing.slots[0], targetLanguage: next.primary, text: '', actualEngine: null, error: null, unsupportedReason: null, lastFailedEngine: null },
-          { ...existing.slots[1], targetLanguage: next.secondary, text: '', actualEngine: null, error: null, unsupportedReason: null, lastFailedEngine: null },
+          { ...existing.slots[0], targetLanguage: plan.next.primary, text: '', actualEngine: null, error: null, unsupportedReason: null, lastFailedEngine: null },
+          { ...existing.slots[1], targetLanguage: plan.next.secondary, text: '', actualEngine: null, error: null, unsupportedReason: null, lastFailedEngine: null },
         ],
         notice: null,
         serviceError: null,
@@ -1363,14 +1369,15 @@ export function useClipboardTranslationSession({
     if (existing.activeTab === 'source') {
       if (isUniformSlotEngine(existing.sourceEngine, existing.slots, nextEngine)) return;
       const targets: [string, string] = [existing.primary, existing.secondary];
+      const marked = { ...existing, userPickedTab: true };
       if (existing.draft.trim()) {
-        void translateEntry(targetId, existing, existing.draft, existing.source, targets, {
+        void translateEntry(targetId, marked, existing.draft, existing.source, targets, {
           engine: nextEngine,
           forceManualLock: true,
         });
       } else {
         writeEntry(targetId, {
-          ...existing,
+          ...marked,
           sourceEngine: nextEngine,
           sessionBaseEngine: nextEngine,
           sourceManualLocked: true,
@@ -1388,8 +1395,9 @@ export function useClipboardTranslationSession({
     const slot = existing.slots[slotIndex];
     const displayedSlotEngine = slot.actualEngine ?? slot.requestedEngine;
     if (nextEngine === displayedSlotEngine && !slot.error && !slot.unsupportedReason && slot.text) {
-      if (!slot.manualLocked) {
+      if (!slot.manualLocked || !existing.userPickedTab) {
         updateSlotInEntry(targetId, slotIndex, (_, prev) => ({
+          entryPatch: { userPickedTab: true },
           slot: { ...prev, requestedEngine: nextEngine, manualLocked: true },
         }), true);
       }
@@ -1397,12 +1405,15 @@ export function useClipboardTranslationSession({
     }
     const targetLang = slotIndex === 0 ? existing.primary : existing.secondary;
     if (existing.draft.trim()) {
+      if (!existing.userPickedTab) {
+        writeEntry(targetId, { ...existing, userPickedTab: true }, { keepTransientIfOversized: true });
+      }
       void translateSingleSlot(targetId, slotIndex, existing.draft, existing.source, targetLang, nextEngine, true, {
         preserveDetected: true,
       });
     } else {
       updateSlotInEntry(targetId, slotIndex, (_, prev) => ({
-        entryPatch: { serviceError: null },
+        entryPatch: { serviceError: null, userPickedTab: true },
         slot: {
           ...prev,
           requestedEngine: nextEngine,
@@ -1419,9 +1430,26 @@ export function useClipboardTranslationSession({
   const retryTranslation = useCallback((targetId: string, engine?: Engine, explicitSlotIndex?: 0 | 1) => {
     const existing = readEntry(targetId);
     const snap = snapshotRef.current;
-    if (!existing || snap.storageError || !existing.draft.trim()) return;
+    if (!existing || snap.storageError) return;
+    if (!existing.draft.trim()) {
+      if (!existing.serviceError || !nativeRef.current || existing.retryingSlots[0] || existing.retryingSlots[1]) return;
+      const retryGen = sessionGenRef.current;
+      writeEntry(targetId, { ...existing, serviceError: null, retryingSlots: [true, true] }, { keepTransientIfOversized: true });
+      void invoke('clipboard_record_process', { recordId: targetId, action: 'translate' })
+        .then(() => takePendingContext(true))
+        .catch(() => {
+          if (!mountedRef.current || sessionGenRef.current !== retryGen) return;
+          const latest = readEntry(targetId);
+          if (!latest || latest.draft.trim()) return;
+          writeEntry(targetId, { ...latest, serviceError: readErrorTextRef.current, retryingSlots: [false, false] }, { keepTransientIfOversized: true });
+        });
+      return;
+    }
     const slotIndex: 0 | 1 = explicitSlotIndex ?? (existing.activeTab === 'secondary' ? 1 : 0);
     if (existing.retryingSlots[slotIndex]) return;
+    if (!existing.userPickedTab) {
+      writeEntry(targetId, { ...existing, userPickedTab: true }, { keepTransientIfOversized: true });
+    }
     const slot = existing.slots[slotIndex];
     const targetLang = slotIndex === 0 ? existing.primary : existing.secondary;
     if (engine) {
@@ -1437,7 +1465,7 @@ export function useClipboardTranslationSession({
       skipCache: true,
       preserveDetected: true,
     });
-  }, [readEntry, translateSingleSlot]);
+  }, [readEntry, takePendingContext, translateSingleSlot, writeEntry]);
 
   const forgetRecord = useCallback((targetId: string) => {
     bumpEpoch(targetId);
@@ -1451,7 +1479,7 @@ export function useClipboardTranslationSession({
 
   const invalidateIfTextChanged = useCallback((targetId: string, text: string) => {
     const existing = readEntry(targetId);
-    if (existing && existing.draft !== text) {
+    if (existing && existing.draft !== '' && existing.draft !== text) {
       forgetRecord(targetId);
     }
   }, [forgetRecord, readEntry]);

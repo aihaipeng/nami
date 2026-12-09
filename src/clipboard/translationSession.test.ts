@@ -14,6 +14,7 @@ function makeEntry(recordId: string, draft = 'Hello world', primary = '你好世
     recordId,
     draft,
     activeTab: 'primary',
+    userPickedTab: false,
     source: 'auto',
     detectedSource: 'en',
     primary: 'zh-CN',

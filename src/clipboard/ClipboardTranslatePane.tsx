@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeftRight, CircleCheck, ClipboardPaste, Globe, Undo2 } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { ActivityBeam } from '../shared/ActivityBeam';
+import { CLIPBOARD_DETAIL_ACTION_EVENT } from '../shared/clipboardRightKeys';
 import { HistoryList } from '../shared/HistoryList';
 import { handleTablistKeyDown } from '../shared/tablist';
 import { AnimatedDetailAction } from '../shared/RecordActions';
@@ -124,8 +125,12 @@ export function ClipboardDetailTranslate({
   const activeSlotError = currentTab === 'source' || activeSlotRetrying
     ? null
     : (activeSlot.error ?? contextServiceError);
+  const sourceContextError = currentTab === 'source' && !draft.trim() && !anyRetrying
+    ? contextServiceError
+    : null;
   const activeRecoveryEngine = activeSlot.lastFailedEngine ?? activeSlot.requestedEngine;
-  const retryServices = currentTab !== 'source'
+  const isContextOnlyError = !activeSlot.error && Boolean(contextServiceError);
+  const retryServices = currentTab !== 'source' && !isContextOnlyError
     ? translationRecoveryServices({
       allowFallback: activeSlotUnsupported ? false : activeSlotAllowFallback,
       appleAvailable: capabilities.appleTranslation,
@@ -137,9 +142,10 @@ export function ClipboardDetailTranslate({
 
   const languagePackAction = (error: string | null | undefined) => !activeSlotAllowFallback && capabilities.appleTranslation && appleLanguagePackMissing(error) &&
     <button type="button" onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button>;
-  const showCurrentRetry = Boolean(activeSlot.error);
-  const retryCurrent = activeSlot.error && showCurrentRetry &&
-    <button type="button" disabled={activeSlotRetrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId, undefined, activeSlotIndex); }}>{t(activeSlotRetrying ? 'translationRetrying' : 'retry')}</button>;
+  const showCurrentRetry = Boolean(activeSlot.error || (contextServiceError && native));
+  const retryPending = isContextOnlyError ? anyRetrying : activeSlotRetrying;
+  const retryCurrent = showCurrentRetry &&
+    <button type="button" disabled={retryPending || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId, undefined, activeSlotIndex); }}>{t(retryPending ? 'translationRetrying' : 'retry')}</button>;
   const retryElsewhere = retryServices.map(({ code, retry }) => <button key={code} type="button" disabled={activeSlotRetrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId, code, activeSlotIndex); }}>
     {t(retry)}
   </button>);
@@ -176,29 +182,38 @@ export function ClipboardDetailTranslate({
 
   const activeResult = currentTab === 'source' ? '' : (notice ? '' : activeSlot.text);
   const displayedSlotError = localizeTranslationError(activeSlotError, t);
+  const displayedSourceContextError = localizeTranslationError(sourceContextError, t);
+  const coldLoading = active && Boolean(recordId) && entry === null && !snapshot.storageError;
   const taskStatus = currentTab === 'source'
     ? (notice ? t(notice) : null)
     : displayedSlotError
       ?? (notice ? t(notice) : activeSlotUnsupported === 'source' ? t('sourceLanguageNotSupported') : activeSlotUnsupported === 'target' ? t('languageNotSupported') : null);
-  const activeColumnPending = currentTab !== 'source' && !activeResult && !activeSlotError && !taskStatus && (activeSlot.pending || activeSlotRetrying);
+  const activeColumnPending = currentTab !== 'source' && !activeResult && !activeSlotError && !taskStatus && (coldLoading || activeSlot.pending || activeSlotRetrying);
   const activeColumnBusy = currentTab === 'source'
-    ? false
-    : !activeResult.trim() && (activeSlot.pending || activeSlotRetrying);
+    ? coldLoading
+    : !activeResult.trim() && (coldLoading || activeSlot.pending || activeSlotRetrying);
   const serviceMeta = translationServices[activeEngine];
   const engineItems = availableTranslationServices(capabilities.appleTranslation);
   const displayedText = currentTab === 'source' ? draft : activeResult;
   const characterCount = useMemo(() => countUnicodeScalars(displayedText), [displayedText]);
+  const characterCountText = activeColumnPending
+    || Boolean(activeSlotError)
+    || Boolean(sourceContextError)
+    || Boolean(activeSlotUnsupported)
+    || Boolean(notice)
+    || !displayedText
+    ? '-'
+    : characterCount.toLocaleString('en');
   const sourceDisplayLabel = source === 'auto'
     ? (detectedSource ? `${t('autoDetect')} · ${languageName(detectedSource, t)}` : t('autoDetect'))
     : sourceLabel;
-  const activeMetaRoleLabel = t(currentTab === 'source' ? 'translateMetaSource' : 'translateMetaTarget');
   const activeMetaLanguageLabel = currentTab === 'source'
     ? sourceDisplayLabel
     : currentTab === 'secondary'
       ? secondaryLabel
       : primaryLabel;
-  const canCopy = native && Boolean(displayedText.trim()) && capabilities.clipboardWrite;
-  const canPaste = native && Boolean(displayedText.trim()) && capabilities.autoPaste && capabilities.clipboardWrite;
+  const canCopy = native && !snapshot.storageError && Boolean(displayedText.trim()) && capabilities.clipboardWrite;
+  const canPaste = native && !snapshot.storageError && Boolean(displayedText.trim()) && capabilities.autoPaste && capabilities.clipboardWrite;
   const contentActionsReady = !busy && !notice && !activeColumnBusy && (
     currentTab === 'source'
       ? Boolean(draft.trim())
@@ -206,6 +221,27 @@ export function ClipboardDetailTranslate({
   );
   const showCopy = contentActionsReady && canCopy;
   const showPaste = contentActionsReady && canPaste;
+
+  const handleTranslateAction = useEffectEvent((event: Event) => {
+    if (!active) return;
+    const actionType = (event as CustomEvent<string>).detail;
+    if (actionType !== 'copy' && actionType !== 'paste') return;
+    event.preventDefault();
+    if (actionType === 'copy') {
+      if (showCopy) {
+        void run('copy', copyCurrentText, { lockWhileDone: true, announcement: t('copiedToClipboard') });
+      }
+    } else if (showPaste) {
+      void run('paste', pasteCurrentText, { lockWhileDone: true, announcement: t('pastedToApp') });
+    }
+  });
+
+  useEffect(() => {
+    if (!active) return;
+    const listener = (event: Event) => handleTranslateAction(event);
+    window.addEventListener(CLIPBOARD_DETAIL_ACTION_EVENT, listener);
+    return () => window.removeEventListener(CLIPBOARD_DETAIL_ACTION_EVENT, listener);
+  }, [active]);
 
   async function copyCurrentText(): Promise<boolean> {
     if (!canCopy) return false;
@@ -238,7 +274,7 @@ export function ClipboardDetailTranslate({
   }
 
   return <>
-    <ActivityBeam label={t('working')} active={active && (anyTranslating || anyRetrying || busy)} delay={0} />
+    <ActivityBeam label={t('working')} active={active && (coldLoading || anyTranslating || anyRetrying || busy)} delay={0} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       <div
         key={recordId ?? ''}
@@ -325,7 +361,7 @@ export function ClipboardDetailTranslate({
     <HistoryList
       scrollOnly
       active={active}
-      contentKey={`${recordId ?? ''}:${currentTab}:${activeEngine}:${activeResult.length}:${draft.length}:${activeSlotError ?? ''}:${activeSlotUnsupported ?? ''}:${taskStatus ?? ''}:${activeColumnPending}`}
+      contentKey={`${recordId ?? ''}:${currentTab}:${activeEngine}:${activeResult.length}:${draft.length}:${activeSlotError ?? ''}:${sourceContextError ?? ''}:${activeSlotUnsupported ?? ''}:${taskStatus ?? ''}:${activeColumnPending}`}
       scrollLabel={currentTab === 'source' ? t('scrollSourceAria') : t('scrollTranslationAria')}
       list={resultList}
       pinnedList={resultPinned}
@@ -335,6 +371,10 @@ export function ClipboardDetailTranslate({
       {currentTab === 'source'
         ? <div className="clipboard-translate-result" role="region" aria-label={t('sourceLabel')}>
           {draft && <div className="clipboard-detail-text">{draft}</div>}
+          {displayedSourceContextError && <div className="result-error">
+            <span role="alert">{displayedSourceContextError}</span>
+            {retryCurrent && <div className="translation-error-actions">{retryCurrent}</div>}
+          </div>}
           {notice && <div className="translation-status with-results"><span role="status">{t(notice)}</span></div>}
         </div>
         : <div className="clipboard-translate-result" role="region" aria-busy={activeColumnPending || undefined} aria-label={currentTab === 'secondary' ? t('secondaryLanguage') : t('primaryLanguage')}>
@@ -364,8 +404,8 @@ export function ClipboardDetailTranslate({
         </div>}
     </HistoryList>
     <footer className="clipboard-detail-metadata">
-      <div><span>{activeMetaRoleLabel}</span><span>{activeMetaLanguageLabel}</span></div>
-      <div data-meta="characters"><span>{t('translateMetaCharacters')}</span><span>{characterCount.toLocaleString('en')}</span></div>
+      <div><span>{t('translateMetaLanguage')}</span><span>{activeMetaLanguageLabel}</span></div>
+      <div data-meta="characters"><span>{t('translateMetaCharacters')}</span><span>{characterCountText}</span></div>
       <div>
         <span>{t('translateMetaService')}</span>
         <span className="history-row-heading">
