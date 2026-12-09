@@ -233,6 +233,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, []);
   const refocus = useRef<{ id: string; previous: HTMLElement; neighbor?: string } | null>(null);
   const editorReturn = useRef<{ kind: 'row'; id: string } | { kind: 'search' } | null>(null);
+  const editorDeletedNeighbor = useRef<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const search = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
@@ -379,6 +380,25 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const pinned = useMemo(() => records.filter((record) => record.isPinned), [records]);
   const retainedPins = useMemo(() => clipboard.retainedRecords.filter((record) => record.isPinned), [clipboard.retainedRecords]);
   const ordered = useMemo(() => [...pinned, ...ordinary], [pinned, ordinary]);
+  const editingRecord = editing
+    ? (ordered.find(({ id }) => id === editing.id) ?? clipboard.retainedRecords.find(({ id }) => id === editing.id) ?? null)
+    : null;
+  const editingBookmarkMarked = Boolean(
+    editingRecord?.bookmarkId && bookmarkColorById.has(editingRecord.bookmarkId),
+  );
+  const editingConfirmDelete = editingRecord
+    ? shouldConfirmRecordDelete(
+      snapshot.clipboardControls.deleteConfirmPolicy,
+      editingRecord.isPinned,
+      editingBookmarkMarked,
+    )
+    : false;
+  const editingDeleteDescription = editingRecord
+    ? markedDeleteDescription(t, {
+      isPinned: editingRecord.isPinned,
+      isFavorite: editingBookmarkMarked,
+    })
+    : undefined;
   const quickPasteCandidates = useMemo(
     () => ordinary.slice(0, QUICK_PASTE_DIGITS.length),
     [ordinary],
@@ -1598,7 +1618,37 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       else if (action === 'note') setEditing({ id: menuRecord.id });
       else updateRecord(menuRecord, action, rowRefs.current.get(menuRecord.id));
     }} />}
-    {editing && <ClipboardEditor recordId={editing.id} t={t} saveRecord={(payload) => clipboard.saveEdit(editing.id, payload)} onClose={() => setEditing(null)} onSaved={(detail) => { clipboard.applyEdit(editing.id, detail); showFeedback('saved'); }} onReturnFocus={() => { editorReturn.current = { kind: 'row', id: editing.id }; }} />}
+    {editing && <ClipboardEditor
+      recordId={editing.id}
+      t={t}
+      saveRecord={(payload) => clipboard.saveEdit(editing.id, payload)}
+      confirmDelete={editingConfirmDelete}
+      deleteDescription={editingDeleteDescription}
+      deleteRecord={async () => {
+        if (processing === editing.id) return false;
+        const epoch = feedbackEpoch.current;
+        const index = ordered.findIndex(({ id }) => id === editing.id);
+        const neighborId = index >= 0 ? (ordered[index + 1] ?? ordered[index - 1])?.id ?? null : null;
+        const ok = await clipboard.update(editing.id, 'delete');
+        if (ok) {
+          editorDeletedNeighbor.current = neighborId;
+          showFeedback('deleted', epoch);
+        }
+        return ok;
+      }}
+      onClose={() => setEditing(null)}
+      onSaved={(detail) => { clipboard.applyEdit(editing.id, detail); showFeedback('saved'); }}
+      onReturnFocus={(deleted) => {
+        if (deleted) {
+          const neighbor = editorDeletedNeighbor.current;
+          editorDeletedNeighbor.current = null;
+          editorReturn.current = neighbor ? { kind: 'row', id: neighbor } : { kind: 'search' };
+        } else {
+          editorDeletedNeighbor.current = null;
+          editorReturn.current = { kind: 'row', id: editing.id };
+        }
+      }}
+    />}
     {pendingDelete && <ClipboardDeleteConfirm t={t} native={native} description={markedDeleteDescription(t, { isPinned: pendingDelete.record.isPinned, isFavorite: Boolean(pendingDelete.record.bookmarkId && bookmarkColorById.has(pendingDelete.record.bookmarkId)) })} onCancel={() => { const pending = pendingDelete; setPendingDelete(null); editorReturn.current = pending.returnToSearch ? { kind: 'search' } : { kind: 'row', id: pending.record.id }; }} onConfirm={() => { const pending = pendingDelete; setPendingDelete(null); if (pending.returnToSearch) editorReturn.current = { kind: 'search' }; commitDelete(pending.record, pending.source); }} />}
     {groupDialog && <BookmarkGroupDialog
       mode={groupDialog.mode}

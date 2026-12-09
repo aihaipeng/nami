@@ -7049,3 +7049,85 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pin-b', action: 'paste' }));
   });
 });
+
+  it('deletes unmarked text records directly when ClipboardEditor content is cleared, and confirms pinned records', async () => {
+    const user = userEvent.setup();
+    records = [
+      { id: 'pin-empty', kind: 'text', title: 'Pinned note', text: 'Pinned body', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true },
+      { id: 'plain-empty', kind: 'text', title: 'Keep title', text: 'Plain body', date: '2026-11-16T11:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'neighbor-row', kind: 'text', text: 'Neighbor body', date: '2026-11-16T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'img-note', kind: 'image', title: 'Shot note', text: 'Image 100 x 100', date: '2026-11-16T09:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(4));
+
+    // 1) Unmarked text record: whitespace-only content with non-empty title switches Save -> red Delete and deletes directly on Enter.
+    fireEvent.contextMenu(row('plain-empty'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const editor = await screen.findByRole('dialog', { name: 'Note' });
+    const contentBox = within(editor).getByRole<HTMLTextAreaElement>('textbox', { name: 'Content' });
+    expect(within(editor).getByRole('button', { name: 'Save' }).className).not.toContain('clipboard-editor-danger-action');
+
+    fireEvent.change(contentBox, { target: { value: '  \n\t  ' } });
+    const deleteBtn = within(editor).getByRole('button', { name: 'Delete' });
+    expect(deleteBtn.className).toContain('clipboard-editor-danger-action');
+    fireEvent.keyDown(contentBox, { key: 'Enter', code: 'Enter' });
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'plain-empty', action: 'delete' });
+    await waitFor(() => expect(screen.queryByText('Plain body')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(row('neighbor-row').querySelector('.history-row-select')));
+
+    // 2) Pinned text record: clearing content + Enter opens inline Delete confirmation without Discard; Cancel returns to Content; Confirm deletes.
+    fireEvent.contextMenu(row('pin-empty'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const pinnedEditor = await screen.findByRole('dialog', { name: 'Note' });
+    const pinnedContent = within(pinnedEditor).getByRole<HTMLTextAreaElement>('textbox', { name: 'Content' });
+    fireEvent.change(pinnedContent, { target: { value: '' } });
+    fireEvent.keyDown(pinnedContent, { key: 'Enter', code: 'Enter' });
+
+    const confirmDelete = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    expect(confirmDelete.textContent).toContain('This record is pinned and cannot be recovered.');
+    expect(within(confirmDelete).queryByRole('button', { name: 'Discard' })).toBeNull();
+    const confirmDeleteBtn = within(confirmDelete).getByRole('button', { name: 'Delete' });
+    expect(document.activeElement).toBe(confirmDeleteBtn);
+    expect(confirmDeleteBtn.className).toContain('clipboard-editor-danger-action');
+
+    fireEvent.click(within(confirmDelete).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(document.activeElement).toBe(pinnedContent);
+    expect(pinnedContent.value).toBe('');
+
+    // 3) Escape while emptied on pinned record shows unified Delete prompt with Discard; Discard preserves record.
+    fireEvent.keyDown(pinnedContent, { key: 'Escape', code: 'Escape' });
+    const escConfirm = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    expect(escConfirm.textContent).toContain('Clearing the content will delete this record.');
+    expect(escConfirm.textContent).toContain('This record is pinned and cannot be recovered.');
+    fireEvent.click(within(escConfirm).getByRole('button', { name: 'Discard' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(row('pin-empty')).toBeTruthy();
+
+    // 4) Reopen pinned record, clear content, press Escape then Enter -> deletes directly in one step.
+    fireEvent.contextMenu(row('pin-empty'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const pinnedEditor2 = await screen.findByRole('dialog', { name: 'Note' });
+    const pinnedContent2 = within(pinnedEditor2).getByRole<HTMLTextAreaElement>('textbox', { name: 'Content' });
+    fireEvent.change(pinnedContent2, { target: { value: '' } });
+    fireEvent.keyDown(pinnedContent2, { key: 'Escape', code: 'Escape' });
+    await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pin-empty', action: 'delete' });
+
+    // 5) Image record: clearing title keeps Save button and never switches to Delete.
+    fireEvent.contextMenu(row('img-note'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const imgEditor = await screen.findByRole('dialog', { name: 'Note' });
+    const imgTitle = within(imgEditor).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
+    fireEvent.change(imgTitle, { target: { value: '' } });
+    const imgSave = within(imgEditor).getByRole('button', { name: 'Save' });
+    expect(imgSave.className).not.toContain('clipboard-editor-danger-action');
+    fireEvent.click(imgSave);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'img-note', action: 'edit', title: '' });
+  });
