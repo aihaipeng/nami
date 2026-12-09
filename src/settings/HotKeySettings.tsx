@@ -208,8 +208,8 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
           platformUnavailable(snapshot.capabilities.autoPaste && snapshot.capabilities.clipboardWrite))}
         {readOnlyRow('shortcuts.quickTranslateCopy', t('copy'), [copyKeys],
           platformUnavailable(snapshot.capabilities.clipboardWrite))}
-        {readOnlyRow('shortcuts.switchTranslationService', t('switchTranslationService'), [['Tab']])}
-        {readOnlyRow('shortcuts.switchLanguage', t('switchLanguage'), [[primaryModSymbol, 'O']])}
+        {readOnlyRow('shortcuts.switchTranslationService', t('switchTranslationService'), [keyLabels({ code: 'Tab', modifiers: ['shift'] })])}
+        {readOnlyRow('shortcuts.switchLanguage', t('switchLanguage'), [keyLabels({ code: 'Tab', modifiers: [] })])}
       </div>
     </section>
 

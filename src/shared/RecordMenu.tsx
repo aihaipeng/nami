@@ -9,15 +9,22 @@ export interface RecordMenuItem { action: string; label: string; icon: ReactNode
 
 const navigation = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
 
-function recordMenuAllowsBinding({ code, modifiers }: KeyBinding) {
-  return code !== 'Escape' && code !== 'Tab' && (modifiers.length > 0 || (code !== 'Enter' && code !== 'Space' && !navigation.includes(code)));
+function recordMenuAllowsBinding({ code, modifiers }: KeyBinding, allowTab = false) {
+  return code !== 'Escape' && (allowTab || code !== 'Tab') && (modifiers.length > 0 || (code !== 'Enter' && code !== 'Space' && !navigation.includes(code)));
 }
 
-export function recordMenuItems(groups: readonly (readonly RecordMenuItem[])[], mac: boolean, t: Translate, bindingFor: (action: string) => KeyBinding | null | undefined) {
+export function recordMenuItems(
+  groups: readonly (readonly RecordMenuItem[])[],
+  mac: boolean,
+  t: Translate,
+  bindingFor: (action: string) => KeyBinding | null | undefined,
+  options?: { allowTab?: boolean },
+) {
+  const allowTab = options?.allowTab ?? false;
   return groups.filter((group) => group.length).flatMap((group, index) => group.map((item, row) => {
     const binding = !item.disabled && bindingFor(item.action);
     const separatorBefore = index > 0 && row === 0;
-    if (!binding || !recordMenuAllowsBinding(binding)) return { ...item, separatorBefore, shortcut: null };
+    if (!binding || !recordMenuAllowsBinding(binding, allowTab)) return { ...item, separatorBefore, shortcut: null };
     const keys = keycapLabels(binding, mac, t);
     const symbol = keys.at(-1) ?? '';
     const ariaKey = /^[!-~]$/.test(symbol) ? symbol : binding.code;
@@ -64,15 +71,6 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
           if (!event.repeat) { onReturnFocus(item.action); onAction(item.action); }
           return;
         }
-        if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === 'Tab') {
-          const tabItem = items.find((candidate) => !candidate.disabled && candidate.keyHint === 'Tab');
-          if (tabItem) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!event.repeat) { onReturnFocus(tabItem.action); onAction(tabItem.action); }
-            return;
-          }
-        }
         if (isRecordBrowserDefaultNavigation(event.nativeEvent)) {
           event.preventDefault(); event.stopPropagation();
           return;
@@ -99,7 +97,7 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
               if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
             }}
             onClick={() => { if (item.action !== 'note') onReturnFocus(item.action); onAction(item.action); }}
-            aria-description={item.description} aria-keyshortcuts={item.shortcut?.aria ?? (item.keyHint === 'Tab' ? 'Tab' : undefined)}
+            aria-description={item.description} aria-keyshortcuts={item.shortcut?.aria}
             className={item.destructive ? 'clipboard-menu-delete' : item.action === 'favorite' && item.active ? 'record-favorite' : item.action === 'note' && item.active ? 'record-noted' : undefined}>
             {item.icon}<span className="record-menu-label">{item.label}</span>
             {item.shortcut !== undefined && <RecordShortcutHint keys={item.shortcut?.keys ?? [item.keyHint ?? '—']} separator={mac ? '' : '+'} decorative />}

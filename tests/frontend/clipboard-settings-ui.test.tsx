@@ -160,7 +160,7 @@ describe('clipboard recording settings', () => {
     expect(within(quickTranslateEl).queryAllByRole('checkbox')).toHaveLength(0);
     expect(within(quickTranslateEl).queryAllByRole('button')).toHaveLength(0);
     expect(allRowTitles(quickTranslateEl)).toEqual(['Paste', 'Copy', 'Switch Translation Service', 'Switch Language']);
-    expect(allRowKeys(quickTranslateEl)).toEqual(['↵', '⌘C', 'Tab', '⌘O']);
+    expect(allRowKeys(quickTranslateEl)).toEqual(['↵', '⌘C', '⇧Tab', 'Tab']);
 
     const clipboardEl = screen.getByRole('group', { name: 'Clipboard' });
     const clipboardGroup = within(clipboardEl);

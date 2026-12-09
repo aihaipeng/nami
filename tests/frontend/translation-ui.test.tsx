@@ -330,8 +330,8 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(shortcutRows).toContainEqual({ label: 'Paste', keys: ['↵'] });
       expect(shortcutRows).toContainEqual({ label: 'Copy', keys: ['⌘', 'C'] });
       expect(shortcutRows).toContainEqual({ label: 'Close Window', keys: ['Esc'] });
-      expect(shortcutRows).toContainEqual({ label: 'Switch Translation Service', keys: ['Tab'] });
-      expect(shortcutRows).toContainEqual({ label: 'Switch Language', keys: ['⌘', 'O'] });
+      expect(shortcutRows).toContainEqual({ label: 'Switch Translation Service', keys: ['⇧', 'Tab'] });
+      expect(shortcutRows).toContainEqual({ label: 'Switch Language', keys: ['Tab'] });
       expect(shortcutsDialog.textContent).toContain('Pin / Unpin Window');
       fireEvent.keyDown(shortcutsDialog, { key: 'Escape' });
       expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
@@ -1431,12 +1431,12 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(rows).toContainEqual({ label: 'Paste', keys: ['↵'] });
     expect(rows).toContainEqual({ label: 'Copy', keys: ['Ctrl', 'C'] });
     expect(rows).toContainEqual({ label: 'Close Window', keys: ['Esc'] });
-    expect(rows).toContainEqual({ label: 'Switch Translation Service', keys: ['Tab'] });
-    expect(rows).toContainEqual({ label: 'Switch Language', keys: ['Ctrl', 'O'] });
+    expect(rows).toContainEqual({ label: 'Switch Translation Service', keys: ['Shift', 'Tab'] });
+    expect(rows).toContainEqual({ label: 'Switch Language', keys: ['Tab'] });
     expect(dialog.textContent).not.toContain('⌘');
   });
 
-  it('opens a context menu with Paste, Copy, Switch Translation Service (Tab), and Switch Language (⌘O) on result rows only', async () => {
+  it('opens a context menu with Paste, Copy, Switch Translation Service (⇧Tab), and Switch Language (Tab) on result rows only', async () => {
     await mount();
     await submitSelection('Right-click menu test');
 
@@ -1462,8 +1462,8 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(items[1].disabled).toBe(false);
     expect(items[2].disabled).toBe(false);
     expect(items[3].disabled).toBe(false);
-    expect(items[2].querySelector('.record-shortcut-hint')?.textContent).toBe('Tab');
-    expect(items[3].querySelector('.record-shortcut-hint')?.textContent).toBe('⌘O');
+    expect(items[2].querySelector('.record-shortcut-hint')?.textContent).toBe('⇧Tab');
+    expect(items[3].querySelector('.record-shortcut-hint')?.textContent).toBe('Tab');
 
     // Clicking Paste invokes clipboard_text_paste for the right-clicked row and restores focus to that row.
     await act(async () => { fireEvent.click(items[0]); });
@@ -1498,17 +1498,17 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
     expect(document.activeElement).toBe(resultRow('secondary'));
 
-    // Pressing Tab while context menu is open triggers Switch Translation Service directly.
+    // Pressing Shift+Tab while context menu is open triggers Switch Translation Service directly, and Shift+Tab closes it back to the row.
     fireEvent.contextMenu(resultRow('secondary'), { clientX: 80, clientY: 120 });
     menu = screen.getByRole('menu', { name: 'Actions' });
-    fireEvent.keyDown(within(menu).getAllByRole('menuitem')[0], { key: 'Tab', code: 'Tab' });
+    fireEvent.keyDown(within(menu).getAllByRole('menuitem')[0], { key: 'Tab', code: 'Tab', shiftKey: true });
     expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
     expect(screen.getByRole('dialog', { name: 'Translation Service' })).toBeTruthy();
-    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Translation Service' }), { key: 'Tab', code: 'Tab' });
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Translation Service' }), { key: 'Tab', code: 'Tab', shiftKey: true });
     expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
     expect(document.activeElement).toBe(resultRow('secondary'));
 
-    // Clicking Switch Language or pressing Cmd+O inside the menu opens the language picker for the right-clicked item.
+    // Clicking Switch Language or pressing Tab inside the menu opens the language picker for the right-clicked item.
     fireEvent.contextMenu(resultRow('secondary'), { clientX: 80, clientY: 120 });
     menu = screen.getByRole('menu', { name: 'Actions' });
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Switch Secondary Language/ }));
@@ -1519,7 +1519,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
 
     fireEvent.contextMenu(resultRow('source'), { clientX: 80, clientY: 160 });
     menu = screen.getByRole('menu', { name: 'Actions' });
-    fireEvent.keyDown(within(menu).getAllByRole('menuitem')[0], { key: 'o', code: 'KeyO', metaKey: true });
+    fireEvent.keyDown(within(menu).getAllByRole('menuitem')[0], { key: 'Tab', code: 'Tab' });
     expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull();
     expect(screen.getByRole('dialog', { name: 'Source language' })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('dialog', { name: 'Source language' }), { key: 'Escape' });
@@ -1568,27 +1568,23 @@ describe('language dropdown keyboard behavior and target swap', () => {
     fireEvent.keyDown(menu, { key: 'Escape' });
   });
 
-  it('locks Tab/Shift+Tab and Cmd+O focus to translation result rows, ignores Tab/Cmd+O in blank state, and shows copy feedback toast on success and failure', async () => {
+  it('locks Tab/Shift+Tab popups to translation result rows, ignores Tab/Shift+Tab in blank state, and shows copy feedback toast on success and failure', async () => {
     await mount();
 
-    // Blank state: Tab and Cmd+O stay no-op with focus preserved in source input (no dropdown triggers in empty state).
+    // Blank state: Tab and Shift+Tab stay no-op with focus preserved in source input (no dropdown triggers in empty state).
     expect(document.activeElement).toBe(source());
     const tabAllowed = fireEvent.keyDown(source(), { key: 'Tab', code: 'Tab' });
     expect(tabAllowed).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'Source language' })).toBeNull();
     expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
     expect(document.activeElement).toBe(source());
 
-    const langAllowed = fireEvent.keyDown(source(), { key: 'o', code: 'KeyO', metaKey: true });
-    expect(langAllowed).toBe(false);
-    expect(screen.queryByRole('dialog', { name: 'Source language' })).toBeNull();
-    expect(document.activeElement).toBe(source());
-
-    // Shift+Tab is intercepted and never focuses header/footer buttons.
     const shiftTabAllowed = fireEvent.keyDown(source(), { key: 'Tab', code: 'Tab', shiftKey: true });
     expect(shiftTabAllowed).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
     expect(document.activeElement).toBe(source());
 
-    // With selection results, focus lands on primary result row and stays on the active row across Tab, Shift+Tab, Cmd+O, Cmd+P, and Cmd+K.
+    // With selection results, focus lands on primary result row and stays on the active row across Tab, Shift+Tab, Cmd+P, and Cmd+K.
     await submitSelection('Keyboard lock test');
     expect(document.activeElement).toBe(resultRow('primary'));
 
@@ -1599,25 +1595,35 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(detailLangButton().tabIndex).toBe(-1);
     expect(shortcutsButton().tabIndex).toBe(-1);
 
-    // Tab opens engine dropdown, choosing Google Translate returns focus to primary row once results render.
-    fireEvent.keyDown(resultRow('primary'), { key: 'Tab', code: 'Tab' });
+    // Legacy Cmd+O no longer opens the language picker.
+    fireEvent.keyDown(resultRow('primary'), { key: 'o', code: 'KeyO', metaKey: true });
+    expect(screen.queryByRole('dialog', { name: 'Primary language' })).toBeNull();
+    expect(document.activeElement).toBe(resultRow('primary'));
+
+    // Shift+Tab opens engine dropdown, choosing Google Translate returns focus to primary row once results render.
+    fireEvent.keyDown(resultRow('primary'), { key: 'Tab', code: 'Tab', shiftKey: true });
     const engineDialog = screen.getByRole('dialog', { name: 'Translation Service' });
     fireEvent.click(within(engineDialog).getByRole('option', { name: 'Google Translate' }));
     expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(resultRow('primary')));
 
-    // Move to secondary row and press Cmd+O to open Secondary language dropdown, toggle closed with Cmd+O -> focus stays on secondary row.
+    // Move to secondary row: Tab opens Secondary language dropdown, Shift+Tab switches directly to engine dropdown,
+    // Tab switches back to language dropdown, and Tab closes it back to secondary row.
     fireEvent.keyDown(resultRow('primary'), { key: 'ArrowDown' });
     expect(document.activeElement).toBe(resultRow('secondary'));
-    fireEvent.keyDown(resultRow('secondary'), { key: 'o', code: 'KeyO', metaKey: true });
+    fireEvent.keyDown(resultRow('secondary'), { key: 'Tab', code: 'Tab' });
     expect(screen.getByRole('dialog', { name: 'Secondary language' })).toBeTruthy();
-    fireEvent.keyDown(window, { key: 'o', code: 'KeyO', metaKey: true });
+    fireEvent.keyDown(window, { key: 'Tab', code: 'Tab', shiftKey: true });
+    expect(screen.queryByRole('dialog', { name: 'Secondary language' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Translation Service' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Tab', code: 'Tab' });
+    expect(screen.queryByRole('dialog', { name: 'Translation Service' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Secondary language' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Tab', code: 'Tab' });
     expect(screen.queryByRole('dialog', { name: 'Secondary language' })).toBeNull();
     expect(document.activeElement).toBe(resultRow('secondary'));
 
-    // Shift+Tab and Cmd+P keep focus on secondary row; Cmd+F explicitly focuses source input.
-    expect(fireEvent.keyDown(resultRow('secondary'), { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(false);
-    expect(document.activeElement).toBe(resultRow('secondary'));
+    // Cmd+P keeps focus on secondary row; Cmd+F explicitly focuses source input.
     fireEvent.keyDown(resultRow('secondary'), { key: 'p', code: 'KeyP', metaKey: true });
     expect(document.activeElement).toBe(resultRow('secondary'));
     fireEvent.keyDown(resultRow('secondary'), { key: 'f', code: 'KeyF', metaKey: true });
