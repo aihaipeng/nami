@@ -194,9 +194,6 @@ pub fn clear_clipboard() -> Result<i64, &'static str> {
     Err(UNAVAILABLE)
 }
 
-#[cfg(not(test))]
-pub(crate) fn play_clipboard_feedback_sound() {}
-
 pub fn prepare_image_paste(payload: super::ClipboardPayload) -> super::ClipboardPayload {
     payload
 }

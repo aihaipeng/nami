@@ -26,13 +26,13 @@ describe('settingsSearchIndex', () => {
     expect(searchSettingsIndex('', en)).toEqual([]);
     expect(searchSettingsIndex('   ', en)).toEqual([]);
 
-    const enSound = searchSettingsIndex('sound feedback', en);
-    expect(enSound[0]?.key).toBe('clipboard.soundFeedback');
-    expect(enSound[0]?.page).toBe('clipboard');
+    const enWhitespace = searchSettingsIndex('show whitespace', en);
+    expect(enWhitespace[0]?.key).toBe('clipboard.showInvisibleCharacters');
+    expect(enWhitespace[0]?.page).toBe('clipboard');
 
-    const zhSound = searchSettingsIndex('音效反馈', zh);
-    expect(zhSound[0]?.key).toBe('clipboard.soundFeedback');
-    expect(zhSound[0]?.title).toBe('音效反馈');
+    const zhWhitespace = searchSettingsIndex('显示空白字符', zh);
+    expect(zhWhitespace[0]?.key).toBe('clipboard.showInvisibleCharacters');
+    expect(zhWhitespace[0]?.title).toBe('显示空白字符');
 
     const enProxy = searchSettingsIndex('socks5', en);
     expect(enProxy).toEqual([]);

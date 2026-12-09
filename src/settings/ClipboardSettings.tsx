@@ -99,7 +99,6 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
       state={options}
       available={canManage}
       platformAvailable={canCapture}
-      soundFeedbackAvailable={snapshot.capabilities.soundFeedback}
       storageUnavailable={storageUnavailable}
       locale={resolveLanguage(snapshot.locale)}
       windowPositionMode={snapshot.windowPositionMode ?? 'mouse'}

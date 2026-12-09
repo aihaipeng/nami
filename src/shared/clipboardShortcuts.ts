@@ -89,7 +89,6 @@ export type ClipboardControls = {
   keepFilterOnHide?: boolean;
   clearOnQuit?: boolean;
   clearSystemClipboardOnHistoryClear?: boolean;
-  soundFeedbackEnabled?: boolean;
   showInvisibleCharacters?: boolean;
   shortcuts: Record<ClipboardRecordAction, RecordShortcut>;
 };

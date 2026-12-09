@@ -840,16 +840,12 @@ fn is_valid_cleanup_token(token: &str) -> bool {
 async fn reset_clipboard_paste_actions(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let _write = state.shortcut_writes.lock().await;
     let caps = platform::capabilities();
-    let entries = crate::clipboard_preferences::paste_actions_reset_entries(
-        caps.clipboard_write,
-        caps.sound_feedback,
-    );
+    let entries = crate::clipboard_preferences::paste_actions_reset_entries(caps.clipboard_write);
     crate::clipboard_runtime::database(app, move |database| {
         database.preferences_set_batch(&entries)
     })
     .await?;
-    nami::lock_or_recover(&state.clipboard_options)
-        .apply_paste_actions_reset(caps.clipboard_write, caps.sound_feedback);
+    nami::lock_or_recover(&state.clipboard_options).apply_paste_actions_reset(caps.clipboard_write);
     crate::clipboard_preferences::publish_controls(app, state);
     Ok(())
 }
@@ -1206,18 +1202,7 @@ pub async fn clipboard_record_use(
         },
     )
     .await?;
-    if should_play_paste_sound(&result) {
-        crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
-    }
     Ok(result)
-}
-
-fn should_play_paste_sound(result: &OperationResult) -> bool {
-    result.status == "dispatched" && result.copy_status == "current"
-}
-
-fn should_play_copy_sound(result: &OperationResult) -> bool {
-    result.copy_status == "current"
 }
 
 fn emit_clipboard_feedback(app: &AppHandle, source_window: &Webview, kind: &str) {
@@ -1322,9 +1307,6 @@ pub async fn clipboard_record_copy(
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     match clipboard_record_copy_inner(&app, record_id).await {
         Ok(result) => {
-            if should_play_copy_sound(&result) {
-                crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
-            }
             if let Some(kind) = copy_feedback_kind(&result) {
                 emit_clipboard_feedback(&app, &window, kind);
             }
@@ -3506,7 +3488,6 @@ pub async fn translation_screenshot_copy(
     {
         eprintln!("Nami clipboard history after screenshot copy: {error}");
     }
-    crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
     Ok(())
 }
 
@@ -3628,9 +3609,6 @@ pub async fn translation_screenshot_paste(
         return_session,
     )
     .await?;
-    if should_play_paste_sound(&result) {
-        crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
-    }
     Ok(result)
 }
 
@@ -3683,7 +3661,6 @@ pub async fn clipboard_text_copy(
         }
         Err(error) => eprintln!("Nami clipboard history after detail copy: {error}"),
     }
-    crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
     Ok(())
 }
 
@@ -3831,9 +3808,6 @@ pub async fn clipboard_text_paste(
         return_session,
     )
     .await?;
-    if should_play_paste_sound(&result) {
-        crate::clipboard_preferences::maybe_play_clipboard_feedback_sound(&app);
-    }
     Ok(result)
 }
 
@@ -5587,53 +5561,6 @@ mod tests {
             let result = task.await.expect("translation task should not panic");
             assert!(matches!(result, Err(ref err) if err == "cancelled"));
         });
-    }
-
-    #[test]
-    fn sound_feedback_triggers_strictly_on_full_paste_or_copy_success() {
-        let dispatched = super::OperationResult {
-            status: "dispatched",
-            copy_status: "current",
-            code: None,
-        };
-        assert!(super::should_play_paste_sound(&dispatched));
-        assert!(super::should_play_copy_sound(&dispatched));
-
-        let paste_failed_but_copied =
-            super::OperationResult::failed("target_unavailable", Some(1), 1);
-        assert_eq!(paste_failed_but_copied.status, "failed");
-        assert_eq!(paste_failed_but_copied.copy_status, "current");
-        assert!(!super::should_play_paste_sound(&paste_failed_but_copied));
-        assert!(super::should_play_copy_sound(&paste_failed_but_copied));
-
-        for failed in [
-            super::OperationResult::failed("clipboard_file_missing", None, 0),
-            super::OperationResult::failed("ocr_no_text", None, 0),
-            super::OperationResult::failed("cancelled", None, 0),
-            super::OperationResult::failed("clipboard_write", None, 1),
-        ] {
-            assert!(!super::should_play_paste_sound(&failed));
-            assert!(!super::should_play_copy_sound(&failed));
-        }
-
-        // Verify test seam fires when enabled & supported, and stays silent when disabled or unsupported.
-        let _ = crate::platform::take_sound_feedback_test_count();
-        let trigger = |enabled: bool, supported: bool, result: &super::OperationResult| {
-            if super::should_play_paste_sound(result)
-                && crate::clipboard_preferences::should_play_clipboard_feedback_sound(
-                    enabled, supported,
-                )
-            {
-                crate::platform::play_clipboard_feedback_sound();
-            }
-        };
-        trigger(false, true, &dispatched);
-        trigger(true, false, &dispatched);
-        trigger(true, true, &paste_failed_but_copied);
-        assert_eq!(crate::platform::take_sound_feedback_test_count(), 0);
-
-        trigger(true, true, &dispatched);
-        assert_eq!(crate::platform::take_sound_feedback_test_count(), 1);
     }
 
     #[test]
