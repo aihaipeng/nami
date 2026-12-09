@@ -1761,13 +1761,13 @@ describe('language dropdown keyboard behavior and target swap', () => {
       expect(document.querySelector('.clipboard-detail-text')?.textContent).toBe('Edited OCR text');
       expect(detailToolbar().querySelector('[data-action="zoom"]')).toBeNull();
 
-      // Selecting Image row renders the screenshot preview, hides service & language dropdowns, places Zoom immediately left of Copy, shows dimensions · size at bottom-left, and supports Copy/Paste + Space/click zoom.
+      // Selecting Image row renders the screenshot preview, hides service & language dropdowns, places Zoom immediately left of Paste/Copy, shows dimensions · size at bottom-left, and supports Paste/Copy + Space/click zoom.
       fireEvent.click(imageRowAfterEdit);
       expect(document.activeElement).toBe(imageRowAfterEdit);
       expect(detailToolbar().querySelector('[data-action="engine"]')).toBeNull();
       expect(detailToolbar().querySelector('[data-action="language"]')).toBeNull();
       const rightActions = Array.from(detailToolbar().querySelectorAll<HTMLButtonElement>('.translation-detail-toolbar-right > button'));
-      expect(rightActions.map((btn) => btn.dataset.action)).toEqual(['zoom', 'copy', 'paste']);
+      expect(rightActions.map((btn) => btn.dataset.action)).toEqual(['zoom', 'paste', 'copy']);
       const toolbarZoomBtn = rightActions[0];
       expect(toolbarZoomBtn.disabled).toBe(false);
       expect(toolbarCopyButton().disabled).toBe(false);

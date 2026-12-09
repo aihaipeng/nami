@@ -135,7 +135,7 @@ describe('clipboard detail translate view', () => {
     expect(within(detailPane()).getByText('Hello world')).toBeTruthy();
     expect(listRow('first').dataset.translating).toBeUndefined();
     expect(within(detailPane()).getByRole('button', { name: 'Copy' })).toBeTruthy();
-    expect(within(detailPane()).queryByRole('button', { name: 'Paste' })).toBeNull();
+    expect(within(detailPane()).getByRole('button', { name: 'Paste' })).toBeTruthy();
 
     // Re-enter translate from detail toolbar, then trigger second record's Translate -> switches cleanly
     // and mounts a fresh tab bar for the new record without reusing the previous record's tab buttons.
@@ -385,9 +385,9 @@ describe('clipboard detail translate view', () => {
     expect(secondaryTab().dataset.tooltip).toBeUndefined();
     expect(secondaryTab().getAttribute('aria-description')).toBe('Chinese (Simplified)');
 
-    // Single-row replacement toolbar has 5 icons once translation finishes: Copy, Paste, Back, Language, Engine (no Note/Favorite/Pin/Delete)
+    // Single-row replacement toolbar has 5 fixed icons: Paste, Copy, Back, Language, Engine (no Note/Favorite/Pin/Delete)
     const actionItems = Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])'));
-    expect(actionItems.map((el) => el.dataset.action)).toEqual(['copy', 'paste', 'translate', 'language', 'engine']);
+    expect(actionItems.map((el) => el.dataset.action)).toEqual(['paste', 'copy', 'translate', 'language', 'engine']);
     expect(within(translateView()).queryByRole('button', { name: 'Note' })).toBeNull();
     expect(within(translateView()).queryByRole('button', { name: 'Bookmark' })).toBeNull();
 
@@ -475,15 +475,15 @@ describe('clipboard detail translate view', () => {
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(translateView()).toBeTruthy());
 
-    // While translating, Copy and Paste stay hidden while Back, Language, and Engine remain anchored and interactive
+    // While translating, Paste and Copy remain anchored before Back/Language/Engine in disabled state
     const copyBtn = () => translateView().querySelector<HTMLButtonElement>('[data-action="copy"] button')!;
     const pasteBtn = () => translateView().querySelector<HTMLButtonElement>('[data-action="paste"] button')!;
-    expect(translateView().querySelector('[data-action="copy"]')).toBeNull();
-    expect(translateView().querySelector('[data-action="paste"]')).toBeNull();
+    expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['paste', 'copy', 'translate', 'language', 'engine']);
+    expect(pasteBtn().disabled).toBe(true);
+    expect(copyBtn().disabled).toBe(true);
     expect(within(translateView()).getByRole('button', { name: 'Back' })).toBeTruthy();
-    expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['translate', 'language', 'engine']);
 
-    // Resolve translation -> Copy and Paste pop out together before Back
+    // Resolve translation -> Paste and Copy enable in place without shifting layout
     await act(async () => {
       resolveTranslation({
         id: 't-1',
@@ -495,7 +495,7 @@ describe('clipboard detail translate view', () => {
       });
     });
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
-    expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['copy', 'paste', 'translate', 'language', 'engine']);
+    expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['paste', 'copy', 'translate', 'language', 'engine']);
     expect(copyBtn().getAttribute('aria-label')).toBe('Copy primary translation');
     expect(pasteBtn().getAttribute('aria-label')).toBe('Paste primary translation');
     expect(copyBtn().disabled).toBe(false);
@@ -1870,8 +1870,8 @@ describe('clipboard detail translate view', () => {
     expect(zhPane().querySelector('[data-action="copy"] button')).toBeTruthy();
 
     await emit('storage_error', 'disk_full');
-    await waitFor(() => expect(zhPane().querySelector('[data-action="copy"]')).toBeNull());
-    expect(zhPane().querySelector('[data-action="paste"]')).toBeNull();
+    await waitFor(() => expect(zhPane().querySelector<HTMLButtonElement>('[data-action="copy"] button')?.disabled).toBe(true));
+    expect(zhPane().querySelector<HTMLButtonElement>('[data-action="paste"] button')?.disabled).toBe(true);
   });
 
   it('prevents stale translation_preferences_changed broadcasts from reverting in-flight language changes', async () => {

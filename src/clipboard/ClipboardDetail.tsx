@@ -252,7 +252,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const retainedActionsRef = useRef<{
     openTargetKind: 'file' | 'link' | 'email' | null;
     showPreview: boolean;
-    showPaste: boolean;
     showTranslate: boolean;
   } | null>(null);
   const paletteTimerRef = useRef<number | null>(null);
@@ -650,6 +649,17 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       return false;
     }
   }
+  async function pasteCurrentRecord(): Promise<boolean> {
+    if (!native || !current || snapshot.storageError || !snapshot.capabilities.autoPaste || !snapshot.capabilities.clipboardWrite) return false;
+    const revision = operation.current;
+    const recordId = current.id;
+    try {
+      const result = await invoke<ClipboardResult>('clipboard_record_use', { recordId, action: 'paste' });
+      return operation.current === revision && result.status === 'dispatched';
+    } catch {
+      return false;
+    }
+  }
   async function pasteDerivedText(text: string, sourceRecordId?: string): Promise<boolean> {
     if (!native || !current || !snapshot.capabilities.autoPaste || !snapshot.capabilities.clipboardWrite) return false;
     const revision = operation.current;
@@ -843,7 +853,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     },
   });
   const canCopyDerived = native && current !== null && snapshot.capabilities.clipboardWrite;
-  const canPasteDerived = native && current !== null && snapshot.capabilities.autoPaste && snapshot.capabilities.clipboardWrite;
   const translateActive = Boolean(
     active
     && snapshot.window.clipboardDetailVisible
@@ -894,7 +903,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     retainedActionsRef.current = {
       openTargetKind: effectiveOpenTarget,
       showPreview: canPreviewDetail,
-      showPaste: Boolean(derivedActionText !== null && canPasteDerived),
       showTranslate: Boolean(canTranslate),
     };
   }
@@ -968,7 +976,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     onClick: toggleDetailPreview,
   } : undefined;
   const showToolbarCopy = Boolean(snapshot.capabilities.clipboardWrite && !snapshot.storageError);
-  const showToolbarPaste = switchingCold ? Boolean(retainedActions?.showPaste) : Boolean(derivedActionText !== null && canPasteDerived);
+  const showToolbarPaste = showToolbarCopy && Boolean(snapshot.capabilities.autoPaste);
   const showToolbarTranslate = switchingCold ? Boolean(retainedActions?.showTranslate) : Boolean(canTranslate);
   const linkPreviewKey = active && native && linkPreviewEnabled && isHttpLinkRecord && current && !translateActive
     ? `${linkPreviewCacheEpoch}:${current.id}:${current.text}`
@@ -1221,7 +1229,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           onOpenTarget={openTargetAction}
           onPreview={previewAction}
           onCopy={showToolbarCopy ? () => (derivedActionText !== null ? copyDerivedText(derivedActionText, derivedCopySourceId) : copyCurrentRecord()) : undefined}
-          onPaste={showToolbarPaste ? () => (derivedActionText !== null && current ? pasteDerivedText(derivedActionText, current.id) : false) : undefined}
+          onPaste={showToolbarPaste ? () => (derivedActionText !== null && current ? pasteDerivedText(derivedActionText, current.id) : pasteCurrentRecord()) : undefined}
           translateActive={false}
           onTranslate={showToolbarTranslate ? () => action('translate') : undefined}
           onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } if (type === 'favorite') return triggerBookmark(); return action(type); }} busy={busy} retainDelete />}
