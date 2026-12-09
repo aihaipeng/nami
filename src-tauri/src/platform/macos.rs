@@ -1535,7 +1535,7 @@ unsafe fn zoom_out_cursor() -> Option<Retained<AnyObject>> {
     msg_send![cls, pointingHandCursor]
 }
 
-const ENLARGED_PREVIEW_INSET: f64 = 12.0;
+const ENLARGED_PREVIEW_INSET: f64 = 4.0;
 const ENLARGED_PREVIEW_MIN_CARD: f64 = 120.0;
 const ENLARGED_PREVIEW_SVG_MIN_SIDE: f64 = 360.0;
 const ENLARGED_PREVIEW_BITMAP_UP_TARGET: f64 = 320.0;
@@ -1620,7 +1620,7 @@ unsafe fn apply_enlarged_preview_appearance(
         if backdrop == super::EnlargedPreviewBackdrop::Checkerboard {
             ENLARGED_PREVIEW_CHECKERBOARD.store(if dark { 2 } else { 1 }, Ordering::SeqCst);
             if !stage_layer.is_null() {
-                let _: () = msg_send![stage_layer, setCornerRadius: 10.0_f64];
+                let _: () = msg_send![stage_layer, setCornerRadius: 6.0_f64];
                 let _: () = msg_send![stage_layer, setMasksToBounds: true];
                 let hairline = enlarged_preview_ink_color(dark, if dark { 0.10 } else { 0.08 });
                 let cg_hairline: *const c_void = msg_send![&*hairline, CGColor];
@@ -2411,9 +2411,9 @@ fn show_enlarged_window_inner(
             let _: () = msg_send![content, setWantsLayer: true];
             let content_layer: *mut AnyObject = msg_send![content, layer];
             if !content_layer.is_null() {
-                let _: () = msg_send![content_layer, setCornerRadius: 18.0_f64];
+                let _: () = msg_send![content_layer, setCornerRadius: 10.0_f64];
                 let _: () = msg_send![content_layer, setMasksToBounds: true];
-                let _: () = msg_send![content_layer, setBorderWidth: 1.0_f64];
+                let _: () = msg_send![content_layer, setBorderWidth: 0.5_f64];
             }
 
             let stage_alloc: Allocated<NamiPreviewStageView> =
@@ -4746,17 +4746,17 @@ mod tests {
         use super::{NSPoint, NSRect, NSSize};
         let visible = NSRect::new(NSPoint::new(0.0, 40.0), NSSize::new(1440.0, 860.0));
 
-        // 24x24 vector SVG scales crisply up to 360x360 inside 384x384 card.
+        // 24x24 vector SVG scales crisply up to 360x360 inside 368x368 card.
         let (svg_card, svg_img) = super::compute_enlarged_image_layout(visible, 24.0, 24.0, true);
         assert_eq!(svg_img.size, NSSize::new(360.0, 360.0));
-        assert_eq!(svg_card, NSSize::new(384.0, 384.0));
-        assert_eq!(svg_img.origin, NSPoint::new(12.0, 12.0));
+        assert_eq!(svg_card, NSSize::new(368.0, 368.0));
+        assert_eq!(svg_img.origin, NSPoint::new(4.0, 4.0));
 
         // 200x100 rectangular SVG scales min side to 360 -> 720x360.
         let (wide_svg_card, wide_svg_img) =
             super::compute_enlarged_image_layout(visible, 200.0, 100.0, true);
         assert_eq!(wide_svg_img.size, NSSize::new(720.0, 360.0));
-        assert_eq!(wide_svg_card, NSSize::new(744.0, 384.0));
+        assert_eq!(wide_svg_card, NSSize::new(728.0, 368.0));
 
         // 24x24 small bitmap upscales at most 2x (48x48) centered in 120x120 minimum card.
         let (tiny_card, tiny_img) =
@@ -4765,23 +4765,23 @@ mod tests {
         assert_eq!(tiny_card, NSSize::new(120.0, 120.0));
         assert_eq!(tiny_img.origin, NSPoint::new(36.0, 36.0));
 
-        // 120x80 medium bitmap upscales 2x to 240x160 inside 264x184 card.
+        // 120x80 medium bitmap upscales 2x to 240x160 inside 248x168 card.
         let (med_card, med_img) = super::compute_enlarged_image_layout(visible, 120.0, 80.0, false);
         assert_eq!(med_img.size, NSSize::new(240.0, 160.0));
-        assert_eq!(med_card, NSSize::new(264.0, 184.0));
+        assert_eq!(med_card, NSSize::new(248.0, 168.0));
 
         // 600x400 normal bitmap stays 1:1.
         let (norm_card, norm_img) =
             super::compute_enlarged_image_layout(visible, 600.0, 400.0, false);
         assert_eq!(norm_img.size, NSSize::new(600.0, 400.0));
-        assert_eq!(norm_card, NSSize::new(624.0, 424.0));
+        assert_eq!(norm_card, NSSize::new(608.0, 408.0));
 
         // 4000x3000 huge photo clamps within 80% of visible screen (1152 x 688) preserving 4:3.
         let (huge_card, huge_img) =
             super::compute_enlarged_image_layout(visible, 4000.0, 3000.0, false);
         assert!(huge_card.width <= visible.size.width * 0.80 + 0.5);
         assert!(huge_card.height <= visible.size.height * 0.80 + 0.5);
-        assert_eq!(huge_img.size.height, 664.0);
+        assert_eq!(huge_img.size.height, 680.0);
         assert!((huge_img.size.width / huge_img.size.height - (4.0 / 3.0)).abs() < 0.02);
 
         // Ultra-wide 2400x120 clamps width to 80% and centers image inside 120pt min height card.
@@ -4789,8 +4789,8 @@ mod tests {
             super::compute_enlarged_image_layout(visible, 2400.0, 120.0, false);
         assert_eq!(banner_card.width, 1152.0);
         assert_eq!(banner_card.height, 120.0);
-        assert_eq!(banner_img.size.width, 1128.0);
-        assert!(banner_img.origin.y > 12.0);
+        assert_eq!(banner_img.size.width, 1144.0);
+        assert!(banner_img.origin.y > 4.0);
     }
 
     #[test]
