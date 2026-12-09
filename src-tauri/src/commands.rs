@@ -2208,6 +2208,47 @@ fn cache_target_translation(
     }
 }
 
+fn lookup_cached_target(
+    cache: &mut TranslationSessionCache,
+    engine: &str,
+    source: &str,
+    target: &str,
+    text: &str,
+    effective_auto_fallback: bool,
+) -> Option<CachedTargetTranslation> {
+    let target_owned = target.to_owned();
+    let make_key = |candidate: &str| TranslationCacheKey {
+        engine: candidate.to_owned(),
+        requested_source: source.to_owned(),
+        target: target_owned.clone(),
+        strategy_version: crate::translation::STRATEGY_VERSION,
+        text: text.to_owned(),
+    };
+    if let Some(hit) = cache.get(&make_key(engine)) {
+        return Some(hit);
+    }
+    if !effective_auto_fallback {
+        return None;
+    }
+    if crate::translation::validate_options(engine, source, std::slice::from_ref(&target_owned))
+        .is_ok()
+    {
+        return None;
+    }
+    let primary = crate::translation::EngineId::parse(engine)?;
+    let fallback = primary.fallback_chain().into_iter().find(|candidate| {
+        let code = candidate.as_str();
+        code != engine
+            && crate::translation::validate_options(
+                code,
+                source,
+                std::slice::from_ref(&target_owned),
+            )
+            .is_ok()
+    })?;
+    cache.get(&make_key(fallback.as_str()))
+}
+
 fn record_output_in_cache(
     cache: &mut TranslationSessionCache,
     output: &crate::model::TranslationOutput,
@@ -2285,6 +2326,7 @@ pub async fn translation_run(
     retry_engine: Option<String>,
     allow_fallback: Option<bool>,
     lane: Option<nami::model::TranslationLane>,
+    skip_cache: Option<bool>,
 ) -> Result<TranslationRunOutput, String> {
     authorize(&window, crate::FLOATING_WEBVIEWS)?;
     let lane = lane.unwrap_or_default();
@@ -2309,6 +2351,7 @@ pub async fn translation_run(
         retry_engine,
         allow_fallback,
         lane,
+        skip_cache.unwrap_or(false),
     )
     .await
 }
@@ -2376,6 +2419,7 @@ pub(crate) async fn run_translation(
     retry_engine: Option<String>,
     allow_fallback: Option<bool>,
     lane: nami::model::TranslationLane,
+    skip_cache: bool,
 ) -> Result<TranslationRunOutput, String> {
     crate::translation::validate_text(&text)?;
     #[cfg(feature = "ui-tests")]
@@ -2412,6 +2456,7 @@ pub(crate) async fn run_translation(
         retry_engine,
         allow_fallback,
         lane,
+        skip_cache,
         |run_engine,
          run_targets,
          is_fallback,
@@ -2462,6 +2507,7 @@ async fn run_translation_with_slot<F, Fut>(
     retry_engine: Option<String>,
     allow_fallback: Option<bool>,
     lane: nami::model::TranslationLane,
+    skip_cache: bool,
     mut translate_batch: F,
 ) -> Result<TranslationRunOutput, String>
 where
@@ -2550,6 +2596,8 @@ where
                 })
             })
             .collect()
+    } else if skip_cache {
+        vec![None; targets.len()]
     } else {
         let fallback_reusable = if lane == nami::model::TranslationLane::All {
             crate::translation::reusable_results(
@@ -2569,14 +2617,14 @@ where
             .enumerate()
             .zip(fallback_reusable)
             .map(|((index, target), direct)| {
-                let key = TranslationCacheKey {
-                    engine: engine.clone(),
-                    requested_source: source.clone(),
-                    target: target.clone(),
-                    strategy_version: crate::translation::STRATEGY_VERSION,
-                    text: text.clone(),
-                };
-                if let Some(hit) = cache.get(&key) {
+                if let Some(hit) = lookup_cached_target(
+                    &mut cache,
+                    &engine,
+                    &source,
+                    target,
+                    &text,
+                    effective_auto_fallback,
+                ) {
                     return Some(hit);
                 }
                 direct.map(|translated_text| {
@@ -5062,6 +5110,7 @@ mod tests {
                 Some("edge".into()),
                 None,
                 nami::model::TranslationLane::All,
+                false,
                 |_engine,
                  run_targets,
                  _fallback,
@@ -5102,6 +5151,7 @@ mod tests {
                 Some("edge".into()),
                 None,
                 nami::model::TranslationLane::All,
+                false,
                 |_engine,
                  run_targets,
                  _fallback,
@@ -5140,6 +5190,7 @@ mod tests {
                 Some("edge".into()),
                 None,
                 nami::model::TranslationLane::All,
+                false,
                 |_engine,
                  run_targets,
                  _fallback,
@@ -5212,6 +5263,7 @@ mod tests {
                 Some("edge".into()),
                 None,
                 nami::model::TranslationLane::All,
+                false,
                 |_engine,
                  _targets,
                  _fallback,
@@ -5248,6 +5300,7 @@ mod tests {
                 Some("edge".into()),
                 None,
                 nami::model::TranslationLane::All,
+                false,
                 |_engine,
                  _targets,
                  _fallback,
@@ -5498,6 +5551,7 @@ mod tests {
                     Some("edge".into()),
                     None,
                     nami::model::TranslationLane::All,
+                    false,
                     move |_engine,
                           _targets,
                           _fallback,
@@ -5728,6 +5782,7 @@ mod tests {
                         Some(engine_owned),
                         None,
                         nami::model::TranslationLane::All,
+                        false,
                         move |run_engine, run_targets, _fallback, _text, run_source, _, _, _| {
                             reqs.lock().unwrap().push((
                                 run_engine.clone(),
@@ -5939,6 +5994,7 @@ mod tests {
                 Some("edge".into()),
                 Some(false),
                 nami::model::TranslationLane::Primary,
+                false,
                 move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
                     called_ref.lock().unwrap().push(run_engine);
                     async move { Err("edge_down".into()) }
@@ -5960,6 +6016,7 @@ mod tests {
                 Some("edge".into()),
                 Some(true),
                 nami::model::TranslationLane::All,
+                false,
                 move |run_engine, _targets, _fallback, _text, _source, _, _, _| async move {
                     if run_engine == "edge" {
                         Err("edge_down".into())
@@ -6020,6 +6077,7 @@ mod tests {
                     Some("edge".into()),
                     Some(false),
                     nami::model::TranslationLane::Primary,
+                    false,
                     move |_engine, _targets, _fallback, _text, _source, _, _, _| {
                         let started = std::sync::Arc::clone(&p_started);
                         let release = std::sync::Arc::clone(&p_release);
@@ -6050,6 +6108,7 @@ mod tests {
                 Some("google".into()),
                 Some(false),
                 nami::model::TranslationLane::Secondary,
+                false,
                 move |_engine, _targets, _fallback, _text, _source, _, _, _| async move {
                     Ok(crate::translation::TranslationResult {
                         translations: vec!["並行".into()],
@@ -6067,6 +6126,241 @@ mod tests {
             release_primary.notify_one();
             let primary_result = primary_task.await.unwrap().unwrap();
             assert!(matches!(primary_result, super::TranslationRunOutput::Complete(out) if out.translations == vec!["并发"]));
+        });
+    }
+
+    #[test]
+    fn manual_retry_skip_cache_bypasses_backend_session_cache() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let slot = crate::TranslationSlot::default();
+            let preferences = crate::translation::Preferences::defaults("meta");
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            let calls_ref = std::sync::Arc::clone(&calls);
+            let first = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "Retry me".into(),
+                "en".into(),
+                vec!["zh-CN".into()],
+                None,
+                None,
+                Some("edge".into()),
+                Some(false),
+                nami::model::TranslationLane::Primary,
+                false,
+                move |_engine, _targets, _fallback, _text, _source, _, _, _| {
+                    let count = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    async move {
+                        Ok(crate::translation::TranslationResult {
+                            translations: vec![format!("译文-{count}")],
+                            errors: vec![None],
+                            source_language: "en".into(),
+                            detections: Vec::new(),
+                        })
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(first, super::TranslationRunOutput::Complete(out) if out.translations == vec!["译文-1"]));
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            // Without skip_cache, backend cache hits and provider is not called again.
+            let calls_ref = std::sync::Arc::clone(&calls);
+            let cached = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "Retry me".into(),
+                "en".into(),
+                vec!["zh-CN".into()],
+                None,
+                None,
+                Some("edge".into()),
+                Some(false),
+                nami::model::TranslationLane::Primary,
+                false,
+                move |_engine, _targets, _fallback, _text, _source, _, _, _| {
+                    calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move { panic!("should have hit backend session cache") }
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(cached, super::TranslationRunOutput::Complete(out) if out.translations == vec!["译文-1"]));
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            // With skip_cache = true (manual Retry), provider is re-invoked and cache refreshes.
+            let calls_ref = std::sync::Arc::clone(&calls);
+            let retried = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "Retry me".into(),
+                "en".into(),
+                vec!["zh-CN".into()],
+                None,
+                None,
+                Some("edge".into()),
+                Some(false),
+                nami::model::TranslationLane::Primary,
+                true,
+                move |_engine, _targets, _fallback, _text, _source, _, _, _| {
+                    let count = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    async move {
+                        Ok(crate::translation::TranslationResult {
+                            translations: vec![format!("译文-{count}")],
+                            errors: vec![None],
+                            source_language: "en".into(),
+                            detections: Vec::new(),
+                        })
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(retried, super::TranslationRunOutput::Complete(out) if out.translations == vec!["译文-2"]));
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
+    fn fallback_cache_lookup_reuses_first_supported_engine_only_when_primary_unsupported() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let slot = crate::TranslationSlot::default();
+            let mut preferences = crate::translation::Preferences::defaults("meta");
+            preferences.auto_fallback = true;
+            let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+            // Edge does not support Esperanto ("eo"), so edge -> google fallback runs and caches under "google".
+            let calls_ref = std::sync::Arc::clone(&calls);
+            let first = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "Hello".into(),
+                "en".into(),
+                vec!["eo".into()],
+                None,
+                None,
+                Some("edge".into()),
+                Some(true),
+                nami::model::TranslationLane::Primary,
+                false,
+                move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
+                    calls_ref.lock().unwrap().push(run_engine);
+                    async move {
+                        Ok(crate::translation::TranslationResult {
+                            translations: vec!["Saluton".into()],
+                            errors: vec![None],
+                            source_language: "en".into(),
+                            detections: Vec::new(),
+                        })
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            let super::TranslationRunOutput::Complete(out) = first else {
+                panic!("expected complete output");
+            };
+            assert_eq!(out.translation.engine, "google");
+            assert_eq!(*calls.lock().unwrap(), vec!["google".to_string()]);
+
+            // Subsequent auto-fallback request for ("edge", "en", "eo") hits cached "google" result without re-calling provider.
+            let calls_ref = std::sync::Arc::clone(&calls);
+            let second = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "Hello".into(),
+                "en".into(),
+                vec!["eo".into()],
+                None,
+                None,
+                Some("edge".into()),
+                Some(true),
+                nami::model::TranslationLane::Primary,
+                false,
+                move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
+                    calls_ref.lock().unwrap().push(run_engine);
+                    async move { panic!("should have hit fallback cache under google") }
+                },
+            )
+            .await
+            .unwrap();
+            let super::TranslationRunOutput::Complete(out2) = second else {
+                panic!("expected complete output");
+            };
+            assert_eq!(out2.translations, vec!["Saluton"]);
+            assert_eq!(out2.translation.engine, "google");
+
+            // Conversely, when primary ("edge") DOES support ("en" -> "zh-CN"), cached "google" entry must NOT pollute "edge".
+            let calls_ref = std::sync::Arc::clone(&calls);
+            let _ = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "Hello".into(),
+                "en".into(),
+                vec!["zh-CN".into()],
+                None,
+                None,
+                Some("google".into()),
+                Some(false),
+                nami::model::TranslationLane::Primary,
+                false,
+                move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
+                    calls_ref.lock().unwrap().push(run_engine);
+                    async move {
+                        Ok(crate::translation::TranslationResult {
+                            translations: vec!["谷歌你好".into()],
+                            errors: vec![None],
+                            source_language: "en".into(),
+                            detections: Vec::new(),
+                        })
+                    }
+                },
+            )
+            .await
+            .unwrap();
+
+            let calls_ref = std::sync::Arc::clone(&calls);
+            let edge_out = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                "Hello".into(),
+                "en".into(),
+                vec!["zh-CN".into()],
+                None,
+                None,
+                Some("edge".into()),
+                Some(true),
+                nami::model::TranslationLane::Primary,
+                false,
+                move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
+                    calls_ref.lock().unwrap().push(run_engine);
+                    async move {
+                        Ok(crate::translation::TranslationResult {
+                            translations: vec!["微软你好".into()],
+                            errors: vec![None],
+                            source_language: "en".into(),
+                            detections: Vec::new(),
+                        })
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            let super::TranslationRunOutput::Complete(edge_out) = edge_out else {
+                panic!("expected complete output");
+            };
+            assert_eq!(edge_out.translations, vec!["微软你好"]);
+            assert_eq!(edge_out.translation.engine, "edge");
         });
     }
 }

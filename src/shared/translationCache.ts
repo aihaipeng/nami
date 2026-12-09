@@ -214,6 +214,14 @@ export function lookupCachedTranslationVariant(
   return fallbackEngine ? cache.get(fallbackEngine, source, target, text, scope) : undefined;
 }
 
+export function slotNeedsAutoFallbackReeval(slot: TargetSlotState, nextAutoFallback: boolean): boolean {
+  if (slot.manualLocked) return false;
+  if (nextAutoFallback) {
+    return slot.unsupportedReason !== null || slot.error !== null;
+  }
+  return (slot.actualEngine !== null && slot.actualEngine !== slot.requestedEngine) || slot.pending;
+}
+
 export function isUniformSlotEngine(
   sourceEngine: Engine,
   slots: readonly [TargetSlotState, TargetSlotState],

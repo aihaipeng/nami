@@ -16,7 +16,7 @@ import { RecordMenu, recordMenuItems, type RecordMenuItem } from '../shared/Reco
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
 import { useActionDone } from '../shared/useActionDone';
 import { useReducedMotion } from '../shared/useReducedMotion';
-import { autoDetectOption, languageName, supportsLanguage, type TranslationEngine as Engine } from '../shared/languages';
+import { autoDetectOption, languageName, type TranslationEngine as Engine } from '../shared/languages';
 import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, providerLanguagesWithFallback, supportsLanguageWithFallback, translationRecoveryServices, translationServices, unsupportedLanguageReason } from '../shared/translationServices';
 import {
   createTargetSlot,
@@ -27,11 +27,22 @@ import {
   TranslationVariantCache,
   type TargetSlotState,
 } from '../shared/translationCache';
+import {
+  adjustPendingLanguageCounters,
+  buildTranslationRunPayload,
+  computeLanguageChange,
+  computePreferenceSync,
+  evaluateTranslationSlots,
+  resolveBatchRunResult,
+  resolveSingleSlotRunResult,
+  resolveSmartTargetTab,
+  type TranslationRunResult,
+} from '../shared/translationPipeline';
 import { clipboardCopyBinding, eventTargetElement, hasActiveTextSelection, isClipboardCopyKey } from '../shared/clipboardShortcuts';
 import { inputWithinLimits } from '../shared/input';
 import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from '../shared/source';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
-import { translationShortcutEnabled, type ClipboardResult, type TranslationLane, type TranslationOutput, type TranslationPreferences } from '../shared/contracts';
+import { translationShortcutEnabled, type ClipboardResult, type TranslationLane, type TranslationPreferences } from '../shared/contracts';
 import { HistoryIcon } from './HistoryIcon';
 
 type Popup = 'detailLanguage' | 'engine';
@@ -66,7 +77,6 @@ type ScreenshotOcrReadyPayload = {
   text?: string | null;
   error?: string | null;
 };
-type PartialTranslation = { id: string; translations: string[]; sourceLanguage: string; errors: (string | null)[]; targetEngines?: Engine[] };
 
 const TEXT_RESULT_ITEMS: readonly ResultItem[] = ['primary', 'secondary', 'source'];
 const SCREENSHOT_RESULT_ITEMS: readonly ResultItem[] = ['primary', 'secondary', 'source', 'image'];
@@ -587,7 +597,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       flushSync(() => receiveSelection.current(context));
       if (context.presentationId !== undefined) await invoke('selection_present', { presentationId: context.presentationId });
     };
-    const remove = listen('selection_ready', () => { void take().catch(() => setServiceError(t('selectionReadError'))); });
+    const remove = listen('selection_ready', () => { void take().catch(() => { if (!disposed) setServiceError(t('selectionReadError')); }); });
     if (capabilities.selection || capabilities.screenshotTranslation) {
       void remove.then(take).catch(() => { if (!disposed) setServiceError(t('selectionReadError')); });
     }
@@ -847,13 +857,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   }
 
   function maybeSmartSelectTarget(detected: string | null) {
-    if (userPickedItem.current || sourceRef.current !== 'auto' || !detected) return;
-    if (detected === 'auto' || detected === 'und' || detected === 'mul') return;
-    if (detected === primaryRef.current && detected !== secondaryRef.current) {
-      setActiveItem('secondary');
-    } else if (detected === secondaryRef.current && detected !== primaryRef.current) {
-      setActiveItem('primary');
-    }
+    const next = resolveSmartTargetTab(
+      detected,
+      sourceRef.current,
+      primaryRef.current,
+      secondaryRef.current,
+      userPickedItem.current,
+    );
+    if (next) setActiveItem(next);
   }
 
   function evaluateSlotSupport(
@@ -1001,79 +1012,57 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     try {
       if (cancellation.current) await cancellation.current;
       if (allEpochRef.current !== epoch || slotsRef.current[slotIndex].requestRevision !== nextSlotRevision) return;
-      const result = await invoke<TranslationOutput | { partial: PartialTranslation }>('translation_run', {
-        text,
-        source: sourceLanguage,
-        targets: [targetLanguage],
-        scope: 'standalone',
-        lane,
-        ...(manualLocked || engine !== snapshot.translationEngine ? { retryEngine: engine } : {}),
-        ...(allowFallback ? {} : { allowFallback: false }),
-      });
+      const result = await invoke<TranslationRunResult>(
+        'translation_run',
+        buildTranslationRunPayload({
+          text,
+          source: sourceLanguage,
+          targets: [targetLanguage],
+          scope: 'standalone',
+          lane,
+          engine,
+          globalEngine: snapshot.translationEngine,
+          manualLocked,
+          allowFallback,
+          skipCache: options?.skipCache,
+        }),
+      );
       if (allEpochRef.current !== epoch || slotsRef.current[slotIndex].requestRevision !== nextSlotRevision) return;
-      if ('partial' in result) {
-        const translatedText = result.partial.translations[0] ?? '';
-        const slotError = result.partial.errors[0] ?? null;
-        const actualEngine = result.partial.targetEngines?.[0] ?? engine;
-        if (!slotError && translatedText) {
-          sessionCache.current.set(sourceLanguage, targetLanguage, text, {
-            translatedText,
-            actualEngine,
-            resolvedSource: result.partial.sourceLanguage,
-            detections: [],
-          });
-          updateSlot(slotIndex, (prev) => ({
-            ...prev,
-            actualEngine,
-            text: translatedText,
-            pending: false,
-            error: null,
-            unsupportedReason: null,
-            lastFailedEngine: null,
-          }));
-          const resolved = result.partial.sourceLanguage === 'auto' ? null : result.partial.sourceLanguage;
-          if (sourceLanguage === 'auto' && resolved && (!options?.preserveDetected || !detectedSourceRef.current)) {
-            updateDetectedSource(resolved);
-            if (!sourceManualLockedRef.current) updateSourceEngine(actualEngine);
-            maybeSmartSelectTarget(resolved);
-          }
-        } else {
-          updateSlot(slotIndex, (prev) => ({
-            ...prev,
-            actualEngine: null,
-            text: '',
-            pending: false,
-            error: slotError ?? t('translationFailed'),
-            unsupportedReason: null,
-            lastFailedEngine: engine,
-          }));
-        }
-      } else {
-        const translatedText = result.translations[0] ?? '';
-        const actualEngine = result.translation.targetEngines?.[0] ?? result.translation.engine ?? engine;
-        if (translatedText) {
-          sessionCache.current.set(sourceLanguage, targetLanguage, text, {
-            translatedText,
-            actualEngine,
-            resolvedSource: result.sourceLanguage,
-            detections: result.translation.detections,
-          });
-        }
+      const resolved = resolveSingleSlotRunResult(result, {
+        requestedEngine: engine,
+        sourceLanguage,
+        preserveDetected: options?.preserveDetected,
+        currentDetectedSource: detectedSourceRef.current,
+        failedFallbackText: t('translationFailed'),
+      });
+      if (resolved.cacheEntry) {
+        sessionCache.current.set(sourceLanguage, targetLanguage, text, resolved.cacheEntry);
+      }
+      if (resolved.ok) {
         updateSlot(slotIndex, (prev) => ({
           ...prev,
-          actualEngine,
-          text: translatedText,
+          actualEngine: resolved.actualEngine,
+          text: resolved.translatedText,
           pending: false,
           error: null,
           unsupportedReason: null,
           lastFailedEngine: null,
         }));
-        const resolved = result.sourceLanguage === 'auto' ? null : result.sourceLanguage;
-        if (sourceLanguage === 'auto' && resolved && (!options?.preserveDetected || !detectedSourceRef.current)) {
-          updateDetectedSource(resolved);
-          if (!sourceManualLockedRef.current) updateSourceEngine(actualEngine);
-          maybeSmartSelectTarget(resolved);
+        if (resolved.shouldUpdateDetected) {
+          updateDetectedSource(resolved.resolvedSource);
+          if (resolved.actualEngine && !sourceManualLockedRef.current) updateSourceEngine(resolved.actualEngine);
+          maybeSmartSelectTarget(resolved.resolvedSource);
         }
+      } else {
+        updateSlot(slotIndex, (prev) => ({
+          ...prev,
+          actualEngine: null,
+          text: '',
+          pending: false,
+          error: resolved.error,
+          unsupportedReason: null,
+          lastFailedEngine: resolved.lastFailedEngine,
+        }));
       }
     } catch (error) {
       if (allEpochRef.current === epoch && slotsRef.current[slotIndex].requestRevision === nextSlotRevision && String(error) !== 'cancelled') {
@@ -1157,20 +1146,18 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       return;
     }
 
-    const evaluations = ([0, 1] as const).map((index) => {
-      const cfg = slotConfigs[index];
-      const allowFallback = !cfg.manualLocked && globalAutoFallback;
-      const unsupported = evaluateSlotSupport(cfg.engine, allowFallback, sourceLanguage, targetLanguages[index]);
-      const cached = unsupported
-        ? undefined
-        : lookupCachedTranslationVariant(sessionCache.current, cfg.engine, allowFallback, capabilities.appleTranslation, sourceLanguage, targetLanguages[index], text);
-      return { index, cfg, allowFallback, unsupported, cached };
+    const { evaluations, missing, mode } = evaluateTranslationSlots({
+      slotConfigs,
+      sourceLanguage,
+      targetLanguages,
+      text,
+      globalAutoFallback,
+      appleAvailable: capabilities.appleTranslation,
+      variantCache: sessionCache.current,
     });
 
-    const missing = evaluations.filter((item) => !item.unsupported && !item.cached);
-
     // If zero slots need backend execution, apply unsupported / cached results synchronously.
-    if (missing.length === 0) {
+    if (mode === 'resolved') {
       backendOutputSynced.current = [false, false];
       updateSlots((prev) => [0, 1].map((index) => {
         const item = evaluations[index];
@@ -1201,11 +1188,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     }
 
     // If both slots need backend execution with identical engine & fallback policy, run one batched `all` request.
-    if (
-      missing.length === 2
-      && missing[0].cfg.engine === missing[1].cfg.engine
-      && missing[0].allowFallback === missing[1].allowFallback
-    ) {
+    if (mode === 'batch') {
       const batchEngine = missing[0].cfg.engine;
       const batchManualLocked = missing[0].cfg.manualLocked;
       const batchAllowFallback = missing[0].allowFallback;
@@ -1250,99 +1233,65 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       try {
         if (cancellation.current) await cancellation.current;
         if (allEpochRef.current !== epoch) return;
-        const result = await invoke<TranslationOutput | { partial: PartialTranslation }>('translation_run', {
-          text,
-          source: sourceLanguage,
-          targets: targetLanguages,
-          scope: 'standalone',
-          ...(batchManualLocked || batchEngine !== snapshot.translationEngine ? { retryEngine: batchEngine } : {}),
-          ...(batchAllowFallback ? {} : { allowFallback: false }),
-        });
+        const result = await invoke<TranslationRunResult>(
+          'translation_run',
+          buildTranslationRunPayload({
+            text,
+            source: sourceLanguage,
+            targets: targetLanguages,
+            scope: 'standalone',
+            engine: batchEngine,
+            globalEngine: snapshot.translationEngine,
+            manualLocked: batchManualLocked,
+            allowFallback: batchAllowFallback,
+          }),
+        );
         if (allEpochRef.current !== epoch) return;
-        if ('partial' in result) {
-          let firstSuccessEngine: Engine | null = null;
-          const slotSynced: [boolean, boolean] = [
-            slotsRef.current[0].requestRevision === startRevs[0],
-            slotsRef.current[1].requestRevision === startRevs[1],
-          ];
-          updateSlots((prev) => [0, 1].map((index) => {
-            if (prev[index].requestRevision !== startRevs[index]) return prev[index];
-            const translatedText = result.partial.translations[index] ?? '';
-            const slotError = result.partial.errors[index] ?? null;
-            const actualEngine = result.partial.targetEngines?.[index] ?? batchEngine;
-            if (!slotError && translatedText) {
-              if (!firstSuccessEngine) firstSuccessEngine = actualEngine;
-              sessionCache.current.set(sourceLanguage, targetLanguages[index], text, {
-                translatedText,
-                actualEngine,
-                resolvedSource: result.partial.sourceLanguage,
-                detections: [],
-              });
-              return {
-                ...prev[index],
-                actualEngine,
-                text: translatedText,
-                pending: false,
-                error: null,
-                unsupportedReason: null,
-                lastFailedEngine: null,
-              };
-            }
-            return {
-              ...prev[index],
-              actualEngine: null,
-              text: '',
-              pending: false,
-              error: slotError ?? t('translationFailed'),
-              unsupportedReason: null,
-              lastFailedEngine: batchEngine,
-            };
-          }) as [TargetSlotState, TargetSlotState]);
-          backendOutputSynced.current = slotSynced;
-          setHasResultsSession(true);
-          const resolved = result.partial.sourceLanguage === 'auto' ? null : result.partial.sourceLanguage;
-          updateDetectedSource(resolved);
-          if (firstSuccessEngine && !sourceManualLockedRef.current) {
-            updateSourceEngine(firstSuccessEngine);
+        const slotSynced: [boolean, boolean] = [
+          slotsRef.current[0].requestRevision === startRevs[0],
+          slotsRef.current[1].requestRevision === startRevs[1],
+        ];
+        const batchResolved = resolveBatchRunResult(result, {
+          batchEngine,
+          matchedSlots: slotSynced,
+          currentDetectedSource: detectedSourceRef.current,
+          failedFallbackText: t('translationFailed'),
+        });
+        updateSlots((prev) => [0, 1].map((index) => {
+          const outcome = batchResolved.slotOutcomes[index];
+          if (!outcome.matched) return prev[index];
+          if (outcome.cacheEntry) {
+            sessionCache.current.set(sourceLanguage, targetLanguages[index], text, outcome.cacheEntry);
           }
-          maybeSmartSelectTarget(resolved);
-        } else {
-          const slotSynced: [boolean, boolean] = [
-            slotsRef.current[0].requestRevision === startRevs[0],
-            slotsRef.current[1].requestRevision === startRevs[1],
-          ];
-          let firstSuccessEngine: Engine | null = null;
-          updateSlots((prev) => [0, 1].map((index) => {
-            if (prev[index].requestRevision !== startRevs[index]) return prev[index];
-            const translatedText = result.translations[index] ?? '';
-            const actualEngine = result.translation.targetEngines?.[index] ?? result.translation.engine ?? batchEngine;
-            if (translatedText) {
-              if (!firstSuccessEngine) firstSuccessEngine = actualEngine;
-              sessionCache.current.set(sourceLanguage, targetLanguages[index], text, {
-                translatedText,
-                actualEngine,
-                resolvedSource: result.sourceLanguage,
-                detections: result.translation.detections,
-              });
-            }
+          if (outcome.ok) {
             return {
               ...prev[index],
-              actualEngine,
-              text: translatedText,
+              actualEngine: outcome.actualEngine,
+              text: outcome.translatedText,
               pending: false,
               error: null,
               unsupportedReason: null,
               lastFailedEngine: null,
             };
-          }) as [TargetSlotState, TargetSlotState]);
-          backendOutputSynced.current = slotSynced;
-          setHasResultsSession(true);
-          const resolved = result.sourceLanguage === 'auto' ? null : result.sourceLanguage;
-          updateDetectedSource(resolved);
-          if (firstSuccessEngine && !sourceManualLockedRef.current) {
-            updateSourceEngine(firstSuccessEngine);
           }
-          maybeSmartSelectTarget(resolved);
+          return {
+            ...prev[index],
+            actualEngine: null,
+            text: '',
+            pending: false,
+            error: outcome.error,
+            unsupportedReason: null,
+            lastFailedEngine: outcome.lastFailedEngine,
+          };
+        }) as [TargetSlotState, TargetSlotState]);
+        backendOutputSynced.current = slotSynced;
+        setHasResultsSession(true);
+        if (batchResolved.shouldUpdateDetection) {
+          updateDetectedSource(batchResolved.resolvedSource);
+          if (batchResolved.firstSuccessEngine && !sourceManualLockedRef.current) {
+            updateSourceEngine(batchResolved.firstSuccessEngine);
+          }
+          maybeSmartSelectTarget(batchResolved.resolvedSource);
         }
       } catch (error) {
         if (allEpochRef.current === epoch && String(error) !== 'cancelled') {
@@ -1406,44 +1355,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const activeSlotAllowFallback = activeSlotIndex === 0 ? primaryAllowFallback : secondaryAllowFallback;
   const activeSlotRetrying = retryingSlots[activeSlotIndex];
   const activeSlotRecoveryEngine = activeSlot.lastFailedEngine ?? activeSlot.requestedEngine;
-  const activeRecoveryServices = activeItem === 'primary' || activeItem === 'secondary'
-    ? translationRecoveryServices({
-      allowFallback: activeSlot.unsupportedReason ? false : activeSlotAllowFallback,
-      appleAvailable: capabilities.appleTranslation,
-      currentEngine: activeSlotRecoveryEngine,
-      source,
-      targets: [activeSlotIndex === 0 ? primary : secondary],
-    })
-    : [];
-
-  const languagePackAction = (error: string | null | undefined, allowFallbackForSlot: boolean) => !allowFallbackForSlot && capabilities.appleTranslation && appleLanguagePackMissing(error) &&
-    <button type="button" onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button>;
-  const retryElsewhere = activeRecoveryServices.map(({ code, retry }) => (
-    <button
-      key={code}
-      type="button"
-      disabled={activeSlotRetrying || !!snapshot.storageError}
-      onClick={() => retrySlot(activeSlotIndex, code)}
-    >
-      {t(retry)}
-    </button>
-  ));
-  const renderRetryHint = (slotIndex: 0 | 1) => (
-    <div className="translation-retry-hint" data-tauri-drag-region="false">
-      <span>{t('translationRetryHintPrefix')}</span>
-      <button
-        type="button"
-        className="translation-retry-button"
-        disabled={retryingSlots[slotIndex] || !!snapshot.storageError}
-        onClick={() => retrySlot(slotIndex)}
-      >
-        {t(retryingSlots[slotIndex] ? 'translationRetrying' : 'retry')}
-      </button>
-      <span>{t('translationRetryHintMiddle')}</span>
-      <kbd className="translation-retry-keycap">Space</kbd>
-      <span>{t('translationRetryHintSuffix')}</span>
-    </div>
-  );
 
   receiveSelection.current = (context) => {
     const wasVisibleScreenshot = standaloneVisibleRef.current && isScreenshotModeRef.current;
@@ -1540,58 +1451,45 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   };
 
   function changeLanguage(side: 'source' | 'primary' | 'secondary', value: string) {
-    const current = { source: sourceRef.current, primary: primaryRef.current, secondary: secondaryRef.current };
-    if (current[side] === value) return;
+    const plan = computeLanguageChange({
+      current: { source: sourceRef.current, primary: primaryRef.current, secondary: secondaryRef.current },
+      side,
+      value,
+      globalEngine: snapshot.translationEngine,
+    });
+    if (!plan.changed) return;
     clearDebounce();
-    const swapped = (side === 'primary' && value === current.secondary) || (side === 'secondary' && value === current.primary);
-    const next = swapped
-      ? { source: current.source, primary: current.secondary, secondary: current.primary }
-      : { ...current, [side]: value };
-    sourceRef.current = next.source;
-    primaryRef.current = next.primary;
-    secondaryRef.current = next.secondary;
-    setSource(next.source);
-    setPrimary(next.primary);
-    setSecondary(next.secondary);
-    const persistSide = side === 'source' ? 'source' : 'target';
-    if (value === 'auto' || supportsLanguage(snapshot.translationEngine, persistSide, value)) {
-      if (swapped) {
-        pendingLanguageInFlight.current.primary += 1;
-        pendingLanguageInFlight.current.secondary += 1;
-      } else {
-        pendingLanguageInFlight.current[side] += 1;
-      }
-      void command(
-        'translation_preferences_set',
-        side === 'source' ? { sourceLanguage: value } : side === 'primary' ? { primaryLanguage: value } : { secondaryLanguage: value },
-      ).finally(() => {
-        if (swapped) {
-          pendingLanguageInFlight.current.primary = Math.max(0, pendingLanguageInFlight.current.primary - 1);
-          pendingLanguageInFlight.current.secondary = Math.max(0, pendingLanguageInFlight.current.secondary - 1);
-        } else {
-          pendingLanguageInFlight.current[side] = Math.max(0, pendingLanguageInFlight.current[side] - 1);
-        }
+    sourceRef.current = plan.next.source;
+    primaryRef.current = plan.next.primary;
+    secondaryRef.current = plan.next.secondary;
+    setSource(plan.next.source);
+    setPrimary(plan.next.primary);
+    setSecondary(plan.next.secondary);
+    if (plan.canPersist) {
+      adjustPendingLanguageCounters(pendingLanguageInFlight.current, side, plan.swapped, 1);
+      void command('translation_preferences_set', plan.patch).finally(() => {
+        adjustPendingLanguageCounters(pendingLanguageInFlight.current, side, plan.swapped, -1);
       });
     }
     if (side === 'source') updateDetectedSource(null);
     if (draftRef.current.trim()) {
       userPickedItem.current = true;
       focusResultOnReady.current = true;
-      if (side === 'source' || swapped) {
-        void translateAll(draftRef.current, next.source, [next.primary, next.secondary]);
+      if (side === 'source' || plan.swapped) {
+        void translateAll(draftRef.current, plan.next.source, [plan.next.primary, plan.next.secondary]);
       } else {
         const slotIndex: 0 | 1 = side === 'primary' ? 0 : 1;
         const slot = slotsRef.current[slotIndex];
-        const targetLang = slotIndex === 0 ? next.primary : next.secondary;
-        void translateSlot(slotIndex, draftRef.current, next.source, targetLang, slot.requestedEngine, slot.manualLocked, {
+        const targetLang = slotIndex === 0 ? plan.next.primary : plan.next.secondary;
+        void translateSlot(slotIndex, draftRef.current, plan.next.source, targetLang, slot.requestedEngine, slot.manualLocked, {
           preserveDetected: true,
         });
       }
     } else {
       cancelRequest();
       updateSlots((prev) => [
-        { ...prev[0], targetLanguage: next.primary, text: '', actualEngine: null, error: null, unsupportedReason: null, lastFailedEngine: null },
-        { ...prev[1], targetLanguage: next.secondary, text: '', actualEngine: null, error: null, unsupportedReason: null, lastFailedEngine: null },
+        { ...prev[0], targetLanguage: plan.next.primary, text: '', actualEngine: null, error: null, unsupportedReason: null, lastFailedEngine: null },
+        { ...prev[1], targetLanguage: plan.next.secondary, text: '', actualEngine: null, error: null, unsupportedReason: null, lastFailedEngine: null },
       ]);
       setNotice(null);
       setServiceError(null);
@@ -1787,6 +1685,43 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       ?? (activeSlotIndex === 0
         ? (!primarySourceSupported ? 'source' : !primarySupported ? 'target' : null)
         : (!secondarySourceSupported ? 'source' : !secondarySupported ? 'target' : null));
+  const activeRecoveryServices = activeItem === 'primary' || activeItem === 'secondary'
+    ? translationRecoveryServices({
+      allowFallback: activeSlotUnsupported ? false : activeSlotAllowFallback,
+      appleAvailable: capabilities.appleTranslation,
+      currentEngine: activeSlotRecoveryEngine,
+      source,
+      targets: [activeSlotIndex === 0 ? primary : secondary],
+    })
+    : [];
+  const languagePackAction = (error: string | null | undefined, allowFallbackForSlot: boolean) => !allowFallbackForSlot && capabilities.appleTranslation && appleLanguagePackMissing(error) &&
+    <button type="button" onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button>;
+  const retryElsewhere = activeRecoveryServices.map(({ code, retry }) => (
+    <button
+      key={code}
+      type="button"
+      disabled={activeSlotRetrying || !!snapshot.storageError}
+      onClick={() => retrySlot(activeSlotIndex, code)}
+    >
+      {t(retry)}
+    </button>
+  ));
+  const renderRetryHint = (slotIndex: 0 | 1) => (
+    <div className="translation-retry-hint" data-tauri-drag-region="false">
+      <span>{t('translationRetryHintPrefix')}</span>
+      <button
+        type="button"
+        className="translation-retry-button"
+        disabled={retryingSlots[slotIndex] || !!snapshot.storageError}
+        onClick={() => retrySlot(slotIndex)}
+      >
+        {t(retryingSlots[slotIndex] ? 'translationRetrying' : 'retry')}
+      </button>
+      <span>{t('translationRetryHintMiddle')}</span>
+      <kbd className="translation-retry-keycap">Space</kbd>
+      <span>{t('translationRetryHintSuffix')}</span>
+    </div>
+  );
   const displayedSlotError = localizeTranslationError(activeSlotError, t);
   const activeCanRetry = showResultsBody
     && (activeItem === 'primary' || activeItem === 'secondary')
@@ -2230,50 +2165,49 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   applyPreferences.current = (preferences) => {
     const previous = lastBroadcast.current;
     lastBroadcast.current = preferences;
-    const current = { source: sourceRef.current, primary: primaryRef.current, secondary: secondaryRef.current };
-    const resolveSide = (side: 'source' | 'primary' | 'secondary', incoming: string, prev: string) => {
-      if (incoming === prev) return current[side];
-      if (pendingLanguageInFlight.current[side] > 0 && incoming !== current[side]) return current[side];
-      return incoming;
-    };
-    const next = {
-      source: resolveSide('source', preferences.sourceLanguage, previous.sourceLanguage),
-      primary: resolveSide('primary', preferences.primaryLanguage, previous.primaryLanguage),
-      secondary: resolveSide('secondary', preferences.secondaryLanguage, previous.secondaryLanguage),
-    };
-    if (next.source === current.source && next.primary === current.primary && next.secondary === current.secondary) return;
-    sourceRef.current = next.source;
-    primaryRef.current = next.primary;
-    secondaryRef.current = next.secondary;
-    setSource(next.source);
-    setPrimary(next.primary);
-    setSecondary(next.secondary);
+    preferencesRef.current = preferences;
+    const sync = computePreferenceSync({
+      current: { source: sourceRef.current, primary: primaryRef.current, secondary: secondaryRef.current },
+      previous,
+      incoming: preferences,
+      pendingInFlight: pendingLanguageInFlight.current,
+      slots: slotsRef.current,
+    });
+    if (!sync.hasChanges) return;
+    if (sync.languagesChanged) {
+      sourceRef.current = sync.next.source;
+      primaryRef.current = sync.next.primary;
+      secondaryRef.current = sync.next.secondary;
+      setSource(sync.next.source);
+      setPrimary(sync.next.primary);
+      setSecondary(sync.next.secondary);
+    }
     if (!standaloneVisibleRef.current) {
-      clearDebounce();
-      cancelRequest();
-      resetSlotLocks(snapshot.translationEngine);
-      setServiceError(null);
-      setServiceErrorKind(null);
-      updateDetectedSource(null);
+      if (sync.languagesChanged) {
+        clearDebounce();
+        cancelRequest();
+        resetSlotLocks(snapshot.translationEngine);
+        setServiceError(null);
+        setServiceErrorKind(null);
+        updateDetectedSource(null);
+      }
       return;
     }
     const text = draftRef.current;
     if (!text.trim()) return;
+    if (!sync.sourceChanged && !sync.primaryNeedsRun && !sync.secondaryNeedsRun) return;
     clearDebounce();
     userPickedItem.current = true;
-    const targets: [string, string] = [next.primary, next.secondary];
-    const sourceChanged = next.source !== current.source;
-    const primaryChanged = next.primary !== current.primary;
-    const secondaryChanged = next.secondary !== current.secondary;
-    if (sourceChanged) updateDetectedSource(null);
-    if (sourceChanged || (primaryChanged && secondaryChanged)) {
-      void translateAll(text, next.source, targets);
-    } else if (primaryChanged) {
+    const targets: [string, string] = [sync.next.primary, sync.next.secondary];
+    if (sync.sourceChanged) updateDetectedSource(null);
+    if (sync.sourceChanged || (sync.primaryNeedsRun && sync.secondaryNeedsRun)) {
+      void translateAll(text, sync.next.source, targets);
+    } else if (sync.primaryNeedsRun) {
       const slot = slotsRef.current[0];
-      void translateSlot(0, text, next.source, next.primary, slot.requestedEngine, slot.manualLocked, { preserveDetected: true });
+      void translateSlot(0, text, sync.next.source, sync.next.primary, slot.requestedEngine, slot.manualLocked, { preserveDetected: true });
     } else {
       const slot = slotsRef.current[1];
-      void translateSlot(1, text, next.source, next.secondary, slot.requestedEngine, slot.manualLocked, { preserveDetected: true });
+      void translateSlot(1, text, sync.next.source, sync.next.secondary, slot.requestedEngine, slot.manualLocked, { preserveDetected: true });
     }
   };
 
@@ -2369,7 +2303,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   );
   const primaryRowTag = t('translateTabPrimary');
   const secondaryRowTag = t('translateTabSecondary');
-  const sourceRowTag = t('translationRowSource');
+  const sourceRowTag = t('translateTabSource');
   const imageRowTag = t('clipboardImage');
   const screenshotTimeLabel = screenshot ? formatScreenshotTime(screenshot.capturedAtMs) : '';
   const listRows = useMemo<{ id: ResultItem; preview: string; tag: string; errored: boolean; muted: boolean; pending: boolean }[]>(() => {

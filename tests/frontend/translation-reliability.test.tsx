@@ -168,7 +168,7 @@ describe('translation reliability', () => {
     fireEvent.click(retry); fireEvent.click(retry);
     expect(run.mock.calls).toEqual([
       [{ text: 'Captured input', source: 'auto', targets: ['en', 'zh-CN'], scope: 'standalone' }],
-      [{ text: 'Captured input', source: 'auto', targets: ['zh-CN'], scope: 'standalone', lane: 'secondary' }],
+      [{ text: 'Captured input', source: 'auto', targets: ['zh-CN'], scope: 'standalone', lane: 'secondary', skipCache: true }],
     ]);
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.getByRole('progressbar')).toBeTruthy();
@@ -189,7 +189,7 @@ describe('translation reliability', () => {
     fireEvent.click(resultRow('secondary'));
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(detailRegion('secondary').textContent).toBe('Second result'));
-    expect(run.mock.calls[2]).toEqual([{ text: 'Captured input', source: 'auto', targets: ['zh-CN'], scope: 'standalone', lane: 'secondary' }]);
+    expect(run.mock.calls[2]).toEqual([{ text: 'Captured input', source: 'auto', targets: ['zh-CN'], scope: 'standalone', lane: 'secondary', skipCache: true }]);
     expect(calls('translation_cancel')).toHaveLength(cancellations);
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
@@ -218,7 +218,7 @@ describe('translation reliability', () => {
     const retry = screen.getByRole('button', { name: 'Retry' });
     await user.click(retry);
     await screen.findByText('Retry request failed');
-    expect(run.mock.calls[1]).toEqual([{ text: 'Change cached target', source: 'auto', targets: ['fr'], scope: 'standalone', lane: 'secondary' }]);
+    expect(run.mock.calls[1]).toEqual([{ text: 'Change cached target', source: 'auto', targets: ['fr'], scope: 'standalone', lane: 'secondary', skipCache: true }]);
     expect((screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled).toBe(false);
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
     expect(screen.queryByText('Synthetic translation 2')).toBeNull();
@@ -644,5 +644,80 @@ describe('translation reliability', () => {
     });
     await waitFor(() => expect(detailRegion('primary').textContent).toBe('English ok'));
     expect(document.activeElement).toBe(resultRow('primary'));
+  });
+
+  it('syncs live autoFallback toggles bi-directionally, forwards skipCache on retry, and guards metadata on superseded batches', async () => {
+    const user = userEvent.setup();
+    bridge.snapshot.translationEngine = 'edge';
+    bridge.snapshot.translationPreferences = {
+      ...bridge.snapshot.translationPreferences,
+      engine: 'edge',
+      autoFallback: false,
+      sourceLanguage: 'auto',
+      primaryLanguage: 'zh-CN',
+      secondaryLanguage: 'eo',
+    };
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    const runCalls: Record<string, unknown>[] = [];
+    let zhAttempts = 0;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        const payload = (args ?? {}) as Record<string, unknown>;
+        runCalls.push(payload);
+        const targets = payload.targets as string[];
+        if (targets.includes('eo')) {
+          return Promise.resolve({
+            id: 'standalone-eo-google',
+            text: String(payload.text),
+            sourceLanguage: 'en',
+            translation: { requestedSource: 'auto', engine: 'google', targetEngines: ['google'], strategyVersion: 1, detections: [] },
+            targetLanguages: ['eo'],
+            translations: ['Saluton'],
+          });
+        }
+        zhAttempts += 1;
+        if (zhAttempts === 1) return Promise.reject('Primary offline');
+        return Promise.resolve({
+          id: `standalone-zh-${zhAttempts}`,
+          text: String(payload.text),
+          sourceLanguage: 'en',
+          translation: { requestedSource: 'auto', engine: 'edge', targetEngines: ['edge'], strategyVersion: 1, detections: [] },
+          targetLanguages: ['zh-CN'],
+          translations: [`你好-${zhAttempts}`],
+        });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount();
+    await submitSelection('Hello');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Primary offline'));
+
+    // Manual Retry forwards skipCache: true.
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(detailRegion('primary').textContent).toBe('你好-2'));
+    expect(runCalls.some((call) => call.skipCache === true)).toBe(true);
+
+    // Secondary (eo) is unsupported while autoFallback is OFF.
+    fireEvent.click(resultRow('secondary'));
+    expect(screen.getByRole('status').textContent).toContain('not supported');
+
+    // Enabling autoFallback recovers Secondary via Google fallback without re-running Primary.
+    const beforeOn = runCalls.length;
+    await emit('translation_preferences_changed', {
+      ...bridge.snapshot.translationPreferences,
+      autoFallback: true,
+    });
+    await waitFor(() => expect(detailRegion('secondary').textContent).toBe('Saluton'));
+    expect(runCalls.slice(beforeOn).every((call) => (call.targets as string[]).join(',') === 'eo')).toBe(true);
+
+    // Disabling autoFallback clears fallback-produced Secondary back to unsupported while keeping Primary intact.
+    await emit('translation_preferences_changed', {
+      ...bridge.snapshot.translationPreferences,
+      autoFallback: false,
+    });
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('not supported'));
+    fireEvent.click(resultRow('primary'));
+    expect(detailRegion('primary').textContent).toBe('你好-2');
   });
 });

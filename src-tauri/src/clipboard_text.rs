@@ -732,7 +732,9 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         }
         return Err("ocr_no_text".into());
     }
-    nami::translation::validate_text(&text)?;
+    // Oversized text is intentionally allowed into the clipboard translate pane so the UI
+    // displays the same `inputLimit` notice and keeps `Source` readable as standalone translation;
+    // `translation_run` still enforces `validate_text` before any backend request.
     if should_persist_image_index(&record.kind, &action, needs_index) {
         let id = record.id.clone();
         let fingerprint = record.fingerprint.clone();
