@@ -290,9 +290,15 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     }
   });
 
-  it('auto-selects secondary when Auto-Detect matches primary language unless user manually picked an item', async () => {
+  it('keeps focus locked to the first visible item even when Auto-Detect matches primary language, and respects custom resultOrder', async () => {
     const original = bridge.invoke.getMockImplementation()!;
+    let nextSelection: { text: string; error: string | null; presentationId: number; screenshot: { id: string; width: number; height: number; capturedAtMs: number; ocrStatus: 'pending' } | null } | null = null;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'selection_take' && nextSelection) {
+        const value = nextSelection;
+        nextSelection = null;
+        return value;
+      }
       const res = await original(name, args);
       if (name === 'translation_run' && res && typeof res === 'object') {
         return { ...res, sourceLanguage: 'en' };
@@ -303,11 +309,40 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     vi.useFakeTimers();
     try {
       await triggerAutoTranslate('English text');
-      expect(resultRow('secondary').dataset.selected).toBe('true');
-      expect(screen.getByRole('region', { name: 'Secondary language' }).textContent).toBe('Synthetic translation 2');
+      // Always stays on the first visible item instead of auto-jumping to secondary.
+      expect(resultRow('primary').dataset.selected).toBe('true');
+      expect(screen.getByRole('region', { name: 'Primary language' }).textContent).toBe('Synthetic translation 1');
     } finally {
       vi.useRealTimers();
     }
+
+    // Custom order with Image first: text mode skips Image and focuses the second item (Source).
+    await act(async () => {
+      emit('translation_preferences_changed', {
+        ...bridge.snapshot.translationPreferences,
+        resultOrder: ['image', 'source', 'secondary', 'primary'],
+      });
+    });
+    nextSelection = { text: 'Hello custom order', error: null, presentationId: 901, screenshot: null };
+    await act(async () => { emit('selection_ready', undefined); });
+    await waitFor(() => expect(resultRow('source').dataset.selected).toBe('true'));
+    expect(Array.from(document.querySelectorAll<HTMLElement>('.translation-result-row'), (el) => el.dataset.item)).toEqual([
+      'source', 'secondary', 'primary',
+    ]);
+
+    // Screenshot mode with Image first focuses Image directly and renders all 4 rows in custom order.
+    nextSelection = {
+      text: '',
+      error: null,
+      presentationId: 902,
+      screenshot: { id: 'shot-first', width: 640, height: 480, capturedAtMs: new Date(2026, 11, 8, 9, 10, 0).getTime(), ocrStatus: 'pending' },
+    };
+    await act(async () => { emit('selection_ready', undefined); });
+    await act(async () => { emit('translation_screenshot_ocr_ready', { id: 'shot-first', status: 'ready', text: 'Screenshot text' }); });
+    await waitFor(() => expect(document.querySelector<HTMLButtonElement>('.translation-result-row[data-item="image"]')!.dataset.selected).toBe('true'));
+    expect(Array.from(document.querySelectorAll<HTMLElement>('.translation-result-row'), (el) => el.dataset.item)).toEqual([
+      'image', 'source', 'secondary', 'primary',
+    ]);
   });
 
   it('supports session-only engine switching and shared keyboard shortcuts popover', async () => {
@@ -949,7 +984,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     const user = userEvent.setup();
     await mount();
 
-    // M4: empty-state selection permission error provides direct Open Settings button -> Privacy.
+    // M4: empty-state selection permission error provides direct Open Settings button -> General.
     const prevInvoke = bridge.invoke.getMockImplementation()!;
     let servedPermissionError = false;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
@@ -961,10 +996,26 @@ describe('language dropdown keyboard behavior and target swap', () => {
     });
     await emit('selection_ready', null);
     bridge.invoke.mockImplementation(prevInvoke);
-    expect(screen.getByRole('alert').textContent).toContain('Settings → Privacy');
+    expect(screen.getByRole('alert').textContent).toContain('Settings → General');
     const openSettingsBtn = screen.getByRole('button', { name: 'Open Settings' });
     await user.click(openSettingsBtn);
-    expect(calls('window_show').at(-1)?.[1]).toEqual({ target: 'settings', page: 'privacy' });
+    expect(calls('window_show').at(-1)?.[1]).toEqual({ target: 'settings', page: 'general' });
+
+    // Screen Recording permission error also guides user directly to Settings -> General.
+    let servedScreenRecordingError = false;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'selection_take' && !servedScreenRecordingError) {
+        servedScreenRecordingError = true;
+        return Promise.resolve({ text: '', error: 'screen_recording_permission_required' });
+      }
+      return prevInvoke(name, args);
+    });
+    await emit('selection_ready', null);
+    bridge.invoke.mockImplementation(prevInvoke);
+    expect(screen.getByRole('alert').textContent).toContain('Screen Recording');
+    expect(screen.getByRole('alert').textContent).toContain('Settings → General');
+    await user.click(screen.getByRole('button', { name: 'Open Settings' }));
+    expect(calls('window_show').at(-1)?.[1]).toEqual({ target: 'settings', page: 'general' });
 
     // L3: top-bar clear button absent when empty, appears as bare X when non-empty, and top-bar controls stay tooltip-free while keeping ARIA labels.
     expect(document.querySelector('.source-clear')).toBeNull();
@@ -1121,7 +1172,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(resultRow('source').tabIndex).toBe(-1);
     expect(document.activeElement).toBe(resultRow('primary'));
 
-    // Background Auto-Detect smart selection on a fresh selection syncs focus and roving tabindex to the newly selected row.
+    // Fresh selection with Auto-Detect keeps focus and roving tabindex pinned to the first visible item.
     const prevInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       const res = await prevInvoke(name, args);
@@ -1132,10 +1183,10 @@ describe('language dropdown keyboard behavior and target swap', () => {
     });
     try {
       await submitSelection('Auto-detect focus sync');
-      await waitFor(() => expect(resultRow('secondary').dataset.selected).toBe('true'));
-      expect(resultRow('primary').tabIndex).toBe(-1);
-      expect(resultRow('secondary').tabIndex).toBe(0);
-      expect(document.activeElement).toBe(resultRow('secondary'));
+      await waitFor(() => expect(resultRow('primary').dataset.selected).toBe('true'));
+      expect(resultRow('primary').tabIndex).toBe(0);
+      expect(resultRow('secondary').tabIndex).toBe(-1);
+      expect(document.activeElement).toBe(resultRow('primary'));
     } finally {
       bridge.invoke.mockImplementation(prevInvoke);
     }
@@ -1871,7 +1922,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(centeredStatus).toBeTruthy();
     expect(centeredStatus?.textContent).toBe('No text recognized in the image');
 
-    // Selecting source then re-triggering screenshot while window stays visible (pinned) shows unified loading then retains source focus.
+    // Selecting source then re-triggering screenshot while window stays visible resets focus to the first visible item.
     fireEvent.click(resultRow('source'));
     expect(resultRow('source').dataset.selected).toBe('true');
     pendingSelection = {
@@ -1887,7 +1938,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await act(async () => {
       emit('translation_screenshot_ocr_ready', { id: 'shot-second', status: 'empty' });
     });
-    await waitFor(() => expect(resultRow('source').dataset.selected).toBe('true'));
+    await waitFor(() => expect(resultRow('primary').dataset.selected).toBe('true'));
 
     // Unpinned hide followed by a new screenshot resets focus back to primary.
     await windowState({ standaloneTranslationVisible: false });

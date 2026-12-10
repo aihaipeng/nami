@@ -91,18 +91,64 @@ export interface PlatformCapabilities {
   launchAtLogin: boolean;
   menuBarToggle: boolean;
   accessibilityPermission: boolean;
+  screenRecordingPermission: boolean;
   primaryModifier: 'meta' | 'control';
 }
 
 export interface ProxyScopes {
-  translation: boolean;
+  microsoft: boolean;
+  google: boolean;
   linkPreview: boolean;
 }
 
+export type ProxyScopeKey = keyof ProxyScopes;
+
+export interface ProxyProbeResult {
+  ok: boolean;
+  latencyMs?: number;
+}
+
 export const defaultProxyScopes: ProxyScopes = {
-  translation: true,
-  linkPreview: true,
+  microsoft: false,
+  google: false,
+  linkPreview: false,
 };
+
+export const DEFAULT_TRANSLATION_RESULT_ORDER = ['primary', 'secondary', 'source', 'image'] as const;
+export type TranslationResultItem = typeof DEFAULT_TRANSLATION_RESULT_ORDER[number];
+
+export function normalizeTranslationResultOrder(order?: readonly string[] | null): TranslationResultItem[] {
+  const valid = new Set<TranslationResultItem>(DEFAULT_TRANSLATION_RESULT_ORDER);
+  const seen = new Set<TranslationResultItem>();
+  const normalized: TranslationResultItem[] = [];
+  if (Array.isArray(order)) {
+    for (const item of order) {
+      if (valid.has(item as TranslationResultItem) && !seen.has(item as TranslationResultItem)) {
+        seen.add(item as TranslationResultItem);
+        normalized.push(item as TranslationResultItem);
+      }
+    }
+  }
+  for (const fallback of DEFAULT_TRANSLATION_RESULT_ORDER) {
+    if (!seen.has(fallback)) normalized.push(fallback);
+  }
+  return normalized;
+}
+
+export function visibleTranslationResultOrder(
+  order: readonly TranslationResultItem[] | undefined,
+  isScreenshotMode: boolean,
+): TranslationResultItem[] {
+  const normalized = normalizeTranslationResultOrder(order);
+  return isScreenshotMode ? normalized : normalized.filter((item) => item !== 'image');
+}
+
+export function sameTranslationResultOrder(
+  left: readonly TranslationResultItem[],
+  right: readonly TranslationResultItem[],
+): boolean {
+  return left.length === right.length && left.every((item, index) => item === right[index]);
+}
 
 export interface TranslationPreferences {
   engine: TranslationEngine;
@@ -117,13 +163,16 @@ export interface TranslationPreferences {
   screenshotTranslateEnabled?: boolean;
   autofillSelectedText: boolean;
   windowPositionMode?: WindowPositionMode;
+  resultOrder?: TranslationResultItem[];
   disabledShortcuts: ShortcutAction[];
   shortcuts: TranslationShortcuts;
 }
 
 export function translationShortcutEnabled(preferences: TranslationPreferences, action: ShortcutAction) {
   if (action === 'openTranslation') return preferences.quickTranslateEnabled;
-  if (action === 'screenshotTranslation') return preferences.screenshotTranslateEnabled ?? true;
+  if (action === 'screenshotTranslation') {
+    return preferences.quickTranslateEnabled && (preferences.screenshotTranslateEnabled ?? true);
+  }
   return !preferences.disabledShortcuts.includes(action);
 }
 
@@ -147,6 +196,7 @@ export interface AppSnapshot {
   bookmarkGroups: BookmarkGroup[];
   initialSettingsPage?: string;
   accessibility: boolean;
+  screenRecording: boolean;
   shortcutErrors: string[];
   window: WindowState;
 }
@@ -162,7 +212,6 @@ export type ClipboardBehaviorSetParams =
   | { keepSearchOnHide: boolean }
   | { keepFilterOnHide: boolean }
   | { clearOnQuit: boolean }
-  | { clearSystemClipboardOnHistoryClear: boolean }
   | { showInvisibleCharacters: boolean };
 
 export interface ClipboardResult {
@@ -172,7 +221,7 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, screenRecordingPermission: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,
@@ -188,11 +237,12 @@ export const initialSnapshot: AppSnapshot = {
     secondaryLanguage: 'zh-CN',
     proxyUrl: '',
     proxyEnabled: false,
-    proxyScopes: { translation: true, linkPreview: true },
+    proxyScopes: { microsoft: false, google: false, linkPreview: false },
     quickTranslateEnabled: true,
     screenshotTranslateEnabled: true,
     autofillSelectedText: true,
     windowPositionMode: 'center',
+    resultOrder: [...DEFAULT_TRANSLATION_RESULT_ORDER],
     disabledShortcuts: [],
     shortcuts: defaultTranslationShortcuts('control'),
   },
@@ -215,12 +265,12 @@ export const initialSnapshot: AppSnapshot = {
     keepSearchOnHide: true,
     keepFilterOnHide: true,
     clearOnQuit: false,
-    clearSystemClipboardOnHistoryClear: false,
     showInvisibleCharacters: false,
     shortcuts: defaultClipboardShortcuts('control'),
   },
   bookmarkGroups: [],
   accessibility: false,
+  screenRecording: false,
   shortcutErrors: [],
   window: {
     recordsBrowsing: true,

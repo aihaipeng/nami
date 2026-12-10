@@ -182,6 +182,13 @@ export default function App() {
   }, [connected, snapshot.capabilities]);
 
   useEffect(() => {
+    document.documentElement.dataset.window = target;
+    return () => {
+      delete document.documentElement.dataset.window;
+    };
+  }, [target]);
+
+  useEffect(() => {
     document.documentElement.lang = resolveLanguage(snapshot.locale);
     document.title = `Nami · ${t(target === 'clipboard-detail' ? 'clipboard' : target)}`;
   }, [snapshot.locale, target, t]);
@@ -282,19 +289,20 @@ export default function App() {
       });
       return;
     }
+    const silent = name === 'app_snapshot' && Boolean(args?.silent);
     const refreshesSnapshot = name === 'permission_request' || name === 'app_snapshot';
-    if (refreshesSnapshot) setPending((count) => count + 1);
+    if (refreshesSnapshot && !silent) setPending((count) => count + 1);
     try {
       const refreshed = name === 'app_snapshot'
         ? await invoke<AppSnapshot>('app_snapshot')
         : (await invoke(name, args), refreshesSnapshot ? await invoke<AppSnapshot>('app_snapshot') : null);
       if (refreshed) {
-        setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, appearance: refreshed.appearance, theme: refreshed.theme, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
+        setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, appearance: refreshed.appearance, theme: refreshed.theme, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
       }
     } catch {
-      setError(true);
+      if (!silent) setError(true);
     } finally {
-      if (refreshesSnapshot) setPending((count) => count - 1);
+      if (refreshesSnapshot && !silent) setPending((count) => count - 1);
     }
   }, []);
 

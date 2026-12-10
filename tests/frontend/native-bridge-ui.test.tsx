@@ -205,11 +205,13 @@ describe('native view connection and feedback', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard preview' })).toBeTruthy());
   });
 
-  it('invokes app_snapshot once on Refresh permission status and skips redundant snapshot on preference changes', async () => {
+  it('auto-refreshes permissions silently on focus without a manual button and skips redundant snapshot on preference changes', async () => {
+    bridge.snapshot.accessibility = true;
+    bridge.snapshot.screenRecording = true;
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
+    expect(screen.queryByRole('button', { name: 'Refresh permission status' })).toBeNull();
     const snapshotsBefore = calls('app_snapshot').length;
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh permission status' }));
+    fireEvent(window, new FocusEvent('focus'));
     await waitFor(() => expect(calls('app_snapshot')).toHaveLength(snapshotsBefore + 1));
 
     fireEvent.click(screen.getByRole('button', { name: /^Translation$/ }));

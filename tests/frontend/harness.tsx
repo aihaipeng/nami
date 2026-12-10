@@ -18,6 +18,7 @@ const bridge = vi.hoisted(() => ({
   listen: vi.fn(),
   moved: vi.fn(),
   resized: vi.fn(),
+  close: vi.fn(),
 }));
 
 export { bridge };
@@ -25,7 +26,7 @@ export { bridge };
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: bridge.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: bridge.listen }));
 vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ label: bridge.label }) }));
-vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'translation', onMoved: bridge.moved, onResized: bridge.resized }) }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'translation', onMoved: bridge.moved, onResized: bridge.resized, close: bridge.close }) }));
 
 import App from '../../src/App';
 
@@ -80,9 +81,9 @@ beforeEach(() => {
   bridge.label = 'translation';
   bridge.snapshot = structuredClone(initialSnapshot);
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
-  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, screenshotTranslation: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, menuBarToggle: true, accessibilityPermission: true, primaryModifier: 'meta' };
+  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, screenshotTranslation: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, menuBarToggle: true, accessibilityPermission: true, screenRecordingPermission: true, primaryModifier: 'meta' };
   bridge.snapshot.translationEngine = 'edge';
-  bridge.snapshot.translationPreferences = { engine: 'edge', autoFallback: true, sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { translation: true, linkPreview: true }, quickTranslateEnabled: true, screenshotTranslateEnabled: true, autofillSelectedText: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
+  bridge.snapshot.translationPreferences = { engine: 'edge', autoFallback: true, sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { microsoft: false, google: false, linkPreview: false }, quickTranslateEnabled: true, screenshotTranslateEnabled: true, autofillSelectedText: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
   bridge.detailModes.clear();
   bridge.snapshot.window.standaloneTranslationVisible = true;
@@ -227,6 +228,21 @@ beforeEach(() => {
     if (name === 'clipboard_text_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
     if (name === 'clipboard_width_set') return undefined;
     if (name === 'settings_close_complete') return undefined;
+    if (name === 'proxy_probe') {
+      const { proxyUrl } = (args ?? {}) as { scope?: string; proxyUrl?: string };
+      try {
+        const parsed = new URL(proxyUrl ?? '');
+        const schemeOk = parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'socks5:' || parsed.protocol === 'socks5h:';
+        const pathOk = parsed.pathname === '' || parsed.pathname === '/';
+        if (schemeOk && Boolean(parsed.hostname) && pathOk && !parsed.search && !parsed.hash && !parsed.username && !parsed.password) {
+          return { ok: true, latencyMs: 28 };
+        }
+      } catch {
+        // invalid URL fails probe cleanly
+      }
+      return { ok: false };
+    }
+    if (name === 'proxy_detect_system') return null;
     if (name === 'translation_preferences_set') {
       const patch = args as Partial<TranslationPreferences>;
       const current = bridge.snapshot.translationPreferences;
@@ -237,6 +253,14 @@ beforeEach(() => {
         swapped.primaryLanguage = current.secondaryLanguage;
       }
       const next = { ...current, ...patch, ...swapped };
+      if (patch.proxyUrl !== undefined && patch.proxyUrl !== current.proxyUrl && patch.proxyScopes === undefined) {
+        next.proxyScopes = { microsoft: false, google: false, linkPreview: false };
+      }
+      if (patch.proxyUrl === '') {
+        next.proxyScopes = { microsoft: false, google: false, linkPreview: false };
+      }
+      const effectiveScopes = next.proxyScopes ?? { microsoft: false, google: false, linkPreview: false };
+      next.proxyEnabled = Boolean(next.proxyUrl) && (effectiveScopes.microsoft || effectiveScopes.google || effectiveScopes.linkPreview);
       bridge.snapshot.translationPreferences = next;
       bridge.snapshot.translationEngine = next.engine;
       deliver('translation_preferences_changed', structuredClone(next));
@@ -245,14 +269,15 @@ beforeEach(() => {
     }
     if (name === 'translation_shortcut_set') {
       const { action, binding, enabled } = args as { action: ShortcutAction; binding: TranslationShortcuts[ShortcutAction]; enabled?: boolean };
-      if (action !== 'openTranslation') throw new Error('invalid_argument');
+      if (action !== 'openTranslation' && action !== 'screenshotTranslation') throw new Error('invalid_argument');
       const preferences = bridge.snapshot.translationPreferences;
       const candidate = enabled === true ? preferences.shortcuts[action] : binding;
       if (candidate && Object.entries(bridge.snapshot.clipboardControls.shortcuts).some(([recordAction, shortcut]) =>
         (generalShortcutActions.some((entry) => entry === action) || sharedRecordActions.some((entry) => entry === recordAction))
         && shortcut.binding && sameClipboardBinding(shortcut.binding, candidate))) throw new Error('shortcut_clipboard_panel');
       if (enabled !== undefined) {
-        preferences.quickTranslateEnabled = enabled;
+        if (action === 'openTranslation') preferences.quickTranslateEnabled = enabled;
+        else preferences.screenshotTranslateEnabled = enabled;
       } else {
         const error = shortcutError(action, binding, preferences.shortcuts, bridge.snapshot.clipboardBinding);
         if (error) throw new Error(error);
@@ -272,7 +297,6 @@ beforeEach(() => {
         bridge.snapshot.clipboardShortcutEnabled = true;
         for (const action of globalTranslationActions) preferences.shortcuts[action] = defaults[action];
         preferences.disabledShortcuts = preferences.disabledShortcuts.filter((action) => !globalTranslationActions.some((entry) => entry === action));
-        preferences.quickTranslateEnabled = true;
         deliver('translation_preferences_changed', structuredClone(bridge.snapshot.translationPreferences));
         deliver('clipboard_binding_changed', { binding: bridge.snapshot.clipboardBinding, enabled: bridge.snapshot.clipboardShortcutEnabled, shortcutErrors: bridge.snapshot.shortcutErrors });
         return;
@@ -291,7 +315,6 @@ beforeEach(() => {
       const actions: readonly ShortcutAction[] = general ? recordWindowActions : globalTranslationActions;
       for (const action of actions) preferences.shortcuts[action] = defaults[action];
       preferences.disabledShortcuts = preferences.disabledShortcuts.filter((action) => !actions.includes(action));
-      if (!general) preferences.quickTranslateEnabled = true;
       if (general) {
         for (const action of sharedRecordActions) bridge.snapshot.clipboardControls.shortcuts[action] = recordDefaults[action];
         deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
@@ -350,7 +373,6 @@ beforeEach(() => {
         keepSearchOnHide,
         keepFilterOnHide,
         clearOnQuit,
-        clearSystemClipboardOnHistoryClear,
         showInvisibleCharacters,
       } = args as {
         hoverPreviewEnabled?: boolean;
@@ -362,7 +384,6 @@ beforeEach(() => {
         keepSearchOnHide?: boolean;
         keepFilterOnHide?: boolean;
         clearOnQuit?: boolean;
-        clearSystemClipboardOnHistoryClear?: boolean;
         showInvisibleCharacters?: boolean;
       };
       let changed = false;
@@ -400,13 +421,6 @@ beforeEach(() => {
       }
       if (clearOnQuit !== undefined) {
         bridge.snapshot.clipboardControls.clearOnQuit = clearOnQuit;
-        changed = true;
-      }
-      if (clearSystemClipboardOnHistoryClear !== undefined) {
-        if (!bridge.snapshot.capabilities.clipboardWrite) {
-          throw new Error('platform_unavailable');
-        }
-        bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = clearSystemClipboardOnHistoryClear;
         changed = true;
       }
       if (showInvisibleCharacters !== undefined) {
@@ -452,6 +466,7 @@ beforeEach(() => {
         'com.typeit4me.clipping',
         'de.petermaurer.TransientPasteboardType',
         'net.antelle.keeweb',
+        'com.apple.is-remote-clipboard',
       ];
     }
     if (name === 'settings_section_reset') {
@@ -493,14 +508,16 @@ beforeEach(() => {
         return;
       }
       if (section === 'storageRetention') {
-        bridge.snapshot.clipboardControls.clearOnQuit = false;
-        if (bridge.snapshot.capabilities.clipboardWrite) {
-          bridge.snapshot.clipboardControls.clearSystemClipboardOnHistoryClear = false;
-        }
         deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
         return;
       }
       throw new Error('invalid_argument');
+    }
+    if (name === 'settings_open_github') {
+      if (!bridge.snapshot.capabilities.clipboardOpenTarget) {
+        throw new Error('platform_unavailable');
+      }
+      return undefined;
     }
     if (name === 'app_snapshot') return structuredClone(bridge.snapshot);
     return undefined;
@@ -512,6 +529,7 @@ beforeEach(() => {
   });
   bridge.moved.mockReset().mockResolvedValue(() => {});
   bridge.resized.mockReset().mockResolvedValue(() => {});
+  bridge.close.mockReset().mockResolvedValue(undefined);
   scrollTo.mockClear(); scrollIntoView.mockClear(); setPointerCapture.mockClear(); releasePointerCapture.mockClear();
 });
 
