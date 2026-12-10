@@ -236,6 +236,31 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const hasSearchResults = hasSearchQuery && flatSearchItems.length > 0;
   const clampedActiveResult = flatSearchItems.length > 0 ? Math.min(activeResultIndex, flatSearchItems.length - 1) : 0;
 
+  useLayoutEffect(() => {
+    if (!native) return;
+    // Force initial style/layout resolution before signalling the native host to reveal the window.
+    void document.documentElement.offsetHeight;
+    let notified = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    const notifyReady = () => {
+      if (notified) return;
+      notified = true;
+      void invoke('settings_ready').catch(() => {});
+    };
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(notifyReady);
+    });
+    // Hidden macOS WKWebViews may suspend rAF before the window is ordered front.
+    const timer = window.setTimeout(notifyReady, 32);
+    return () => {
+      notified = true;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+  }, [native]);
+
   useEffect(() => {
     if (!native) return;
     let active = true;

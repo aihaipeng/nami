@@ -1060,4 +1060,11 @@ describe('Settings', () => {
     fireEvent.submit(regexInput.closest('form')!);
     expect((await screen.findByRole('alert')).textContent).toBe('Ignore rule limit reached');
   });
+
+  it('signals settings_ready once after initial layout with window and appearance attributes applied', async () => {
+    await mount('settings');
+    expect(document.documentElement.dataset.window).toBe('settings');
+    expect(document.documentElement.dataset.appearance).toBe('system');
+    await waitFor(() => expect(calls('settings_ready')).toHaveLength(1));
+  });
 });

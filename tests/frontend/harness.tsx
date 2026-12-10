@@ -227,6 +227,7 @@ beforeEach(() => {
     }
     if (name === 'clipboard_text_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
     if (name === 'clipboard_width_set') return undefined;
+    if (name === 'settings_ready') return undefined;
     if (name === 'settings_close_complete') return undefined;
     if (name === 'proxy_probe') {
       const { proxyUrl } = (args ?? {}) as { scope?: string; proxyUrl?: string };
