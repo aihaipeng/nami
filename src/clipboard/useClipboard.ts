@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
 import { resolveUpdatedPinState } from './clipboardFeedback';
 import { hibernateMediaCaches } from './ClipboardMedia';
+import { resetFaviconSessionCache } from './linkPreview';
 import { classifyClipboardTextSubtype } from './textClassify';
 
 export type ClipboardTextSubtype = 'link' | 'email' | 'color';
@@ -32,7 +33,9 @@ export function recordFilterKind(record: Pick<ClipboardRecord, 'kind' | 'textSub
   return record.kind === 'text' && record.textSubtype ? record.textSubtype : record.kind;
 }
 export const classifyRecordTextSubtype = classifyClipboardTextSubtype;
-const MAX_CACHED_FILTER_BUCKETS = 8;
+const MAX_CACHED_FILTER_BUCKETS = 4;
+const HIBERNATE_RETAINED_RECORDS = 50;
+const HIBERNATE_DELAY_MS = 3_000;
 const cacheKey = (kind: ClipboardKind | null, bookmarkId: string | null) => `${kind ?? 'all'}:${bookmarkId ?? ''}`;
 const keyHasBookmark = (key: string) => {
   const colon = key.indexOf(':');
@@ -352,7 +355,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
             if (immediate) copiedMark.current = null;
             pages.current.clear();
             invalidPages.current.clear();
-            if (preserveCount > 100) invalidPages.current.set(currentKey, preserveCount);
+            if (preserveCount > HIBERNATE_RETAINED_RECORDS) invalidPages.current.set(currentKey, preserveCount);
             deferred.current = null;
             void fetchPage(false, false);
           }
@@ -380,27 +383,28 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       ++request.current;
       const key = cacheKey(filters.current.kind, filters.current.bookmarkId);
       const current = latest.current;
-      const trim = current.records.length > 100;
+      const trim = current.records.length > HIBERNATE_RETAINED_RECORDS;
       hiddenDirty.current ||= trim || resetPending.current || invalidPages.current.has(key) || deferred.current === 'external';
       morePending.current = false;
       resetPending.current = false;
       setLoading(false); setShowActivity(false);
 
       // A sliced prefix has no authoritative continuation cursor until the first page is fetched again.
-      const retained = trim ? { ...current, records: current.records.slice(0, 100), cursor: null, hasMore: false } : current;
+      const retained = trim ? { ...current, records: current.records.slice(0, HIBERNATE_RETAINED_RECORDS), cursor: null, hasMore: false } : current;
       const keepCurrent = !hiddenDirty.current && pages.current.has(key);
       const evictedCache = pages.current.size > (keepCurrent ? 1 : 0)
         || ((!keepCurrent || defaultPage.current?.page.records !== retained.records) && defaultPage.current !== null);
       pages.current.clear();
       invalidPages.current.clear();
       hibernateMediaCaches();
+      resetFaviconSessionCache(false);
       if (keepCurrent) pages.current.set(key, retained);
       if (!keepCurrent || defaultPage.current?.page.records !== retained.records) defaultPage.current = null;
       latest.current = retained;
       // Publish cache eviction when records were trimmed or off-screen caches were dropped,
       // while avoiding redundant React re-renders on an already-clean hidden WKWebView.
       if (trim || evictedCache) setPage(trim ? retained : { ...retained });
-    }, 20_000);
+    }, HIBERNATE_DELAY_MS);
     return () => { window.clearTimeout(timer); hibernating.current = false; };
   }, [panelActive, fetchPage]);
 
@@ -409,7 +413,11 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     const kindChanged = filters.current.kind !== kind;
     const queryChanged = filters.current.query !== query || filters.current.searchKey !== searchKey;
     if (!queryChanged && !bookmarkChanged && !kindChanged) return;
-    if (queryChanged) { pages.current.clear(); invalidPages.current.clear(); setQueryError(null); }
+    if (queryChanged) {
+      pages.current.clear();
+      invalidPages.current.clear();
+      setQueryError(null);
+    }
     filters.current = { query, bookmarkId, kind, searchKey };
     resetPending.current = true;
     ++request.current;

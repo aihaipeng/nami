@@ -36,8 +36,8 @@ interface FaviconPrefetchResult {
 
 export const LINK_PREVIEW_DWELL_MS = 180;
 const FAVICON_BATCH_DELAY_MS = 80;
-const MAX_FAVICON_SESSION_CACHE = 512;
-const MAX_DETAIL_LINK_PREVIEW_CACHE = 32;
+const MAX_FAVICON_SESSION_CACHE = 128;
+const MAX_DETAIL_LINK_PREVIEW_CACHE = 8;
 
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
