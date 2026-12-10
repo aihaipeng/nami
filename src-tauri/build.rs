@@ -32,6 +32,7 @@ fn main() {
             "selection_present",
             "window_show",
             "window_hide",
+            "settings_ready",
             "settings_close_complete",
             "window_pin",
             "records_details_toggle",

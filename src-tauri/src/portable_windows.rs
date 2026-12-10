@@ -46,6 +46,8 @@ pub fn sync_settings_title(app: &AppHandle) {
     }
 }
 
+pub fn sync_settings_background(_app: &AppHandle) {}
+
 pub fn sync_theme(_app: &AppHandle) {}
 
 fn any_nami_window_focused(app: &AppHandle) -> bool {
@@ -142,6 +144,11 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         .build()
         .map_err(|_| "window_create")?;
     let window = window.as_ref().window();
+    if label == "settings" {
+        app.state::<AppState>()
+            .settings_ready
+            .store(false, Ordering::SeqCst);
+    }
     let handle = app.clone();
     let label = label.to_owned();
     window.on_window_event(move |event| {
@@ -157,6 +164,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             WindowEvent::Destroyed if label == "settings" => {
                 let state = handle.state::<AppState>();
                 state.settings_destroying.store(false, Ordering::SeqCst);
+                state.reset_settings_presentation();
                 state
                     .settings_close_generation
                     .fetch_add(1, Ordering::SeqCst);
@@ -544,6 +552,92 @@ pub fn show(app: &AppHandle, target: &str) -> Result<(), String> {
     show_entry(app, target, true)
 }
 
+const SETTINGS_READY_FALLBACK_MS: u64 = 450;
+
+fn present_settings_window(app: &AppHandle, window: &Window) -> Result<(), String> {
+    window.show().map_err(|_| "window_show")?;
+    #[cfg(feature = "ui-tests")]
+    if std::env::var_os("NAMI_UI_TEST_REPORT").is_some() {
+        return emit_state(app);
+    }
+    window.set_focus().map_err(|_| "window_focus")?;
+    if let Some(view) = app.get_webview("settings") {
+        view.set_focus().map_err(|_| "window_focus")?;
+    }
+    emit_state(app)
+}
+
+fn present_settings_on_main(app: &AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if !handle.state::<AppState>().settings_can_present() {
+            return;
+        }
+        if let Some(window) = handle.get_window("settings") {
+            let _ = present_settings_window(&handle, &window);
+        }
+    })
+    .map_err(|_| "window_show".to_owned())
+}
+
+fn schedule_settings_presentation(
+    app: &AppHandle,
+    window: &Window,
+    existed: bool,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let already_ready = existed
+        && (state.settings_ready.load(Ordering::SeqCst) || window.is_visible().unwrap_or(false));
+    if already_ready {
+        state.settings_pending_show.store(false, Ordering::SeqCst);
+        state
+            .settings_show_generation
+            .fetch_add(1, Ordering::SeqCst);
+        return present_settings_window(app, window);
+    }
+    state.settings_pending_show.store(true, Ordering::SeqCst);
+    let generation = state
+        .settings_show_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    if state.settings_ready.load(Ordering::SeqCst)
+        && state.settings_pending_show.swap(false, Ordering::SeqCst)
+    {
+        state
+            .settings_show_generation
+            .fetch_add(1, Ordering::SeqCst);
+        return present_settings_window(app, window);
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(SETTINGS_READY_FALLBACK_MS)).await;
+        let state = handle.state::<AppState>();
+        if state.settings_show_generation.load(Ordering::SeqCst) != generation
+            || !state.settings_can_present()
+            || !state.settings_pending_show.swap(false, Ordering::SeqCst)
+        {
+            return;
+        }
+        let _ = present_settings_on_main(&handle);
+    });
+    Ok(())
+}
+
+pub fn mark_settings_ready(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if !state.settings_can_present() {
+        return Ok(());
+    }
+    state.settings_ready.store(true, Ordering::SeqCst);
+    if !state.settings_pending_show.swap(false, Ordering::SeqCst) {
+        return Ok(());
+    }
+    state
+        .settings_show_generation
+        .fetch_add(1, Ordering::SeqCst);
+    present_settings_on_main(app)
+}
+
 pub fn resume_navigation(app: &AppHandle, target: &str) -> Result<(), String> {
     show_entry(app, target, false)
 }
@@ -579,62 +673,56 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         }
         state.settings_reopen_pending.store(false, Ordering::SeqCst);
     }
+    let settings_existed = target == "settings" && app.get_window("settings").is_some();
     let window = create(app, target)?;
+    if target == "settings" {
+        return schedule_settings_presentation(app, &window, settings_existed);
+    }
     let was_hidden = window.is_visible().ok() != Some(true);
-    if target != "settings" {
-        let target_kind = if target == "translation" {
-            nami::model::WindowKind::Translation
-        } else {
-            nami::model::WindowKind::Clipboard
-        };
-        let app_state = app.state::<AppState>();
-        {
-            let mut regions = nami::lock_or_recover(&app_state.windows);
-            if target == "translation" {
-                regions.summon_standalone_translation();
-            } else {
-                regions.show_clipboard();
-                regions.records_focus += 1;
-            }
-        }
+    let target_kind = if target == "translation" {
+        nami::model::WindowKind::Translation
+    } else {
+        nami::model::WindowKind::Clipboard
+    };
+    let app_state = app.state::<AppState>();
+    {
+        let mut regions = nami::lock_or_recover(&app_state.windows);
         if target == "translation" {
-            layout_standalone_translation(app)?;
+            regions.summon_standalone_translation();
         } else {
-            layout_clipboard(app, true)?;
+            regions.show_clipboard();
+            regions.records_focus += 1;
         }
-        if was_hidden {
-            let mode = app_state.window_position_mode_for(target_kind);
-            if mode == nami::model::WindowPositionMode::LastPosition {
-                let saved =
-                    nami::lock_or_recover(&app_state.window_position_memory).origin(target_kind);
-                if let Some(origin) = saved {
-                    let _ = window.set_position(tauri::LogicalPosition::new(origin.x, origin.y));
-                } else {
-                    let _ = window.center();
-                }
+    }
+    if target == "translation" {
+        layout_standalone_translation(app)?;
+    } else {
+        layout_clipboard(app, true)?;
+    }
+    if was_hidden {
+        let mode = app_state.window_position_mode_for(target_kind);
+        if mode == nami::model::WindowPositionMode::LastPosition {
+            let saved =
+                nami::lock_or_recover(&app_state.window_position_memory).origin(target_kind);
+            if let Some(origin) = saved {
+                let _ = window.set_position(tauri::LogicalPosition::new(origin.x, origin.y));
             } else {
                 let _ = window.center();
             }
+        } else {
+            let _ = window.center();
         }
     }
     window.show().map_err(|_| "window_show")?;
     #[cfg(feature = "ui-tests")]
     if std::env::var_os("NAMI_UI_TEST_REPORT").is_some() {
-        return if target == "settings" {
-            emit_state(app)
-        } else {
-            Ok(())
-        };
+        return Ok(());
     }
     window.set_focus().map_err(|_| "window_focus")?;
     if let Some(view) = app.get_webview(target) {
         view.set_focus().map_err(|_| "window_focus")?;
     }
-    if target == "settings" {
-        emit_state(app)
-    } else {
-        Ok(())
-    }
+    Ok(())
 }
 
 #[allow(dead_code)]
@@ -734,6 +822,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
         }
         "settings" => {
             let state = app.state::<AppState>();
+            state.reset_settings_presentation();
             state
                 .settings_close_generation
                 .fetch_add(1, Ordering::SeqCst);

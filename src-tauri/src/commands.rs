@@ -271,6 +271,12 @@ pub fn window_hide(window: Webview, app: AppHandle, region: String) -> Result<()
 }
 
 #[tauri::command]
+pub fn settings_ready(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    windows::mark_settings_ready(&app)
+}
+
+#[tauri::command]
 pub fn settings_close_complete(
     window: Webview,
     app: AppHandle,
@@ -758,8 +764,9 @@ pub async fn appearance_set(
     })
     .await?;
     *nami::lock_or_recover(&state.appearance) = mode;
-    on_main(&app, move |_| {
+    on_main(&app, move |app| {
         platform::apply_app_appearance(mode);
+        windows::sync_settings_background(&app);
     })
     .await?;
     for label in crate::ALL_WEBVIEWS {
