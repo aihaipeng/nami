@@ -2523,7 +2523,6 @@ mod tests {
         src.preferences_set_batch(&[
             ("show_in_menu_bar", "false".into()),
             ("clipboard_clear_on_quit", "true".into()),
-            ("clipboard_clear_system_clipboard", "true".into()),
             ("clipboard_show_invisible_characters", "true".into()),
         ])
         .unwrap();
@@ -2539,7 +2538,6 @@ mod tests {
         );
         for key in [
             "clipboard_clear_on_quit",
-            "clipboard_clear_system_clipboard",
             "clipboard_show_invisible_characters",
         ] {
             assert_eq!(
@@ -2558,7 +2556,6 @@ mod tests {
         for key in [
             "show_in_menu_bar",
             "clipboard_clear_on_quit",
-            "clipboard_clear_system_clipboard",
             "clipboard_show_invisible_characters",
         ] {
             assert_eq!(dst.preference(key).unwrap(), None, "key {key}");

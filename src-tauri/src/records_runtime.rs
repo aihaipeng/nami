@@ -41,9 +41,11 @@ pub(crate) fn defer_navigation_with_target(
 pub(crate) fn normalize_settings_page(page: Option<&str>) -> Option<String> {
     match page {
         Some(
-            value @ ("general" | "clipboard" | "translation" | "shortcuts" | "hotkey" | "privacy"
-            | "network" | "storage"),
+            value @ ("general" | "clipboard" | "translation" | "shortcuts" | "hotkey" | "ignore"
+            | "storage"),
         ) => Some(value.to_owned()),
+        Some("privacy") => Some("ignore".to_owned()),
+        Some("network") => Some("general".to_owned()),
         _ => None,
     }
 }
@@ -191,12 +193,19 @@ mod tests {
             "translation",
             "shortcuts",
             "hotkey",
+            "ignore",
             "storage",
-            "privacy",
-            "network",
         ] {
             assert_eq!(normalize_settings_page(Some(valid)).as_deref(), Some(valid));
         }
+        assert_eq!(
+            normalize_settings_page(Some("privacy")).as_deref(),
+            Some("ignore")
+        );
+        assert_eq!(
+            normalize_settings_page(Some("network")).as_deref(),
+            Some("general")
+        );
         assert_eq!(normalize_settings_page(None), None);
         assert_eq!(normalize_settings_page(Some("")), None);
         assert_eq!(normalize_settings_page(Some("unknown")), None);

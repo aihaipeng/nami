@@ -64,21 +64,6 @@ pub fn activation_epoch() -> u64 {
 pub fn is_main_thread() -> bool {
     true
 }
-#[allow(dead_code)]
-pub fn configure_tray_disk_usage(
-    _ns_status_item: *mut std::ffi::c_void,
-    _item_index: usize,
-    _value: &str,
-    _min_width: f64,
-) -> bool {
-    false
-}
-#[allow(dead_code)]
-pub fn cleanup_tray_disk_usage_observer(_ns_status_item: *mut std::ffi::c_void) {}
-#[cfg(all(feature = "ui-tests", not(feature = "portable-ui")))]
-pub fn test_verify_tray_disk_usage_kvo() -> Result<(), String> {
-    Ok(())
-}
 pub fn capture_target() -> Option<Target> {
     None
 }
@@ -109,6 +94,9 @@ pub fn save_translation_height(_: f64) {}
 pub fn accessibility() -> bool {
     false
 }
+pub fn screen_recording() -> bool {
+    false
+}
 pub fn apply_app_appearance(_mode: nami::model::AppearanceMode) {}
 pub fn apply_app_theme(theme: nami::theme::ThemeId) {
     nami::theme::set_active_theme(theme);
@@ -120,6 +108,9 @@ pub fn set_launch_at_login(_: bool) -> Result<bool, String> {
     Err(UNAVAILABLE.into())
 }
 pub fn request_accessibility() -> bool {
+    false
+}
+pub fn request_screen_recording(_: bool) -> bool {
     false
 }
 pub fn selected_text(_: Option<Target>) -> Result<String, &'static str> {
@@ -188,10 +179,6 @@ pub(crate) fn pick_excluded_app(
 }
 pub fn write_clipboard(_: &super::ClipboardPayload) -> Result<i64, (&'static str, Option<i64>)> {
     Err((UNAVAILABLE, None))
-}
-
-pub fn clear_clipboard() -> Result<i64, &'static str> {
-    Err(UNAVAILABLE)
 }
 
 pub fn prepare_image_paste(payload: super::ClipboardPayload) -> super::ClipboardPayload {
@@ -288,10 +275,6 @@ pub(crate) fn frontmost_is_self() -> bool {
 }
 
 pub(crate) fn app_is_active() -> bool {
-    false
-}
-
-pub(crate) fn has_system_proxy() -> bool {
     false
 }
 
