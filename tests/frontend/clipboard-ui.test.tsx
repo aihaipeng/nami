@@ -3694,11 +3694,11 @@ describe('database clipboard history', () => {
 
       // Hiding briefly keeps the decoded image mounted for instant reopen.
       await windowState({ clipboardVisible: false });
-      act(() => { vi.advanceTimersByTime(10_000); });
+      act(() => { vi.advanceTimersByTime(1_000); });
       expect(screen.queryByRole('img', { name: 'Image' })).not.toBeNull();
 
       // Prolonged idle hiding releases the image node without mounting an animated placeholder.
-      act(() => { vi.advanceTimersByTime(15_000); });
+      act(() => { vi.advanceTimersByTime(2_500); });
       await waitFor(() => expect(screen.queryByRole('img', { name: 'Image' })).toBeNull());
       expect(document.querySelector('.clipboard-image-preview .activity-beam')).toBeNull();
 
@@ -3749,34 +3749,34 @@ describe('database clipboard history', () => {
     }
     const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
     const batch = (offset: number): ClipboardPage => ({
-      records: records.slice(offset, offset + 100), cursor: offset ? null : cursor,
+      records: records.slice(offset, offset + 50), cursor: offset ? null : cursor,
       hasMore: !offset, totalRecords: records.length,
     });
     beforeEach(() => {
       vi.useFakeTimers();
-      records = Array.from({ length: 200 }, (_, i) => ({ ...records[0], id: `synthetic-${i}` }));
-      queryHandler = async (request) => batch(request.cursor ? 100 : 0);
+      records = Array.from({ length: 100 }, (_, i) => ({ ...records[0], id: `synthetic-${i}` }));
+      queryHandler = async (request) => batch(request.cursor ? 50 : 0);
     });
     afterEach(() => { vi.useRealTimers(); });
 
-    it('ignores a late append after 20 seconds hidden and releases the cursor for reuse', async () => {
+    it('ignores a late append after hibernation and releases the cursor for reuse', async () => {
       const hook = await open();
-      expect(hook.result.current.page.records).toHaveLength(100);
+      expect(hook.result.current.page.records).toHaveLength(50);
       let finish!: (page: ClipboardPage) => void;
       queryHandler = () => new Promise((resolve) => { finish = resolve; });
       act(() => { void hook.result.current.loadMore(); });
       hook.rerender({ active: false, kind: null });
-      advance(20_000);
-      await act(async () => finish(batch(100)));
-      expect(hook.result.current.page.records).toHaveLength(100);
-      expect(hook.result.current.retainedRecords).toHaveLength(100);
-      queryHandler = async (request) => batch(request.cursor ? 100 : 0);
+      advance(3_000);
+      await act(async () => finish(batch(50)));
+      expect(hook.result.current.page.records).toHaveLength(50);
+      expect(hook.result.current.retainedRecords).toHaveLength(50);
+      queryHandler = async (request) => batch(request.cursor ? 50 : 0);
       await act(async () => hook.result.current.loadMore());
       expect(calls('clipboard_query')).toHaveLength(2);
       hook.rerender({ active: true, kind: null });
       await act(async () => hook.result.current.loadMore());
       expect(calls('clipboard_query').at(-1)?.[1]).toMatchObject({ cursor });
-      expect(hook.result.current.page.records).toHaveLength(200);
+      expect(hook.result.current.page.records).toHaveLength(100);
     });
 
     it('publishes cache-only eviction to React while still hidden', async () => {
@@ -3787,8 +3787,8 @@ describe('database clipboard history', () => {
       await act(async () => {});
       expect(hook.result.current.page.records).toHaveLength(1);
       hook.rerender({ active: false, kind: 'image' });
-      advance(19_999);
-      expect(hook.result.current.retainedRecords).toHaveLength(100);
+      advance(2_999);
+      expect(hook.result.current.retainedRecords).toHaveLength(50);
       advance(1);
       expect(hook.result.current.retainedRecords.map(({ id }) => id)).toEqual(['synthetic-0']);
       expect(calls('clipboard_query')).toHaveLength(2);
@@ -3799,15 +3799,15 @@ describe('database clipboard history', () => {
       await act(async () => hook.result.current.loadMore());
       const deep = hook.result.current.page;
       hook.rerender({ active: false, kind: null });
-      advance(19_999);
+      advance(2_999);
       hook.rerender({ active: true, kind: null });
       advance(1);
       expect(hook.result.current.page).toBe(deep);
-      expect(deep.records).toHaveLength(200);
+      expect(deep.records).toHaveLength(100);
       expect(calls('clipboard_query')).toHaveLength(2);
       hook.rerender({ active: false, kind: null });
-      advance(20_000);
-      expect(hook.result.current.page.records).toHaveLength(100);
+      advance(3_000);
+      expect(hook.result.current.page.records).toHaveLength(50);
       queryHandler = async () => { throw new Error('storage_unavailable'); };
       hook.rerender({ active: true, kind: null });
       await act(async () => {});
@@ -3815,11 +3815,11 @@ describe('database clipboard history', () => {
       await act(async () => hook.result.current.loadMore());
       expect(calls('clipboard_query')).toHaveLength(3);
       const freshCursor = { ...cursor, sequence: 300 };
-      queryHandler = async (request) => request.cursor ? batch(100) : { ...batch(0), cursor: freshCursor };
+      queryHandler = async (request) => request.cursor ? batch(50) : { ...batch(0), cursor: freshCursor };
       await act(async () => hook.result.current.refresh());
       await act(async () => hook.result.current.loadMore());
       expect(calls('clipboard_query').at(-1)?.[1]).toMatchObject({ cursor: freshCursor });
-      expect(hook.result.current.page.records).toHaveLength(200);
+      expect(hook.result.current.page.records).toHaveLength(100);
       expect(hook.result.current.error).toBe(false);
     });
 
@@ -3832,12 +3832,12 @@ describe('database clipboard history', () => {
       });
       const hook = await open();
       hook.rerender({ active: false, kind: null });
-      advance(20_000);
+      advance(3_000);
       await emit('clipboard_changed', 1);
       hook.rerender({ active: true, kind: null });
       await act(async () => subscribed());
       expect(calls('clipboard_query')).toHaveLength(1);
-      expect(hook.result.current.page.records).toHaveLength(100);
+      expect(hook.result.current.page.records).toHaveLength(50);
       expect(hook.result.current.loading).toBe(false);
       expect(hook.result.current.displayReady).toBe(true);
     });
@@ -3921,8 +3921,8 @@ describe('database clipboard history', () => {
       expect(hook.result.current.loading).toBe(true);
       expect(hook.result.current.error).toBe(false);
       if (phase === 'initial') expect(hook.result.current.page.records).toHaveLength(0);
-      await act(async () => finishNew({ ...batch(0), records: [records[199]] }));
-      expect(hook.result.current.page.records.map(({ id }) => id)).toEqual(['synthetic-199']);
+      await act(async () => finishNew({ ...batch(0), records: [records[99]] }));
+      expect(hook.result.current.page.records.map(({ id }) => id)).toEqual(['synthetic-99']);
       expect(hook.result.current.loading).toBe(false);
     });
   });

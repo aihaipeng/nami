@@ -3,8 +3,8 @@ import { supportsLanguage, type TranslationEngine as Engine } from './languages'
 import { translationFallbackChain } from './translationServices';
 
 export const TRANSLATION_STRATEGY_VERSION = 1;
-export const TRANSLATION_VARIANT_CACHE_MAX_ENTRIES = 32;
-export const TRANSLATION_VARIANT_CACHE_MAX_BYTES = 1024 * 1024;
+export const TRANSLATION_VARIANT_CACHE_MAX_ENTRIES = 16;
+export const TRANSLATION_VARIANT_CACHE_MAX_BYTES = 256 * 1024;
 const VARIANT_METADATA_BYTES = 128;
 
 export interface CachedTranslationVariant {

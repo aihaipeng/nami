@@ -26,12 +26,46 @@ export interface FilesPreviewIcon { isDir: boolean; exists: boolean; iconDataUrl
 export interface FilesPreviewPayload { entries: FileEntry[]; totalCount: number; hasFiles: boolean; hasFolders: boolean; stackIcons?: FilesPreviewIcon[] }
 export type FilesIconKind = 'file' | 'folder' | 'files' | 'folders' | 'mixed';
 type FilesPreviewResponse = FilesPreviewPayload | FileEntry[];
-export const IMAGE_HIBERNATE_MS = 20_000;
+export const IMAGE_HIBERNATE_MS = 3_000;
 
-const MAX_SESSION_MEDIA_CACHE = 64;
+const MAX_FILES_PREVIEW_CACHE = 16;
+const MAX_WARM_IMAGE_URLS = 16;
+const FAST_SCROLL_GAP_MS = 90;
+const FAST_SCROLL_COOLDOWN_MS = 110;
+const FAST_SCROLL_IMAGE_DEFER_MS = 60;
 const filesPreviewCache = new Map<string, FilesPreviewPayload>();
 const filesPreviewInvalidationListeners = new Map<string, Set<() => void>>();
 const warmImageUrls = new Map<string, string>();
+let lastListScrollAt = 0;
+let fastScrollUntil = 0;
+
+function readScrollClock() {
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (now < lastListScrollAt) {
+    lastListScrollAt = 0;
+    fastScrollUntil = 0;
+  }
+  return now;
+}
+
+export function notifyClipboardListScroll() {
+  const now = readScrollClock();
+  if (lastListScrollAt > 0 && now - lastListScrollAt <= FAST_SCROLL_GAP_MS) {
+    fastScrollUntil = now + FAST_SCROLL_COOLDOWN_MS;
+  }
+  lastListScrollAt = now;
+}
+
+function isFastScrolling() {
+  return readScrollClock() < fastScrollUntil;
+}
+
+function releaseImgElement(img: HTMLImageElement | null) {
+  if (!img) return;
+  // Never assign `img.src = ''`: in HTML/WebKit an empty string resolves against document.baseURI
+  // and fires a bogus fetch of index.html on every virtualized row unmount.
+  img.removeAttribute('src');
+}
 
 export function invalidateFilesPreview(recordId: string) {
   const prefix = `${recordId}:`;
@@ -81,25 +115,26 @@ function resolveSingleFileIcon(payload: FilesPreviewPayload): FilesPreviewIcon |
   };
 }
 
-function putBounded<V>(map: Map<string, V>, key: string, value: V) {
+function putBounded<V>(map: Map<string, V>, key: string, value: V, limit: number) {
   map.delete(key);
   map.set(key, value);
-  if (map.size > MAX_SESSION_MEDIA_CACHE) {
+  while (map.size > limit) {
     const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
+    if (oldest === undefined) break;
+    map.delete(oldest);
   }
 }
 
 export function clearMediaSessionCache() {
   filesPreviewCache.clear();
   warmImageUrls.clear();
+  lastListScrollAt = 0;
+  fastScrollUntil = 0;
   releaseImagePaletteCanvas();
 }
 
 export function hibernateMediaCaches() {
-  filesPreviewCache.clear();
-  warmImageUrls.clear();
-  releaseImagePaletteCanvas();
+  clearMediaSessionCache();
 }
 
 export function mediaImageUrl(
@@ -229,10 +264,12 @@ function subscribeViewportResize(listener: () => void): () => void {
   };
 }
 
-function previewPixelLimit(overviewStage = false) {
+function previewPixelLimit(overviewStage = false, containerWidth = 0, detailScope = false) {
   const scale = Math.max(1, window.devicePixelRatio || 1);
-  const cap = overviewStage ? 1536 : 2048;
-  return Math.min(cap, Math.max(320, Math.ceil(window.innerWidth * scale / 256) * 256));
+  const cap = overviewStage || detailScope ? 1536 : 2048;
+  const logicalWidth = containerWidth > 0 ? containerWidth : window.innerWidth;
+  const step = detailScope ? 128 : 256;
+  return Math.min(cap, Math.max(320, Math.ceil(logicalWidth * scale / step) * step));
 }
 
 function previewHeightLimit(maxDisplayHeight?: number) {
@@ -304,7 +341,7 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
   }, [active, mediaActive, hibernateMs]);
 
   const { element, visible } = useVisible(native && mediaActive, true);
-  const [maxPixels, setMaxPixels] = useState(() => previewPixelLimit(overviewStage));
+  const [maxPixels, setMaxPixels] = useState(() => previewPixelLimit(overviewStage, 0, detailScope));
   const [maxHeight, setMaxHeight] = useState(() => previewHeightLimit(maxDisplayHeight));
   const versionKey = cacheBust !== undefined && cacheBust !== null ? String(cacheBust) : '';
   const scopeKey = detailScope ? ':d' : '';
@@ -341,7 +378,7 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
       activeStateRef.current = nextState;
       setImageState(nextState);
     }
-    putBounded(warmImageUrls, readyKey, readySrc);
+    putBounded(warmImageUrls, readyKey, readySrc, MAX_WARM_IMAGE_URLS);
     const reportKey = `${readyKey}:${readySrc}`;
     if (reportedLoadRef.current !== reportKey) {
       reportedLoadRef.current = reportKey;
@@ -355,6 +392,7 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
 
   useEffect(() => {
     if (!mediaActive) {
+      releaseImgElement(imgRef.current);
       warmImageUrls.delete(cacheKey);
       reportedLoadRef.current = null;
       activeStateRef.current = null;
@@ -363,19 +401,28 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
     }
   }, [mediaActive, cacheKey]);
 
+  useEffect(() => () => {
+    releaseImgElement(imgRef.current);
+  }, []);
+
   useEffect(() => {
     if (!visible || !mediaActive) return;
     const apply = () => {
-      setMaxPixels(previewPixelLimit(overviewStage));
+      const containerWidth = element.current?.clientWidth ?? 0;
+      setMaxPixels(previewPixelLimit(overviewStage, containerWidth, detailScope));
       setMaxHeight(previewHeightLimit(maxDisplayHeight));
     };
-    apply();
     return subscribeViewportResize(apply);
-  }, [visible, mediaActive, maxDisplayHeight, overviewStage]);
+  }, [visible, mediaActive, maxDisplayHeight, overviewStage, detailScope, element]);
 
   useEffect(() => {
     if (!native || !mediaActive || !visible) return;
-    const next = mediaImageUrl(recordId, maxPixels, maxHeight, cacheBust, detailScope);
+    const containerWidth = element.current?.clientWidth ?? 0;
+    const measuredPixels = previewPixelLimit(overviewStage, containerWidth, detailScope);
+    const measuredHeight = previewHeightLimit(maxDisplayHeight);
+    if (measuredPixels !== maxPixels) setMaxPixels(measuredPixels);
+    if (measuredHeight !== maxHeight) setMaxHeight(measuredHeight);
+    const next = mediaImageUrl(recordId, measuredPixels, measuredHeight, cacheBust, detailScope);
     const commit = () => {
       setFailedKey((current) => (current === cacheKey ? null : current));
       const current = activeStateRef.current;
@@ -387,13 +434,16 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
     };
     const isWarm = warmImageUrls.get(cacheKey) === next
       || (activeStateRef.current?.key === cacheKey && activeStateRef.current.src === next);
-    if (isWarm || loadDelayMs <= 0) {
+    const effectiveDelay = !detailScope && loadDelayMs <= 0 && !isWarm && isFastScrolling()
+      ? FAST_SCROLL_IMAGE_DEFER_MS
+      : loadDelayMs;
+    if (isWarm || effectiveDelay <= 0) {
       commit();
       return;
     }
-    const timer = window.setTimeout(commit, loadDelayMs);
+    const timer = window.setTimeout(commit, effectiveDelay);
     return () => window.clearTimeout(timer);
-  }, [native, mediaActive, visible, recordId, cacheKey, maxPixels, maxHeight, cacheBust, detailScope, loadDelayMs]);
+  }, [native, mediaActive, visible, recordId, cacheKey, maxPixels, maxHeight, maxDisplayHeight, overviewStage, cacheBust, detailScope, loadDelayMs, element]);
 
   useLayoutEffect(() => {
     if (prevCacheKeyRef.current !== cacheKey) {
@@ -608,6 +658,11 @@ function SingleImageFileThumb({
   const cacheKey = version !== undefined ? `${recordId}:file-thumb-sq44:${version}` : `${recordId}:file-thumb-sq44`;
   const [src, setSrc] = useState<string | null>(() => (native && active ? warmImageUrls.get(cacheKey) ?? null : null));
   const [localFailed, setLocalFailed] = useState(false);
+  const thumbImgRef = useRef<HTMLImageElement>(null);
+
+  useEffect(() => () => {
+    releaseImgElement(thumbImgRef.current);
+  }, []);
 
   useEffect(() => {
     setSrc(native && mediaActiveRef.current ? warmImageUrls.get(cacheKey) ?? null : null);
@@ -616,6 +671,7 @@ function SingleImageFileThumb({
 
   useEffect(() => {
     if (!mediaActive) {
+      releaseImgElement(thumbImgRef.current);
       warmImageUrls.delete(cacheKey);
       setSrc(null);
       setLocalFailed(false);
@@ -625,20 +681,29 @@ function SingleImageFileThumb({
   useEffect(() => {
     if (!native || !mediaActive || !visible) return;
     const next = mediaImageUrl(recordId, 44, 44, version, false, true);
-    setLocalFailed(false);
-    setSrc((current) => (current === next ? current : next));
-  }, [native, mediaActive, visible, recordId, version]);
+    const commit = () => {
+      setLocalFailed(false);
+      setSrc((current) => (current === next ? current : next));
+    };
+    if (warmImageUrls.get(cacheKey) === next || !isFastScrolling()) {
+      commit();
+      return;
+    }
+    const timer = window.setTimeout(commit, FAST_SCROLL_IMAGE_DEFER_MS);
+    return () => window.clearTimeout(timer);
+  }, [native, mediaActive, visible, recordId, version, cacheKey]);
 
   const failed = localFailed || externalFailed;
   if (!native || failed) return <ImageFallbackBadge />;
   if (!src) return <span className="clipboard-row-icon clipboard-file-thumb-pending" aria-hidden="true" />;
   return <span className="clipboard-file-thumb" data-vector={vector ? 'true' : undefined} aria-hidden="true">
     <img
+      ref={thumbImgRef}
       src={src}
       alt=""
       decoding="async"
       draggable={false}
-      onLoad={() => { putBounded(warmImageUrls, cacheKey, src); }}
+      onLoad={() => { putBounded(warmImageUrls, cacheKey, src, MAX_WARM_IMAGE_URLS); }}
       onError={() => {
         warmImageUrls.delete(cacheKey);
         setSrc(null);
@@ -756,7 +821,7 @@ export function useFilesPreview(record: ClipboardRecord, native: boolean, active
       if (disposed) return;
       const next = normalizeFilesPreview(response);
       staleAfterInactive.current = false;
-      putBounded(filesPreviewCache, cacheKey, next);
+      putBounded(filesPreviewCache, cacheKey, next, MAX_FILES_PREVIEW_CACHE);
       setPreview(next);
       setThumbFailedKey(null);
     }).catch(() => {

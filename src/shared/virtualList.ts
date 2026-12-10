@@ -1,7 +1,7 @@
 export const VIRTUALIZE_THRESHOLD = 24;
 export const DEFAULT_ROW_HEIGHT = 34;
-export const VIRTUAL_OVERSCAN_PX = 480;
-export const VIRTUAL_OVERSCAN_ROWS = 6;
+export const VIRTUAL_OVERSCAN_PX = 160;
+export const VIRTUAL_OVERSCAN_ROWS = 2;
 export const ROW_GAP_PX = 2;
 
 export interface VirtualWindowParams {

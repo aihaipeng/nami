@@ -29,7 +29,7 @@ export function ClipboardDetailHost({
     if (clipboardRightVisible || !detailEverOpened) return;
     const timer = window.setTimeout(() => {
       setDetailEverOpened(false);
-    }, 20_000);
+    }, 3_000);
     return () => window.clearTimeout(timer);
   }, [clipboardRightVisible, detailEverOpened]);
   useEffect(() => {

@@ -34,25 +34,26 @@ function makeEntry(recordId: string, draft = 'Hello world', primary = '你好世
 }
 
 describe('ClipboardTranslationCache', () => {
-  it('enforces the 20-entry LRU limit and refreshes recency on get()', () => {
+  it('enforces the bounded LRU limit and refreshes recency on get()', () => {
     const cache = new ClipboardTranslationCache();
     expect(cache.maxEntries).toBe(CLIPBOARD_TRANSLATION_CACHE_MAX_ENTRIES);
     expect(cache.maxBytes).toBe(CLIPBOARD_TRANSLATION_CACHE_MAX_BYTES);
 
-    for (let i = 1; i <= 20; i++) {
+    for (let i = 1; i <= CLIPBOARD_TRANSLATION_CACHE_MAX_ENTRIES; i++) {
       expect(cache.set(`rec-${i}`, makeEntry(`rec-${i}`))).toEqual([]);
     }
-    expect(cache.size).toBe(20);
+    expect(cache.size).toBe(CLIPBOARD_TRANSLATION_CACHE_MAX_ENTRIES);
 
     // Touch rec-1 so rec-2 becomes the least recently used entry.
     expect(cache.get('rec-1')?.recordId).toBe('rec-1');
 
-    // Inserting rec-21 evicts rec-2 (not rec-1).
-    expect(cache.set('rec-21', makeEntry('rec-21'))).toEqual(['rec-2']);
-    expect(cache.size).toBe(20);
+    // Inserting one more evicts rec-2 (not rec-1).
+    const nextId = `rec-${CLIPBOARD_TRANSLATION_CACHE_MAX_ENTRIES + 1}`;
+    expect(cache.set(nextId, makeEntry(nextId))).toEqual(['rec-2']);
+    expect(cache.size).toBe(CLIPBOARD_TRANSLATION_CACHE_MAX_ENTRIES);
     expect(cache.peek('rec-1')).toBeTruthy();
     expect(cache.peek('rec-2')).toBeUndefined();
-    expect(cache.peek('rec-21')).toBeTruthy();
+    expect(cache.peek(nextId)).toBeTruthy();
   });
 
   it('enforces the 1 MiB byte budget via LRU eviction and rejects single oversized entries', () => {

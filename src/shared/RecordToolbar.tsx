@@ -232,7 +232,7 @@ export function RecordToolbar({
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();
   }}>
     <HistoryWordmark />
-    <label className="history-search">{searchHint ? <CommandHint letter={searchHint} /> : <HistoryIcon name="magnifyingglass" />}<input ref={search} type="search" aria-label={searchLabel} placeholder={searchLabel} aria-keyshortcuts={searchHint ? `${keyShortcutModifier}+${searchHint}` : undefined} value={query} onFocus={() => setFilterOpen(false)} onChange={(event) => onQuery(event.target.value)} />
+    <label className="history-search">{searchHint ? <CommandHint letter={searchHint} /> : <HistoryIcon name="magnifyingglass" />}<input ref={search} type="search" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} aria-label={searchLabel} placeholder={searchLabel} aria-keyshortcuts={searchHint ? `${keyShortcutModifier}+${searchHint}` : undefined} value={query} onFocus={() => setFilterOpen(false)} onChange={(event) => onQuery(event.target.value)} />
       <button type="button" hidden={!query} aria-label={t('clearClipboardSearch')} onClick={() => { onQuery(''); search.current?.focus(); }}><X aria-hidden="true" /></button>
     </label>
     {onFilterChange && <button

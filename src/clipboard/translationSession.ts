@@ -56,8 +56,8 @@ export interface CachedClipboardTranslation {
   bytes: number;
 }
 
-export const CLIPBOARD_TRANSLATION_CACHE_MAX_ENTRIES = 20;
-export const CLIPBOARD_TRANSLATION_CACHE_MAX_BYTES = 1024 * 1024;
+export const CLIPBOARD_TRANSLATION_CACHE_MAX_ENTRIES = 8;
+export const CLIPBOARD_TRANSLATION_CACHE_MAX_BYTES = 256 * 1024;
 const ENTRY_METADATA_BYTES = 256;
 
 function stringBytes(value: string | null | undefined): number {

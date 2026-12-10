@@ -22,7 +22,7 @@ import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
 import { HistoryIcon } from '../translation/HistoryIcon';
-import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS, invalidateFilesPreview } from './ClipboardMedia';
+import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS, invalidateFilesPreview, notifyClipboardListScroll } from './ClipboardMedia';
 import { ClipboardNotePreview, NOTE_REVEAL_DELAY_MS } from './ClipboardNotePreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { recognizeClipboardText } from './contentRecognition';
@@ -1618,7 +1618,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       active={active}
       scrollLabel={t('scrollRecordsAria')}
       pinnedLabel={t('pinnedRecordsAria')}
-      onScroll={() => { cancelHoverPreview(); cancelHoverSelect(); cancelNoteReveal(); remember(); clipboard.refreshDeferred(); }}
+      onScroll={() => { notifyClipboardListScroll(); cancelHoverPreview(); cancelHoverSelect(); cancelNoteReveal(); remember(); clipboard.refreshDeferred(); }}
       list={list}
       pinnedList={pinnedList}
       handleRef={listHandle}
