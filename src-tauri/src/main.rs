@@ -221,6 +221,9 @@ pub struct AppState {
     tray_disk_revision: AtomicU64,
     tray_disk_refresh_generation: AtomicU64,
     pending_settings_page: Mutex<Option<String>>,
+    settings_ready: AtomicBool,
+    settings_pending_show: AtomicBool,
+    settings_show_generation: AtomicU64,
     settings_closing: AtomicBool,
     settings_close_generation: AtomicU64,
     settings_destroying: AtomicBool,
@@ -373,6 +376,17 @@ impl AppState {
             TranslationScope::Clipboard => &self.clipboard_side_translation,
         }
     }
+
+    pub(crate) fn settings_can_present(&self) -> bool {
+        !self.settings_destroying.load(Ordering::SeqCst)
+            && !self.settings_closing.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn reset_settings_presentation(&self) {
+        self.settings_ready.store(false, Ordering::SeqCst);
+        self.settings_pending_show.store(false, Ordering::SeqCst);
+        self.settings_show_generation.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Default for AppState {
@@ -397,6 +411,9 @@ impl Default for AppState {
             tray_disk_revision: AtomicU64::new(u64::MAX),
             tray_disk_refresh_generation: AtomicU64::new(0),
             pending_settings_page: Mutex::new(None),
+            settings_ready: AtomicBool::new(false),
+            settings_pending_show: AtomicBool::new(false),
+            settings_show_generation: AtomicU64::new(0),
             settings_closing: AtomicBool::new(false),
             settings_close_generation: AtomicU64::new(0),
             settings_destroying: AtomicBool::new(false),
@@ -891,6 +908,7 @@ fn main() {
             commands::selection_present,
             commands::window_show,
             commands::window_hide,
+            commands::settings_ready,
             commands::settings_close_complete,
             commands::window_pin,
             commands::records_details_toggle,

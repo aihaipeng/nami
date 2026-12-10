@@ -2148,6 +2148,67 @@ pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
     }
 }
 
+const SETTINGS_READY_FALLBACK_MS: u64 = 450;
+
+fn settings_window_background_rgba(dark: bool) -> [f64; 4] {
+    if dark {
+        // Matches --s-page-bg (#111111)
+        [17.0 / 255.0, 17.0 / 255.0, 17.0 / 255.0, 1.0]
+    } else {
+        // Matches --s-page-bg (#f5f5f7)
+        [245.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0, 1.0]
+    }
+}
+
+fn apply_settings_window_background(app: &AppHandle, window: &Window) {
+    let Ok(native) = window.ns_window() else {
+        return;
+    };
+    let mode = *nami::lock_or_recover(&app.state::<AppState>().appearance);
+    let rgba = unsafe {
+        let native = native.cast::<AnyObject>();
+        let content: *mut AnyObject = objc2::msg_send![native, contentView];
+        let dark = match mode {
+            nami::model::AppearanceMode::Dark => true,
+            nami::model::AppearanceMode::Light => false,
+            nami::model::AppearanceMode::System => !content.is_null() && view_is_dark(content),
+        };
+        let rgba = settings_window_background_rgba(dark);
+        let color = srgb_ns_color(rgba);
+        let _: () = objc2::msg_send![native, setOpaque: true];
+        let _: () = objc2::msg_send![native, setBackgroundColor: &*color];
+        if !content.is_null() {
+            let layer: *mut AnyObject = objc2::msg_send![content, layer];
+            if !layer.is_null() {
+                let cg_color: *mut std::ffi::c_void = objc2::msg_send![&*color, CGColor];
+                let _: () = objc2::msg_send![layer, setBackgroundColor: cg_color];
+            }
+        }
+        rgba
+    };
+    if let Some(view) = app.get_webview("settings") {
+        let _ = view.with_webview(move |webview| unsafe {
+            let wk = webview.inner().cast::<AnyObject>();
+            if objc2::msg_send![wk, respondsToSelector: objc2::sel!(setUnderPageBackgroundColor:)] {
+                let wk_color = srgb_ns_color(rgba);
+                let _: () = objc2::msg_send![wk, setUnderPageBackgroundColor: &*wk_color];
+            }
+        });
+    }
+}
+
+pub fn sync_settings_background(app: &AppHandle) {
+    if !app
+        .state::<AppState>()
+        .settings_destroying
+        .load(Ordering::SeqCst)
+    {
+        if let Some(window) = app.get_window("settings") {
+            apply_settings_window_background(app, &window);
+        }
+    }
+}
+
 pub fn sync_settings_title(app: &AppHandle) {
     if !app
         .state::<AppState>()
@@ -2311,15 +2372,7 @@ fn create_on_main(
             },
         )
         .decorations(label == "settings")
-        .transparent(true)
-        .effects(
-            EffectsBuilder::new()
-                .effect(Effect::LiquidGlassRegular)
-                .effect(Effect::Popover)
-                .state(EffectState::Active)
-                .radius(if label == "settings" { 0.0 } else { 20.0 })
-                .build(),
-        )
+        .transparent(label != "settings")
         .accept_first_mouse(true)
         .visible(false)
         .focused(false)
@@ -2331,11 +2384,21 @@ fn create_on_main(
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(20.0, 34.0))
     } else {
-        builder
+        builder.effects(
+            EffectsBuilder::new()
+                .effect(Effect::LiquidGlassRegular)
+                .effect(Effect::Popover)
+                .state(EffectState::Active)
+                .radius(20.0)
+                .build(),
+        )
     };
     let window = builder.build().map_err(|_| "window_create")?;
     let window = window.as_ref().window();
     if label == "settings" {
+        app.state::<AppState>()
+            .settings_ready
+            .store(false, Ordering::SeqCst);
         if let Some(frame) = platform::window_screen_visible_frame(&window) {
             let clamped_width = resolve_settings_default_width(Some(frame.width));
             let clamped_height = resolve_settings_default_height(Some(frame.height));
@@ -2343,6 +2406,24 @@ fn create_on_main(
                 let _ = window.set_size(LogicalSize::new(clamped_width, clamped_height));
                 let _ = window.center();
             }
+        }
+        apply_settings_window_background(app, &window);
+        if let Some(view) = app.get_webview("settings") {
+            let _ = view.with_webview(|webview| unsafe {
+                let wk = webview.inner().cast::<AnyObject>();
+                let _: () = objc2::msg_send![wk, setFocusRingType: 1usize];
+                if objc2::msg_send![wk, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)]
+                {
+                    let _: () = objc2::msg_send![wk, _setCanUseCredentialStorage: false];
+                }
+                let no: Retained<AnyObject> =
+                    objc2::msg_send![objc2::class!(NSNumber), numberWithBool: false];
+                let _: () = objc2::msg_send![
+                    wk,
+                    setValue: &*no,
+                    forKey: objc2_foundation::ns_string!("drawsBackground")
+                ];
+            });
         }
     }
     if label != "settings" {
@@ -2391,6 +2472,7 @@ fn create_on_main(
         WindowEvent::Destroyed if owned_label == "settings" => {
             let state = handle.state::<AppState>();
             state.settings_destroying.store(false, Ordering::SeqCst);
+            state.reset_settings_presentation();
             state
                 .settings_close_generation
                 .fetch_add(1, Ordering::SeqCst);
@@ -4327,6 +4409,93 @@ pub fn show(app: &AppHandle, target: &str) -> Result<(), String> {
     show_entry(app, target, true)
 }
 
+fn present_settings_window(app: &AppHandle, window: &Window) -> Result<(), String> {
+    window.show().map_err(|_| "window_show")?;
+    window.set_focus().map_err(|_| "window_focus")?;
+    activate_application();
+    if let Some(view) = app.get_webview("settings") {
+        view.set_focus().map_err(|_| "window_focus")?;
+    }
+    emit_state(app)
+}
+
+fn present_settings_on_main(app: &AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if !handle.state::<AppState>().settings_can_present() {
+            return;
+        }
+        if let Some(window) = handle.get_window("settings") {
+            let _ = present_settings_window(&handle, &window);
+        }
+    })
+    .map_err(|_| "window_show".to_owned())
+}
+
+fn schedule_settings_presentation(
+    app: &AppHandle,
+    window: &Window,
+    existed: bool,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let already_ready = existed
+        && (state.settings_ready.load(Ordering::SeqCst) || window.is_visible().unwrap_or(false));
+    if already_ready {
+        state.settings_pending_show.store(false, Ordering::SeqCst);
+        state
+            .settings_show_generation
+            .fetch_add(1, Ordering::SeqCst);
+        return present_settings_window(app, window);
+    }
+    state.settings_pending_show.store(true, Ordering::SeqCst);
+    let generation = state
+        .settings_show_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    if state.settings_ready.load(Ordering::SeqCst)
+        && state.settings_pending_show.swap(false, Ordering::SeqCst)
+    {
+        state
+            .settings_show_generation
+            .fetch_add(1, Ordering::SeqCst);
+        return present_settings_window(app, window);
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(SETTINGS_READY_FALLBACK_MS)).await;
+        let state = handle.state::<AppState>();
+        if state.settings_show_generation.load(Ordering::SeqCst) != generation
+            || !state.settings_can_present()
+            || !state.settings_pending_show.swap(false, Ordering::SeqCst)
+        {
+            return;
+        }
+        let _ = present_settings_on_main(&handle);
+    });
+    Ok(())
+}
+
+pub fn mark_settings_ready(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if !state.settings_can_present() {
+        return Ok(());
+    }
+    state.settings_ready.store(true, Ordering::SeqCst);
+    if !state.settings_pending_show.swap(false, Ordering::SeqCst) {
+        return Ok(());
+    }
+    state
+        .settings_show_generation
+        .fetch_add(1, Ordering::SeqCst);
+    if objc2::MainThreadMarker::new().is_some() {
+        if let Some(window) = app.get_window("settings") {
+            return present_settings_window(app, &window);
+        }
+        return Ok(());
+    }
+    present_settings_on_main(app)
+}
+
 pub fn resume_navigation(app: &AppHandle, target: &str) -> Result<(), String> {
     show_entry(app, target, false)
 }
@@ -4393,9 +4562,12 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
             return Ok(());
         }
     }
+    let settings_existed = target == "settings" && app.get_window("settings").is_some();
     let window = create(app, target)?;
-    let defer_unhide =
-        target != "settings" && !window.is_visible().map_err(|_| "window_geometry")?;
+    if target == "settings" {
+        return schedule_settings_presentation(app, &window, settings_existed);
+    }
+    let defer_unhide = !window.is_visible().map_err(|_| "window_geometry")?;
     if target == "clipboard" {
         {
             let mut regions = nami::lock_or_recover(&state.windows);
@@ -4422,11 +4594,7 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     if let Some(view) = app.get_webview(target) {
         view.set_focus().map_err(|_| "window_focus")?;
     }
-    if target == "settings" {
-        emit_state(app)
-    } else {
-        Ok(())
-    }
+    Ok(())
 }
 
 #[cfg_attr(not(feature = "ui-tests"), allow(dead_code))]
@@ -4603,6 +4771,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
         }
         "settings" => {
             let state = app.state::<AppState>();
+            state.reset_settings_presentation();
             state
                 .settings_close_generation
                 .fetch_add(1, Ordering::SeqCst);

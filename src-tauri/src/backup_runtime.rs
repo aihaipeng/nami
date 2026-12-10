@@ -877,6 +877,7 @@ pub async fn backup_import_apply(
             platform::apply_app_appearance(appearance);
             platform::apply_app_theme(theme);
             crate::windows::sync_theme(&sync_app);
+            crate::windows::sync_settings_background(&sync_app);
             sync_global_shortcuts(&sync_app);
             crate::tray_menu::sync(&sync_app);
             let _ = crate::tray_menu::set_visible(&sync_app, show_in_menu_bar);

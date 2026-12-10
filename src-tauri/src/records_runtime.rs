@@ -65,21 +65,20 @@ pub(crate) fn open_settings_page(app: &AppHandle, page: Option<&str>) -> Result<
 
 pub(crate) fn finish_open_settings_page(app: &AppHandle, page: Option<&str>) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let already_open = !state.settings_destroying.load(Ordering::SeqCst)
+    let already_ready = !state.settings_destroying.load(Ordering::SeqCst)
+        && state.settings_ready.load(Ordering::SeqCst)
         && app
             .get_window("settings")
             .is_some_and(|window| window.is_visible().is_ok());
-    if already_open {
+    if already_ready {
         *nami::lock_or_recover(&state.pending_settings_page) = None;
     } else {
         *nami::lock_or_recover(&state.pending_settings_page) = page.map(str::to_owned);
     }
     windows::resume_navigation(app, "settings")?;
-    if already_open {
-        if let Some(page) = page {
-            if let Some(view) = app.get_webview("settings") {
-                let _ = view.emit("settings_page_requested", page);
-            }
+    if let Some(page) = page {
+        if let Some(view) = app.get_webview("settings") {
+            let _ = view.emit("settings_page_requested", page);
         }
     }
     Ok(())
