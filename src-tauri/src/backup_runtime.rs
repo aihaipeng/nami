@@ -1,8 +1,8 @@
 use crate::{
     clipboard_preferences, clipboard_runtime,
     commands::{authorize, on_main},
-    load_clipboard_binding, parse_show_in_menu_bar, parse_ui_locale, platform,
-    sync_global_shortcuts, AppState, ClipboardShortcut,
+    load_clipboard_shortcut, parse_show_in_menu_bar, parse_ui_locale, platform,
+    sync_global_shortcuts, AppState,
 };
 use nami::{
     clipboard::RecordingTypes,
@@ -792,13 +792,7 @@ pub async fn backup_import_apply(
                 .and_then(|value| serde_json::from_str::<RecordingTypes>(&value).ok())
                 .unwrap_or_default();
             let mut clipboard_options = clipboard_preferences::ClipboardOptions::load(db)?;
-            let mut clipboard_shortcut = ClipboardShortcut {
-                binding: load_clipboard_binding(
-                    db.preference("clipboard_shortcut")?.as_deref(),
-                    &preferences.shortcuts,
-                ),
-                enabled: db.preference("clipboard_shortcut_enabled")?.as_deref() != Some("false"),
-            };
+            let mut clipboard_shortcut = load_clipboard_shortcut(db, &preferences.shortcuts)?;
             nami::shortcuts::upgrade_legacy_translate_defaults(
                 &mut clipboard_options.record_shortcuts,
                 &mut preferences.shortcuts,

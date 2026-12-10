@@ -165,6 +165,7 @@ pub struct Capabilities {
     pub launch_at_login: bool,
     pub menu_bar_toggle: bool,
     pub accessibility_permission: bool,
+    pub screen_recording_permission: bool,
     pub primary_modifier: &'static str,
 }
 
@@ -197,6 +198,7 @@ pub fn capabilities() -> Capabilities {
         launch_at_login: native,
         menu_bar_toggle: native,
         accessibility_permission: native,
+        screen_recording_permission: native,
         primary_modifier: if macos { "meta" } else { "control" },
     }
 }
@@ -209,7 +211,5 @@ mod tests {
         let expected_native = cfg!(target_os = "macos") && !cfg!(feature = "portable-ui");
         assert_eq!(caps.menu_bar_toggle, expected_native);
         assert_eq!(caps.clipboard_write, expected_native);
-        #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
-        assert_eq!(super::clear_clipboard(), Err("platform_unavailable"));
     }
 }

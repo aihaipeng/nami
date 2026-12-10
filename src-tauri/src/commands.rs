@@ -114,6 +114,7 @@ pub struct Snapshot {
     launch_at_login: bool,
     show_in_menu_bar: bool,
     accessibility: bool,
+    screen_recording: bool,
     shortcut_errors: Vec<String>,
     translation_engine: String,
     translation_preferences: crate::translation::Preferences,
@@ -142,9 +143,11 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         None
     };
     let capabilities = platform::capabilities();
-    let apple_languages = capabilities
-        .apple_translation
-        .then(|| crate::translation::languages("apple"));
+    // Skip probing Apple Translation languages for the standalone macOS clipboard list view;
+    // translation/settings/detail views trigger lazy warmup on demand.
+    let needs_apple_languages = capabilities.apple_translation
+        && !(capabilities.native_history && window.label() == "clipboard");
+    let apple_languages = needs_apple_languages.then(|| crate::translation::languages("apple"));
     let snapshot = Snapshot {
         capabilities,
         locale: nami::lock_or_recover(&state.locale).clone(),
@@ -154,6 +157,7 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         launch_at_login: platform::launch_at_login_enabled(),
         show_in_menu_bar: state.show_in_menu_bar.load(Ordering::SeqCst),
         accessibility: platform::accessibility(),
+        screen_recording: platform::screen_recording(),
         shortcut_errors: nami::lock_or_recover(&state.shortcut_errors).clone(),
         translation_engine: nami::lock_or_recover(&state.translation_engine).clone(),
         translation_preferences: nami::lock_or_recover(&state.translation_preferences).clone(),
@@ -886,7 +890,6 @@ fn reset_storage_retention_without_token_db(
     database: &mut nami::database::HistoryDatabase,
     options: &mut crate::clipboard_preferences::ClipboardOptions,
     image_root: Option<&std::path::Path>,
-    clipboard_write: bool,
 ) -> Result<(), String> {
     let default_policy = nami::clipboard::HistoryPolicy::default();
     if options.history_policy != default_policy {
@@ -902,9 +905,7 @@ fn reset_storage_retention_without_token_db(
             image_root,
         )?;
     }
-    let entries = crate::clipboard_preferences::storage_retention_toggle_entries(clipboard_write);
-    database.preferences_set_batch(&entries)?;
-    options.apply_storage_retention_reset(clipboard_write, true);
+    options.apply_storage_retention_reset();
     Ok(())
 }
 
@@ -913,7 +914,6 @@ async fn reset_storage_retention(
     state: &AppState,
     cleanup_token: Option<String>,
 ) -> Result<(), String> {
-    let caps = platform::capabilities();
     let default_policy = nami::clipboard::HistoryPolicy::default();
     let _task_guard = crate::StorageTaskGuard::new(app);
     let _clipboard_write = state.clipboard_writes.lock().await;
@@ -928,24 +928,12 @@ async fn reset_storage_retention(
             true,
         )
         .await?;
-        let entries =
-            crate::clipboard_preferences::storage_retention_toggle_entries(caps.clipboard_write);
-        crate::clipboard_runtime::database(app, move |database| {
-            database.preferences_set_batch(&entries)
-        })
-        .await?;
-        nami::lock_or_recover(&state.clipboard_options)
-            .apply_storage_retention_reset(caps.clipboard_write, true);
+        nami::lock_or_recover(&state.clipboard_options).apply_storage_retention_reset();
     } else {
         let root = crate::clipboard_runtime::image_root(app).ok();
         let mut next_options = nami::lock_or_recover(&state.clipboard_options).clone();
         next_options = crate::clipboard_runtime::database(app, move |database| {
-            reset_storage_retention_without_token_db(
-                database,
-                &mut next_options,
-                root.as_deref(),
-                caps.clipboard_write,
-            )?;
+            reset_storage_retention_without_token_db(database, &mut next_options, root.as_deref())?;
             Ok(next_options)
         })
         .await?;
@@ -991,12 +979,40 @@ pub async fn settings_section_reset(
 }
 
 #[tauri::command]
-pub fn permission_request(window: Webview) -> Result<bool, String> {
+pub fn permission_request(window: Webview, permission: Option<String>) -> Result<bool, String> {
     authorize(&window, &["settings"])?;
-    if !platform::capabilities().accessibility_permission {
+    let caps = platform::capabilities();
+    match permission.as_deref().unwrap_or("accessibility") {
+        "accessibility" => {
+            if !caps.accessibility_permission {
+                return Err("platform_unavailable".into());
+            }
+            Ok(platform::request_accessibility())
+        }
+        "screenRecording" => {
+            if !caps.screen_recording_permission {
+                return Err("platform_unavailable".into());
+            }
+            Ok(platform::request_screen_recording(true))
+        }
+        _ => Err("invalid_argument".into()),
+    }
+}
+
+const PROJECT_GITHUB_URL: &str = "https://github.com/aihaipeng/nami";
+
+#[tauri::command]
+pub async fn settings_open_github(window: Webview, app: AppHandle) -> Result<(), String> {
+    use nami::clipboard::open_target::OpenExecution;
+    authorize(&window, &["settings"])?;
+    if !platform::capabilities().clipboard_open_target {
         return Err("platform_unavailable".into());
     }
-    Ok(platform::request_accessibility())
+    let url = reqwest::Url::parse(PROJECT_GITHUB_URL).map_err(|_| "invalid_argument".to_owned())?;
+    on_main(&app, move |_| {
+        platform::open_clipboard_target(OpenExecution::Link(url))
+    })
+    .await?
 }
 
 const ON_MAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1740,6 +1756,7 @@ pub async fn translation_preferences_set(
     screenshot_translate_enabled: Option<bool>,
     autofill_selected_text: Option<bool>,
     window_position_mode: Option<nami::model::WindowPositionMode>,
+    result_order: Option<Vec<crate::translation::TranslationResultItem>>,
 ) -> Result<(), String> {
     authorize(&window, crate::ALL_WEBVIEWS)?;
     let patch = crate::translation::PreferencePatch {
@@ -1755,6 +1772,7 @@ pub async fn translation_preferences_set(
         screenshot_translate_enabled,
         autofill_selected_text,
         window_position_mode,
+        result_order,
     };
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
@@ -1765,6 +1783,22 @@ pub async fn translation_preferences_set(
     let sync_shortcuts = preferences.quick_translate_enabled != previous_quick_translate_enabled
         || preferences.screenshot_translate_enabled != previous_screenshot_translate_enabled;
     commit_preferences(&app, preferences, engine_changed, sync_shortcuts).await
+}
+
+#[tauri::command]
+pub async fn proxy_probe(
+    window: Webview,
+    scope: crate::translation::ProxyProbeScope,
+    proxy_url: String,
+) -> Result<crate::translation::ProxyProbeResult, String> {
+    authorize(&window, &["settings"])?;
+    Ok(crate::translation::probe_proxy(scope, &proxy_url).await)
+}
+
+#[tauri::command]
+pub fn proxy_detect_system(window: Webview) -> Result<Option<String>, String> {
+    authorize(&window, &["settings"])?;
+    Ok(nami::net_proxy::detect_system_proxy())
 }
 
 #[tauri::command]
@@ -1780,40 +1814,25 @@ pub async fn translation_shortcut_set(
     let _write = state.shortcut_writes.lock().await;
     let mut preferences = nami::lock_or_recover(&state.translation_preferences).clone();
     let shortcut_action = crate::shortcuts::ShortcutAction::parse(&action)?;
-    if !shortcut_action.is_customizable() || (enabled.is_some() && binding.is_some()) {
+    if !shortcut_action.is_customizable() || enabled.is_some() {
         return Err("invalid_argument".into());
     }
-    let candidate = if enabled == Some(true) {
-        preferences.shortcuts.get(shortcut_action)
-    } else {
-        binding.as_ref()
-    };
-    if candidate.is_some_and(|binding| {
+    if binding.as_ref().is_some_and(|binding| {
         nami::lock_or_recover(&state.clipboard_options)
             .record_shortcuts
             .conflicts_with_translation(shortcut_action, binding)
     }) {
         return Err("shortcut_clipboard_panel".into());
     }
-    if enabled != Some(false) {
-        let binding = if enabled.is_some() {
-            candidate.cloned()
-        } else {
-            binding
-        };
-        let clipboard = nami::lock_or_recover(&state.clipboard_shortcut)
-            .binding
-            .clone();
-        preferences.shortcuts = crate::shortcuts::assign_shortcut(
-            &preferences.shortcuts,
-            shortcut_action,
-            binding,
-            clipboard.as_ref(),
-        )?;
-    }
-    if let Some(enabled) = enabled {
-        preferences.set_shortcut_enabled(&action, enabled)?;
-    }
+    let clipboard = nami::lock_or_recover(&state.clipboard_shortcut)
+        .binding
+        .clone();
+    preferences.shortcuts = crate::shortcuts::assign_shortcut(
+        &preferences.shortcuts,
+        shortcut_action,
+        binding,
+        clipboard.as_ref(),
+    )?;
     if !shortcut_action.is_global() || !platform::capabilities().selection {
         commit_preferences(&app, preferences, false, false).await?;
         return crate::clipboard_runtime::sync_pin_paste_keys(&app).await;
@@ -1867,14 +1886,11 @@ pub async fn translation_shortcuts_restore(
         .clone();
     let current_clipboard = nami::lock_or_recover(&state.clipboard_shortcut).clone();
 
-    let mut next_preferences: Option<crate::translation::Preferences> = None;
-    let mut next_records: Option<nami::shortcuts::ClipboardRecordShortcuts> = None;
     let mut next_clipboard: Option<crate::ClipboardShortcut> = None;
-    let mut update_quick_translate_enabled = false;
     let mut sync_globals = false;
     let mut stage_bindings = Vec::new();
 
-    match group {
+    let next_preferences = match group {
         Some(ShortcutRestoreGroup::Global) => {
             if !platform::capabilities().selection {
                 return Err("platform_unavailable".into());
@@ -1894,8 +1910,6 @@ pub async fn translation_shortcuts_restore(
             preferences
                 .disabled_shortcuts
                 .retain(|action| !action.is_global_translation());
-            preferences.quick_translate_enabled = true;
-            preferences.screenshot_translate_enabled = true;
             if preferences
                 .shortcuts
                 .conflicts_with_records(&current_records)
@@ -1914,37 +1928,19 @@ pub async fn translation_shortcuts_restore(
                     stage_bindings.push(crate::binding_shortcut(binding)?);
                 }
             }
-            next_preferences = Some(preferences);
             next_clipboard = Some(crate::ClipboardShortcut {
                 binding: Some(default_clipboard),
                 enabled: true,
             });
-            update_quick_translate_enabled = true;
             sync_globals = true;
+            preferences
         }
-        Some(ShortcutRestoreGroup::Window) => {
-            // Window shortcuts are fixed to their defaults and always enabled.
+        Some(ShortcutRestoreGroup::Window) | Some(ShortcutRestoreGroup::Records) => {
+            // Window and clipboard record shortcuts are fixed to their defaults and always enabled.
             return Ok(());
-        }
-        Some(ShortcutRestoreGroup::Records) => {
-            let records = current_records.restore_records()?;
-            if current_preferences
-                .shortcuts
-                .conflicts_with_records(&records)
-                || current_clipboard
-                    .binding
-                    .as_ref()
-                    .is_some_and(|binding| records.conflicts(binding, None))
-            {
-                return Err("shortcut_clipboard_panel".into());
-            }
-            next_records = Some(records);
         }
         None => {
             let general = general.unwrap_or(false);
-            let records = general
-                .then(|| current_records.restore_general())
-                .transpose()?;
             let mut preferences = current_preferences.clone();
             preferences.shortcuts = preferences.shortcuts.restore_group(
                 general,
@@ -1955,19 +1951,15 @@ pub async fn translation_shortcuts_restore(
                 .disabled_shortcuts
                 .retain(|action| is_general_window_action(*action) != general);
             if !general {
-                preferences.quick_translate_enabled = true;
-                preferences.screenshot_translate_enabled = true;
-                update_quick_translate_enabled = true;
                 sync_globals = true;
             }
-            let effective_records = records.as_ref().unwrap_or(&current_records);
             if preferences
                 .shortcuts
-                .conflicts_with_records(effective_records)
+                .conflicts_with_records(&current_records)
                 || current_clipboard
                     .binding
                     .as_ref()
-                    .is_some_and(|binding| effective_records.conflicts(binding, None))
+                    .is_some_and(|binding| current_records.conflicts(binding, None))
             {
                 return Err("shortcut_clipboard_panel".into());
             }
@@ -1983,39 +1975,14 @@ pub async fn translation_shortcuts_restore(
                     }
                 }
             }
-            next_preferences = Some(preferences);
-            next_records = records;
+            preferences
         }
-    }
+    };
 
     let json =
         |value: Result<String, serde_json::Error>| value.map_err(|_| "storage_record".to_owned());
-    let bindings_json = next_preferences
-        .as_ref()
-        .map(|value| json(serde_json::to_string(&value.shortcuts)))
-        .transpose()?;
-    let disabled_json = next_preferences
-        .as_ref()
-        .map(|value| json(serde_json::to_string(&value.disabled_shortcuts)))
-        .transpose()?;
-    let quick_translate_enabled = update_quick_translate_enabled
-        .then(|| {
-            next_preferences
-                .as_ref()
-                .map(|value| value.quick_translate_enabled)
-        })
-        .flatten();
-    let screenshot_translate_enabled = update_quick_translate_enabled
-        .then(|| {
-            next_preferences
-                .as_ref()
-                .map(|value| value.screenshot_translate_enabled)
-        })
-        .flatten();
-    let records_json = next_records
-        .as_ref()
-        .map(|value| json(serde_json::to_string(value)))
-        .transpose()?;
+    let bindings_json = json(serde_json::to_string(&next_preferences.shortcuts))?;
+    let disabled_json = json(serde_json::to_string(&next_preferences.disabled_shortcuts))?;
     let clipboard_json = next_clipboard
         .as_ref()
         .map(|value| json(serde_json::to_string(&value.binding)))
@@ -2023,14 +1990,7 @@ pub async fn translation_shortcuts_restore(
 
     let staged = stage_global_shortcuts(&app, stage_bindings).await?;
     let saved = crate::clipboard_runtime::database(&app, move |db| {
-        db.reset_shortcut_group(
-            bindings_json.as_deref(),
-            disabled_json.as_deref(),
-            quick_translate_enabled,
-            screenshot_translate_enabled,
-            records_json.as_deref(),
-            clipboard_json.as_deref(),
-        )
+        db.reset_shortcut_group(&bindings_json, &disabled_json, clipboard_json.as_deref())
     })
     .await;
     let published_clipboard = next_clipboard.clone();
@@ -2047,23 +2007,13 @@ pub async fn translation_shortcuts_restore(
         if let Some(clipboard) = next_clipboard {
             *nami::lock_or_recover(&state.clipboard_shortcut) = clipboard;
         }
-        if let Some(records) = next_records {
-            nami::lock_or_recover(&state.clipboard_options).record_shortcuts = records;
-            crate::clipboard_preferences::publish_controls(&app, &state);
-        }
-        if let Some(preferences) = next_preferences {
-            *nami::lock_or_recover(&state.translation_preferences) = preferences.clone();
-            if sync_globals {
-                crate::sync_global_shortcuts(&app);
-            } else {
-                crate::tray_menu::sync(&app);
-            }
-            publish_preferences(&app, &preferences)?;
-        } else if sync_globals {
+        *nami::lock_or_recover(&state.translation_preferences) = next_preferences.clone();
+        if sync_globals {
             crate::sync_global_shortcuts(&app);
         } else {
             crate::tray_menu::sync(&app);
         }
+        publish_preferences(&app, &next_preferences)?;
         Ok(())
     })
     .await??;
@@ -2620,7 +2570,8 @@ where
         .as_ref()
         .map(|_| RetryDraftGuard::new(slot, ticket.epoch));
     let proxy_url = preferences.proxy_url.clone();
-    let proxy_enabled = preferences.proxy_enabled && preferences.proxy_scopes.translation;
+    let proxy_enabled_base = preferences.proxy_enabled;
+    let proxy_scopes = preferences.proxy_scopes;
     let previous = retried
         .as_ref()
         .map(|draft| &draft.output)
@@ -2728,6 +2679,8 @@ where
                 let text_owned = text_ref.clone();
                 let source_owned = source_ref.clone();
                 let proxy_url_owned = proxy_url_ref.clone();
+                let engine_proxy_enabled =
+                    proxy_enabled_base && proxy_scopes.for_engine(&run_engine);
                 let engine_deadline = tokio::time::Instant::now()
                     + crate::translation::budget_for_engine(&run_engine);
                 let request = translate_batch(
@@ -2737,7 +2690,7 @@ where
                     text_owned,
                     source_owned,
                     proxy_url_owned,
-                    proxy_enabled,
+                    engine_proxy_enabled,
                     engine_deadline,
                 );
                 async move {
@@ -4527,25 +4480,10 @@ pub async fn clipboard_shortcut_set(
     } else {
         None
     };
-    if defaults.is_some() && (binding.is_some() || enabled.is_some()) {
+    if enabled.is_some() || (defaults.is_some() && binding.is_some()) {
         return Err("invalid_argument".into());
     }
-    let (key, value) = if let Some(enabled) = enabled {
-        if binding.is_some() {
-            return Err("invalid_argument".into());
-        }
-        if let Some(binding) = shortcut.binding.as_ref().filter(|_| enabled) {
-            let preferences = nami::lock_or_recover(&state.translation_preferences);
-            let options = nami::lock_or_recover(&state.clipboard_options);
-            validate_clipboard_binding(binding.clone(), &preferences.shortcuts)?;
-            crate::shortcuts::validate_quick_paste_reservation(binding)?;
-            if options.record_shortcuts.conflicts(binding, None) {
-                return Err("shortcut_clipboard_panel".into());
-            }
-        }
-        shortcut.enabled = enabled;
-        ("clipboard_shortcut_enabled", enabled.to_string())
-    } else {
+    let value = {
         let preferences = nami::lock_or_recover(&state.translation_preferences);
         let options = nami::lock_or_recover(&state.clipboard_options);
         shortcut.binding = defaults
@@ -4567,23 +4505,14 @@ pub async fn clipboard_shortcut_set(
         {
             return Err("shortcut_clipboard_panel".into());
         }
-        if defaults.is_some() {
-            shortcut.enabled = true;
-        }
-        (
-            "clipboard_shortcut",
-            serde_json::to_string(&shortcut.binding).map_err(|_| "storage_record")?,
-        )
+        shortcut.enabled = true;
+        serde_json::to_string(&shortcut.binding).map_err(|_| "storage_record")?
     };
-    let next = if shortcut.enabled {
-        shortcut
-            .binding
-            .as_ref()
-            .map(crate::binding_shortcut)
-            .transpose()?
-    } else {
-        None
-    };
+    let next = shortcut
+        .binding
+        .as_ref()
+        .map(crate::binding_shortcut)
+        .transpose()?;
     let defaults_json = defaults
         .as_ref()
         .map(serde_json::to_string)
@@ -4594,7 +4523,8 @@ pub async fn clipboard_shortcut_set(
         if let Some(records) = defaults_json {
             database.reset_clipboard_shortcuts(&value, &records)
         } else {
-            database.preference_set(key, &value)
+            database.preference_set("clipboard_shortcut", &value)?;
+            database.preference_set("clipboard_shortcut_enabled", "true")
         }
     })
     .await;
@@ -5762,11 +5692,8 @@ mod tests {
             .unwrap();
         db.clipboard_cleanup_with_media_info(Some(custom_policy), 0, Some(&preview.token), None)
             .unwrap();
-        db.preferences_set_batch(&[
-            ("clipboard_clear_on_quit", "true".into()),
-            ("clipboard_clear_system_clipboard", "true".into()),
-        ])
-        .unwrap();
+        db.preferences_set_batch(&[("clipboard_clear_on_quit", "true".into())])
+            .unwrap();
 
         // Insert 501 unprotected records so resetting back to default limit (500) requires eviction.
         for idx in 0..501 {
@@ -5788,26 +5715,17 @@ mod tests {
         let mut options = crate::clipboard_preferences::ClipboardOptions::load(&db).unwrap();
         assert_eq!(options.history_policy, custom_policy);
         assert!(options.clear_on_quit);
-        assert!(options.clear_system_clipboard_on_history_clear);
 
-        let err =
-            super::reset_storage_retention_without_token_db(&mut db, &mut options, None, true)
-                .unwrap_err();
+        let err = super::reset_storage_retention_without_token_db(&mut db, &mut options, None)
+            .unwrap_err();
         assert_eq!(err, "clipboard_cleanup_changed");
 
-        // Both history_policy and quit toggles remain completely untouched in memory and DB.
+        // Both history_policy and clear_on_quit remain completely untouched in memory and DB.
         assert_eq!(options.history_policy, custom_policy);
         assert!(options.clear_on_quit);
-        assert!(options.clear_system_clipboard_on_history_clear);
         assert_eq!(db.clipboard_history_policy().unwrap(), custom_policy);
         assert_eq!(
             db.preference("clipboard_clear_on_quit").unwrap().as_deref(),
-            Some("true")
-        );
-        assert_eq!(
-            db.preference("clipboard_clear_system_clipboard")
-                .unwrap()
-                .as_deref(),
             Some("true")
         );
         assert_eq!(db.clipboard_unprotected_count().unwrap(), 501);

@@ -172,7 +172,6 @@ pub(crate) struct ClipboardOptions {
     pub keep_search_on_hide: bool,
     pub keep_filter_on_hide: bool,
     pub clear_on_quit: bool,
-    pub clear_system_clipboard_on_history_clear: bool,
     pub show_invisible_characters: bool,
     pub max_text_size_mb: u32,
     pub max_image_size_mb: u32,
@@ -216,7 +215,6 @@ impl Default for ClipboardOptions {
             keep_search_on_hide: true,
             keep_filter_on_hide: true,
             clear_on_quit: false,
-            clear_system_clipboard_on_history_clear: false,
             show_invisible_characters: false,
             max_text_size_mb: nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB,
             max_image_size_mb: nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB,
@@ -306,9 +304,6 @@ impl ClipboardOptions {
             db.preference("clipboard_keep_filter_on_hide")?.as_deref() != Some("false");
         options.clear_on_quit = db
             .preference("clipboard_clear_on_quit")?
-            .is_some_and(|value| value == "true");
-        options.clear_system_clipboard_on_history_clear = db
-            .preference("clipboard_clear_system_clipboard")?
             .is_some_and(|value| value == "true");
         options.show_invisible_characters = db
             .preference("clipboard_show_invisible_characters")?
@@ -414,18 +409,8 @@ impl ClipboardOptions {
         self.keep_filter_on_hide = true;
     }
 
-    pub(crate) fn apply_storage_retention_reset(
-        &mut self,
-        clipboard_write: bool,
-        reset_policy: bool,
-    ) {
-        self.clear_on_quit = false;
-        if clipboard_write {
-            self.clear_system_clipboard_on_history_clear = false;
-        }
-        if reset_policy {
-            self.history_policy = HistoryPolicy::default();
-        }
+    pub(crate) fn apply_storage_retention_reset(&mut self) {
+        self.history_policy = HistoryPolicy::default();
     }
 }
 
@@ -484,16 +469,6 @@ pub(crate) fn window_search_reset_entries() -> Vec<(&'static str, String)> {
         ("clipboard_keep_search_on_hide", "true".into()),
         ("clipboard_keep_filter_on_hide", "true".into()),
     ]
-}
-
-pub(crate) fn storage_retention_toggle_entries(
-    clipboard_write: bool,
-) -> Vec<(&'static str, String)> {
-    let mut entries = vec![("clipboard_clear_on_quit", "false".into())];
-    if clipboard_write {
-        entries.push(("clipboard_clear_system_clipboard", "false".into()));
-    }
-    entries
 }
 
 const MAX_IGNORE_REGEX_SCAN_BYTES: usize = 256 * 1024;
@@ -809,18 +784,11 @@ pub async fn clipboard_ignored_type_update(
     Ok(types)
 }
 
-fn reset_ignored_pasteboard_types_list(current: &[String]) -> Vec<String> {
-    let mut types: Vec<String> = nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
+fn reset_ignored_pasteboard_types_list() -> Vec<String> {
+    nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
         .into_iter()
         .map(str::to_owned)
-        .collect();
-    if current
-        .iter()
-        .any(|existing| existing == nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE)
-    {
-        types.push(nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE.to_owned());
-    }
-    types
+        .collect()
 }
 
 #[tauri::command]
@@ -834,10 +802,7 @@ pub async fn clipboard_ignored_types_reset(
     }
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let current = nami::lock_or_recover(&state.clipboard_options)
-        .ignored_pasteboard_types
-        .clone();
-    let types = reset_ignored_pasteboard_types_list(&current);
+    let types = reset_ignored_pasteboard_types_list();
     let value = serde_json::to_string(&types).map_err(|_| "storage_record")?;
     database(&app, move |db| {
         db.preference_set("clipboard_ignored_pasteboard_types", &value)
@@ -956,7 +921,6 @@ pub(crate) struct ClipboardControls {
     keep_search_on_hide: bool,
     keep_filter_on_hide: bool,
     clear_on_quit: bool,
-    clear_system_clipboard_on_history_clear: bool,
     show_invisible_characters: bool,
     shortcuts: nami::shortcuts::ClipboardRecordShortcuts,
 }
@@ -978,7 +942,6 @@ impl ClipboardOptions {
             keep_search_on_hide: self.keep_search_on_hide,
             keep_filter_on_hide: self.keep_filter_on_hide,
             clear_on_quit: self.clear_on_quit,
-            clear_system_clipboard_on_history_clear: self.clear_system_clipboard_on_history_clear,
             show_invisible_characters: self.show_invisible_characters,
             shortcuts: self.record_shortcuts.clone(),
         }
@@ -993,42 +956,16 @@ pub(crate) fn publish_controls(app: &AppHandle, state: &AppState) {
 #[tauri::command]
 pub async fn clipboard_record_shortcut_set(
     window: Webview,
-    app: AppHandle,
+    _app: AppHandle,
     action: nami::shortcuts::ClipboardRecordAction,
-    binding: Option<nami::shortcuts::KeyBinding>,
-    enabled: Option<bool>,
+    _binding: Option<nami::shortcuts::KeyBinding>,
+    _enabled: Option<bool>,
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
     if !action.is_customizable() {
         return Err("invalid_argument".into());
     }
-    let state = app.state::<AppState>();
-    let _write = state.shortcut_writes.lock().await;
-    let clipboard = nami::lock_or_recover(&state.clipboard_shortcut)
-        .binding
-        .clone();
-    let preferences = nami::lock_or_recover(&state.translation_preferences)
-        .shortcuts
-        .clone();
-    let reserved = std::iter::once(clipboard.as_ref())
-        .chain(preferences.bindings_for_record(action).map(Some))
-        .collect::<Vec<_>>();
-    let mut shortcuts = nami::lock_or_recover(&state.clipboard_options)
-        .record_shortcuts
-        .clone();
-    shortcuts.set(action, binding, enabled, &reserved)?;
-    let value = serde_json::to_string(&shortcuts).map_err(|_| "storage_record")?;
-    let letters_changed = database(&app, move |db| {
-        db.preference_set("clipboard_record_shortcuts", &value)?;
-        db.reconcile_pin_paste_keys()
-    })
-    .await?;
-    nami::lock_or_recover(&state.clipboard_options).record_shortcuts = shortcuts;
-    publish_controls(&app, &state);
-    if letters_changed {
-        changed_immediate(&app)?;
-    }
-    Ok(())
+    Err("invalid_argument".into())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1043,7 +980,6 @@ enum BehaviorUpdate {
     KeepSearchOnHide(bool),
     KeepFilterOnHide(bool),
     ClearOnQuit(bool),
-    ClearSystemClipboardOnHistoryClear(bool),
     ShowInvisibleCharacters(bool),
 }
 
@@ -1059,7 +995,6 @@ fn resolve_behavior_update(
     keep_search_on_hide: Option<bool>,
     keep_filter_on_hide: Option<bool>,
     clear_on_quit: Option<bool>,
-    clear_system_clipboard_on_history_clear: Option<bool>,
     show_invisible_characters: Option<bool>,
 ) -> Result<(&'static str, String, bool, BehaviorUpdate), String> {
     let mut selected: Option<(&'static str, String, bool, BehaviorUpdate)> = None;
@@ -1154,14 +1089,6 @@ fn resolve_behavior_update(
             BehaviorUpdate::ClearOnQuit(clear_quit),
         ))?;
     }
-    if let Some(clear_sys) = clear_system_clipboard_on_history_clear {
-        push((
-            "clipboard_clear_system_clipboard",
-            clear_sys.to_string(),
-            true,
-            BehaviorUpdate::ClearSystemClipboardOnHistoryClear(clear_sys),
-        ))?;
-    }
     if let Some(show_invis) = show_invisible_characters {
         push((
             "clipboard_show_invisible_characters",
@@ -1189,14 +1116,11 @@ pub async fn clipboard_behavior_set(
     keep_search_on_hide: Option<bool>,
     keep_filter_on_hide: Option<bool>,
     clear_on_quit: Option<bool>,
-    clear_system_clipboard_on_history_clear: Option<bool>,
     show_invisible_characters: Option<bool>,
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
     let caps = platform::capabilities();
-    if (paste_as_plain_text.is_some() || clear_system_clipboard_on_history_clear.is_some())
-        && !caps.clipboard_write
-    {
+    if paste_as_plain_text.is_some() && !caps.clipboard_write {
         return Err("platform_unavailable".into());
     }
     let (key, value, broadcast, update) = resolve_behavior_update(
@@ -1210,7 +1134,6 @@ pub async fn clipboard_behavior_set(
         keep_search_on_hide,
         keep_filter_on_hide,
         clear_on_quit,
-        clear_system_clipboard_on_history_clear,
         show_invisible_characters,
     )?;
     let state = app.state::<AppState>();
@@ -1235,9 +1158,6 @@ pub async fn clipboard_behavior_set(
                 options.keep_filter_on_hide = keep_filter
             }
             BehaviorUpdate::ClearOnQuit(clear_quit) => options.clear_on_quit = clear_quit,
-            BehaviorUpdate::ClearSystemClipboardOnHistoryClear(clear_sys) => {
-                options.clear_system_clipboard_on_history_clear = clear_sys
-            }
             BehaviorUpdate::ShowInvisibleCharacters(show_invis) => {
                 options.show_invisible_characters = show_invis
             }
@@ -1462,8 +1382,6 @@ async fn publish_storage_usage(app: &AppHandle, usage: StorageUsageSnapshot) {
     *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
     state.tray_disk_revision.store(revision, Ordering::SeqCst);
     let _ = app.emit("records_storage_changed", usage);
-    let sync_app = app.clone();
-    let _ = on_main(app, move |_| crate::tray_menu::sync(&sync_app)).await;
 }
 
 #[tauri::command]
@@ -1494,8 +1412,6 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
         usage.bytes = usage.breakdown.total_bytes().saturating_add(cache_bytes);
         if cache_changed && state.clipboard_revision.load(Ordering::SeqCst) == current_rev {
             *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
-            let sync_app = app.clone();
-            let _ = on_main(&app, move |_| crate::tray_menu::sync(&sync_app)).await;
         }
         return Ok(StorageInfo::from_parts(usage, policy));
     }
@@ -1517,8 +1433,6 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
     {
         *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
         state.tray_disk_revision.store(revision, Ordering::SeqCst);
-        let sync_app = app.clone();
-        let _ = on_main(&app, move |_| crate::tray_menu::sync(&sync_app)).await;
     }
     Ok(StorageInfo::from_parts(usage, policy))
 }
@@ -1627,30 +1541,6 @@ where
         }
     }
     cleared_cache_bytes
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CleanupClipboardAction {
-    None,
-    RefreshVersion,
-    ClearAndSync,
-}
-
-pub(crate) fn decide_cleanup_clipboard_action(
-    policy: Option<HistoryPolicy>,
-    categories: u8,
-    removed: usize,
-    clear_system_clipboard_on_history_clear: bool,
-    clipboard_write_capable: bool,
-) -> CleanupClipboardAction {
-    if removed == 0 || !clipboard_write_capable {
-        return CleanupClipboardAction::None;
-    }
-    if policy.is_none() && categories > 0 && clear_system_clipboard_on_history_clear {
-        CleanupClipboardAction::ClearAndSync
-    } else {
-        CleanupClipboardAction::RefreshVersion
-    }
 }
 
 pub(crate) fn run_quit_history_cleanup(
@@ -1769,26 +1659,9 @@ pub(crate) async fn cleanup_locked(
     if notify && removed > 0 {
         let _ = changed_immediate(app);
     }
-    let clear_system_clipboard = nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
-        .clear_system_clipboard_on_history_clear;
-    let clipboard_sync = match decide_cleanup_clipboard_action(
-        policy,
-        categories,
-        removed,
-        clear_system_clipboard,
-        platform::capabilities().clipboard_write,
-    ) {
-        CleanupClipboardAction::ClearAndSync => Some(true),
-        CleanupClipboardAction::RefreshVersion => Some(false),
-        CleanupClipboardAction::None => None,
-    };
-    if let Some(should_clear) = clipboard_sync {
+    if removed > 0 && platform::capabilities().clipboard_write {
         let _ = on_main(app, move |app| {
-            let version = if should_clear {
-                platform::clear_clipboard().unwrap_or_else(|_| platform::clipboard_version())
-            } else {
-                platform::clipboard_version()
-            };
+            let version = platform::clipboard_version();
             app.state::<AppState>()
                 .clipboard_version
                 .store(version, Ordering::SeqCst);
@@ -2020,7 +1893,7 @@ mod tests {
     fn loads_and_matches_custom_pasteboard_types_and_ignored_regexps() {
         let mut db =
             crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
-        // Unsaved preference loads the 5 built-in editable third-party UTI defaults.
+        // Unsaved preference loads the 6 built-in editable pasteboard type defaults (including Universal Clipboard).
         let fresh = ClipboardOptions::load(&db).unwrap();
         assert_eq!(
             fresh.ignored_pasteboard_types,
@@ -2031,9 +1904,7 @@ mod tests {
         );
         assert!(fresh.ignores_pasteboard_type("Pasteboard generator type"));
         assert!(fresh.ignores_pasteboard_type("com.agilebits.onepassword"));
-        assert!(
-            !fresh.ignores_pasteboard_type(nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE)
-        );
+        assert!(fresh.ignores_pasteboard_type(nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE));
         assert!(!fresh.ignore_secrets);
 
         // Saving an explicit empty list must stay empty after reload and never resurrect defaults.
@@ -2067,9 +1938,8 @@ mod tests {
     }
 
     #[test]
-    fn reset_ignored_pasteboard_types_restores_defaults_preserving_universal_clipboard() {
-        let without_universal = vec!["org.example.Custom".to_string()];
-        let restored = super::reset_ignored_pasteboard_types_list(&without_universal);
+    fn reset_ignored_pasteboard_types_restores_all_defaults_including_universal_clipboard() {
+        let restored = super::reset_ignored_pasteboard_types_list();
         assert_eq!(
             restored,
             nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
@@ -2077,18 +1947,9 @@ mod tests {
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         );
-
-        let with_universal = vec![
-            "org.example.Custom".to_string(),
-            nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE.to_string(),
-        ];
-        let restored_with_universal = super::reset_ignored_pasteboard_types_list(&with_universal);
-        let mut expected: Vec<String> = nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        expected.push(nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE.to_string());
-        assert_eq!(restored_with_universal, expected);
+        assert!(restored
+            .iter()
+            .any(|item| item == nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE));
     }
 
     #[test]
@@ -2394,7 +2255,7 @@ mod tests {
         // 0 fields -> invalid_argument
         assert_eq!(
             resolve_behavior_update(
-                None, None, None, None, None, None, None, None, None, None, None, None
+                None, None, None, None, None, None, None, None, None, None, None
             ),
             Err("invalid_argument".into())
         );
@@ -2412,7 +2273,6 @@ mod tests {
                 Some(true),
                 None,
                 None,
-                None,
                 None
             ),
             Err("invalid_argument".into())
@@ -2429,8 +2289,7 @@ mod tests {
                 None,
                 None,
                 Some(true),
-                Some(true),
-                None
+                Some(true)
             ),
             Err("invalid_argument".into())
         );
@@ -2444,7 +2303,6 @@ mod tests {
                 None,
                 None,
                 Some(false),
-                None,
                 None,
                 None,
                 None,
@@ -2470,7 +2328,6 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
                 None
             ),
             Ok((
@@ -2490,7 +2347,6 @@ mod tests {
                 None,
                 None,
                 Some(true),
-                None,
                 None,
                 None,
                 None
@@ -2513,7 +2369,6 @@ mod tests {
                 None,
                 None,
                 Some(true),
-                None,
                 None,
                 None
             ),
@@ -2538,7 +2393,6 @@ mod tests {
                 None,
                 None,
                 Some(true),
-                None,
                 None
             ),
             Ok((
@@ -2550,29 +2404,6 @@ mod tests {
         );
         assert_eq!(
             resolve_behavior_update(
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                None
-            ),
-            Ok((
-                "clipboard_clear_system_clipboard",
-                "true".into(),
-                true,
-                BehaviorUpdate::ClearSystemClipboardOnHistoryClear(true)
-            ))
-        );
-        assert_eq!(
-            resolve_behavior_update(
-                None,
                 None,
                 None,
                 None,
@@ -2600,77 +2431,35 @@ mod tests {
             crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
         let fresh = ClipboardOptions::load(&db).unwrap();
         assert!(!fresh.clear_on_quit);
-        assert!(!fresh.clear_system_clipboard_on_history_clear);
         assert!(!fresh.show_invisible_characters);
 
         let controls = serde_json::to_value(fresh.controls()).unwrap();
         assert_eq!(controls["clearOnQuit"], false);
-        assert_eq!(controls["clearSystemClipboardOnHistoryClear"], false);
         assert_eq!(controls["showInvisibleCharacters"], false);
 
         // Non-"true" values fall back safely to false.
         for key in [
             "clipboard_clear_on_quit",
-            "clipboard_clear_system_clipboard",
             "clipboard_show_invisible_characters",
         ] {
             db.preference_set(key, "yes").unwrap();
         }
         let invalid = ClipboardOptions::load(&db).unwrap();
         assert!(!invalid.clear_on_quit);
-        assert!(!invalid.clear_system_clipboard_on_history_clear);
         assert!(!invalid.show_invisible_characters);
 
         for key in [
             "clipboard_clear_on_quit",
-            "clipboard_clear_system_clipboard",
             "clipboard_show_invisible_characters",
         ] {
             db.preference_set(key, "true").unwrap();
         }
         let enabled = ClipboardOptions::load(&db).unwrap();
         assert!(enabled.clear_on_quit);
-        assert!(enabled.clear_system_clipboard_on_history_clear);
         assert!(enabled.show_invisible_characters);
         let controls = serde_json::to_value(enabled.controls()).unwrap();
         assert_eq!(controls["clearOnQuit"], true);
-        assert_eq!(controls["clearSystemClipboardOnHistoryClear"], true);
         assert_eq!(controls["showInvisibleCharacters"], true);
-    }
-
-    #[test]
-    fn cleanup_clipboard_action_distinguishes_manual_clear_from_retention_and_zero_removed() {
-        let policy = Some(HistoryPolicy::default());
-        // Manual clear with removed > 0 and toggle ON -> ClearAndSync
-        assert_eq!(
-            decide_cleanup_clipboard_action(None, 1, 3, true, true),
-            CleanupClipboardAction::ClearAndSync
-        );
-        // Manual clear with removed > 0 and toggle OFF -> RefreshVersion
-        assert_eq!(
-            decide_cleanup_clipboard_action(None, 1, 3, false, true),
-            CleanupClipboardAction::RefreshVersion
-        );
-        // Manual clear with removed == 0 and toggle ON -> None (must not wipe system clipboard)
-        assert_eq!(
-            decide_cleanup_clipboard_action(None, 1, 0, true, true),
-            CleanupClipboardAction::None
-        );
-        // Automatic retention policy with toggle ON -> RefreshVersion (not ClearAndSync)
-        assert_eq!(
-            decide_cleanup_clipboard_action(policy, 0, 5, true, true),
-            CleanupClipboardAction::RefreshVersion
-        );
-        // Cache-only clear (categories == 0, policy == None) -> None / not ClearAndSync
-        assert_eq!(
-            decide_cleanup_clipboard_action(None, 0, 1, true, true),
-            CleanupClipboardAction::RefreshVersion
-        );
-        // Platform without clipboard_write -> None
-        assert_eq!(
-            decide_cleanup_clipboard_action(None, 1, 5, true, false),
-            CleanupClipboardAction::None
-        );
     }
 
     #[tokio::test]
@@ -2847,7 +2636,6 @@ mod tests {
             ("clipboard_keep_search_on_hide", "true".into()),
             ("clipboard_keep_filter_on_hide", "true".into()),
             ("clipboard_clear_on_quit", "true".into()),
-            ("clipboard_clear_system_clipboard", "true".into()),
             ("clipboard_show_invisible_characters", "true".into()),
         ])
         .unwrap();
@@ -2867,7 +2655,6 @@ mod tests {
         assert!(restored.keep_search_on_hide);
         assert!(restored.keep_filter_on_hide);
         assert!(restored.clear_on_quit);
-        assert!(restored.clear_system_clipboard_on_history_clear);
         assert!(restored.show_invisible_characters);
 
         // Legacy backup without Batch 1 / Batch 2 keys falls back to defaults cleanly.
@@ -2889,7 +2676,6 @@ mod tests {
         assert!(legacy_loaded.keep_search_on_hide);
         assert!(legacy_loaded.keep_filter_on_hide);
         assert!(!legacy_loaded.clear_on_quit);
-        assert!(!legacy_loaded.clear_system_clipboard_on_history_clear);
         assert!(!legacy_loaded.show_invisible_characters);
 
         drop(src);
@@ -2944,7 +2730,6 @@ mod tests {
             ("clipboard_keep_filter_on_hide", "false".into()),
             ("clipboard_show_invisible_characters", "true".into()),
             ("clipboard_clear_on_quit", "true".into()),
-            ("clipboard_clear_system_clipboard", "true".into()),
             ("clipboard_excluded_apps", excluded_json.clone()),
             (
                 "clipboard_ignored_pasteboard_types",
@@ -2976,7 +2761,6 @@ mod tests {
         assert_eq!(options.max_image_size_mb, 48);
         assert!(options.paste_as_plain_text);
         assert!(options.clear_on_quit);
-        assert!(options.clear_system_clipboard_on_history_clear);
 
         // 1. Paste & Actions reset leaves Display & Preview and Window & Search untouched.
         let paste_entries = paste_actions_reset_entries(true);
@@ -3056,14 +2840,11 @@ mod tests {
         assert!(after_window_search.keep_search_on_hide);
         assert!(after_window_search.keep_filter_on_hide);
 
-        // 3. Storage & retention reset resets quit toggles while protecting records & bookmarks.
-        let storage_entries = storage_retention_toggle_entries(true);
-        db.preferences_set_batch(&storage_entries).unwrap();
-        options.apply_storage_retention_reset(true, true);
+        // 4. Storage & retention reset only restores history policy while keeping clear_on_quit (owned by General -> App) and protecting records & bookmarks.
+        options.apply_storage_retention_reset();
         let after_storage = ClipboardOptions::load(&db).unwrap();
-        assert!(!after_storage.clear_on_quit);
-        assert!(!after_storage.clear_system_clipboard_on_history_clear);
-        assert_eq!(after_storage.history_policy, HistoryPolicy::default());
+        assert!(after_storage.clear_on_quit);
+        assert_eq!(options.history_policy, HistoryPolicy::default());
 
         // Verify strictly protected user data remained completely untouched.
         assert_eq!(

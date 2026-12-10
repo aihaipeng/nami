@@ -77,12 +77,13 @@ pub const MAX_IGNORED_REGEXPS: usize = 128;
 pub const MAX_IGNORED_REGEX_BYTES: usize = 512;
 pub const MAX_IGNORED_REGEX_COMPILED_BYTES: usize = 256 * 1024;
 pub const UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE: &str = "com.apple.is-remote-clipboard";
-pub const DEFAULT_IGNORED_PASTEBOARD_TYPES: [&str; 5] = [
+pub const DEFAULT_IGNORED_PASTEBOARD_TYPES: [&str; 6] = [
     "Pasteboard generator type",
     "com.agilebits.onepassword",
     "com.typeit4me.clipping",
     "de.petermaurer.TransientPasteboardType",
     "net.antelle.keeweb",
+    UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE,
 ];
 
 pub fn valid_pasteboard_type(kind: &str) -> bool {
