@@ -12,10 +12,17 @@ use tauri::{
     Window, WindowEvent,
 };
 
+#[allow(dead_code)]
 pub fn prewarm_records(app: &AppHandle) -> Result<(), String> {
     create(app, "clipboard")?;
     create(app, "translation")?;
     Ok(())
+}
+
+pub fn ensure_translation_window(app: &AppHandle) -> Result<bool, String> {
+    crate::translation::warm_runtime_capabilities();
+    create(app, "translation")?;
+    Ok(true)
 }
 
 pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
@@ -101,7 +108,22 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 STANDALONE_TRANSLATION_MIN_HEIGHT,
             )
         }
-        "settings" => (840.0, 640.0, 760.0, 440.0),
+        "settings" => {
+            let visible = app
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .map(|m| m.work_area().size.to_logical::<f64>(m.scale_factor()));
+            let width = match visible.map(|s| s.width) {
+                Some(w) if w.is_finite() && w > 0.0 => (w - 40.0).clamp(720.0, 880.0).floor(),
+                _ => 880.0,
+            };
+            let height = match visible.map(|s| s.height) {
+                Some(h) if h.is_finite() && h > 0.0 => (h - 40.0).clamp(440.0, 941.0).floor(),
+                _ => 941.0,
+            };
+            (width, height, 720.0, 440.0)
+        }
         _ => return Err("invalid_argument".into()),
     };
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))

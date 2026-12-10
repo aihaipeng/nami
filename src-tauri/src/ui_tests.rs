@@ -2502,8 +2502,6 @@ fn run_clipboard_capture_setting(app: &AppHandle) -> DomCase {
     let result = (|| {
         on_main(app, |app| {
             crate::tray_menu::build(app).map_err(|err| err.to_string())?;
-            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-            crate::platform::test_verify_tray_disk_usage_kvo()?;
             create(app, "translation")?;
             let window = create(app, "settings")?;
             if std::env::var("NAMI_UI_TEST_VISIBLE").as_deref() == Ok("1") {
@@ -3403,12 +3401,12 @@ window.__groupRestore=null;
   document.querySelector('#record-shortcuts-heading').parentElement.querySelector('button').click();
   p=await waitRestored(snapshot=>snapshot.clipboardControls.shortcuts.preview.binding?.code==='Space');
   t=p.translationPreferences;c=p.clipboardControls.shortcuts;
-  if(c.pin.binding.code!=='KeyP'||!c.pin.enabled||c.preview.binding.code!=='Space'||c.preview.binding.modifiers.length!==0||!c.preview.enabled)throw Error('record action defaults were not restored');
+  if(c.pin.binding.code!=='KeyI'||!c.pin.enabled||c.preview.binding.code!=='Space'||c.preview.binding.modifiers.length!==0||!c.preview.enabled)throw Error('record action defaults were not restored');
   if(t.shortcuts.focusSearch.code!=='KeyU'||t.selectionEnabled)throw Error('record action restore changed another section');
   if(document.querySelector('#translation-shortcuts-heading'))throw Error('retired translation shortcuts section still rendered');
   document.querySelector('#global-shortcuts-heading').parentElement.querySelector('button').click();
-  p=await waitRestored(snapshot=>snapshot.translationPreferences.selectionEnabled&&snapshot.translationPreferences.shortcuts.openTranslation?.code==='KeyT');t=p.translationPreferences;
-  if(t.shortcuts.focusSearch.code!=='KeyU'||!t.selectionEnabled||t.shortcuts.openTranslation?.code!=='KeyT'||t.disabledShortcuts.includes('openTranslation')||p.clipboardBinding?.code!=='Backquote'||!p.clipboardShortcutEnabled)throw Error('global restore changed another section or missed a global default');
+  p=await waitRestored(snapshot=>snapshot.translationPreferences.selectionEnabled&&snapshot.translationPreferences.shortcuts.openTranslation?.code==='F1');t=p.translationPreferences;
+  if(t.shortcuts.focusSearch.code!=='KeyU'||!t.selectionEnabled||t.shortcuts.openTranslation?.code!=='F1'||t.disabledShortcuts.includes('openTranslation')||p.clipboardBinding?.code!=='Backquote'||!p.clipboardShortcutEnabled)throw Error('global restore changed another section or missed a global default');
   window.__groupRestore={done:true};
 })().catch(error=>window.__groupRestore={done:true,error:String(error)});
 return true;
@@ -10536,7 +10534,7 @@ const panel=document.querySelector('.record-context-menu');if(!panel)return {rea
 const nodes=[...panel.querySelectorAll('[role=menuitem],[role=separator]')];
 const width=panel.getBoundingClientRect().width;
 const menu=nodes.map(el=>el.getAttribute('role')==='separator'?'/':`${el.querySelector('.record-menu-label')?.textContent.trim()} ${el.querySelector('kbd')?.textContent}`);
-const expected=['Paste ↵','Paste as Text ⌘↵','/','Bookmark ⌘D','Pin ⌥⌘P','Note ⌘N','/','Delete ⌘⌫'];
+const expected=['Paste ↵','Paste as Text ⌘↵','/','Bookmark ⌘D','Pin ⌘I','Note ⌘N','/','Delete ⌘⌫'];
 const pinned=document.querySelector('.clipboard-panel .history-pinned');
 if(!pinned)return {ready:false};
 const empty=pinned.classList.contains('empty');pinned.classList.remove('empty');
@@ -12732,7 +12730,16 @@ fn run_memory_reclaim(app: &AppHandle) -> DomCase {
         crate::clipboard_runtime::changed(app)?;
 
         log_ui_test_phase("boot_ready");
-        records_mode(app, "clipboard")?;
+        on_main(app, |app| {
+            let _ = create(app, "clipboard")?;
+            let state = app.state::<AppState>();
+            {
+                let mut windows = state.windows.lock().unwrap();
+                windows.clipboard_pinned = true;
+                windows.translation_pinned = true;
+            }
+            resume_navigation(app, "clipboard")
+        })?;
         wait_records(
             app,
             "const p=document.querySelector('.clipboard-panel');return {ready:p?.querySelector('.history-record-count')?.textContent==='152 records'&&p.querySelectorAll('.history-row:not([hidden])').length>0};",
@@ -12790,36 +12797,40 @@ fn run_memory_reclaim(app: &AppHandle) -> DomCase {
                         .map_err(|_| "inspect_webview")?;
                         rx.try_recv().map_err(|_| "inspect_webview_deferred".into())
                     };
-                    let (t_pool, t_store, t_pers, t_wc, t_gpu) = inspect("translation")?;
-                    let (c_pool, c_store, c_pers, c_wc, c_gpu) = inspect("clipboard")?;
-                    let (d_pool, d_store, d_pers, d_wc, d_gpu) = inspect("clipboard-detail")?;
-                    let (s_pool, s_store, s_pers, s_wc, s_gpu) = inspect("settings")?;
-                    if t_pers || c_pers || d_pers || s_pers {
-                        return Err("expected nonPersistentDataStore for all webviews".into());
-                    }
-                    if t_gpu <= 0 || t_gpu != c_gpu || t_gpu != d_gpu || t_gpu != s_gpu {
+                    let active_labels: Vec<&str> =
+                        ["translation", "clipboard", "clipboard-detail", "settings"]
+                            .into_iter()
+                            .filter(|label| app.get_webview(label).is_some())
+                            .collect();
+                    if active_labels.len() < 2 {
                         return Err(format!(
-                            "expected single shared GPU process across webviews: {t_gpu}/{c_gpu}/{d_gpu}/{s_gpu}"
+                            "expected at least 2 active webviews during settings open, got {:?}",
+                            active_labels
                         ));
                     }
-                    if t_wc <= 0 || t_wc != c_wc || t_wc != d_wc || t_wc != s_wc {
-                        return Err(format!(
-                            "expected single shared WebContent PID across translation/clipboard/clipboard-detail/settings: {t_wc}/{c_wc}/{d_wc}/{s_wc}"
-                        ));
+                    let mut inspected = Vec::new();
+                    for label in &active_labels {
+                        inspected.push((*label, inspect(label)?));
                     }
-                    if t_pool == 0 || t_pool != c_pool || t_pool != d_pool || t_pool != s_pool {
-                        return Err(format!(
-                            "expected shared WKProcessPool across translation/clipboard/clipboard-detail/settings: {t_pool:#x}/{c_pool:#x}/{d_pool:#x}/{s_pool:#x}"
-                        ));
+                    for (label, (_, _, pers, _, _)) in &inspected {
+                        if *pers {
+                            return Err(format!("expected nonPersistentDataStore for {label}"));
+                        }
                     }
-                    if t_store == 0
-                        || t_store != c_store
-                        || t_store != d_store
-                        || t_store != s_store
-                    {
-                        return Err(format!(
-                            "expected shared WKWebsiteDataStore across translation/clipboard/clipboard-detail/settings: {t_store:#x}/{c_store:#x}/{d_store:#x}/{s_store:#x}"
-                        ));
+                    let (base_pool, base_store, _, base_wc, base_gpu) = inspected[0].1;
+                    for (label, (pool, store, _, wc, gpu)) in &inspected {
+                        if *gpu <= 0 || *gpu != base_gpu {
+                            return Err(format!("expected single shared GPU process across webviews: {label}={gpu} vs {base_gpu}"));
+                        }
+                        if *wc <= 0 || *wc != base_wc {
+                            return Err(format!("expected single shared WebContent PID across webviews: {label}={wc} vs {base_wc}"));
+                        }
+                        if *pool == 0 || *pool != base_pool {
+                            return Err(format!("expected shared WKProcessPool across webviews: {label}={pool:#x} vs {base_pool:#x}"));
+                        }
+                        if *store == 0 || *store != base_store {
+                            return Err(format!("expected shared WKWebsiteDataStore across webviews: {label}={store:#x} vs {base_store:#x}"));
+                        }
                     }
                     Ok(())
                 })?;
@@ -12948,12 +12959,13 @@ return {ready:true,frames:b.deltas.length,p50Ms:p50,p95Ms:p95,maxMs:max,meanMs:m
             "clipboard",
             "document.querySelector('.clipboard-panel .records-details')?.click();return true;",
         )?;
-        wait_dom(
+        wait_view_dom(
             app,
+            "clipboard-detail",
             "return {ready:!!document.querySelector('.clipboard-detail')};",
         )?;
         wait_motion(app)?;
-        let detail_backing = wait_webview_backing_layers(app, "translation")?;
+        let detail_backing = wait_webview_backing_layers(app, "clipboard-detail")?;
         let mut text_switch_ms = Vec::new();
         let mut image_switch_ms = Vec::new();
         let targets = [
@@ -12975,14 +12987,16 @@ return {ready:true,frames:b.deltas.length,p50Ms:p50,p95Ms:p95,maxMs:max,meanMs:m
                     ),
                 )?;
                 if is_image {
-                    wait_dom(
+                    wait_view_dom(
                         app,
+                        "clipboard-detail",
                         r#"const img=document.querySelector('.clipboard-detail .clipboard-image-preview img');return {ready:!!img&&img.complete&&img.naturalWidth>0&&img.getBoundingClientRect().width>20,w:img?.naturalWidth??0,h:img?.naturalHeight??0};"#,
                     )?;
                     image_switch_ms.push(started.elapsed().as_secs_f64() * 1000.0);
                 } else {
-                    wait_dom(
+                    wait_view_dom(
                         app,
+                        "clipboard-detail",
                         &format!(
                             r#"const text=document.querySelector('.clipboard-detail')?.textContent??'';return {{ready:text.includes({:?})}};"#,
                             expected_text
@@ -12998,7 +13012,7 @@ return {ready:true,frames:b.deltas.length,p50Ms:p50,p95Ms:p95,maxMs:max,meanMs:m
         on_main(app, |app| resume_navigation(app, "translation"))?;
         wait_dom(
             app,
-            r#"const input=document.querySelector('.source-input');return {ready:!!document.querySelector('.translation-panel:not([hidden])')&&!!input&&!input.disabled&&!!document.querySelector('.source-bar-controls .language-picker')&&document.fonts.status==='loaded'};"#,
+            r#"const input=document.querySelector('.source-input');return {ready:!!document.querySelector('.translation-panel:not([hidden])')&&!!input&&!input.disabled&&!!document.querySelector('.translation-footer')&&document.fonts.status==='loaded'};"#,
         )?;
         let translation_open_ms = trans_started.elapsed().as_secs_f64() * 1000.0;
         let standalone_translation_backing = wait_webview_backing_layers(app, "translation")?;
@@ -13055,8 +13069,9 @@ return {value:input.value};
                 "document.querySelector('.clipboard-panel .records-details')?.click();return true;",
             )?;
         }
-        wait_dom(
+        wait_view_dom(
             app,
+            "clipboard-detail",
             "return {ready:!!document.querySelector('.clipboard-detail')};",
         )?;
         wait_motion(app)?;
@@ -13065,15 +13080,19 @@ return {value:input.value};
             "clipboard",
             r#"const row=document.querySelector('.clipboard-panel [data-record-id="reclaim-image"]'),r=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+2,clientY:r.top+2}));row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+12,clientY:r.top+8}));return true;"#,
         )?;
-        wait_dom(
+        wait_view_dom(
             app,
+            "clipboard-detail",
             r#"const img=document.querySelector('.clipboard-detail .clipboard-image-preview img');return {ready:!!img&&img.complete&&img.naturalWidth>0};"#,
         )?;
         log_ui_test_phase("active_warm");
         std::thread::sleep(Duration::from_millis(1500));
 
-        // Stage 3: Hide main window and wait past the 20-second idle reclaim timer.
-        on_main(app, |app| hide(app, "clipboard"))?;
+        // Stage 3: Hide all floating windows and wait past the 20-second idle reclaim timer.
+        on_main(app, |app| {
+            hide(app, "translation")?;
+            hide(app, "clipboard")
+        })?;
         if app
             .state::<AppState>()
             .windows
@@ -13149,8 +13168,9 @@ return true;
                 "document.querySelector('.clipboard-panel .records-details')?.click();return true;",
             )?;
         }
-        wait_dom(
+        wait_view_dom(
             app,
+            "clipboard-detail",
             "return {ready:!!document.querySelector('.clipboard-detail')};",
         )?;
         wait_motion(app)?;
@@ -13159,8 +13179,9 @@ return true;
             "clipboard",
             r#"const row=document.querySelector('.clipboard-panel [data-record-id="reclaim-json"]'),r=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+2,clientY:r.top+2}));row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+12,clientY:r.top+8}));return true;"#,
         )?;
-        wait_dom(
+        wait_view_dom(
             app,
+            "clipboard-detail",
             r#"return {ready:(document.querySelector('.clipboard-detail')?.textContent??'').includes('reclaim-json-token')};"#,
         )?;
 
@@ -13170,8 +13191,9 @@ return true;
             "clipboard",
             r#"const row=document.querySelector('.clipboard-panel [data-record-id="reclaim-image"]'),r=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+2,clientY:r.top+2}));row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+14,clientY:r.top+8}));return true;"#,
         )?;
-        let reloaded_png = wait_dom(
+        let reloaded_png = wait_view_dom(
             app,
+            "clipboard-detail",
             r#"const img=document.querySelector('.clipboard-detail .clipboard-image-preview img');return {ready:!!img&&img.complete&&img.naturalWidth>0&&img.getBoundingClientRect().width>20,naturalWidth:img?.naturalWidth??0,naturalHeight:img?.naturalHeight??0};"#,
         )?;
         let image_reload_after_20s_ms = img_reload_started.elapsed().as_secs_f64() * 1000.0;
@@ -13181,8 +13203,9 @@ return true;
             "clipboard",
             r#"const row=document.querySelector('.clipboard-panel [data-record-id="reclaim-file-image"]'),r=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+2,clientY:r.top+2}));row.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+16,clientY:r.top+8}));return true;"#,
         )?;
-        let reloaded_jpg = wait_dom(
+        let reloaded_jpg = wait_view_dom(
             app,
+            "clipboard-detail",
             r#"const img=document.querySelector('.clipboard-detail .clipboard-image-preview[data-overview-stage="true"] img');return {ready:!!img&&img.complete&&img.naturalWidth>0&&img.getBoundingClientRect().width>20,naturalWidth:img?.naturalWidth??0,naturalHeight:img?.naturalHeight??0};"#,
         )?;
 
@@ -13190,7 +13213,7 @@ return true;
         on_main(app, |app| resume_navigation(app, "translation"))?;
         wait_dom(
             app,
-            r#"const input=document.querySelector('.source-input');return {ready:!!document.querySelector('.translation-panel:not([hidden])')&&!!input&&!input.disabled&&!!document.querySelector('.source-bar-controls .language-picker')};"#,
+            r#"const input=document.querySelector('.source-input');return {ready:!!document.querySelector('.translation-panel:not([hidden])')&&!!input&&!input.disabled&&!!document.querySelector('.translation-footer')};"#,
         )?;
         evaluate_view_dom(
             app,
@@ -13254,7 +13277,7 @@ return {value:input.value};
             match evaluate_view_dom(
                 app,
                 "translation",
-                r#"const input=document.querySelector('.source-input');return {ready:!!document.querySelector('.translation-panel:not([hidden])')&&!!input&&!input.disabled&&input.value===''&&!!document.querySelector('.source-bar-controls .language-picker'),href:location.href,html:(document.body?.innerHTML??'').slice(0,180)};"#,
+                r#"const input=document.querySelector('.source-input');return {ready:!!document.querySelector('.translation-panel:not([hidden])')&&!!input&&!input.disabled&&input.value===''&&!!document.querySelector('.translation-footer'),href:location.href,html:(document.body?.innerHTML??'').slice(0,180)};"#,
             ) {
                 Ok(value) if value["ready"] == true => {
                     translation_reloaded = true;
@@ -13323,6 +13346,53 @@ return {value:input.value};
         )?;
         let crash_recovery_translation_backing = wait_webview_backing_layers(app, "translation")?;
         let crash_recovery_ms = crash_started.elapsed().as_secs_f64() * 1000.0;
+
+        // Stage 6 (optional via NAMI_IDLE_SLEEP_SECS): verify deep sleep destroys all WebViews
+        // and cold reopen restores clipboard cleanly with bounded latency.
+        let mut deep_sleep_verified = false;
+        let mut deep_sleep_reopen_ms: Option<f64> = None;
+        if let Ok(raw) = std::env::var("NAMI_IDLE_SLEEP_SECS") {
+            if let Ok(total_secs) = raw.trim().parse::<u64>() {
+                on_main(app, |app| {
+                    hide(app, "translation")?;
+                    hide(app, "clipboard")
+                })?;
+                log_ui_test_phase("deep_sleep_wait");
+                let deadline =
+                    std::time::Instant::now() + Duration::from_secs(total_secs.saturating_add(12));
+                loop {
+                    let all_gone = on_main(app, |app| {
+                        Ok(app.get_window("clipboard").is_none()
+                            && app.get_window("translation").is_none()
+                            && app.get_webview("clipboard-detail").is_none())
+                    })?;
+                    if all_gone {
+                        deep_sleep_verified = true;
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(format!(
+                            "deep sleep did not destroy floating windows within {}s",
+                            total_secs + 12
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                log_ui_test_phase("deep_sleep_active");
+                std::thread::sleep(Duration::from_secs(4));
+                log_ui_test_phase("deep_sleep_reopen");
+                let cold_reopen_started = std::time::Instant::now();
+                on_main(app, |app| resume_navigation(app, "clipboard"))?;
+                let cold_list = wait_records(
+                    app,
+                    r#"const p=document.querySelector('.clipboard-panel'),rows=[...p?.querySelectorAll('.history-row:not([hidden])')??[]];return {ready:!!p&&rows.length>0&&p.querySelector('.history-record-count')?.textContent==='152 records',rows:rows.length};"#,
+                )?;
+                if cold_list["rows"].as_u64().unwrap_or(0) == 0 {
+                    return Err("blank clipboard list after deep sleep cold reopen".into());
+                }
+                deep_sleep_reopen_ms = Some(cold_reopen_started.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
         log_ui_test_phase("done");
 
         samples.push(serde_json::json!({
@@ -13335,6 +13405,8 @@ return {value:input.value};
             "translationRecovered": true,
             "crashRecoveryMs": crash_recovery_ms,
             "crashRecoveredClipboard": recovered_clipboard,
+            "deepSleepVerified": deep_sleep_verified,
+            "deepSleepReopenMs": deep_sleep_reopen_ms,
             "backingLayers": {
                 "postReclaimClipboard": {"total": post_reclaim_clipboard_backing.0, "caiosurface": post_reclaim_clipboard_backing.1, "cgimage": post_reclaim_clipboard_backing.2},
                 "postReclaimTranslation": {"total": post_reclaim_translation_backing.0, "caiosurface": post_reclaim_translation_backing.1, "cgimage": post_reclaim_translation_backing.2},

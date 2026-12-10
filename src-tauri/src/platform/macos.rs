@@ -54,257 +54,6 @@ pub fn window_screen_visible_frame(window: &tauri::Window) -> Option<super::Scre
     }
 }
 
-#[derive(Clone)]
-struct TrayDiskUsageConfig {
-    item_index: usize,
-    value: String,
-    min_width: f64,
-}
-
-struct TrayMenuObserverState {
-    observer_ptr: usize,
-    observed_status_item: usize,
-}
-
-static TRAY_DISK_USAGE_CONFIG: OnceLock<Mutex<Option<TrayDiskUsageConfig>>> = OnceLock::new();
-static TRAY_MENU_OBSERVER: OnceLock<Mutex<Option<TrayMenuObserverState>>> = OnceLock::new();
-
-objc2::define_class!(
-    #[unsafe(super = objc2_foundation::NSObject)]
-    #[thread_kind = objc2::MainThreadOnly]
-    #[ivars = ()]
-    struct NamiTrayMenuObserver;
-
-    impl NamiTrayMenuObserver {
-        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
-        fn observe_value(
-            &self,
-            _key_path: *mut AnyObject,
-            object: *mut AnyObject,
-            _change: *mut AnyObject,
-            _context: *mut c_void,
-        ) {
-            if object.is_null() {
-                return;
-            }
-            unsafe {
-                let menu: *mut AnyObject = msg_send![object, menu];
-                if menu.is_null() {
-                    return;
-                }
-                let config = TRAY_DISK_USAGE_CONFIG
-                    .get()
-                    .and_then(|lock| lock.lock().ok())
-                    .and_then(|guard| guard.clone());
-                if let Some(config) = config {
-                    apply_tray_disk_usage_to_menu(menu, &config);
-                }
-            }
-        }
-    }
-);
-
-unsafe fn apply_tray_disk_usage_to_menu(
-    menu: *mut AnyObject,
-    config: &TrayDiskUsageConfig,
-) -> bool {
-    if menu.is_null() {
-        return false;
-    }
-    let _: () = msg_send![menu, setMinimumWidth: config.min_width];
-    let count: isize = msg_send![menu, numberOfItems];
-    if config.item_index as isize >= count {
-        return false;
-    }
-    let Some(badge_class) = objc2::runtime::AnyClass::get(c"NSMenuItemBadge") else {
-        return false;
-    };
-    let item: *mut AnyObject = msg_send![menu, itemAtIndex: config.item_index as isize];
-    if item.is_null() {
-        return false;
-    }
-    let alloc: Allocated<AnyObject> = msg_send![badge_class, alloc];
-    let text = NSString::from_str(&config.value);
-    let badge: Option<Retained<AnyObject>> = msg_send![alloc, initWithString: &*text];
-    let Some(badge) = badge else {
-        return false;
-    };
-    let _: () = msg_send![item, setBadge: &*badge];
-    true
-}
-
-/// Applies a stable minimum width to the tray `NSMenu` attached to an `NSStatusItem`
-/// and places the disk usage metric in the right-aligned `NSMenuItemBadge` column (macOS 14+)
-/// matching shortcut alignment. Because `tray-icon` only attaches the `NSMenu` to `NSStatusItem`
-/// right before `performClick:` opens the menu, this installs a KVO observer on `NSStatusItem.menu`
-/// to apply the latest width and badge synchronously before every popup (and immediately if open).
-/// Returns `true` when the native badge mechanism is available and active.
-pub fn configure_tray_disk_usage(
-    ns_status_item: *mut c_void,
-    item_index: usize,
-    value: &str,
-    min_width: f64,
-) -> bool {
-    if ns_status_item.is_null() || objc2::runtime::AnyClass::get(c"NSMenuItemBadge").is_none() {
-        return false;
-    }
-    let Some(mtm) = objc2_foundation::MainThreadMarker::new() else {
-        return false;
-    };
-    let config = TrayDiskUsageConfig {
-        item_index,
-        value: value.to_owned(),
-        min_width,
-    };
-    if let Ok(mut guard) = TRAY_DISK_USAGE_CONFIG
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
-        *guard = Some(config.clone());
-    }
-    let status_item_addr = ns_status_item as usize;
-    unsafe {
-        let status_item = ns_status_item.cast::<AnyObject>();
-        if let Ok(mut observer_guard) = TRAY_MENU_OBSERVER.get_or_init(|| Mutex::new(None)).lock() {
-            let needs_attach = observer_guard
-                .as_ref()
-                .is_none_or(|state| state.observed_status_item != status_item_addr);
-            if needs_attach {
-                let observer: Retained<NamiTrayMenuObserver> = {
-                    let alloc = mtm.alloc::<NamiTrayMenuObserver>().set_ivars(());
-                    msg_send![super(alloc), init]
-                };
-                // NSKeyValueObservingOptionNew = 1
-                let _: () = msg_send![
-                    status_item,
-                    addObserver: &*observer,
-                    forKeyPath: ns_string!("menu"),
-                    options: 1usize,
-                    context: std::ptr::null_mut::<c_void>()
-                ];
-                *observer_guard = Some(TrayMenuObserverState {
-                    observer_ptr: Retained::into_raw(observer) as usize,
-                    observed_status_item: status_item_addr,
-                });
-            }
-        }
-        let menu: *mut AnyObject = msg_send![status_item, menu];
-        if !menu.is_null() {
-            apply_tray_disk_usage_to_menu(menu, &config);
-        }
-    }
-    true
-}
-
-/// Detaches the `NSStatusItem.menu` KVO observer before the tray icon is dropped on exit.
-pub fn cleanup_tray_disk_usage_observer(ns_status_item: *mut c_void) {
-    let Some(state) = TRAY_MENU_OBSERVER
-        .get()
-        .and_then(|lock| lock.lock().ok())
-        .and_then(|mut guard| guard.take())
-    else {
-        return;
-    };
-    unsafe {
-        if !ns_status_item.is_null() && state.observed_status_item == ns_status_item as usize {
-            let status_item = ns_status_item.cast::<AnyObject>();
-            let observer = state.observer_ptr as *mut AnyObject;
-            let _: () = msg_send![
-                status_item,
-                removeObserver: observer,
-                forKeyPath: ns_string!("menu")
-            ];
-        }
-        if let Some(observer) = Retained::from_raw(state.observer_ptr as *mut NamiTrayMenuObserver)
-        {
-            drop(observer);
-        }
-    }
-}
-
-#[cfg(all(feature = "ui-tests", not(feature = "portable-ui")))]
-pub fn test_verify_tray_disk_usage_kvo() -> Result<(), String> {
-    if objc2::runtime::AnyClass::get(c"NSMenuItemBadge").is_none() {
-        return Ok(());
-    }
-    unsafe {
-        let status_bar: *mut AnyObject = msg_send![class!(NSStatusBar), systemStatusBar];
-        // NSVariableStatusItemLength = -1.0
-        let status_item: Retained<AnyObject> = msg_send![status_bar, statusItemWithLength: -1.0f64];
-        let menu_alloc: Allocated<AnyObject> = msg_send![class!(NSMenu), alloc];
-        let menu: Retained<AnyObject> = msg_send![menu_alloc, init];
-        for (title, key) in [
-            ("拷贝记录", "`"),
-            ("打开翻译", "t"),
-            ("选字翻译", "o"),
-            ("偏好设置", ","),
-            ("暂停监听", ""),
-            ("磁盘占用", ""),
-            ("退出 Nami", "q"),
-        ] {
-            let item_alloc: Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
-            let title_ns = NSString::from_str(title);
-            let key_ns = NSString::from_str(key);
-            let item: Retained<AnyObject> = msg_send![
-                item_alloc,
-                initWithTitle: &*title_ns,
-                action: Option::<objc2::runtime::Sel>::None,
-                keyEquivalent: &*key_ns
-            ];
-            let _: () = msg_send![&*menu, addItem: &*item];
-        }
-        let disk_index = 5usize;
-        let status_ptr = Retained::as_ptr(&status_item) as *mut c_void;
-        let result = (|| -> Result<(), String> {
-            // Reproduces tray-icon behavior where NSStatusItem.menu is nil until popup.
-            if !configure_tray_disk_usage(status_ptr, disk_index, "1.3 MB", 200.0) {
-                return Err("configure_tray_disk_usage returned false on macOS 14+".into());
-            }
-            let _: () = msg_send![&*status_item, setMenu: &*menu];
-            let _: () = msg_send![&*menu, update];
-            let item: *mut AnyObject = msg_send![&*menu, itemAtIndex: disk_index as isize];
-            let title: Retained<NSString> = msg_send![item, title];
-            if title.to_string() != "磁盘占用" {
-                return Err(format!("unexpected disk usage title: {}", title));
-            }
-            let badge: Option<Retained<AnyObject>> = msg_send![item, badge];
-            let badge = badge.ok_or("missing NSMenuItemBadge after setMenu:")?;
-            let badge_text: Option<Retained<NSString>> = msg_send![&*badge, stringValue];
-            if badge_text.map(|s| s.to_string()).as_deref() != Some("1.3 MB") {
-                return Err("unexpected initial badge text".into());
-            }
-            let size1: NSSize = msg_send![&*menu, size];
-            if (size1.width - 200.0).abs() > 0.5 {
-                return Err(format!("unexpected menu width for 1.3 MB: {}", size1.width));
-            }
-            let _: () = msg_send![&*status_item, setMenu: std::ptr::null::<AnyObject>()];
-            if !configure_tray_disk_usage(status_ptr, disk_index, "999.9 GB", 200.0) {
-                return Err("configure_tray_disk_usage update returned false".into());
-            }
-            let _: () = msg_send![&*status_item, setMenu: &*menu];
-            let _: () = msg_send![&*menu, update];
-            let badge2: Option<Retained<AnyObject>> = msg_send![item, badge];
-            let badge2 = badge2.ok_or("missing updated NSMenuItemBadge")?;
-            let badge_text2: Option<Retained<NSString>> = msg_send![&*badge2, stringValue];
-            if badge_text2.map(|s| s.to_string()).as_deref() != Some("999.9 GB") {
-                return Err("unexpected updated badge text".into());
-            }
-            let size2: NSSize = msg_send![&*menu, size];
-            if (size2.width - size1.width).abs() > 0.01 {
-                return Err(format!(
-                    "menu width jittered from {} to {}",
-                    size1.width, size2.width
-                ));
-            }
-            Ok(())
-        })();
-        let _: () = msg_send![&*status_item, setMenu: std::ptr::null::<AnyObject>()];
-        cleanup_tray_disk_usage_observer(status_ptr);
-        let _: () = msg_send![status_bar, removeStatusItem: &*status_item];
-        result
-    }
-}
-
 const MAX_CLIPBOARD_FOCUS_SOURCES: usize = 32;
 const APP_ICON_SIZE: usize = 40;
 const FILE_ICON_SIZE: usize = 44;
@@ -664,6 +413,12 @@ unsafe extern "C" {
     ) -> i32;
     fn AXValueGetValue(value: *const c_void, kind: i32, out: *mut c_void) -> bool;
     fn AXUIElementGetPid(element: *const c_void, pid: *mut i32) -> i32;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -1438,6 +1193,10 @@ pub fn target_focused(target: Target) -> bool {
 
 pub fn accessibility() -> bool {
     unsafe { AXIsProcessTrusted() }
+}
+
+pub fn screen_recording() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
 }
 
 #[cfg(feature = "ui-tests")]
@@ -3179,6 +2938,21 @@ pub fn request_accessibility() -> bool {
     }
 }
 
+pub fn request_screen_recording(open_settings_if_denied: bool) -> bool {
+    let granted = unsafe { CGRequestScreenCaptureAccess() };
+    if !granted && open_settings_if_denied {
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            if let Some(url) = NSURL::URLWithString(ns_string!(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            )) {
+                let _: bool = msg_send![workspace, openURL: &*url];
+            }
+        }
+    }
+    granted
+}
+
 // Native UI fixtures never read or replace the user's general pasteboard.
 pub(super) unsafe fn runtime_pasteboard() -> *mut AnyObject {
     #[cfg(feature = "ui-tests")]
@@ -3482,8 +3256,16 @@ pub(crate) unsafe fn purge_webview_memory_cache(wkwebview: *mut AnyObject) {
         return;
     }
     let pool: *mut AnyObject = msg_send![config, processPool];
-    if !pool.is_null() && msg_send![pool, respondsToSelector: objc2::sel!(_clearWebProcessCache)] {
-        let _: () = msg_send![pool, _clearWebProcessCache];
+    if !pool.is_null() {
+        if msg_send![pool, respondsToSelector: objc2::sel!(_clearWebProcessCache)] {
+            let _: () = msg_send![pool, _clearWebProcessCache];
+        }
+        if msg_send![
+            pool,
+            respondsToSelector: objc2::sel!(_garbageCollectJavaScriptObjectsForTesting)
+        ] {
+            let _: () = msg_send![pool, _garbageCollectJavaScriptObjectsForTesting];
+        }
     }
     let data_store: *mut AnyObject = msg_send![config, websiteDataStore];
     if data_store.is_null() {
@@ -4299,41 +4081,6 @@ pub(crate) fn start_clipboard_drag(
             }
         })
         .map_err(|_| "clipboard_drag_failed".into())
-}
-
-pub(crate) fn has_system_proxy() -> bool {
-    use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
-    use std::{ffi::c_void, ptr::NonNull};
-
-    #[link(name = "SystemConfiguration", kind = "framework")]
-    unsafe extern "C" {
-        fn SCDynamicStoreCopyProxies(store: *const c_void) -> *const CFDictionary;
-    }
-
-    let Some(ptr) = NonNull::new(unsafe { SCDynamicStoreCopyProxies(std::ptr::null()) }.cast_mut())
-    else {
-        return false;
-    };
-    let dict: CFRetained<CFDictionary> = unsafe { CFRetained::from_raw(ptr) };
-    let dict: CFRetained<CFDictionary<CFString, CFType>> =
-        unsafe { CFRetained::cast_unchecked(dict) };
-    for key in [
-        "HTTPEnable",
-        "HTTPSEnable",
-        "SOCKSEnable",
-        "ProxyAutoConfigEnable",
-        "ProxyAutoDiscoveryEnable",
-    ] {
-        let cf_key = CFString::from_str(key);
-        if dict
-            .get(&cf_key)
-            .and_then(|value| value.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
-            == Some(1)
-        {
-            return true;
-        }
-    }
-    false
 }
 
 static ACTIVE_SCREENCAPTURE_PID: std::sync::atomic::AtomicI32 =

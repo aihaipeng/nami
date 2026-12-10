@@ -176,6 +176,39 @@ impl TranslationSlot {
     }
 }
 
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[derive(Default)]
+struct IdleTaskSlot {
+    generation: AtomicU64,
+    task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+impl IdleTaskSlot {
+    fn cancel(&self) -> u64 {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(handle) = nami::lock_or_recover(&self.task).take() {
+            handle.abort();
+        }
+        generation
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation.load(Ordering::SeqCst) == generation
+    }
+
+    fn install(&self, generation: u64, handle: tauri::async_runtime::JoinHandle<()>) {
+        let mut slot = nami::lock_or_recover(&self.task);
+        if self.is_current(generation) {
+            if let Some(previous) = slot.replace(handle) {
+                previous.abort();
+            }
+        } else {
+            handle.abort();
+        }
+    }
+}
+
 pub struct AppState {
     records_dirty: AtomicBool,
     records_editor_view: Mutex<Option<String>>,
@@ -193,9 +226,23 @@ pub struct AppState {
     settings_destroying: AtomicBool,
     settings_reopen_pending: AtomicBool,
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-    hide_reclaim_generation: AtomicU64,
+    clipboard_destroying: AtomicBool,
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-    hide_reclaim_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    clipboard_reopen_pending: AtomicBool,
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    clipboard_detail_destroying: AtomicBool,
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    translation_destroying: AtomicBool,
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    translation_reopen_pending: AtomicBool,
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    hide_reclaim: IdleTaskSlot,
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    translation_idle: IdleTaskSlot,
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    detail_idle: IdleTaskSlot,
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    deep_sleep: IdleTaskSlot,
     clipboard_recording_types: Mutex<RecordingTypes>,
     clipboard_shortcut: Mutex<ClipboardShortcut>,
     clipboard_version: AtomicI64,
@@ -355,9 +402,23 @@ impl Default for AppState {
             settings_destroying: AtomicBool::new(false),
             settings_reopen_pending: AtomicBool::new(false),
             #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-            hide_reclaim_generation: AtomicU64::new(0),
+            clipboard_destroying: AtomicBool::new(false),
             #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-            hide_reclaim_task: Mutex::new(None),
+            clipboard_reopen_pending: AtomicBool::new(false),
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            clipboard_detail_destroying: AtomicBool::new(false),
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            translation_destroying: AtomicBool::new(false),
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            translation_reopen_pending: AtomicBool::new(false),
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            hide_reclaim: IdleTaskSlot::default(),
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            translation_idle: IdleTaskSlot::default(),
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            detail_idle: IdleTaskSlot::default(),
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            deep_sleep: IdleTaskSlot::default(),
             clipboard_recording_types: Mutex::new(RecordingTypes::default()),
             clipboard_shortcut: Mutex::new(ClipboardShortcut {
                 binding: Some(shortcuts::clipboard_binding()),
@@ -534,6 +595,27 @@ pub(crate) fn load_clipboard_binding(
     binding.and_then(|binding| shortcuts::validate_clipboard_binding(binding, translation).ok())
 }
 
+pub(crate) fn load_clipboard_shortcut(
+    database: &nami::database::HistoryDatabase,
+    translation: &shortcuts::TranslationShortcuts,
+) -> Result<ClipboardShortcut, String> {
+    let legacy_clipboard_disabled = database
+        .preference("clipboard_shortcut_enabled")?
+        .as_deref()
+        == Some("false");
+    Ok(ClipboardShortcut {
+        binding: if legacy_clipboard_disabled {
+            None
+        } else {
+            load_clipboard_binding(
+                database.preference("clipboard_shortcut")?.as_deref(),
+                translation,
+            )
+        },
+        enabled: true,
+    })
+}
+
 fn same_shortcut(left: &Shortcut, right: &Shortcut) -> bool {
     left.key == right.key && left.mods == right.mods
 }
@@ -596,13 +678,7 @@ fn perform_quit_cleanup(app: &tauri::AppHandle) {
     if state.quit_cleanup_done.swap(true, Ordering::SeqCst) {
         return;
     }
-    let (clear_on_quit, clear_system_clipboard) = {
-        let options = nami::lock_or_recover(&state.clipboard_options);
-        (
-            options.clear_on_quit,
-            options.clear_system_clipboard_on_history_clear,
-        )
-    };
+    let clear_on_quit = nami::lock_or_recover(&state.clipboard_options).clear_on_quit;
     if clear_on_quit {
         let storage_idle = state.storage_task_active.load(Ordering::SeqCst) == 0
             && nami::lock_or_recover(&state.storage_error).is_none();
@@ -627,20 +703,22 @@ fn perform_quit_cleanup(app: &tauri::AppHandle) {
             }
         }
     }
-    if clear_system_clipboard && platform::capabilities().clipboard_write {
-        match platform::clear_clipboard() {
-            Ok(version) => {
-                state.clipboard_version.store(version, Ordering::SeqCst);
-            }
-            Err(error) => eprintln!("Nami quit clipboard clear: {error}"),
-        }
-    }
 }
 
 fn main() {
     if let Some(code) = platform::maybe_run_vision_worker() {
         std::process::exit(code);
     }
+    // Use a bounded, low-thread Tokio runtime instead of spawning one worker per CPU core;
+    // Nami's async workload is bursty desktop IPC/HTTP and benefits from lower thread/allocator overhead.
+    let _async_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(8)
+        .thread_keep_alive(std::time::Duration::from_secs(10))
+        .enable_all()
+        .build()
+        .expect("failed to build async runtime");
+    tauri::async_runtime::set(_async_runtime.handle().clone());
     let builder = tauri::Builder::default()
         .manage(AppState::default())
         .register_asynchronous_uri_scheme_protocol(
@@ -730,13 +808,21 @@ fn main() {
             std::sync::Arc::new(Mutex::new(Vec::new()));
         builder.on_web_content_process_terminate(move |webview| {
             let label = webview.label().to_owned();
-            if label == "settings"
-                && webview
-                    .app_handle()
-                    .state::<AppState>()
-                    .settings_destroying
-                    .load(std::sync::atomic::Ordering::SeqCst)
-            {
+            let state = webview.app_handle().state::<AppState>();
+            let deliberate_teardown = match label.as_str() {
+                "settings" => state.settings_destroying.load(Ordering::SeqCst),
+                #[cfg(not(feature = "portable-ui"))]
+                "clipboard" => state.clipboard_destroying.load(Ordering::SeqCst),
+                #[cfg(not(feature = "portable-ui"))]
+                "clipboard-detail" => {
+                    state.clipboard_detail_destroying.load(Ordering::SeqCst)
+                        || state.clipboard_destroying.load(Ordering::SeqCst)
+                }
+                #[cfg(not(feature = "portable-ui"))]
+                "translation" => state.translation_destroying.load(Ordering::SeqCst),
+                _ => false,
+            };
+            if deliberate_teardown {
                 return;
             }
             let now = std::time::Instant::now();
@@ -796,6 +882,8 @@ fn main() {
             commands::translation_engine_set,
             commands::translation_language_settings_open,
             commands::translation_preferences_set,
+            commands::proxy_probe,
+            commands::proxy_detect_system,
             commands::translation_shortcut_set,
             commands::translation_shortcuts_restore,
             commands::translation_shortcut_capture,
@@ -879,6 +967,7 @@ fn main() {
             commands::launch_at_login_set,
             commands::show_in_menu_bar_set,
             commands::settings_section_reset,
+            commands::settings_open_github,
             backup_runtime::backup_export,
             backup_runtime::backup_import_pick,
             backup_runtime::backup_import_unlock,
@@ -928,7 +1017,6 @@ fn main() {
             let default_directory = app.path().app_data_dir()?;
             let directory = storage_location::resolve_startup_data_dir(&default_directory);
             *nami::lock_or_recover(&app.state::<AppState>().data_dir) = Some(directory.clone());
-            translation::warm_runtime_capabilities();
             let loaded = std::thread::spawn(move || -> Result<_, String> {
                 std::fs::create_dir_all(&directory).map_err(|_| "storage_unavailable")?;
                 #[cfg(unix)]
@@ -970,16 +1058,8 @@ fn main() {
                 let mut clipboard_options =
                     clipboard_preferences::ClipboardOptions::load(&database)?;
                 let bookmark_groups = database.bookmark_groups()?;
-                let mut clipboard_shortcut = ClipboardShortcut {
-                    binding: load_clipboard_binding(
-                        database.preference("clipboard_shortcut")?.as_deref(),
-                        &preferences.shortcuts,
-                    ),
-                    enabled: database
-                        .preference("clipboard_shortcut_enabled")?
-                        .as_deref()
-                        != Some("false"),
-                };
+                let mut clipboard_shortcut =
+                    load_clipboard_shortcut(&database, &preferences.shortcuts)?;
                 shortcuts::upgrade_legacy_translate_defaults(
                     &mut clipboard_options.record_shortcuts,
                     &mut preferences.shortcuts,
@@ -1119,15 +1199,11 @@ fn main() {
                     } else if id == "screenshot_translate" {
                         let enabled =
                             nami::lock_or_recover(&app.state::<AppState>().translation_preferences)
-                                .screenshot_translate_enabled;
+                                .screenshot_translate_active();
                         if enabled && platform::capabilities().screenshot_translation {
                             if let Err(code) = selection::start_screenshot_translate(app) {
                                 eprintln!("Nami tray screenshot translate: {code}");
                             }
-                        }
-                    } else if id == "disk_usage" {
-                        if let Err(code) = tray_menu::open_storage_settings(app) {
-                            eprintln!("Nami tray disk usage: {code}");
                         }
                     } else if id == "settings" {
                         if let Err(code) = records_runtime::open_settings_window(app) {
@@ -1156,12 +1232,16 @@ fn main() {
                     eprintln!("Nami tray visibility: {error}");
                 }
             }
-            tray_menu::start_disk_usage_loop(app.handle());
-            if let Err(error) = windows::prewarm_records(app.handle()) {
-                eprintln!("Nami records prewarm: {error}");
-            }
             sync_global_shortcuts(app.handle());
             clipboard_runtime::start(app.handle());
+            let trim_app = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = trim_app.state::<AppState>();
+                if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
+                    db.shrink_memory();
+                }
+                platform::release_allocator_memory();
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -1186,7 +1266,6 @@ fn main() {
                 platform::cancel_interactive_screenshot();
                 selection::clear_screenshot_session(app);
                 platform::close_enlarged_qr();
-                tray_menu::cleanup(app);
                 platform::shutdown_vision_worker();
                 record_lifecycle(app, "exit", None);
             }
