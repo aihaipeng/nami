@@ -6,8 +6,10 @@ describe('translation shortcuts', () => {
   const shortcuts = defaultTranslationShortcuts('meta');
 
   it('keeps the current translation bindings as defaults', () => {
-    expect(shortcuts.openTranslation).toEqual({ code: 'KeyT', modifiers: ['alt'] });
-    expect(defaultTranslationShortcuts('control').openTranslation).toEqual({ code: 'KeyT', modifiers: ['alt'] });
+    expect(shortcuts.openTranslation).toEqual({ code: 'F1', modifiers: [] });
+    expect(defaultTranslationShortcuts('control').openTranslation).toEqual({ code: 'F1', modifiers: [] });
+    expect(shortcuts.screenshotTranslation).toEqual({ code: 'F2', modifiers: [] });
+    expect(defaultTranslationShortcuts('control').screenshotTranslation).toEqual({ code: 'F2', modifiers: [] });
     expect(shortcuts.showShortcuts).toEqual({ code: 'KeyK', modifiers: ['meta'] });
     expect(shortcuts.focusSearch).toEqual({ code: 'KeyF', modifiers: ['meta'] });
     expect(shortcuts.pin).toEqual({ code: 'KeyP', modifiers: ['meta'] });

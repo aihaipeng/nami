@@ -25,8 +25,8 @@ const modifierOrder: ShortcutModifier[] = ['control', 'alt', 'shift', 'meta'];
 export function defaultTranslationShortcuts(primary: 'meta' | 'control'): TranslationShortcuts {
   const key = (code: string, ...extra: ShortcutModifier[]): KeyBinding => ({ code, modifiers: normalizeModifiers([primary, ...extra]) });
   return {
-    openTranslation: { code: 'KeyT', modifiers: ['alt'] },
-    screenshotTranslation: { code: 'KeyS', modifiers: ['alt'] },
+    openTranslation: { code: 'F1', modifiers: [] },
+    screenshotTranslation: { code: 'F2', modifiers: [] },
     pin: key('KeyP'),
     showShortcuts: key('KeyK'),
     focusSearch: key('KeyF'),
