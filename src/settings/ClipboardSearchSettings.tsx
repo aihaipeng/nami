@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ClipboardSearchMode, ClipboardSearchOptions } from '../shared/clipboardSearch';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import type { Translate } from '../shared/i18n';
 import { SettingsField } from './SettingsField';
+import { useSettingsToast } from './SettingsToast';
 
 const modes = { exact: 'clipboardSearchExact', fuzzy: 'clipboardSearchFuzzy', regex: 'clipboardSearchRegex', mixed: 'clipboardSearchMixed' } as const;
 
@@ -14,9 +15,10 @@ export function ClipboardSearchRuleRow({ t, search, available, storageUnavailabl
   storageUnavailable?: boolean;
   locale: string;
 }) {
+  const id = useId();
+  const toast = useSettingsToast();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
   const pending = useRef(false);
 
   useEffect(() => { setOpen(false); }, [locale]);
@@ -25,28 +27,26 @@ export function ClipboardSearchRuleRow({ t, search, available, storageUnavailabl
     if (!available || pending.current) return;
     pending.current = true;
     setBusy(true);
-    setError(false);
     try { await invoke('clipboard_search_set', { search: { mode, body: true, note: true, imageText: true } }); }
-    catch { setError(true); }
+    catch { toast.error(t('clipboardSettingsSaveFailed')); }
     finally { pending.current = false; setBusy(false); }
   }
 
-  return <>
-    <SettingsField label={t('clipboardSearchRule')} t={t} className="clipboard-option-row">
-      {available ? <div className="clipboard-picker" data-pending={busy || undefined}>
-        <SearchableDropdown
-          value={search.mode}
-          label={t('clipboardSearchRule')}
-          items={Object.entries(modes).map(([code, label]) => ({ code, name: t(label) }))}
-          t={t}
-          settings
-          searchable={false}
-          open={open}
-          onOpenChange={(next) => { if (!next || !pending.current) setOpen(next); }}
-          onChange={(mode) => { if (mode !== search.mode) void save(mode as ClipboardSearchMode); }}
-        />
-      </div> : <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
-    </SettingsField>
-    {error && <p className="clipboard-setting-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
-  </>;
+  return <SettingsField htmlFor={available ? `${id}-search-rule` : undefined} label={t('clipboardSearchRule')} className="clipboard-option-row">
+    {available ? <div className="clipboard-picker" data-pending={busy || undefined}>
+      <SearchableDropdown
+        id={`${id}-search-rule`}
+        value={search.mode}
+        label={t('clipboardSearchRule')}
+        items={Object.entries(modes).map(([code, label]) => ({ code, name: t(label) }))}
+        t={t}
+        settings
+        side="bottom"
+        searchable={false}
+        open={open}
+        onOpenChange={(next) => { if (!next || !pending.current) setOpen(next); }}
+        onChange={(mode) => { if (mode !== search.mode) void save(mode as ClipboardSearchMode); }}
+      />
+    </div> : <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
+  </SettingsField>;
 }

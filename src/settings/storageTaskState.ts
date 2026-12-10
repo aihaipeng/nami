@@ -1,33 +1,20 @@
 import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
-import type { MessageKey } from '../shared/i18n';
 
 export type LocationBusyKind = 'openData' | 'changeData' | 'resetData' | 'openLog';
 export type CleanupBusyKind = 'preview-policy' | 'preview-manual' | 'apply';
 export type BackupBusyKind = 'export' | 'pick' | 'unlock' | 'import-merge' | 'import-replace';
 
-export type BackupStatus =
-  | { kind: 'exported'; encrypted: boolean; clipboard: number; images: number }
-  | { kind: 'imported'; clipboard: number; images: number };
-
 export interface StorageTaskSnapshot {
   locationBusy: LocationBusyKind | null;
-  locationFeedback?: { key: MessageKey; error?: boolean };
   cleanupBusy: CleanupBusyKind | null;
-  cleanupFeedback?: { message: MessageKey; error?: boolean };
   backupBusy: BackupBusyKind | null;
-  backupStatus: BackupStatus | null;
-  backupError: MessageKey | null;
 }
 
 export class StorageTaskStore {
   private snapshot: StorageTaskSnapshot = {
     locationBusy: null,
-    locationFeedback: undefined,
     cleanupBusy: null,
-    cleanupFeedback: undefined,
     backupBusy: null,
-    backupStatus: null,
-    backupError: null,
   };
   private listeners = new Set<() => void>();
 
@@ -49,28 +36,20 @@ export class StorageTaskStore {
     this.update({ locationBusy: value });
   }
 
-  setLocationFeedback(value: { key: MessageKey; error?: boolean } | undefined) {
-    this.update({ locationFeedback: value });
-  }
-
   setCleanupBusy(value: CleanupBusyKind | null) {
     this.update({ cleanupBusy: value });
-  }
-
-  setCleanupFeedback(value: { message: MessageKey; error?: boolean } | undefined) {
-    this.update({ cleanupFeedback: value });
   }
 
   setBackupBusy(value: BackupBusyKind | null) {
     this.update({ backupBusy: value });
   }
 
-  setBackupStatus(value: BackupStatus | null) {
-    this.update({ backupStatus: value });
-  }
-
-  setBackupError(value: MessageKey | null) {
-    this.update({ backupError: value });
+  hasHeavyTask(): boolean {
+    const { locationBusy, cleanupBusy, backupBusy } = this.snapshot;
+    return locationBusy === 'changeData'
+      || locationBusy === 'resetData'
+      || cleanupBusy !== null
+      || backupBusy !== null;
   }
 
   hasBlockingCloseTask(allowMountedPreviewFlush = false): boolean {

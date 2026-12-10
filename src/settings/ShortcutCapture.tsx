@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useId, useRef } from 'react';
+import { Fragment, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { X } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import type { Translate } from '../shared/i18n';
 import { bindingFromEvent, keycapLabels, modifierKey, shortcutActions, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
 
@@ -28,13 +28,12 @@ export function errorCode(error: unknown) {
   return 'shortcut_key';
 }
 
-export function ReadOnlyShortcutRow({ title, subtitle, unavailable, chords }: {
-  title: string; subtitle?: string; unavailable?: string; chords: readonly (readonly string[])[];
+export function ReadOnlyShortcutRow({ title, unavailable, dimmed, chords }: {
+  title: string; unavailable?: string; dimmed?: boolean; chords: readonly (readonly string[])[];
 }) {
-  return <div className="settings-field settings-shortcut-row" data-readonly="true">
+  return <div className="settings-field settings-shortcut-row" data-readonly="true" data-dimmed={dimmed || undefined}>
     <div className="settings-field-main">
       <span className="settings-field-content">{title}</span>
-      {subtitle && <p className="settings-field-subtitle">{subtitle}</p>}
     </div>
     {unavailable ? <span className="settings-badge">{unavailable}</span> : <span className="keycaps">
       {chords.map((keys, groupIndex) => <Fragment key={`${groupIndex}-${keys.join('+')}`}>
@@ -45,45 +44,59 @@ export function ReadOnlyShortcutRow({ title, subtitle, unavailable, chords }: {
   </div>;
 }
 
-export function ShortcutRow({ title, subtitle, subtitleConflict, unavailable, label, binding, macos, recording, enabled, saving, onEnabled, onToggle, onClear, t }: {
-  title: string; subtitle?: string; subtitleConflict?: boolean; unavailable?: string; label: string; binding: KeyBinding | null; macos: boolean;
-  recording: boolean; enabled: boolean; saving?: boolean; onEnabled: (enabled: boolean) => void;
-  onToggle: () => void; onClear: () => void; t: Translate;
-}) {
-  const labelId = useId();
-  return <div className="settings-field settings-shortcut-row">
-    <div className="settings-field-main">
-      <span id={labelId} className="settings-field-content">{title}</span>
-      {subtitle && <p className="settings-field-subtitle" data-conflict={subtitleConflict || undefined}>{subtitle}</p>}
-    </div>
-    {unavailable ? <span className="settings-badge">{unavailable}</span> : <>
-      <ShortcutRecorder label={label} binding={binding} macos={macos} recording={recording}
-        saving={saving} onToggle={onToggle} onClear={onClear} t={t} />
-      <input className="settings-checkbox" type="checkbox" aria-labelledby={labelId} aria-description={subtitle} aria-disabled={saving || undefined}
-        checked={enabled} onChange={(event) => { if (!saving) onEnabled(event.target.checked); }} />
-    </>}
-  </div>;
-}
-
-function ShortcutRecorder({ label, binding, macos, recording, saving, onToggle, onClear, t }: {
-  label: string; binding: KeyBinding | null; macos: boolean; recording: boolean; saving?: boolean;
+export function ShortcutRow({ title, unavailable, label, binding, macos, recording, dimmed, saving, onToggle, onClear, t }: {
+  title: string; unavailable?: string; label: string; binding: KeyBinding | null; macos: boolean;
+  recording: boolean; dimmed?: boolean; saving?: boolean;
   onToggle: () => void; onClear: () => void; t: Translate;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const keys = binding ? keycapLabels(binding, macos, t) : [];
   useEffect(() => { if (recording) trigger.current?.focus({ preventScroll: true }); }, [recording]);
 
-  return <div className="settings-recorder-wrap" data-recording={recording || undefined}>
-    <button ref={trigger} type="button" className="settings-recorder" aria-label={label}
-      aria-description={recording ? t('shortcutRecordingInstructions') : keys.join(' ') || undefined}
-      aria-pressed={recording} aria-disabled={saving || undefined}
-      onClick={() => { if (!saving) onToggle(); }}>
-      {recording ? <span className="settings-recorder-prompt">{t('pressShortcut')}</span>
-        : binding ? <span className="keycaps" aria-hidden="true">{keys.map((key) => <kbd key={key} data-single={[...key].length === 1 ? 'true' : undefined}>{key}</kbd>)}</span>
-          : <span className="settings-recorder-empty">{t('addHotkey')}</span>}
-    </button>
-    {binding && <button type="button" className="settings-clear" aria-label={t('clearShortcut')}
-      disabled={saving} onClick={() => { trigger.current?.focus({ preventScroll: true }); onClear(); }}><X aria-hidden="true" /></button>}
+  const renderControl = () => {
+    if (unavailable) {
+      return <span className="settings-badge">{unavailable}</span>;
+    }
+    if (binding && !recording) {
+      return <>
+        <span className="keycaps" aria-label={`${label}: ${keys.join(' ')}`}>
+          {keys.map((key, keyIndex) => <kbd key={`${keyIndex}-${key}`} data-single={[...key].length === 1 ? 'true' : undefined}>{key}</kbd>)}
+        </span>
+        <button
+          type="button"
+          className="settings-shortcut-delete"
+          aria-label={`${title} ${t('clearShortcut')}`}
+          title={t('clearShortcut')}
+          disabled={saving}
+          onClick={() => { if (!saving) onClear(); }}
+        >
+          <Trash2 aria-hidden="true" />
+        </button>
+      </>;
+    }
+    return <div className="settings-recorder-wrap" data-recording={recording ? 'true' : undefined}>
+      <button
+        ref={trigger}
+        type="button"
+        className="settings-recorder"
+        aria-label={label}
+        aria-description={recording ? t('shortcutRecordingInstructions') : undefined}
+        aria-pressed={recording}
+        aria-disabled={saving || undefined}
+        onClick={() => { if (!saving) onToggle(); }}
+      >
+        <span className={recording ? 'settings-recorder-prompt' : 'settings-recorder-empty'}>
+          {recording ? t('pressShortcut') : t('addShortcut')}
+        </span>
+      </button>
+    </div>;
+  };
+
+  return <div className="settings-field settings-shortcut-row" data-dimmed={dimmed || undefined}>
+    <div className="settings-field-main">
+      <span className="settings-field-content">{title}</span>
+    </div>
+    {renderControl()}
   </div>;
 }
 

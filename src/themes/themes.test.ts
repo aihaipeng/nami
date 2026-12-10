@@ -43,16 +43,42 @@ describe('theme catalog and compiler', () => {
 
     const mutedAlphas = parseCssAlpha(stylesCss, '--muted-foreground');
     const placeholderAlphas = parseCssAlpha(stylesCss, '--placeholder-foreground');
-    const settingsHintAlphas = parseCssAlpha(settingsCss, '--settings-muted-icon');
 
     expect(stylesCss).toMatch(/\.translation-empty-label\s*\{[^}]*color:\s*hsl\(var\(--muted-foreground\)\)/);
     expect(stylesCss).toContain('.sr-only {');
-    expect(settingsCss).toMatch(/\.clipboard-icon-button\)\s*\{[^}]*color:\s*var\(--settings-muted-icon\)/);
     expect(clipboardCss).toContain('.clipboard-detail-mode button:is([aria-pressed=true], [aria-selected=true])');
     expect(clipboardCss).toContain('var(--success-text)');
     expect(clipboardCss).toContain('var(--destructive-text)');
     expect(stylesCss).toContain('var(--destructive-text)');
-    expect(settingsCss).toContain('var(--destructive-text)');
+
+    // Settings window isolates itself from Nami theme palettes and uses fixed spec light/dark tokens.
+    expect(settingsCss).toContain('html:root[data-window="settings"]');
+    expect(settingsCss).not.toContain('var(--settings-card)');
+    expect(settingsCss).not.toContain('var(--settings-sidebar)');
+    expect(settingsCss).not.toContain('var(--settings-page-top)');
+    expect(settingsCss).toContain('--s-accent: #4fa3f8;');
+    expect(settingsCss).toContain('--s-accent: #138af2;');
+    expect(settingsCss).toMatch(/\.clipboard-icon-button\)\s*\{[^}]*color:\s*var\(--s-text-secondary\)/);
+    // Settings window suppresses focus outlines globally (except OS forced-colors high-contrast mode).
+    expect(settingsCss).toContain('html:root[data-window="settings"] *:focus,');
+    expect(settingsCss).toContain('html:root[data-window="settings"] *:focus-visible {');
+    expect(settingsCss).not.toContain('--s-focus-ring');
+    const settingsCssWithoutForcedColors = settingsCss.replace(/@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?\n\}/g, '');
+    const nonNoneOutlines = [...settingsCssWithoutForcedColors.matchAll(/outline\s*:\s*([^;]+);/g)]
+      .map((match) => match[1].trim())
+      .filter((value) => value !== 'none' && value !== '0');
+    expect(nonNoneOutlines).toEqual([]);
+
+    // Spec dark (#171717 card) and light (#FFFFFF card) semantic contrast checks.
+    expect(contrastRatio('#FFFFFF', '#171717')).toBeGreaterThanOrEqual(7);
+    expect(contrastRatio(blendHex('#FFFFFF', '#171717', 0.6), '#171717')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#FF6363', '#171717')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#59D499', '#171717')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#4FA3F8', '#171717')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#000000', '#FFFFFF')).toBeGreaterThanOrEqual(7);
+    expect(contrastRatio(blendHex('#000000', '#FFFFFF', 0.6), '#FFFFFF')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#B12424', '#FFFFFF')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#006B4F', '#FFFFFF')).toBeGreaterThanOrEqual(4.5);
 
     for (const theme of rawThemes) {
       expect(theme.name['zh-CN']).not.toMatch(COLOR_WORDS_ZH);
@@ -86,7 +112,6 @@ describe('theme catalog and compiler', () => {
 
         const mutedAlpha = dark ? mutedAlphas.dark : mutedAlphas.light;
         const placeholderAlpha = dark ? placeholderAlphas.dark : placeholderAlphas.light;
-        const hintAlpha = dark ? settingsHintAlphas.dark : settingsHintAlphas.light;
 
         for (const [surfaceName, surfaceHex] of surfaces) {
           expect(
@@ -114,11 +139,6 @@ describe('theme catalog and compiler', () => {
             `${theme.id}.${modeName} successText vs tinted ${surfaceName}`,
           ).toBeGreaterThanOrEqual(4.5);
         }
-
-        expect(
-          contrastRatio(blendHex(resolved.foreground, resolved.settings.card, hintAlpha), resolved.settings.card),
-          `${theme.id}.${modeName} settingsHintIcon(${hintAlpha}) vs settings.card`,
-        ).toBeGreaterThanOrEqual(3);
       }
     }
   });

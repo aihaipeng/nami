@@ -198,9 +198,10 @@ def test_theme_palette_is_unified_across_css_and_native():
     assert '.clipboard-link-muted, .clipboard-link-rest, .clipboard-link-host { color: var(--history-label); }' in clipboard
     assert 'rgb(22 21 19' not in clipboard
     assert 'rgb(22 21 19' not in settings
-    assert '--settings-page-gradient: linear-gradient(to bottom, rgb(var(--settings-page-top) / .92), rgb(var(--settings-page-bottom) / .92));' in settings
-    assert '--settings-page-gradient: linear-gradient(to bottom, rgb(var(--settings-page-top) / .94), rgb(var(--settings-page-bottom) / .94));' in settings
-    assert ':root[data-appearance="dark"] .settings-shell' in settings
+    assert 'html:root[data-window="settings"]' in settings
+    assert 'html:root[data-window="settings"][data-appearance="dark"]' in settings
+    assert '--s-page-bg: #111111;' in settings
+    assert '--s-sidebar-bg: rgb(25 25 28);' in settings
     assert '.settings-theme-swatch' in settings
     assert '.settings-theme-divider' in settings
 

@@ -13,11 +13,13 @@ export function SettingsDialog({
   children,
   className,
   role = 'dialog',
+  destructive = false,
   loading = false,
   loadingLabel = 'Working',
 }: {
   className?: string;
   role?: 'dialog' | 'alertdialog';
+  destructive?: boolean;
   title: string;
   description?: string;
   onClose: () => void;
@@ -33,9 +35,11 @@ export function SettingsDialog({
   const closeRef = useRef(onClose);
   const confirmRef = useRef(onConfirm);
   const loadingRef = useRef(loading);
+  const destructiveRef = useRef(destructive);
   closeRef.current = onClose;
   confirmRef.current = onConfirm;
   loadingRef.current = loading;
+  destructiveRef.current = destructive;
   useEffect(() => {
     if (!loading || !suppressBeam) return;
     suppressBeam(1);
@@ -46,45 +50,69 @@ export function SettingsDialog({
     const trigger = document.activeElement;
     element.showModal();
     focusDialogInitial(element);
-    const onKey = (event: KeyboardEvent) => {
+    const onWindowCapture = (event: KeyboardEvent) => {
       if (!element.open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (trapDialogTab(event, element)) return;
       if (handleDialogEscape(event, () => { if (!loadingRef.current) closeRef.current(); })) return;
-      if (isPlainDialogKey(event, 'Enter')) {
-        const activeEl = document.activeElement;
-        if (activeEl instanceof HTMLButtonElement) {
-          if (activeEl.disabled) {
-            event.preventDefault();
-            event.stopPropagation();
-            return;
-          }
-          if (activeEl.dataset.dialogAction === 'cancel') {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!event.repeat && !loadingRef.current) closeRef.current();
-            return;
-          }
-          if (activeEl.dataset.dialogAction === 'custom') {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!event.repeat && !loadingRef.current) activeEl.click();
-            return;
-          }
-        }
-        if (confirmRef.current) {
+    };
+    const onWindowBubble = (event: KeyboardEvent) => {
+      if (!element.open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (!isPlainDialogKey(event, 'Enter')) return;
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLButtonElement) {
+        if (activeEl.disabled || activeEl.getAttribute('aria-disabled') === 'true') {
           event.preventDefault();
           event.stopPropagation();
-          if (!event.repeat && !loadingRef.current) confirmRef.current();
+          return;
+        }
+        if (activeEl.dataset.dialogAction === 'cancel') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat && !loadingRef.current) closeRef.current();
+          return;
+        }
+        if (activeEl.dataset.dialogAction === 'custom') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat && !loadingRef.current) activeEl.click();
+          return;
+        }
+        if (activeEl.type === 'submit' || activeEl.dataset.dialogAction === 'confirm') {
+          if (confirmRef.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat && !loadingRef.current) confirmRef.current();
+          }
+          return;
         }
       }
+      if (destructiveRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      const submitButton = element.querySelector<HTMLButtonElement>('button[type="submit"]');
+      if (submitButton && (submitButton.disabled || submitButton.getAttribute('aria-disabled') === 'true')) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (confirmRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat && !loadingRef.current) confirmRef.current();
+      }
     };
-    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keydown', onWindowCapture, true);
+    window.addEventListener('keydown', onWindowBubble, false);
     return () => {
-      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keydown', onWindowCapture, true);
+      window.removeEventListener('keydown', onWindowBubble, false);
       element.close();
       restoreDialogFocus(trigger);
     };
   }, []);
+
   return <dialog ref={dialog} tabIndex={-1} className={className ? `settings-dialog ${className}` : 'settings-dialog'} role={role}
     aria-labelledby={`${id}-title`} aria-describedby={description ? `${id}-description` : undefined} aria-busy={loading || undefined}
     onKeyDown={onKeyDown} onCancel={(event) => { event.preventDefault(); if (!loadingRef.current) closeRef.current(); }}>
