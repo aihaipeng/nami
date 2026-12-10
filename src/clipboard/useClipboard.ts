@@ -387,15 +387,19 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       setLoading(false); setShowActivity(false);
 
       // A sliced prefix has no authoritative continuation cursor until the first page is fetched again.
-      const retained = trim ? { ...current, records: current.records.slice(0, 100), cursor: null, hasMore: false } : { ...current };
+      const retained = trim ? { ...current, records: current.records.slice(0, 100), cursor: null, hasMore: false } : current;
       const keepCurrent = !hiddenDirty.current && pages.current.has(key);
+      const evictedCache = pages.current.size > (keepCurrent ? 1 : 0)
+        || ((!keepCurrent || defaultPage.current?.page.records !== retained.records) && defaultPage.current !== null);
       pages.current.clear();
       invalidPages.current.clear();
       hibernateMediaCaches();
       if (keepCurrent) pages.current.set(key, retained);
       if (!keepCurrent || defaultPage.current?.page.records !== retained.records) defaultPage.current = null;
       latest.current = retained;
-      setPage(retained); // Publish cache eviction even when the displayed rows did not change.
+      // Publish cache eviction when records were trimmed or off-screen caches were dropped,
+      // while avoiding redundant React re-renders on an already-clean hidden WKWebView.
+      if (trim || evictedCache) setPage(trim ? retained : { ...retained });
     }, 20_000);
     return () => { window.clearTimeout(timer); hibernating.current = false; };
   }, [panelActive, fetchPage]);
