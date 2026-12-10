@@ -14,18 +14,103 @@ const fn default_translation_window_position_mode() -> WindowPositionMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum TranslationResultItem {
+    Primary,
+    Secondary,
+    Source,
+    Image,
+}
+
+pub const DEFAULT_TRANSLATION_RESULT_ORDER: [TranslationResultItem; 4] = [
+    TranslationResultItem::Primary,
+    TranslationResultItem::Secondary,
+    TranslationResultItem::Source,
+    TranslationResultItem::Image,
+];
+
+fn default_translation_result_order() -> Vec<TranslationResultItem> {
+    DEFAULT_TRANSLATION_RESULT_ORDER.to_vec()
+}
+
+fn normalize_result_order(items: &[TranslationResultItem]) -> Vec<TranslationResultItem> {
+    let mut normalized = Vec::with_capacity(DEFAULT_TRANSLATION_RESULT_ORDER.len());
+    for &item in items {
+        if !normalized.contains(&item) {
+            normalized.push(item);
+        }
+    }
+    for item in DEFAULT_TRANSLATION_RESULT_ORDER {
+        if !normalized.contains(&item) {
+            normalized.push(item);
+        }
+    }
+    normalized
+}
+
+fn validate_result_order(
+    items: Vec<TranslationResultItem>,
+) -> Result<Vec<TranslationResultItem>, String> {
+    if items.len() != DEFAULT_TRANSLATION_RESULT_ORDER.len() {
+        return Err("invalid_argument".into());
+    }
+    for required in DEFAULT_TRANSLATION_RESULT_ORDER {
+        if !items.contains(&required) {
+            return Err("invalid_argument".into());
+        }
+    }
+    Ok(items)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProxyScopes {
-    #[serde(default = "default_true")]
-    pub translation: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
+    pub microsoft: bool,
+    #[serde(default)]
+    pub google: bool,
+    #[serde(default)]
     pub link_preview: bool,
 }
 
-impl Default for ProxyScopes {
-    fn default() -> Self {
+impl ProxyScopes {
+    pub const fn all_enabled() -> Self {
         Self {
-            translation: true,
+            microsoft: true,
+            google: true,
             link_preview: true,
+        }
+    }
+
+    pub const fn any_enabled(self) -> bool {
+        self.microsoft || self.google || self.link_preview
+    }
+
+    pub fn for_engine(self, engine: &str) -> bool {
+        match engine {
+            "edge" => self.microsoft,
+            "google" => self.google,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredProxyScopes {
+    microsoft: Option<bool>,
+    google: Option<bool>,
+    translation: Option<bool>,
+    #[serde(default)]
+    link_preview: bool,
+}
+
+impl From<StoredProxyScopes> for ProxyScopes {
+    fn from(value: StoredProxyScopes) -> Self {
+        let legacy_translation = value.translation.unwrap_or(false);
+        Self {
+            microsoft: value.microsoft.unwrap_or(legacy_translation),
+            google: value.google.unwrap_or(legacy_translation),
+            link_preview: value.link_preview,
         }
     }
 }
@@ -51,6 +136,8 @@ pub struct Preferences {
     pub autofill_selected_text: bool,
     #[serde(default = "default_translation_window_position_mode")]
     pub window_position_mode: WindowPositionMode,
+    #[serde(default = "default_translation_result_order")]
+    pub result_order: Vec<TranslationResultItem>,
     #[serde(default)]
     pub disabled_shortcuts: Vec<shortcuts::ShortcutAction>,
     pub shortcuts: TranslationShortcuts,
@@ -79,6 +166,7 @@ impl Preferences {
             screenshot_translate_enabled: true,
             autofill_selected_text: true,
             window_position_mode: WindowPositionMode::Center,
+            result_order: default_translation_result_order(),
             disabled_shortcuts: Vec::new(),
             shortcuts: TranslationShortcuts::defaults(primary),
         }
@@ -118,16 +206,17 @@ impl Preferences {
         if stored_proxy.chars().count() <= 2_048 && !proxy_contains_credentials(stored_proxy) {
             preferences.proxy_url = stored_proxy.to_string();
         }
-        if read("translation_proxy_enabled").as_deref() == Some("true")
-            && !proxy_contains_credentials(stored_proxy)
-        {
-            preferences.proxy_enabled = true;
+        let legacy_enabled = read("translation_proxy_enabled").as_deref() == Some("true");
+        let stored_scopes = read("translation_proxy_scopes")
+            .and_then(|value| serde_json::from_str::<StoredProxyScopes>(&value).ok())
+            .map(ProxyScopes::from);
+        if !preferences.proxy_url.is_empty() && legacy_enabled {
+            preferences.proxy_scopes = stored_scopes.unwrap_or_else(ProxyScopes::all_enabled);
+        } else {
+            preferences.proxy_scopes = ProxyScopes::default();
         }
-        if let Some(scopes) = read("translation_proxy_scopes")
-            .and_then(|value| serde_json::from_str::<ProxyScopes>(&value).ok())
-        {
-            preferences.proxy_scopes = scopes;
-        }
+        preferences.proxy_enabled =
+            !preferences.proxy_url.is_empty() && preferences.proxy_scopes.any_enabled();
         if let Some(disabled) = read("translation_disabled_shortcuts")
             .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
         {
@@ -147,6 +236,11 @@ impl Preferences {
             read("translation_window_position_mode").as_deref(),
             WindowPositionMode::Center,
         );
+        if let Some(order) = read("translation_result_order")
+            .and_then(|value| serde_json::from_str::<Vec<TranslationResultItem>>(&value).ok())
+        {
+            preferences.result_order = normalize_result_order(&order);
+        }
         // Fixed window shortcuts are always enabled; OpenTranslation uses quick_translate_enabled.
         preferences.disabled_shortcuts.clear();
         preferences.shortcuts = TranslationShortcuts::from_store(read, primary);
@@ -206,26 +300,54 @@ impl Preferences {
             }
             (None, None) => {}
         }
-        if patch.proxy_url.is_some() || patch.proxy_enabled.is_some() {
+        if patch.proxy_url.is_some()
+            || patch.proxy_enabled.is_some()
+            || patch.proxy_scopes.is_some()
+        {
             let url = patch
                 .proxy_url
                 .as_deref()
                 .map(str::trim)
                 .unwrap_or(&self.proxy_url);
-            let enabled = patch.proxy_enabled.unwrap_or(self.proxy_enabled);
-            if enabled || (patch.proxy_url.is_some() && !url.is_empty()) {
+            let url_changed = patch.proxy_url.is_some() && url != self.proxy_url;
+            let clearing_url = patch.proxy_url.is_some() && url.is_empty();
+            if patch.proxy_enabled == Some(false)
+                && patch.proxy_scopes.is_some_and(ProxyScopes::any_enabled)
+            {
+                return Err("invalid_argument".into());
+            }
+            if clearing_url
+                && (patch.proxy_enabled == Some(true)
+                    || patch.proxy_scopes.is_some_and(ProxyScopes::any_enabled))
+            {
+                return Err("proxy_url".into());
+            }
+            let scopes = if let Some(scopes) = patch.proxy_scopes {
+                scopes
+            } else if clearing_url || patch.proxy_enabled == Some(false) {
+                ProxyScopes::default()
+            } else if patch.proxy_enabled == Some(true) && !self.proxy_scopes.any_enabled() {
+                ProxyScopes::all_enabled()
+            } else if url_changed && patch.proxy_enabled.is_none() {
+                ProxyScopes::default()
+            } else {
+                self.proxy_scopes
+            };
+            if !url.is_empty() {
                 if proxy_contains_credentials(url) {
                     return Err("proxy_credentials".into());
                 }
-                if url.chars().count() > 2_048 || configured_proxy(url, true).is_err() {
+                if url.chars().count() > 2_048 {
                     return Err("proxy_url".into());
                 }
             }
+            let activating_proxy = patch.proxy_enabled == Some(true) || scopes.any_enabled();
+            if activating_proxy && configured_proxy(url, true).is_err() {
+                return Err("proxy_url".into());
+            }
             self.proxy_url = url.to_string();
-            self.proxy_enabled = enabled;
-        }
-        if let Some(scopes) = patch.proxy_scopes {
             self.proxy_scopes = scopes;
+            self.proxy_enabled = !self.proxy_url.is_empty() && self.proxy_scopes.any_enabled();
         }
         if let Some(enabled) = patch.quick_translate_enabled {
             self.quick_translate_enabled = enabled;
@@ -238,6 +360,9 @@ impl Preferences {
         }
         if let Some(mode) = patch.window_position_mode {
             self.window_position_mode = mode;
+        }
+        if let Some(order) = patch.result_order {
+            self.result_order = validate_result_order(order)?;
         }
         Ok(engine_changed)
     }
@@ -253,13 +378,17 @@ impl Preferences {
         Ok(())
     }
 
+    pub fn screenshot_translate_active(&self) -> bool {
+        self.quick_translate_enabled && self.screenshot_translate_enabled
+    }
+
     pub fn global_binding(&self, action: shortcuts::ShortcutAction) -> Option<&KeyBinding> {
         match action {
             shortcuts::ShortcutAction::OpenTranslation if self.quick_translate_enabled => {
                 self.shortcuts.get(action)
             }
             shortcuts::ShortcutAction::ScreenshotTranslation
-                if self.screenshot_translate_enabled =>
+                if self.screenshot_translate_active() =>
             {
                 self.shortcuts.get(action)
             }
@@ -267,6 +396,7 @@ impl Preferences {
         }
     }
 
+    #[cfg(test)]
     pub fn set_shortcut_enabled(&mut self, action: &str, enabled: bool) -> Result<(), String> {
         let action = shortcuts::ShortcutAction::parse(action)?;
         if !action.is_customizable() {
@@ -299,8 +429,9 @@ impl Preferences {
             ),
             (
                 "translation_proxy_scopes",
-                serde_json::to_string(&self.proxy_scopes)
-                    .unwrap_or_else(|_| r#"{"translation":true,"linkPreview":true}"#.into()),
+                serde_json::to_string(&self.proxy_scopes).unwrap_or_else(|_| {
+                    r#"{"microsoft":false,"google":false,"linkPreview":false}"#.into()
+                }),
             ),
             (
                 "translation_quick_translate_enabled",
@@ -334,6 +465,11 @@ impl Preferences {
                 self.window_position_mode.as_str().into(),
             ),
             (
+                "translation_result_order",
+                serde_json::to_string(&self.result_order)
+                    .unwrap_or_else(|_| r#"["primary","secondary","source","image"]"#.into()),
+            ),
+            (
                 "translation_disabled_shortcuts",
                 serde_json::to_string(&self.disabled_shortcuts).unwrap_or_else(|_| "[]".into()),
             ),
@@ -360,6 +496,7 @@ pub struct PreferencePatch {
     pub screenshot_translate_enabled: Option<bool>,
     pub autofill_selected_text: Option<bool>,
     pub window_position_mode: Option<WindowPositionMode>,
+    pub result_order: Option<Vec<TranslationResultItem>>,
 }
 
 pub fn reusable_results(
@@ -623,13 +760,14 @@ mod tests {
     }
 
     #[test]
-    fn proxy_preferences_reject_invalid_changes_and_persist_proxy_scopes() {
+    fn proxy_preferences_split_engines_migrate_legacy_and_relax_url_format_when_inactive() {
         let mut preferences = Preferences::defaults("meta");
         assert_eq!(
             preferences.proxy_scopes,
             ProxyScopes {
-                translation: true,
-                link_preview: true,
+                microsoft: false,
+                google: false,
+                link_preview: false,
             }
         );
         let patch = |url: Option<&str>, enabled| PreferencePatch {
@@ -642,28 +780,62 @@ mod tests {
             Err("proxy_url".into())
         );
         assert_eq!(
-            preferences.apply(patch(Some("ftp://127.0.0.1:21"), None)),
+            preferences.apply(PreferencePatch {
+                proxy_scopes: Some(ProxyScopes {
+                    microsoft: true,
+                    google: false,
+                    link_preview: false,
+                }),
+                ..PreferencePatch::default()
+            }),
             Err("proxy_url".into())
         );
-        assert!(preferences.proxy_url.is_empty());
-        assert!(!preferences.proxy_enabled);
+        // Arbitrary non-credential server strings save cleanly while scopes remain off.
         preferences
-            .apply(patch(Some("socks5://127.0.0.1:1080"), Some(true)))
+            .apply(patch(Some("http://not-valid:abc"), None))
+            .unwrap();
+        assert_eq!(preferences.proxy_url, "http://not-valid:abc");
+        assert!(!preferences.proxy_enabled);
+        assert_eq!(preferences.proxy_scopes, ProxyScopes::default());
+        // Activating a scope still requires a parseable proxy URL.
+        assert_eq!(
+            preferences.apply(PreferencePatch {
+                proxy_scopes: Some(ProxyScopes {
+                    microsoft: false,
+                    google: true,
+                    link_preview: false,
+                }),
+                ..PreferencePatch::default()
+            }),
+            Err("proxy_url".into())
+        );
+
+        // Entering a server URL alone leaves all scopes off and proxy inactive.
+        preferences
+            .apply(patch(Some("socks5://127.0.0.1:1080"), None))
             .unwrap();
         assert_eq!(preferences.proxy_url, "socks5://127.0.0.1:1080");
-        assert!(preferences.proxy_enabled);
+        assert!(!preferences.proxy_enabled);
+        assert_eq!(preferences.proxy_scopes, ProxyScopes::default());
+
         preferences
-            .apply(patch(Some(" https://proxy.example.com:8443 "), Some(true)))
+            .apply(patch(Some(" https://proxy.example.com:8443 "), None))
             .unwrap();
         preferences
             .apply(PreferencePatch {
                 proxy_scopes: Some(ProxyScopes {
-                    translation: true,
+                    microsoft: false,
+                    google: true,
                     link_preview: false,
                 }),
                 ..PreferencePatch::default()
             })
             .unwrap();
+        assert!(preferences.proxy_enabled);
+        assert!(!preferences.proxy_scopes.for_engine("edge"));
+        assert!(preferences.proxy_scopes.for_engine("google"));
+        assert!(!preferences.proxy_scopes.for_engine("apple"));
+
         let entries = preferences.entries();
         let reloaded = Preferences::from_store(
             |key| {
@@ -674,33 +846,74 @@ mod tests {
             },
             "meta",
         );
+        assert!(reloaded.proxy_enabled);
         assert_eq!(
             reloaded.proxy_scopes,
             ProxyScopes {
-                translation: true,
+                microsoft: false,
+                google: true,
                 link_preview: false,
             }
         );
-        for url in [
-            "",
-            "http://proxy.example.com/path",
-            "http://proxy.example.com?query",
-        ] {
-            assert_eq!(
-                preferences.apply(patch(Some(url), None)),
-                Err("proxy_url".into())
-            );
-        }
+
+        // Legacy active `translation: true` migrates to both microsoft and google scopes.
+        let legacy_active = Preferences::from_store(
+            |key| match key {
+                "translation_proxy_url" => Some("http://127.0.0.1:7890".into()),
+                "translation_proxy_enabled" => Some("true".into()),
+                "translation_proxy_scopes" => {
+                    Some(r#"{"translation":true,"linkPreview":false}"#.into())
+                }
+                _ => None,
+            },
+            "meta",
+        );
+        assert!(legacy_active.proxy_enabled);
+        assert_eq!(
+            legacy_active.proxy_scopes,
+            ProxyScopes {
+                microsoft: true,
+                google: true,
+                link_preview: false,
+            }
+        );
+
+        // Legacy disabled proxy with stored scopes stays disabled after migration.
+        let legacy_disabled = Preferences::from_store(
+            |key| match key {
+                "translation_proxy_url" => Some("http://127.0.0.1:7890".into()),
+                "translation_proxy_enabled" => Some("false".into()),
+                "translation_proxy_scopes" => {
+                    Some(r#"{"translation":true,"linkPreview":true}"#.into())
+                }
+                _ => None,
+            },
+            "meta",
+        );
+        assert_eq!(legacy_disabled.proxy_url, "http://127.0.0.1:7890");
+        assert!(!legacy_disabled.proxy_enabled);
+        assert_eq!(legacy_disabled.proxy_scopes, ProxyScopes::default());
+
+        // Plaintext credentials are still rejected.
         assert_eq!(
             preferences.apply(patch(Some("http://user:pass@127.0.0.1:7890"), None)),
             Err("proxy_credentials".into())
         );
         assert_eq!(preferences.proxy_url, "https://proxy.example.com:8443");
         assert!(preferences.proxy_enabled);
-        preferences.proxy_url = "legacy-invalid".into();
-        preferences.apply(patch(None, Some(false))).unwrap();
+
+        // Changing server URL automatically resets enabled scopes to off.
+        preferences
+            .apply(patch(Some("http://127.0.0.1:1082"), None))
+            .unwrap();
+        assert_eq!(preferences.proxy_url, "http://127.0.0.1:1082");
+        assert!(!preferences.proxy_enabled);
+        assert_eq!(preferences.proxy_scopes, ProxyScopes::default());
+
+        // Clearing server URL keeps scopes off and clears proxy_url.
         preferences.apply(patch(Some(""), None)).unwrap();
         assert!(!preferences.proxy_enabled);
+        assert_eq!(preferences.proxy_scopes, ProxyScopes::default());
         assert!(preferences.proxy_url.is_empty());
     }
 
@@ -714,7 +927,7 @@ mod tests {
         assert!(defaults.autofill_selected_text);
         assert_eq!(
             defaults.shortcuts.open_translation.as_ref().unwrap().code,
-            "KeyT"
+            "F1"
         );
         let mut stored = defaults;
         stored.engine = "google".into();
@@ -954,7 +1167,7 @@ mod tests {
         assert!(prefs.screenshot_translate_enabled);
         assert_eq!(
             prefs.global_binding(ScreenshotTranslation),
-            Some(&KeyBinding::new("KeyS", &["alt"]))
+            Some(&KeyBinding::new("F2", &[]))
         );
         prefs
             .set_shortcut_enabled("screenshotTranslation", false)
@@ -972,5 +1185,101 @@ mod tests {
         let loaded = Preferences::from_store(|key| stored.get(key).cloned(), "meta");
         assert!(!loaded.screenshot_translate_enabled);
         assert!(loaded.quick_translate_enabled);
+    }
+
+    #[test]
+    fn quick_translate_off_disables_screenshot_binding_while_preserving_sub_toggle() {
+        use crate::shortcuts::ShortcutAction::{OpenTranslation, ScreenshotTranslation};
+
+        let mut prefs = Preferences::defaults("meta");
+        assert!(prefs.screenshot_translate_active());
+        assert!(prefs.global_binding(ScreenshotTranslation).is_some());
+
+        prefs
+            .apply(PreferencePatch {
+                quick_translate_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!prefs.quick_translate_enabled);
+        assert!(prefs.screenshot_translate_enabled);
+        assert!(!prefs.screenshot_translate_active());
+        assert_eq!(prefs.global_binding(OpenTranslation), None);
+        assert_eq!(prefs.global_binding(ScreenshotTranslation), None);
+
+        prefs
+            .apply(PreferencePatch {
+                quick_translate_enabled: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(prefs.screenshot_translate_active());
+        assert!(prefs.global_binding(ScreenshotTranslation).is_some());
+    }
+
+    #[test]
+    fn result_order_validates_strictly_round_trips_and_normalizes_corrupt_store_entries() {
+        let mut prefs = Preferences::defaults("meta");
+        assert_eq!(prefs.result_order, DEFAULT_TRANSLATION_RESULT_ORDER);
+
+        assert_eq!(
+            prefs.apply(PreferencePatch {
+                result_order: Some(vec![
+                    TranslationResultItem::Image,
+                    TranslationResultItem::Image,
+                    TranslationResultItem::Primary,
+                    TranslationResultItem::Source,
+                ]),
+                ..Default::default()
+            }),
+            Err("invalid_argument".into())
+        );
+        assert_eq!(
+            prefs.apply(PreferencePatch {
+                result_order: Some(vec![
+                    TranslationResultItem::Primary,
+                    TranslationResultItem::Secondary,
+                ]),
+                ..Default::default()
+            }),
+            Err("invalid_argument".into())
+        );
+
+        let custom = vec![
+            TranslationResultItem::Image,
+            TranslationResultItem::Source,
+            TranslationResultItem::Secondary,
+            TranslationResultItem::Primary,
+        ];
+        assert_eq!(
+            prefs.apply(PreferencePatch {
+                result_order: Some(custom.clone()),
+                ..Default::default()
+            }),
+            Ok(false)
+        );
+        assert_eq!(prefs.result_order, custom);
+
+        let stored: std::collections::HashMap<String, String> = prefs
+            .entries()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let reloaded = Preferences::from_store(|key| stored.get(key).cloned(), "meta");
+        assert_eq!(reloaded.result_order, custom);
+
+        let normalized = Preferences::from_store(
+            |key| (key == "translation_result_order").then(|| r#"["source","source"]"#.into()),
+            "meta",
+        );
+        assert_eq!(
+            normalized.result_order,
+            vec![
+                TranslationResultItem::Source,
+                TranslationResultItem::Primary,
+                TranslationResultItem::Secondary,
+                TranslationResultItem::Image,
+            ]
+        );
     }
 }
